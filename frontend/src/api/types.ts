@@ -25,7 +25,7 @@ export type InboxNotice = {
   /** Null in Done, because the login has a new end. */
   loginExpiresAt: string | null
 } & (
-  | { reason: 'subscription.login_expiring' | 'subscription.disconnected'; profileId: null }
+  | { reason: 'subscription.login_expiring' | 'subscription.disconnected' | 'service.signed_out'; profileId: null }
   | { reason: 'browser.shared_profile_signed_out'; profileId: string }
 )
 
@@ -1229,6 +1229,8 @@ export interface ServiceField {
 export interface Connection {
   id: string
   provider: string
+  /** What the sign-in is to, with its namespace: `service:<slug>` or `mcp:<name>`. */
+  audience: string
   scopes: string[] | null
   /** The apps and the Workflow files that the person lets run on the sign-in. */
   apps: string[]
@@ -1310,15 +1312,31 @@ export interface Service {
   title: string
   description: string
   docs: string
-  required: boolean
   connected: boolean
   managed: boolean
-  managedBy: string
+  managedBy: string | null
+  logo: string | null
+  isSetUp: boolean
+  sharedMethods: string[]
+  connectedMethod: string | null
+  methods: Record<string, string[]>
+  peopleCount: number
+  grant: Connection | null
+  stoppedAt: string | null
+  stoppedReason: string | null
+  usesCompanyLogin: boolean
+  callbackUrl: string | null
+  returnsCredentials: boolean
+  hasInstall: boolean
+  savedSecrets: string[]
+  /** The field of a method that the provider also signs its events with. */
+  webhookSecretStoredIn: string | null
+  scopeApps: Record<string, string[]>
   facts: Record<string, string | string[]>
   connectedAt: string | null
   fields: ServiceField[]
-  createUrl: string
-  installUrl: string
+  createUrl: string | null
+  installUrl: string | null
   isOauth: boolean
   scopes: string[]
   identityScopes: string[]

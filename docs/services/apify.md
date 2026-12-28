@@ -27,8 +27,7 @@ describes:
    reads the dataset of each run that it starts.
 5. Under **Running Actors**, select **Restricted access**.
 6. Select **Create**, and copy the token. Apify Console shows it only once.
-   Paste it as the API key on the Apify card in **Settings → Connections →
-   Services**.
+   Paste it as the API key on the Apify card in **Settings → Connections**.
 
 Druks checks the token with
 [`GET /v2/users/me`](https://docs.apify.com/api/v2/users-me-get), and the card

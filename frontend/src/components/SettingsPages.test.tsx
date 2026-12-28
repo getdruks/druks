@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { App } from '../App'
 import { api } from '../api/client'
 import { UserPreferencesProvider } from '../lib/preferences'
+import { acme } from '../test/connections'
 import { SETTINGS_FIELDS } from './settings'
 import type {
   InstructionSetting,
@@ -281,8 +282,8 @@ function stubFetch(
   let savedPersonal: PersonalSettings | null = null
   const savedApps = structuredClone(initialApps)
   const slack = {
+    ...acme, isSetUp: true, connectedMethod: 'oauth', sharedMethods: ['oauth'],
     slug: 'slack', title: 'Slack', description: 'Chat in Slack.', connected: true,
-    connections: [], usedBy: [],
   }
   vi.stubGlobal(
     'fetch',
@@ -547,7 +548,7 @@ describe('SettingsPages app fields', () => {
     stubFetch()
     renderSettings('/settings/connections', 'member')
 
-    expect(await screen.findByRole('heading', { name: 'Services' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Connections' })).toBeTruthy()
     const column = within(screen.getByRole('navigation', { name: 'Settings' }))
     expect(column.getAllByRole('link').map((link) => link.textContent)).toEqual([
       'Preferences', 'API tokens', 'Phones', 'Providers', 'Connections', 'MCP', 'People',
@@ -1853,8 +1854,7 @@ describe('settings resource read failures', () => {
   })
 
   it.each([
-    ['connections', 'services', 'services'],
-    ['connections', 'listConnections', 'connections'],
+    ['connections', 'services', 'connections'],
     ['skills', 'skillCollections', 'skill collections'],
     ['mcp', 'mcpServers', 'MCP'],
     ['api-tokens', 'pats', 'API tokens'],
@@ -1868,13 +1868,10 @@ describe('settings resource read failures', () => {
         .mockRejectedValueOnce(new Error('Offline'))
         .mockResolvedValue([])
       renderSettings(`/settings/${section}`)
-      if (method === 'listConnections') {
-        fireEvent.click(await screen.findByRole('link', { name: 'Accounts' }))
-      }
       const alert = await screen.findByRole('alert')
       expect(alert.textContent).toContain(`Could not load ${label}.`)
-      if (method === 'listConnections')
-        expect(screen.queryByText('No connected accounts.')).toBeNull()
+      if (method === 'services')
+        expect(screen.queryByText('No services yet')).toBeNull()
       if (method === 'skillCollections')
         expect(screen.queryByText('No collections yet. Import one below.')).toBeNull()
       fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))

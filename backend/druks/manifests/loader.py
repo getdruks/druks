@@ -294,8 +294,7 @@ class ServiceFileClient(ServiceClient):
                     raise ServiceNotConnectedError(
                         self.name,
                         f"The card of {self.name} has no '{secret.name}', which its Service "
-                        "file names. Paste it on the card in Settings → Connections → "
-                        "Services.",
+                        "file names. Paste it in Settings → Connections.",
                     )
                 self.headers[secret.header] = card[secret.name]
 

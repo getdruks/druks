@@ -118,6 +118,6 @@ class MetaEvents(Webhook):
             return secret
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
-            f"The {self.service.title} card has no {name.replace('_', ' ')}. Paste it on the "
-            "card in Settings → Connections → Services.",
+            f"{self.service.title} has no {name.replace('_', ' ')}. "
+            "Paste it in Settings → Connections.",
         )

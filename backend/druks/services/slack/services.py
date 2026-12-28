@@ -11,7 +11,7 @@ from .client import SLACK_AUTHORITY, SLACK_BOT_SCOPES, SlackClient
 
 
 class Slack(Service):
-    description = "The Slack app that Druks answers as, in one workspace."
+    description = "Answers people in Slack."
     docs = "https://docs.druks.ai/configuration#slack"
     required = False
     # Each method of the Web API is at this host.
@@ -112,6 +112,10 @@ class Slack(Service):
     @classmethod
     async def get_client(cls) -> SlackClient:
         return SlackClient(token=await cls.get_bot_token())
+
+    @classmethod
+    def get_create_url(cls) -> str:
+        return f"/api/core/services/{cls.slug}/manifest"
 
     @classmethod
     def get_manifest(cls) -> dict[str, Any]:

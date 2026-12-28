@@ -11,11 +11,7 @@ class FacebookPages(MetaOauth):
     """The Facebook Pages that the person who installed manages. The grant holds the access
     token of each Page, and no token of the person."""
 
-    description = (
-        "Your Facebook Pages. Druks receives the comments on their posts and their messages in "
-        "Messenger, and a workflow answers them. Click Install, and sign in to Facebook as a "
-        "person who manages each Page. Druks covers each Page that the person manages."
-    )
+    description = "Receives and answers comments and messages on your Facebook Pages."
     docs = "https://docs.druks.ai/services/meta#connect-the-pages"
     required = False
 

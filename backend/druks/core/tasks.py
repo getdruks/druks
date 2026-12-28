@@ -14,10 +14,14 @@ from druks.models import Base
 from druks.notifications.datastructures import LoginNoticeReason
 from druks.notifications.models import Notification
 from druks.notifications.outbox import notify_account
+from druks.registry import service_registry
 from druks.sandbox import gate
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.models import SandboxIdentity
+from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services.exceptions import ServiceStoppedError
+from druks.services.health import clear_stop, mark_stopped
 from druks.usage.models import UsageScrape
 from druks.workflows import task
 
@@ -134,6 +138,28 @@ async def cancel_stale_parked_runs() -> None:
 async def record_step_changes() -> None:
     for run in await Run.list_step_changed(db_session()):
         await run.record_step_change()
+
+
+@task(every="17 3 * * *")
+async def check_service_access() -> None:
+    """Ask each provider whether the service's card still works. An agent's calls go from
+    its sandbox, so Druks does not see a provider refuse them."""
+    for service in service_registry.all():
+        slug = service.slug
+        row = await VaultSecret.lookup(db_session(), service.secret_kind, Audience.service(slug))
+        if not row:
+            continue
+        try:
+            await service.check_access(row)
+        except ServiceStoppedError as error:
+            await mark_stopped(slug, str(error), row.get_fingerprint())
+        except Exception as error:  # noqa: BLE001 — a failed check of one service must not stop the others
+            # A provider that gives no answer, or another answer, says nothing about the key.
+            logger.warning("Could not check %s: %s", slug, type(error).__name__)
+        else:
+            await clear_stop(slug)
+        # The wait for the next provider must not hold the lock on this card.
+        await db_session().commit()
 
 
 @task(every="0 6 * * *")

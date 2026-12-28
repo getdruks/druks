@@ -55,7 +55,7 @@ async def check_tracker_identity() -> CheckResult:
         ok=False,
         pending=True,
         detail=f"The tracker is {settings.tracker}, which is not connected. "
-        "Connect it in Settings → Connections → Services.",
+        "Connect it in Settings → Connections.",
     )
 
 

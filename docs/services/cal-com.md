@@ -15,8 +15,7 @@ uses it or `[services.cal_com]` in `druks.toml` turns it on. See
    its **Expiration date**: 7, 30, 90, or 365 days. Cal.com refuses an expired
    key as it refuses a wrong one, so paste a new key on the card before that
    date. Cal.com emails the person 7 days and 1 day before the key expires.
-3. Copy the key. Paste it as the API key on the Cal.com card in **Settings →
-   Connections → Services**.
+3. Copy the key. Paste it as the API key on the Cal.com card in **Settings → Connections**.
 
 Druks checks the key with
 [`GET /v2/me`](https://cal.com/docs/api-reference/v2/me/get-my-profile), and

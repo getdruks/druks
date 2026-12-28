@@ -150,6 +150,16 @@ function noticeText(notice: InboxNotice, timezone: string) {
       path: `/browsers/profiles/${notice.profileId}/login`, button: 'Open sign-in window',
     }
   }
+  if (notice.reason === 'service.signed_out') {
+    return {
+      ...message,
+      title: `${notice.loginLabel} signed out`,
+      action: 'Reconnect the account',
+      heading: `Reconnect your ${notice.loginLabel} account`,
+      section: 'Settings', sectionPath: '/settings', page: 'Connections',
+      path: '/settings/connections', button: 'Open Connections',
+    }
+  }
   const plan = subscriptionPlan(notice.loginLabel)
   const providers = {
     ...message,

@@ -18,7 +18,7 @@ of a WooCommerce store. It is in an installation when an enabled app uses it or
    [What the key permits](#what-the-key-permits).
 3. Generate the key, and copy the consumer key and the consumer secret.
    WooCommerce hides the consumer secret after you leave the page.
-4. On the WooCommerce card in **Settings → Connections → Services**, enter the
+4. On the WooCommerce card in **Settings → Connections**, enter the
    domain of the store, such as `shop.example.com`, with no `https://`, path,
    or port. Paste the consumer key, and paste the consumer secret as the API
    key.

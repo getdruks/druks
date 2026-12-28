@@ -17,8 +17,7 @@ turns it on. See [Services of Druks](/configuration#services-of-druks).
 2. On the [API keys](https://resend.com/api-keys) page, create a key with the
    permission **Sending access**, and restrict it to the domain of step 1.
    Choose **Full access** only when an app makes other calls than a send.
-3. Paste the key as the API key on the Resend card in **Settings → Connections
-   → Services**.
+3. Paste the key as the API key on the Resend card in **Settings → Connections**.
 
 Druks checks the key with
 [`GET /domains`](https://resend.com/docs/api-reference/domains/list-domains).

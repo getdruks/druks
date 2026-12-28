@@ -42,7 +42,7 @@ secret of the card, and it subscribes only a webhook that passed the check.
 1. In the [LinkedIn Developer Portal](https://www.linkedin.com/developers/apps),
    open your app. In the **Auth** tab, add the redirect URL
    `https://<dashboard-host>/api/oauth/callback`.
-2. On the LinkedIn card in **Settings → Connections → Services**, paste:
+2. On the LinkedIn card in **Settings → Connections**, paste:
    - the application ID: the number in the address of the app, such as
      `212345678` in `https://www.linkedin.com/developers/apps/212345678/auth`
    - the organization ID: the number in the address of the admin view of the
@@ -56,8 +56,8 @@ secret of the card, and it subscribes only a webhook that passed the check.
    first. Druks answers the check of LinkedIn with the client secret of the
    card. It refuses a check whose `challengeCode` is not a UUID. See
    [Webhooks](https://learn.microsoft.com/en-us/linkedin/shared/api-guide/webhook-validation).
-5. Click **Install** on the card. Sign in to LinkedIn as an administrator of the
-   Page, and allow the access.
+5. Select **Continue to LinkedIn**. Sign in to LinkedIn as an administrator of
+   the Page, and allow the access.
 
 After the approval, Druks reads the member from the approved administrator
 roles of the member. Then it subscribes the app, the member, and the Page to
@@ -70,8 +70,8 @@ refuses the subscription, the install fails, and Druks keeps no grant.
 LinkedIn keeps the subscription while the grant of the member is valid and the
 member is an administrator of the Page. An access token of LinkedIn is valid
 for 60 days. When LinkedIn also gives a refresh token, Druks refreshes the
-access token, and the grant is valid for one year. Click **Install** again
-before the grant ends. See
+access token, and the grant is valid for one year. Select **Change access at
+LinkedIn** before the grant ends. See
 [Refresh Tokens with OAuth 2.0](https://learn.microsoft.com/en-us/linkedin/shared/authentication/programmatic-refresh-tokens).
 **Disconnect** on the card ends the grant in Druks, not in LinkedIn.
 

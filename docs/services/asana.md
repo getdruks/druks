@@ -18,7 +18,7 @@ to Asana as that user.
    **+ Create new token**.
 2. Give the token a name, such as `Druks`, and click **Create token**.
 3. Copy the token. Asana shows it only once. Paste it as the API key on the
-   Asana card in **Settings → Connections → Services**.
+   Asana card in **Settings → Connections**.
 
 Druks checks the token with
 [`GET /users/me`](https://developers.asana.com/reference/getuser), and the card

@@ -10,7 +10,7 @@ your Umami instance. It is in an installation when an enabled app uses it or
 
 ## Connect an Umami instance
 
-On the Umami card in **Settings → Connections → Services**, paste:
+On the Umami card in **Settings → Connections**, paste:
 
 - **URL**: the public `https` address of an Umami 3.4 or later, such as
   `https://umami.example.com`.

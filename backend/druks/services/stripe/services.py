@@ -2,7 +2,7 @@ import httpx
 from pydantic import BaseModel, Field, SecretStr
 
 from druks.services import Service
-from druks.services.exceptions import ServiceConnectError
+from druks.services.exceptions import ServiceConnectError, ServiceStoppedError
 
 
 class Stripe(Service):
@@ -36,6 +36,8 @@ class Stripe(Service):
                 )
         except httpx.HTTPError as error:
             raise ServiceConnectError("Druks could not reach Stripe.") from error
+        if response.status_code == 401:
+            raise ServiceStoppedError("Stripe did not accept this secret key.")
         if response.status_code >= 400:
             raise ServiceConnectError("Stripe did not accept this secret key.")
         return {"account_id": response.json()["id"]}

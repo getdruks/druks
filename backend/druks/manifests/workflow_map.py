@@ -34,6 +34,25 @@ def list_service_links(names: list[str]) -> set[str]:
     return {f"Service:{name.partition('.')[0]}" for name in names}
 
 
+async def list_files_by_service() -> dict[str, set[str]]:
+    """For each service, the names of the App, Workflow and Watcher files that use it,
+    directly or through a Step file or a Watcher file."""
+    manifests = await folder.read_manifests()
+    parts = list_file_parts(manifests, list_event_sources(manifests), {})
+    files = defaultdict(set)
+    for part in parts.values():
+        if part["kind"] not in ("App", "Workflow", "Watcher") or not part["file"]:
+            continue
+        links = set(part["uses"])
+        for link in part["uses"]:
+            if link.startswith(("Step:", "Watcher:")):
+                links.update(parts[link]["uses"])
+        for link in links:
+            if link.startswith("Service:"):
+                files[link.partition(":")[2]].add(part["name"])
+    return files
+
+
 def list_subscriptions(package: str, events: Iterable[str]) -> set[str]:
     return {
         name
@@ -92,6 +111,18 @@ def list_workflow_links(
         if step.uses in files:
             links.add(files[step.uses])
     return links
+
+
+def list_event_sources(manifests: dict[str, spec.Manifest]) -> dict[str, str]:
+    events = {
+        name: f"Service:{service.slug}"
+        for name, event in list_webhook_events().items()
+        if (service := get_event_service(event))
+    }
+    for manifest in manifests.values():
+        if manifest.kind == "Watcher":
+            events[manifest.emits.name] = f"Watcher:{manifest.name}"
+    return events
 
 
 def list_file_parts(
@@ -183,14 +214,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
         .group_by(Run.kind)
     )
     live = dict(counts.all())
-    events = {
-        name: f"Service:{service.slug}"
-        for name, event in list_webhook_events().items()
-        if (service := get_event_service(event))
-    }
-    for manifest in manifests.values():
-        if manifest.kind == "Watcher":
-            events[manifest.emits.name] = f"Watcher:{manifest.name}"
+    events = list_event_sources(manifests)
     parts = list_file_parts(manifests, events, live)
     for file_name in problems.keys() - manifests.keys():
         kind, name = folder.get_identity(folder.get_file(file_name).read_text())
@@ -207,6 +231,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
         }
 
     services = {service.slug: service for service in registry.service_registry.declared()}
+    used_by = {slug: service.list_used_by() for slug, service in services.items()}
     for app in registry.app_registry.all():
         if not (app.builtin or app.has_app_file):
             parts[f"App:{app.name}"] = {
@@ -215,11 +240,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
                 "title": app.title,
                 "description": app.description or None,
                 "live": sum(live.get(workflow.kind, 0) for workflow in app.workflows.all()),
-                "uses": {
-                    f"Service:{slug}"
-                    for slug, service in services.items()
-                    if any(one.owner is app for one in service.declarations())
-                },
+                "uses": {f"Service:{slug}" for slug, names in used_by.items() if app.name in names},
             }
         if f"App:{app.name}" in parts:
             parts[f"App:{app.name}"]["uses"] |= {

@@ -1,7 +1,9 @@
 import logging
 import re
+import sys
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, Self
 
@@ -18,7 +20,12 @@ from druks.durable.datastructures import Subject
 from druks.durable.schemas import SubjectSummary
 from druks.mcp.models import McpServer
 from druks.models import Base
-from druks.registry import iter_apps, service_registry, workflow_registry
+from druks.registry import (
+    app_registry,
+    iter_apps,
+    service_registry,
+    workflow_registry,
+)
 from druks.secrets.constants import TOKEN_MIN_TTL_SECONDS
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
@@ -32,7 +39,9 @@ from .exceptions import (
     ServiceDisabledError,
     ServiceManagedError,
     ServiceNotConnectedError,
+    ServiceStoppedError,
 )
+from .health import clear_stop
 from .oauth import OauthClient
 from .resources import Resource
 
@@ -232,7 +241,7 @@ class Service:
     # Whether doctor fails when this service is not connected.
     required: ClassVar[bool] = True
     # How the service authenticates: its nested ``Authentication``, found by name like
-    # ``Settings``, names its ways and carries the provider's behavior. See ``auth``.
+    # ``Settings``, names its methods and carries the provider's behavior. See ``auth``.
     Authentication: ClassVar[type[auth.Authentication]] = auth.Authentication
     # What the connected row is in the vault: an App key when the service has a ``jwt``.
     secret_kind: ClassVar[SecretKind] = SecretKind.STATIC
@@ -253,6 +262,10 @@ class Service:
     # The app that the create page registers at the provider. A service with one
     # offers that page on its card; without one, the person pastes credentials.
     manifest: ClassVar[dict] = {}
+    # The field of a method that the provider also signs its events with, such as the
+    # secret of an OAuth app. When Druks refuses an event, Settings → Connections asks
+    # for it and for the secrets that no method owns.
+    webhook_secret_stored_in: ClassVar[str | None] = None
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
@@ -290,17 +303,17 @@ class Service:
             isinstance(authentication, type) and issubclass(authentication, auth.Authentication)
         ):
             raise TypeError(f"{cls.__name__}.Authentication must subclass auth.Authentication")
-        for name, kind in auth.WAYS.items():
-            way = getattr(authentication, name, None)
-            if way and not isinstance(way, kind):
+        for name, kind in auth.METHODS.items():
+            method = getattr(authentication, name, None)
+            if method and not isinstance(method, kind):
                 raise TypeError(
                     f"{cls.__name__}.Authentication.{name} must be an auth.{kind.__name__}"
                 )
         for name, value in vars(authentication).items():
-            if isinstance(value, auth.Way) and name not in auth.WAYS:
+            if isinstance(value, auth.Method) and name not in auth.METHODS:
                 raise TypeError(
-                    f"{cls.__name__}.Authentication names a way {name!r}; "
-                    f"the names are {', '.join(auth.WAYS)}"
+                    f"{cls.__name__}.Authentication names a method {name!r}; "
+                    f"the names are {', '.join(auth.METHODS)}"
                 )
         if authentication.oauth and authentication.sign_in:
             raise TypeError(f"{cls.__name__}.Authentication declares both oauth and sign_in")
@@ -319,12 +332,12 @@ class Service:
         authentication.service = cls
         cls.Authentication = authentication
         cls.secret_kind = SecretKind.APP_KEY if authentication.jwt else SecretKind.STATIC
-        # The card: ``Settings``, then each way's fields. With two acting ways, each is
+        # The card: ``Settings``, then each method's fields. With two shared methods, each is
         # pasted whole or left out.
-        is_exclusive = len(authentication.get_acting_ways()) > 1
+        is_exclusive = len(authentication.get_shared_methods()) > 1
         pieces: dict = {}
-        for name, way in authentication.get_ways():
-            for field_name, (annotation, info) in way.fields.items():
+        for name, method in authentication.get_methods():
+            for field_name, (annotation, info) in method.fields.items():
                 if field_name in pieces or field_name in settings_base.model_fields:
                     raise TypeError(f"{cls.__name__} declares the field {field_name!r} twice")
                 if is_exclusive and name != "sign_in":
@@ -345,6 +358,12 @@ class Service:
         cls.fields = SimpleNamespace(
             **{name: ServiceField(cls, name) for name in cls.settings_model.model_fields}
         )
+        stored_in = cls.webhook_secret_stored_in
+        if stored_in and stored_in not in cls.settings_model.model_fields:
+            raise TypeError(
+                f"{cls.__name__}.webhook_secret_stored_in names {stored_in!r}. Name a field "
+                "of the card."
+            )
         cls.resources = {}
         for value in vars(cls).values():
             if isinstance(value, type) and issubclass(value, Resource):
@@ -357,7 +376,9 @@ class Service:
         """Identity facts proven against the live provider, merged into the
         stored ``identity``. Receives an instance of the subclass's own
         ``Settings``. Raise ``ServiceConnectError`` to reject the paste; the
-        default accepts it and proves nothing."""
+        default accepts it and proves nothing. Druks also calls it once a day with the
+        stored card. Raise ``ServiceStoppedError`` when the provider says that the
+        credential cannot act, and the service then shows as stopped."""
         return {}
 
     @classmethod
@@ -385,15 +406,26 @@ class Service:
         return ""
 
     @classmethod
+    def get_callback_url(cls) -> str | None:
+        """The address that the provider returns a sign-in or an install to. An admin
+        registers it at the provider. None until ``urls.endpoint`` is set."""
+        if endpoint := get_settings().urls.endpoint:
+            return f"{endpoint.rstrip('/')}/api/oauth/callback"
+
+    @classmethod
+    def get_logo(cls) -> Path | None:
+        module = sys.modules.get(cls.__module__)
+        if module and (source := vars(module).get("__file__")):
+            path = Path(source).with_name("logo.svg")
+            if path.is_file():
+                return path
+
+    @classmethod
     async def get_install_url(cls) -> str:
         """The route that installs the service's app at the provider. Empty before the
-        service's card is stored, or when its ``Authentication`` offers no install."""
-        if (
-            await VaultSecret.lookup(db_session(), cls.secret_kind, Audience.service(cls.slug))
-            and await cls.Authentication.get_install_endpoint()
-        ):
-            return f"/api/oauth/{cls.slug}/install"
-        return ""
+        service's card holds the client, or when its ``Authentication`` offers no install."""
+        row = await VaultSecret.lookup(db_session(), cls.secret_kind, Audience.service(cls.slug))
+        return cls.Authentication.get_install_url(row)
 
     @classmethod
     async def get(cls) -> VaultSecret:
@@ -426,7 +458,7 @@ class Service:
     def is_configured(cls) -> bool:
         """Whether druks.toml holds a field of the card of this service. The card then
         refuses a change. A table that holds only ``enabled`` leaves the card to the
-        Services page."""
+        Connections page."""
         return bool(get_settings().services.get(cls.slug, {}).keys() - {"enabled"})
 
     @classmethod
@@ -528,6 +560,9 @@ class Service:
                 reason = "client_replaced" if "client_id" in changed_fields else "card_changed"
                 for connection in await VaultSecret.list_connections(session, audience):
                     await connection.revoke(reason)
+            else:
+                # The card keeps what an install proved, such as the workspace of the app.
+                identity = stored_identity | identity
         return await VaultSecret.store(
             session,
             cls.secret_kind,
@@ -563,6 +598,22 @@ class Service:
             for value in vars(owner).values()
             if isinstance(value, ScopedService) and value.service is cls
         ]
+
+    @classmethod
+    def list_used_by(cls) -> set[str]:
+        """The names of the apps and of the Workflow files that use the service: each one
+        that declares scopes of it, each app with an instruction that takes a secret of it,
+        and the app that defines it."""
+        names = {declaration.owner.name for declaration in cls.declarations()}
+        for app in app_registry.all():
+            takes_secret = any(
+                secret.service is cls
+                for instruction in app.instructions.all()
+                for secret in instruction.secrets
+            )
+            if takes_secret or cls.__module__.startswith(f"{app.package}."):
+                names.add(app.name)
+        return names
 
     @classmethod
     def list_sign_in_apps(cls) -> list[str]:
@@ -614,6 +665,8 @@ class Service:
         if not client:
             raise TypeError(f"{cls.__name__} declares no OAuth client")
         row = await cls.get()
+        if not row.identity.get("client_id"):
+            raise ServiceNotConnectedError(cls.slug)
         authorization_endpoint = client.authorization_endpoint.format(**row.identity)
         if cls.is_managed():
             manager = get_settings().manager
@@ -645,9 +698,9 @@ class Service:
 
     @classmethod
     async def install(cls, session: AsyncSession, tokens: dict) -> None:
-        """Record what the install proves. With an ``oauth`` way, keep its grant as the
+        """Record what the install proves. With an ``oauth`` method, keep its grant as the
         service's own in place of the previous one, and drop a pasted key: a service holds
-        one way at a time. The grant keeps the secrets that ``complete_install`` returns, or
+        one method at a time. The grant keeps the secrets that ``complete_install`` returns, or
         else the refresh token or the access token of ``tokens``."""
         secrets = await cls.Authentication.complete_install(tokens)
         row = await cls.get()
@@ -669,11 +722,13 @@ class Service:
             )
             keys = {
                 field_name
-                for name, way in cls.Authentication.get_acting_ways()
+                for name, method in cls.Authentication.get_shared_methods()
                 if name != "oauth"
-                for field_name in way.fields
+                for field_name in method.fields
             }
             row.secrets = {name: value for name, value in row.secrets.items() if name not in keys}
+
+        await clear_stop(cls.slug)
 
     @classmethod
     async def issue_token(
@@ -690,7 +745,7 @@ class Service:
 
     @classmethod
     async def is_set_up(cls) -> bool:
-        """Whether the service's card is stored, from druks.toml or the Services page. The
+        """Whether the service's card is stored, from druks.toml or the Connections page. The
         service connects once the card holds what it acts with."""
         return bool(
             await VaultSecret.lookup(db_session(), cls.secret_kind, Audience.service(cls.slug))
@@ -698,26 +753,12 @@ class Service:
 
     @classmethod
     async def is_connected(cls) -> bool:
-        """Whether the acting way that is present has what it needs: a pasted key's secrets
-        on the row, or the installed app's grant. A service that only signs people in is
-        connected by its row."""
+        """Whether the method that the service is connected with has what it needs: a pasted
+        key's secrets on the row, or the installed app's grant. A service that only signs
+        people in is connected by its row."""
         row = await VaultSecret.lookup(db_session(), cls.secret_kind, Audience.service(cls.slug))
-        if not row:
-            return False
-        acting_ways = cls.Authentication.get_acting_ways()
-        if not acting_ways:
-            return True
-        for name, way in acting_ways:
-            if name == "oauth":
-                if await cls.get_grant():
-                    return True
-            elif all(
-                field_name in row.secrets
-                for field_name in way.fields
-                if field_kind(cls.settings_model.model_fields[field_name]) == "secret"
-            ):
-                return True
-        return False
+        grant = await cls.get_grant() if row and cls.Authentication.oauth else None
+        return cls.Authentication.is_connected(row, grant)
 
     @classmethod
     async def has_login(cls) -> bool:
@@ -729,10 +770,31 @@ class Service:
         )
 
     @classmethod
+    async def check_access(cls, row: VaultSecret) -> None:
+        """Ask the provider whether the service can still act with the card ``row``. Raises
+        ``ServiceStoppedError`` when the provider says that it cannot. Druks calls it once a
+        day. The default asks ``verify`` about a pasted key, and stores nothing. A managed
+        service has no key of its own to ask about."""
+        has_verify = cls.verify.__func__ is not Service.verify.__func__
+        has_key = (
+            cls.Authentication.get_connected_method(row, None)
+            or not cls.Authentication.get_methods()
+        )
+        if has_verify and has_key and not cls.is_managed():
+            fields = cls.settings_model.model_fields
+            settings = {name: value for name, value in row.identity.items() if name in fields}
+            try:
+                await cls.verify(cls.settings_model.model_validate(settings | dict(row.secrets)))
+            except ServiceStoppedError as error:
+                # A provider can quote the key in its answer, and the page shows this message.
+                raise ServiceStoppedError(f"{cls.title} refused the key.") from error
+
+    @classmethod
     async def connect(cls, payload: dict[str, str]) -> VaultSecret:
         """Verify and store a paste of the service's fields: secrets encrypted, the rest as
-        identity facts. On a connected card a blank secret keeps the stored one. A pasted key
-        ends the installed app's grant: a service holds one way at a time. Another value of a
+        identity facts. On a connected card a blank secret keeps the stored one, and so does a
+        plain field that the paste leaves out. A blank plain field clears it. A pasted key
+        ends the installed app's grant: a service holds one method at a time. Another value of a
         plain field, such as the client ID, revokes every connection, as ``_store`` says."""
         if cls.is_configured():
             raise ServiceManagedError(cls.slug)
@@ -741,17 +803,26 @@ class Service:
         previous_row = await VaultSecret.lookup(
             session, cls.secret_kind, Audience.service(cls.slug)
         )
-        pasted = dict(previous_row.secrets) if previous_row else {}
+        pasted = {}
+        if previous_row:
+            pasted = {
+                name: value for name, value in previous_row.identity.items() if name in fields
+            } | dict(previous_row.secrets)
+            client_id = payload.get("client_id", "").strip()
+            if client_id and client_id != pasted.get("client_id"):
+                # The stored secret belongs to the client that the paste replaces.
+                pasted.pop("client_secret", None)
         for name, value in payload.items():
             if name in fields:
                 if field_kind(fields[name]) != "secret":
                     value = value.strip()
+                    pasted.pop(name, None)
                 if value:
                     pasted[name] = value
         labels = {spec["name"]: spec["label"] for spec in cls.connect_fields()}
-        # A way is pasted whole or left out.
-        for _, way in cls.Authentication.get_ways():
-            names = list(way.fields)
+        # A method is pasted whole or left out.
+        for _, method in cls.Authentication.get_methods():
+            names = list(method.fields)
             missing = [name for name in names if name not in pasted]
             if missing and len(missing) < len(names):
                 raise ServiceConnectError(f"Enter {', '.join(labels[name] for name in missing)}.")
@@ -766,14 +837,16 @@ class Service:
         row = await cls._store(session, settings, proven_facts=proven_facts)
         has_pasted_key = any(
             payload.get(field_name)
-            for name, way in cls.Authentication.get_acting_ways()
+            for name, method in cls.Authentication.get_shared_methods()
             if name != "oauth"
-            for field_name in way.fields
+            for field_name in method.fields
         )
         if has_pasted_key and (
             grant := await VaultSecret.get_service_grant(session, Audience.service(cls.slug))
         ):
             await grant.revoke("key_pasted")
+        await clear_refusal(cls.slug)
+        await clear_stop(cls.slug)
         return row
 
     @classmethod
@@ -786,4 +859,5 @@ class Service:
         if row := await VaultSecret.lookup(session, cls.secret_kind, audience):
             await row.revoke("user")
         await clear_refusal(cls.slug)
+        await clear_stop(cls.slug)
         await McpServer.remove_login(session, cls.mcp_host)

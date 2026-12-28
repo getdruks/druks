@@ -335,7 +335,7 @@ main() {
 ------------------------------------------------------------
 Stack is up. Finish in the dashboard. Connect a provider under
 Settings → Providers. Agent runs require the selected provider credential.
-Connect the GitHub App that Druks uses under Settings → Connections → Services.
+Connect the GitHub App that Druks uses under Settings → Connections.
 MSG
 
   if [ "$PROVIDER" = "docker" ]; then

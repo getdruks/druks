@@ -18,7 +18,7 @@ PLACEHOLDER_SCRIPT = (
 
 class Cloudflare(Service):
     slug = "cloudflare"
-    description = "Connect the Cloudflare account that owns the Workers for generated sites."
+    description = "Hosts the sites that you build."
     host = "api.cloudflare.com"
 
     class Settings(BaseModel):

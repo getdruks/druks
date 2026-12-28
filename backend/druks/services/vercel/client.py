@@ -26,6 +26,8 @@ class VercelClient(ServiceClient):
 
     name = "Vercel"
     error = VercelError
+    # Vercel answers a token that it deleted, or that no longer reaches the team, with 403.
+    stopped_statuses = (401, 403)
 
     def __init__(self, host: str, api_key: str, team_id: str) -> None:
         self.url = f"https://{host}"

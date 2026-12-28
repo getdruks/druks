@@ -11,4 +11,5 @@ class NotificationState(StrEnum):
 class LoginNoticeReason(StrEnum):
     LOGIN_EXPIRING = "subscription.login_expiring"
     SUBSCRIPTION_DISCONNECTED = "subscription.disconnected"
+    SERVICE_SIGNED_OUT = "service.signed_out"
     SHARED_PROFILE_SIGNED_OUT = "browser.shared_profile_signed_out"

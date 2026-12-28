@@ -16,7 +16,7 @@ user. It is in an installation when an enabled app uses it or
 2. In wp-admin, open **Users**, edit the user, and add an application password
    under **Application Passwords**. Copy the password. See
    [Basic Authentication with Application Passwords](https://developer.wordpress.org/rest-api/using-the-rest-api/authentication/#basic-authentication-with-application-passwords).
-3. On the WordPress card in **Settings → Connections → Services**, enter the
+3. On the WordPress card in **Settings → Connections**, enter the
    domain of the site, such as `blog.example.com`, with no `https://`, path, or
    port. Enter the username of the user, and paste the application password as
    the API key. The password that the user signs in with does not go on the

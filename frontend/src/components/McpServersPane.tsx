@@ -1,12 +1,14 @@
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, CircleX, Plus, Server } from 'lucide-react'
-import { Fragment, useContext, useEffect, useEffectEvent, useState, type ComponentProps, type ReactNode, type Ref } from 'react'
+import { Fragment, useContext, useEffect, useEffectEvent, useState, type ReactNode, type Ref } from 'react'
 import { Link, useLocation, useSearch } from 'wouter'
 
+import { LinkButton, Setting } from './ConnectionControls'
+import { servicePath, signInDay } from '../lib/connections'
 import { api } from '../api/client'
 import type { McpServer, McpServerDirectoryEntry } from '../api/types'
 import {
-  accountUse, mcpPath, productFor, removalSummary, serverState, signInDay,
+  accountUse, isListed, mcpPath, productFor, removalSummary, serverState,
   type IdentityMode, type ListedServer, type Product,
 } from '../lib/mcpServers'
 import { useTimezone } from '../lib/preferences'
@@ -73,7 +75,7 @@ export function McpServersPane({ isAdmin, headingRef }: Heading & { isAdmin: boo
     }
   }
 
-  const rows = (servers.data ?? []).filter(server => isAdmin || server.isEnabled).map(listed)
+  const rows = (servers.data ?? []).filter(server => isListed(server, isAdmin)).map(listed)
   const current = rows.find(row => row.name === selected)
   const scopes = useQuery({
     queryKey: ['mcpServerScopes', current?.name],
@@ -196,7 +198,7 @@ export function McpServersPane({ isAdmin, headingRef }: Heading & { isAdmin: boo
   )
 
   return (
-    <div className="mcp-page">
+    <div className="connection-page">
       {status && !dialog && <p role="status">{status}</p>}
       {!current && !adding && <PageHeading
         title="MCP" headingRef={headingRef} titleTabIndex={-1}
@@ -299,7 +301,7 @@ function ServerTable({ rows, busy, connect, isOn }: ListProps & { isOn: boolean 
           {rows.map(row => (
             <tr key={row.name}>
               <th scope="row">
-                <div className="mcp-product">
+                <div className="connection-product">
                   <span className="br-letter" aria-hidden="true">{row.title[0]}</span>
                   <div>
                     <Link className="wf-name" href={serverPath(row.name)}>{row.title}</Link>
@@ -339,7 +341,7 @@ function ServerPage({ server, headingRef, isAdmin, busy, advertised, connect, to
   return (
     <>
       <Path title={title} />
-      <header className="mcp-server-heading">
+      <header className="connection-server-heading">
         <span className="br-letter" aria-hidden="true">{title[0]}</span>
         <div>
           <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
@@ -350,7 +352,7 @@ function ServerPage({ server, headingRef, isAdmin, busy, advertised, connect, to
         </div>
       </header>
       {needsAttention && (
-        <div className="mcp-warning" role="alert">
+        <div className="connection-warning" role="alert">
           <CircleX size={18} aria-hidden="true" />
           <span><b>{server.status}{signedOutAt && ` ${signInDay(signedOutAt, timeZone)}`}.</b> {server.impact}</span>
           {fix}
@@ -361,7 +363,7 @@ function ServerPage({ server, headingRef, isAdmin, busy, advertised, connect, to
           <span className={hasToken || signedOutAt ? undefined : 'mcp-inactive'}>{(needsAttention && signedOutAt && accountName) || server.status}</span>
           {key && hasToken && <small>Druks never shows it again</small>}
           {connectedAt && <small>Connected {signInDay(connectedAt, timeZone)}</small>}
-          {server.canChange && <div className="mcp-account-actions">
+          {server.canChange && <div className="connection-account-actions">
             {!needsAttention && fix}
             {hasToken && <AccountLinks server={server} busy={busy} connect={connect} disconnect={() => open('disconnect')} />}
           </div>}
@@ -413,28 +415,15 @@ function AccountLinks({ server, busy, connect, disconnect }: {
   const { key, serviceLogin, usesServiceSignIn } = server
   return (
     <>
-      {(usesServiceSignIn || serviceLogin) && <Link className="druks-action-link" href="/settings/connections?tab=services">Change it in Connections</Link>}
-      {!usesServiceSignIn && <LinkButton disabled={busy} onClick={connect}>{key ? 'Replace the key' : 'Use another account'}</LinkButton>}
+      {(usesServiceSignIn || serviceLogin) && <Link className="druks-action-link" href={servicePath(server.service ?? server.name)}>Change it in Connections</Link>}
+      {!usesServiceSignIn && <LinkButton disabled={busy} onClick={connect}>{key ? 'Change the key' : 'Use another account'}</LinkButton>}
       {!usesServiceSignIn && !serviceLogin && <LinkButton disabled={busy} onClick={disconnect}>{key ? 'Remove the key' : 'Disconnect'}</LinkButton>}
     </>
   )
 }
 
-function LinkButton(props: Omit<ComponentProps<'button'>, 'type' | 'className'>) {
-  return <button {...props} type="button" className="druks-action-link" />
-}
-
 function Path({ title }: { title: string }) {
   return <nav className="nv-path" aria-label="Path"><Link href={mcpPath}>MCP</Link><span aria-hidden="true">/</span>{title}</nav>
-}
-
-function Setting({ title, description, children }: { title: string; description: string; children: ReactNode }) {
-  return (
-    <div className="nv-pref">
-      <div><strong>{title}</strong><p>{description}</p></div>
-      <div className="mcp-value">{children}</div>
-    </div>
-  )
 }
 
 function AddServer({ headingRef, busy, products, retry, custom, pick }: Heading & {
@@ -461,7 +450,7 @@ function AddServer({ headingRef, busy, products, retry, custom, pick }: Heading 
         </div>
         <div className="mcp-directory">
           {matches.map(product => (
-            <button type="button" className="mcp-product" disabled={busy} key={product.name} aria-label={`Add ${product.title}`} onClick={() => pick(product)}>
+            <button type="button" className="connection-product" disabled={busy} key={product.name} aria-label={`Add ${product.title}`} onClick={() => pick(product)}>
               <span className="br-letter" aria-hidden="true">{product.title[0]}</span>
               <span><strong>{product.title}</strong><span className="wf-does">{product.description}</span></span>
             </button>

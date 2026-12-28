@@ -139,8 +139,8 @@ actions, such as connecting a provider or minting an API token, apply at once.
 The work page stays mounted while Settings is open, so the Back button of the browser
 returns to it as the person left it.
 
-Connections groups Services, Accounts, and Revoked. Its `tab` query parameter
-selects the active tab.
+Connections lists the services in groups. Its `service` query parameter opens the
+page of one service, and `view=connect` opens the setup of that service.
 
 Browsers lists profiles at `/browsers` and recordings at `/browsers/recordings`.
 Each recording has one address for its live screen and its player. See

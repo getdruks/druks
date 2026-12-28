@@ -48,7 +48,7 @@ class TrackerNotConfigured(AgentApiError):
         super().__init__(
             "No ticket tracker is configured. Select one in the Software Factory settings. "
             "Linear, Jira, and GitHub also need their identity in "
-            "Settings → Connections → Services."
+            "Settings → Connections."
         )
 
 

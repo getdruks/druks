@@ -15,8 +15,7 @@ on. See [Services of Druks](/configuration#services-of-druks).
    key, or click **Create New Key** to make a key for Druks. Each plan allows a
    number of keys, and a Free plan allows one. See
    [Manage your API keys](https://docs.peopledatalabs.com/support/account/manage-api-keys).
-2. Paste the key as the API key on the People Data Labs card in **Settings →
-   Connections → Services**.
+2. Paste the key as the API key on the People Data Labs card in **Settings → Connections**.
 
 Druks checks the key with
 [`GET /v5/autocomplete`](https://docs.peopledatalabs.com/docs/reference-autocomplete-api),

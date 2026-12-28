@@ -31,7 +31,7 @@ and
 5. Find the company ID of the QuickBooks company: in QuickBooks, press
    Ctrl + Alt + ?, or Control + Option + ? on a Mac. See
    [Find your QuickBooks Online company ID](https://quickbooks.intuit.com/learn-support/en-us/help-article/customer-company-settings/find-quickbooks-online-company-id/L7lp8O9yU_US_en_US).
-6. On the QuickBooks Online card in **Settings → Connections → Services**,
+6. On the QuickBooks Online card in **Settings → Connections**,
    paste the company ID, the client ID and the client secret. For a sandbox
    company, enter `sandbox-quickbooks.api.intuit.com` as the API host.
 7. Each person connects the company in **Settings → Connections**: they sign

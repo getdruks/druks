@@ -145,7 +145,7 @@ Examine the webhook path:
 3. Make sure that the provider URL is
    `https://<host>/_external/<provider>/events/`.
 4. Make sure that its webhook secret matches the service configuration in
-   **Settings → Connections → Services**. For 24 hours, the card of the service shows
+   **Settings → Connections**. For 24 hours, the card of the service shows
    when Druks last refused a request because it could not verify the sender.
 5. Examine the provider delivery log and `docker compose logs web`.
 
@@ -409,7 +409,8 @@ A step with `actor` takes the sign-in of the user that it acts as, and its
 messages name that user in place of the row:
 
 - "… allows the app '…' on more than one sign-in to …" The user clears the
-  checkbox of the app on each sign-in but one, in Settings under Services.
+  checkbox of the app on each sign-in but one, in **Settings → Connections**,
+  on the page of the service.
 - "… allows the app '…' no more. …" The user cleared the checkbox of the app
   while the run waited. The user ticks it again.
 - "… who cannot use the app '…'. …" An admin adds the account to a team that
@@ -430,7 +431,7 @@ See [A Watcher file](manifest-files.md#a-watcher-file).
 
 ### A watcher polls nobody
 
-In **Settings → Connections → Services**, open your sign-in. Allow a workflow
+In **Settings → Connections**, open your sign-in. Allow a workflow
 or an app that takes the event. A Python subscriber alone cannot start a poll
 on your sign-in. If the service revoked your sign-in, connect it again.
 See [A workflow on a sign-in](manifest-files.md#a-workflow-on-a-sign-in).

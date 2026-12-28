@@ -27,7 +27,7 @@ in HubSpot.
      changes deals.
 3. Click **Create**. Under the key, click **Show**, then **Copy**.
 4. Paste the key as the API key on the HubSpot card in
-   **Settings → Connections → Services**.
+   **Settings → Connections**.
 
 HubSpot no longer lets you create a
 [legacy private app](https://developers.hubspot.com/docs/apps/legacy-apps/private-apps/overview).

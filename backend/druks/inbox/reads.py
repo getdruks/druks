@@ -13,7 +13,7 @@ from druks.durable.models import AgentCall, Artifact, Run
 from druks.harnesses.providers import get_providers, provider_label
 from druks.manifests import pages, workflow_pages
 from druks.notifications.models import Notification
-from druks.registry import get_workflow, iter_apps
+from druks.registry import get_workflow, iter_apps, service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.skills.models import SkillCollection
@@ -129,10 +129,13 @@ async def list_chat_questions(
 
 
 def join_logins(notices: Select) -> Select:
-    """``notices``, each with the name of its login: the provider of the subscription, or
-    the site of the browser profile."""
-    providers = {Audience.provider(provider.id): provider.label for provider in get_providers()}
-    name = func.coalesce(BrowserProfile.site, case(providers, value=VaultSecret.audience))
+    """``notices``, each with the name of its login: the provider of the subscription, the
+    service of the sign-in, or the site of the browser profile."""
+    labels = {Audience.provider(provider.id): provider.label for provider in get_providers()}
+    labels |= {Audience.service(service.slug): service.title for service in service_registry.all()}
+    # A service that the installation no longer loads has no title.
+    slug = func.split_part(VaultSecret.audience, ":", 2)
+    name = func.coalesce(BrowserProfile.site, case(labels, value=VaultSecret.audience, else_=slug))
     return (
         notices.outerjoin(VaultSecret, VaultSecret.id == Notification.subscription_id)
         .outerjoin(BrowserProfile, BrowserProfile.id == Notification.profile_id)

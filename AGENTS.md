@@ -79,13 +79,13 @@ For app-surface changes, inspect the proof app at
 - A managed service differs from a self-hosted one only in configuration: a URL,
   a key, or a verifier. Any manager that serves the same routes and publishes a
   JWKS works. The docs describe Druks as an operator runs it: the
-  `[services.<slug>]` table and the Services page. They name no manager.
+  `[services.<slug>]` table and the Connections page. They name no manager.
   A service declares how it authenticates in a nested `Authentication`, found
-  by name like `Settings`. It names its ways as instances from
+  by name like `Settings`. It names its methods as instances from
   `druks.services.auth` under fixed names: `api_key`, `jwt`, `oauth`,
   `sign_in`. A kind owns its credential; `Settings` holds the rest. An install
   stores the service's own grant, a vault row with no account; a service
-  acts one way at a time. A service never asks `is_managed()`; the manager seams do: the
+  acts with one method at a time. A service never asks `is_managed()`; the manager seams do: the
   OAuth client, the configuration sync, resources, and webhooks.
 - Write each access rule once, on its owner. The model of a thing says which accounts see
   it, in `is_visible_to`, and its reads and lists use that rule. `Account.can_*` says what

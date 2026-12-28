@@ -2,5 +2,5 @@
 THREAD_MESSAGES = 200
 CONNECT_MESSAGE = (
     "@{author} I do not know your Druks account yet. Connect GitHub under Settings → "
-    "Connections → Services in Druks, then tag me again."
+    "Connections in Druks, then tag me again."
 )

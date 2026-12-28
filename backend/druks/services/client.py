@@ -9,7 +9,7 @@ from druks.exceptions import DruksError
 from druks.redis import get_client
 
 from .constants import SENT_MESSAGE_PREFIX, SENT_MESSAGE_TTL_SECONDS
-from .exceptions import ServiceConnectError
+from .exceptions import ServiceConnectError, ServiceStoppedError
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,9 @@ class ServiceClient:
     error: type[DruksError]
     url: str
     headers: dict[str, str]
+    refused_status: int | None = None
+    # The statuses that the provider answers a credential that cannot act with.
+    stopped_statuses: ClassVar[tuple[int, ...]] = (401,)
     timeout = httpx.Timeout(30.0, connect=5.0)
     calls: ClassVar[tuple[str, ...]] = ()
 
@@ -66,6 +69,7 @@ class ServiceClient:
             # A proxy in front of a provider answers some failures with no JSON, and a
             # provider can leave a field out of its error.
             reason = response.reason_phrase
+        self.refused_status = response.status_code
         raise self.get_error(
             response,
             f"{self.name} answered {method} {self.url}{path} with HTTP {response.status_code}: "
@@ -89,14 +93,20 @@ class ServiceClient:
         return self.error(message)
 
     @contextmanager
-    def connecting(self) -> Iterator[None]:
+    def connecting(self, *, unreachable: str | None = None) -> Iterator[None]:
         """Around the calls that check what an operator pasted on the card. A refusal of the
-        provider, and a provider that gives no answer, raise ServiceConnectError."""
+        provider, and a provider that gives no answer, raise ServiceConnectError. A status of
+        ``stopped_statuses`` raises ServiceStoppedError: the provider says that the credential
+        cannot act."""
         try:
             yield
         except self.error as error:
+            if self.refused_status in self.stopped_statuses:
+                raise ServiceStoppedError(str(error)) from error
             raise ServiceConnectError(str(error)) from error
         except httpx.HTTPError as error:
             # The message of a transport error can quote a header, and so the credential.
             logger.warning("Druks could not reach %s: %s", self.name, type(error).__name__)
-            raise ServiceConnectError(f"Druks could not reach {self.name}. Try again.") from error
+            raise ServiceConnectError(
+                unreachable or f"Druks could not reach {self.name}. Try again."
+            ) from error

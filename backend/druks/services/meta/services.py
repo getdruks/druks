@@ -18,6 +18,7 @@ class MetaOauth(Service):
     install signs in here."""
 
     abstract = True
+    webhook_secret_stored_in = "client_secret"
 
     class Authentication(auth.Authentication):
         oauth = auth.Oauth(

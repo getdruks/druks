@@ -1,15 +1,10 @@
-import logging
 import re
 
-import httpx
 from pydantic import BaseModel, Field, field_validator
 
-from druks.services import Service, ServiceConnectError, auth
+from druks.services import Service, auth
 
 from .client import SupabaseClient
-from .exceptions import SupabaseError
-
-logger = logging.getLogger(__name__)
 
 
 class Supabase(Service):
@@ -47,16 +42,12 @@ class Supabase(Service):
         """Check the key with ``GET /rest/v1/``, the root of the Data API. Supabase answers it
         only for a secret key."""
         client = SupabaseClient(settings.url, settings.api_key.get_secret_value())
-        try:
-            await client.send("GET", "/rest/v1/")
-        except SupabaseError as error:
-            raise ServiceConnectError(str(error)) from error
-        except httpx.HTTPError as error:
-            # The message of a transport error can quote a header, and so the secret key.
-            logger.warning("Druks could not reach Supabase: %s", type(error).__name__)
-            raise ServiceConnectError(
+        with client.connecting(
+            unreachable=(
                 "Druks could not reach the Supabase project. Check the Project URL, and try again."
-            ) from error
+            )
+        ):
+            await client.send("GET", "/rest/v1/")
         return {}
 
     @classmethod

@@ -15,8 +15,7 @@ Postiz organization. It is in an installation when an enabled app uses it or
    copy the API key. Postiz shows the key only to the admins of the
    organization. See
    [Public API](https://docs.postiz.com/public-api).
-3. Paste the key as the API key on the Postiz card in **Settings →
-   Connections → Services**, with the API URL of the Postiz.
+3. Paste the key as the API key on the Postiz card in **Settings → Connections**, with the API URL of the Postiz.
 
 The API URL is `https://api.postiz.com` for Postiz Cloud. For a Postiz that you
 run, it is its `NEXT_PUBLIC_BACKEND_URL`, such as

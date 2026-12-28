@@ -28,7 +28,7 @@ A workspace admin creates the access token in Attio. Attio's help calls it an
    Give the token `record_permission:read-write` in place of
    `record_permission:read` only when an app makes or changes records.
 3. Copy the access token. Paste it as the API key on the Attio card in
-   **Settings → Connections → Services**.
+   **Settings → Connections**.
 
 Druks checks the token with
 [`GET /v2/self`](https://docs.attio.com/rest-api/endpoint-reference/meta/identify),

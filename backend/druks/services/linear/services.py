@@ -5,6 +5,7 @@ import httpx
 from pydantic import BaseModel, Field, SecretStr
 
 from druks.services import Service, ServiceConnectError, auth
+from druks.services.exceptions import ServiceStoppedError
 
 from .client import LINEAR_AUTHORITY, LINEAR_GRAPHQL_URL, LinearClient
 
@@ -14,10 +15,7 @@ _VERIFY_TIMEOUT = 10.0
 
 
 class Linear(Service):
-    description = (
-        "The Linear identity druks reads and updates tickets as; its webhook "
-        "secret verifies inbound deliveries."
-    )
+    description = "Reads and updates your tickets."
     docs = "https://docs.druks.ai/configuration#ticketing-integrations"
     required = False
     mcp_host = "mcp.linear.app"
@@ -82,6 +80,7 @@ class Linear(Service):
     async def verify(cls, settings: BaseModel) -> dict[str, Any]:
         facts = {}
         if settings.api_key:
+            refusal = "Linear did not accept this API key."
             try:
                 async with httpx.AsyncClient(timeout=_VERIFY_TIMEOUT) as client:
                     response = await client.post(
@@ -92,7 +91,11 @@ class Linear(Service):
                 response.raise_for_status()
                 data = response.json()["data"]
                 facts = {"actor": data["viewer"]["name"], "workspace": data["organization"]["name"]}
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code == 401:
+                    raise ServiceStoppedError(refusal) from error
+                raise ServiceConnectError(refusal) from error
             except Exception as error:  # noqa: BLE001 — any auth/transport failure is a rejected paste
                 logger.warning("Linear service-identity connect rejected: %s", type(error).__name__)
-                raise ServiceConnectError("Linear did not accept this API key.") from error
+                raise ServiceConnectError(refusal) from error
         return facts

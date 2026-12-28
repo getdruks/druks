@@ -57,7 +57,7 @@ CONNECT_MESSAGE = (
 # The same message, for an installation with no address for the link.
 CONNECT_IN_DRUKS_MESSAGE = (
     "Your Microsoft Teams account is not connected to Druks, so Druks cannot run this action "
-    "as you. Open the Microsoft Teams card under Settings → Connections → Services in Druks "
+    "as you. Open the Microsoft Teams page under Settings → Connections in Druks "
     "and connect it. Then click the button again."
 )
 

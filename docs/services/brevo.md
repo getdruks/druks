@@ -26,8 +26,7 @@ account. It is in an installation when an enabled app uses it or
    - **All** on **Transactional email** for `send_email`. **Read** sends no
      email.
 4. Click **Generate**, and copy the key. Brevo shows the key once.
-5. Paste the key as the API key on the Brevo card in **Settings → Connections
-   → Services**.
+5. Paste the key as the API key on the Brevo card in **Settings → Connections**.
 
 Druks checks the key with
 [`GET /v3/account`](https://developers.brevo.com/reference/get-account), and

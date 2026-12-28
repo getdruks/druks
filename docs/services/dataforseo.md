@@ -15,7 +15,7 @@ enabled app uses it or `[services.dataforseo]` in `druks.toml` turns it on. See
    [Authentication](https://docs.dataforseo.com/v3/auth/).
 2. Copy the API login and the API password. DataForSEO makes the API password,
    and it is not the password of the account.
-3. On the DataForSEO card in **Settings → Connections → Services**, paste the
+3. On the DataForSEO card in **Settings → Connections**, paste the
    API login as the API login, and the API password as the API key.
 
 Druks checks them with

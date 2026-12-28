@@ -148,10 +148,10 @@ describe('the display core', () => {
         controls: [
           {
             block: 'link',
-            label: 'Settings → Connections → Services',
+            label: 'Settings → Connections',
             page: '',
             arguments: {},
-            url: '/settings/connections?tab=services',
+            url: '/settings/connections',
             subject: null,
           },
         ],
@@ -159,8 +159,8 @@ describe('the display core', () => {
     ])
 
     expect(screen.getByText('Connect the Gmail app first')).toBeTruthy()
-    const services = screen.getByRole('link', { name: 'Settings → Connections → Services' })
-    expect(services.getAttribute('href')).toBe('/settings/connections?tab=services')
+    const services = screen.getByRole('link', { name: 'Settings → Connections' })
+    expect(services.getAttribute('href')).toBe('/settings/connections')
     expect(services.getAttribute('target')).toBeNull()
     expect(services.getAttribute('aria-label')).toBeNull()
   })

@@ -20,7 +20,7 @@ or a Viewer cannot.
    `druks`, and click **Generate Key**.
 3. Click **Copy Key to Clipboard**. Mailchimp shows the key only once.
 4. Paste the key as the API key on the Mailchimp card in
-   **Settings → Connections → Services**.
+   **Settings → Connections**.
 
 Druks checks the key with
 [`GET /3.0/`](https://mailchimp.com/developer/marketing/api/root/list), and the

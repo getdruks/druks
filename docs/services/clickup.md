@@ -19,7 +19,7 @@ person that your apps act as.
    with `pk_`. See
    [Authentication](https://developer.clickup.com/docs/authentication).
 3. Paste the token as the API key on the ClickUp card in
-   **Settings → Connections → Services**.
+   **Settings → Connections**.
 
 Druks checks the token with
 [`GET /api/v2/user`](https://developer.clickup.com/reference/getauthorizeduser),

@@ -12,8 +12,7 @@ account. It is in an installation when an enabled app uses it or
 
 1. Sign in to Hunter as the user whose credits your apps spend. On the
    [API keys](https://hunter.io/api-keys) page, create a key for Druks.
-2. Paste the key as the API key on the Hunter card in **Settings → Connections →
-   Services**.
+2. Paste the key as the API key on the Hunter card in **Settings → Connections**.
 
 Druks checks the key with
 [`GET /account`](https://hunter.io/api-documentation/v2#account), which costs

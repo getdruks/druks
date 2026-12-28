@@ -28,7 +28,7 @@ class ForgejoEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "Forgejo is not connected. Connect it in Settings → Connections → Services.",
+                "Forgejo is not connected. Connect it in Settings → Connections.",
             ) from error
         # Forgejo signs the body alone, in hex, with no prefix.
         verify_hmac_sha256(

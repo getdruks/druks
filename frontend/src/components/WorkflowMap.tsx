@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Bot, Package, Plug, Puzzle, Radar, Workflow } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState } from 'react'
+import ReactMarkdown from 'react-markdown'
 import { Link } from 'wouter'
 
 import type { WorkflowMap as Parts, WorkflowMapPart } from '../api/types'
@@ -136,7 +137,7 @@ export function WorkflowMap({ parts, search }: { parts: Parts, search: string })
               <section id="map-selection" className="wf-pick druks-panel" aria-label={part.title} aria-live="polite" ref={card}
                 style={{ marginLeft: Math.min(position.left, 870), marginTop: position.top + 56 }}>
                 <header><strong>{part.title}</strong>{part.kind === 'Step' ? 'Shared step' : part.kind}</header>
-                <p className="wf-note">{part.description}</p>
+                <p className="wf-note"><ReactMarkdown allowedElements={[]} unwrapDisallowed>{part.description}</ReactMarkdown></p>
                 {part.uses.length > 0 && <p className="wf-hidden">Uses {part.uses.map((key) => parts[key]!.title).join(', ')}.</p>}
                 <p>A change reaches {reaches.length}{reaches.length > 0 && `: ${new Intl.ListFormat('en-GB').format(reaches.map((one) => one.title))}`}. <span className="wf-now">{liveWords(live)}.</span></p>
                 <div>

@@ -3184,7 +3184,7 @@ async def test_a_step_whose_card_is_not_filled_fails_before_a_box_and_names_the_
 
     assert (run.state, run.failure) == (
         RunState.FAILED,
-        "mailgun is not connected. Connect it in Settings → Connections → Services.",
+        "mailgun is not connected. Connect it in Settings → Connections.",
     )
     assert box.log == []
 
@@ -5933,7 +5933,7 @@ async def test_a_run_waits_for_a_user_who_does_not_allow_the_app_and_goes_on_whe
     )
     assert (ask["context"][1]["label"], ask["context"][1]["url"]) == (
         "Open your sign-ins in Settings",
-        "/settings/connections?tab=services",
+        "/settings/connections?service=mailhost",
     )
     # The person who added the lead got the review, and the owner gets this question.
     assert await list_asked(runtime.engine, run_id, 2) == [run.account_id, owner.id]

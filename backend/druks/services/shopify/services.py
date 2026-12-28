@@ -16,10 +16,7 @@ class Shopify(Service):
     """The installation's Shopify store. Its grant acts as the app that a staff member of the
     store installed, with Shopify's scopes read_products, write_products and read_orders."""
 
-    description = (
-        "Reads the products and orders of your Shopify store, and updates products. Click "
-        "Install, and approve as a staff member of the store."
-    )
+    description = "Reads orders and updates products in your Shopify store."
     docs = "https://docs.druks.ai/services/shopify#connect-an-app-of-the-store"
     host = "{shop}.myshopify.com"
     required = False

@@ -72,13 +72,13 @@ class GitlabEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "GitLab is not connected. Connect it in Settings → Connections → Services.",
+                "GitLab is not connected. Connect it in Settings → Connections.",
             ) from error
         if not secret:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
                 "The GitLab connection has no webhook signing token. Paste the signing token "
-                "of the webhook in Settings → Connections → Services.",
+                "of the webhook in Settings → Connections.",
             )
         headers = self.request.headers
         delivery_id = headers.get("webhook-id", "")

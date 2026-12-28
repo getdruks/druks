@@ -13,8 +13,7 @@ your Replicate account. It is in an installation when an enabled app uses it or
 1. Sign in to Replicate with the account that pays for your predictions, and
    open the [API tokens](https://replicate.com/account/api-tokens) page.
 2. Create a token, and give it a name such as `Druks`.
-3. Paste the token as the API key on the Replicate card in **Settings →
-   Connections → Services**.
+3. Paste the token as the API key on the Replicate card in **Settings → Connections**.
 
 Druks checks the token with
 [`GET /v1/account`](https://replicate.com/docs/reference/http#account.get),

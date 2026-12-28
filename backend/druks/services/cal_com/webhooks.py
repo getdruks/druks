@@ -51,7 +51,7 @@ class CalComEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "Cal.com is not connected. Connect it in Settings → Connections → Services.",
+                "Cal.com is not connected. Connect it in Settings → Connections.",
             ) from error
         # Cal.com signs the body alone, with no prefix and no time.
         verify_hmac_sha256(

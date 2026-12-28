@@ -22,8 +22,7 @@ use:
    notes.
 5. Select **Create project access token**, and copy the token. GitLab shows it
    only once.
-6. Paste the token as the API key on the GitLab card in **Settings →
-   Connections → Services**.
+6. Paste the token as the API key on the GitLab card in **Settings → Connections**.
 
 See [Project access tokens](https://docs.gitlab.com/user/project/settings/project_access_tokens/).
 On GitLab.com, project access tokens need the Premium or Ultimate tier. A

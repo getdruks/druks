@@ -22,7 +22,7 @@ uses.
    - `schema.bases:read` for `list_bases` and `list_tables`
 3. Under **Access**, add each base that an app uses, and no other base.
 4. Create the token, and copy it. Airtable shows it only once. Paste it as the
-   API key on the Airtable card in **Settings → Connections → Services**.
+   API key on the Airtable card in **Settings → Connections**.
 
 Druks checks the token with
 [`GET /v0/meta/whoami`](https://airtable.com/developers/web/api/get-user-id-scopes),

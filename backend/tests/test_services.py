@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qsl, urlparse
 
 import httpx
@@ -14,22 +15,36 @@ import pytest
 from conftest import connect_service
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
+from druks.apps import App
+from druks.core import tasks
 from druks.db import db_session
-from druks.redis import close_client
-from druks.registry import service_registry
+from druks.mcp.models import McpServer
+from druks.notifications.models import Notification
+from druks.redis import close_client, get_client
+from druks.registry import app_registry, service_registry
 from druks.schemas import InstructionOutput
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.exceptions import MissingSecretError
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
-from druks.services.exceptions import ServiceNotConnectedError
+from druks.services.client import ServiceClient
+from druks.services.constants import STOPPED_PREFIX
+from druks.services.exceptions import (
+    OauthExchangeError,
+    OauthRefreshError,
+    ServiceConnectError,
+    ServiceNotConnectedError,
+    ServiceStoppedError,
+)
 from druks.services.github import Github
 from druks.services.github.client import GitHubAppClient
 from druks.services.github.webhooks import GitHubEvents
+from druks.services.health import list_warnings, mark_stopped
 from druks.services.oauth import OauthClient, forget_revocation, post_revocation
 from druks.settings import configure_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
+from druks.webhooks.deliveries import mark_refusal
 from druks.workflows import Instruction
 from druks_field_notes.app import FieldNotes
 from fastapi import FastAPI, HTTPException
@@ -163,13 +178,23 @@ def _mock_authenticated_app(monkeypatch, slug: str = "druks-operator") -> None:
         return slug
 
     monkeypatch.setattr(GitHubAppClient, "get_authenticated_app_slug", _slug)
+    monkeypatch.setattr(GitHubAppClient, "list_installation_accounts", AsyncMock(return_value=()))
 
 
 async def test_list_reports_each_declared_service(druks_client: httpx.AsyncClient):
     entry = await _github_entry(druks_client)
 
     assert entry["connected"] is False
-    assert entry["required"] is True
+    assert not entry["isSetUp"]
+    assert entry["sharedMethods"] == ["jwt"]
+    assert entry["webhookSecretStoredIn"] is None
+    assert entry["connectedMethod"] is None
+    assert entry["returnsCredentials"] and entry["hasInstall"]
+    assert entry["logo"] == "/api/services/github/logo"
+    logo = await druks_client.get(entry["logo"])
+    assert logo.status_code == 200
+    assert logo.headers["content-type"] == "image/svg+xml"
+    assert "max-age=" in logo.headers["cache-control"]
     assert entry["facts"] == {}
     assert not entry["connectedAt"]
     assert [field["name"] for field in entry["fields"]] == [
@@ -215,7 +240,13 @@ async def test_post_authenticates_then_creates_the_row(
     assert response.status_code == 200
     body = response.json()
     assert body["connected"] is True
-    assert body["facts"] == {"app_id": "12345", "client_id": "Iv1.abc", "slug": "druks-operator"}
+    # A new App is installed nowhere yet, and the card says so.
+    assert body["facts"] == {
+        "app_id": "12345",
+        "client_id": "Iv1.abc",
+        "slug": "druks-operator",
+        "installations": [],
+    }
     # No response carries a pasted secret.
     assert _PEM not in response.text
     assert _SECRET not in response.text
@@ -242,6 +273,7 @@ async def test_post_replaces_an_existing_row(
         "app_id": "777",
         "client_id": "Iv1.abc",
         "slug": "replacement-app",
+        "installations": [],
     }
 
 
@@ -299,6 +331,7 @@ async def test_a_paste_on_a_connected_card_keeps_the_secrets_it_leaves_blank(
         "app_id": "12345",
         "client_id": "Iv1.abc",
         "slug": "druks-operator",
+        "installations": [],
     }
     druks_db.expunge_all()
     row = await Github.get()
@@ -454,14 +487,19 @@ async def test_manifest_callback_exchanges_the_code_and_connects(
     assert "/api/oauth/github/install" in response.text
     # The connect card listens per service on the shared channel.
     assert "BroadcastChannel('druks-service-connect')" in response.text
-    assert 'postMessage("github")' in response.text
+    assert 'postMessage({ slug: "github", reason: null })' in response.text
     # The page never carries the stored secrets.
     assert "line-one" not in response.text
     assert _SECRET not in response.text
     assert "client-secret-value" not in response.text
     druks_db.expunge_all()
     row = await Github.get()
-    assert row.identity == {"app_id": "4242", "slug": "druks", "client_id": "Iv1.abc"}
+    assert row.identity == {
+        "app_id": "4242",
+        "slug": "druks",
+        "client_id": "Iv1.abc",
+        "installations": [],
+    }
     assert row.secrets == {
         "client_secret": "client-secret-value",
         "private_key": _PEM,
@@ -517,7 +555,7 @@ async def test_manifest_callback_rejects_a_dead_code(
     )
 
     assert response.status_code == 400
-    assert "restart" in response.json()["detail"]
+    assert "Create it at GitHub again" in response.json()["detail"]
     with pytest.raises(ServiceNotConnectedError):
         await Github.get()
 
@@ -613,8 +651,7 @@ async def test_a_service_issues_nothing_under_a_field_that_its_card_lacks(
         await row.issue_token((), name=Acme.fields.signing_secret.secret_name)
 
     assert str(refused.value) == (
-        "The card of acme holds no 'signing_secret'. Paste it on the card in Settings → "
-        "Connections → Services."
+        "The card of acme holds no 'signing_secret'. Paste it in Settings → Connections."
     )
 
 
@@ -625,6 +662,24 @@ async def test_github_issues_no_token_without_a_repo(druks_db):
 
     with pytest.raises(MissingSecretError, match="names none"):
         await row.issue_token((), name="github")
+
+
+def test_the_service_lists_the_app_whose_instruction_uses_its_key(
+    declared_services, declared_apps, registered_apps
+):
+    class Acme(Service):
+        host = "api.acme.test"
+
+        class Authentication(auth.Authentication):
+            api_key = auth.ApiKey()
+
+    class Reports(App):
+        name = "reports"
+        package = "acme_reports"
+        draft = Instruction(contract=InstructionOutput, secrets=(Acme.fields.api_key,))
+
+    app_registry.register(Reports)
+    assert Acme.list_used_by() == {"reports"}
 
 
 def test_an_agent_holds_only_a_secret_of_a_service_with_a_host(declared_services):
@@ -644,13 +699,18 @@ def test_an_agent_holds_only_a_secret_of_a_service_with_a_host(declared_services
 
 
 async def test_oauth_service_declarations_fail_loudly(declared_services):
+    with pytest.raises(TypeError, match="webhook_secret_stored_in names"):
+
+        class Misspelt(Service):
+            webhook_secret_stored_in = "client_secrte"
+
     with pytest.raises(TypeError, match="authorization_endpoint"):
 
         class HalfDeclared(Service):
             class Authentication(auth.Authentication):
                 sign_in = auth.SignIn(token_endpoint="https://acme.test/token")
 
-    with pytest.raises(TypeError, match="names a way 'key'"):
+    with pytest.raises(TypeError, match="names a method 'key'"):
 
         class Misnamed(Service):
             class Authentication(auth.Authentication):
@@ -949,13 +1009,13 @@ def test_a_failed_connect_renders_an_operator_page(tmp_path, acme, druks_db):
         assert "urls.endpoint" in page.text
         assert '<div class="wordmark">druks</div>' in page.text
 
-        # The callback is a browser stop too — a denied consent renders a page.
+        # The callback is a browser stop too — an answer to no open consent renders a page.
         denied = client.get(
             "/api/oauth/callback", params={"state": "s", "code": "c", "error": "denied"}
         )
         assert denied.status_code == 400
         assert denied.headers["content-type"].startswith("text/html")
-        assert "denied" in denied.text
+        assert "start the connect flow again" in denied.text
 
 
 def test_a_failed_callback_logs_its_reason_without_the_code_or_the_state(
@@ -1624,7 +1684,12 @@ async def test_list_serves_the_connections_beside_the_declared_union(tmp_path, a
         assert before["connections"] == []
         assert before["scopes"] == ["openid", "posts.write", "profile.read"]
         assert before["identityScopes"] == ["openid"]
-        assert before["usedBy"] == ["night_watch.acme"]
+        assert before["usedBy"] == ["night_watch"]
+        assert before["scopeApps"]["posts.write"] == ["night_watch"]
+        assert before["methods"] == {"sign_in": ["client_id", "client_secret"]}
+        assert before["callbackUrl"] is None
+        assert before["logo"] is None
+        assert client.get("/api/services/acme/logo").status_code == 404
 
         me = await Account.get_or_create(druks_db, "op@example.com")
         other = await Account.get_or_create(druks_db, "other@example.com")
@@ -1642,7 +1707,9 @@ async def test_list_serves_the_connections_beside_the_declared_union(tmp_path, a
             refresh_token="rt-2",
             scopes=[],
         )
-        [connection] = entry(client)["connections"]
+        current = entry(client)
+        assert current["peopleCount"] == 2
+        [connection] = current["connections"]
         assert connection["id"] == row.id
         assert connection["scopes"] == ["profile.read"]
         assert connection["identity"] == {}
@@ -1696,3 +1763,238 @@ def test_docs_of_each_service_names_a_heading_that_exists():
         headings = re.findall(r"^#+ (.+)$", (root / f"docs/{page}.md").read_text(), re.MULTILINE)
         slugs = {re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-") for heading in headings}
         assert anchor in slugs, link
+
+
+async def test_a_workflow_that_uses_a_secret_is_listed_on_the_service(
+    manifests, declared_services, druks_client
+):
+    class Acme(Service):
+        host = "api.acme.test"
+
+        class Authentication(auth.Authentication):
+            api_key = auth.ApiKey()
+
+    (manifests / "report.yaml").write_text(
+        """\
+apiVersion: druks/v1
+kind: Workflow
+name: send-report
+runs:
+  onDemand: true
+steps:
+  - name: send
+    secrets: [acme.api_key]
+    run: "true"
+"""
+    )
+    entries = (await druks_client.get("/api/services")).json()
+    assert next(row for row in entries if row["slug"] == Acme.slug)["usedBy"] == ["send-report"]
+
+
+async def test_a_paste_clears_the_webhook_and_key_warnings(acme, druks_client, druks_db):
+    await mark_refusal(acme.slug)
+    await mark_stopped(acme.slug, "Refused.", "the card before the paste")
+    response = await druks_client.post("/api/services/acme", json=_CLIENT)
+    assert response.status_code == 200
+    entry = response.json()
+    assert entry["isSetUp"]
+    assert entry["savedSecrets"] == ["client_secret"]
+    assert entry["webhookRefusedAt"] is None
+    assert entry["stoppedAt"] is None
+    assert entry["stoppedReason"] is None
+    assert not await get_client().exists(f"{STOPPED_PREFIX}{acme.slug}")
+    changed = await druks_client.post("/api/services/acme", json={"client_id": "another"})
+    assert changed.status_code == 422
+
+
+async def test_a_refused_consent_tells_the_page_that_waits(tmp_path, acme, druks_db, monkeypatch):
+    await connect_service("acme", identity={"client_id": "id"}, secrets={"client_secret": "secret"})
+    settings = make_settings(tmp_path, urls={"endpoint": "https://acme.test/site"})
+    async with asgi_client(configure_app_for_test(settings=settings)) as client:
+        start = await client.get("/api/oauth/acme/connect")
+        query = dict(parse_qsl(urlparse(start.headers["location"]).query))
+        refused = await client.get(
+            "/api/oauth/callback", params={"state": query["state"], "error": "cancelled"}
+        )
+        assert refused.status_code == 400
+        assert 'reason: "it refused the sign-in (cancelled)" })' in refused.text
+        expired = await client.get(
+            "/api/oauth/callback", params={"state": query["state"], "code": "used"}
+        )
+        assert expired.status_code == 400
+        assert "BroadcastChannel" not in expired.text
+
+        # A service that posts the code its own way raises without the flow.
+        own = OauthExchangeError("acme", "the account has no page", context={})
+        for answer, reason in (
+            ({"return_value": httpx.Response(400)}, "code exchange failed: HTTP 400"),
+            ({"side_effect": own}, "the account has no page"),
+            # The exchange passes, and the grant then lacks what Druks needs.
+            (
+                {"return_value": httpx.Response(200, json={"access_token": "a"})},
+                "the authorization server granted no refresh token; druks needs offline access",
+            ),
+        ):
+            monkeypatch.setattr(acme.Authentication, "post_token", AsyncMock(**answer))
+            consent = await client.get("/api/oauth/acme/connect")
+            state = dict(parse_qsl(urlparse(consent.headers["location"]).query))["state"]
+            failed = await client.get("/api/oauth/callback", params={"state": state, "code": "bad"})
+            assert failed.status_code == 400
+            assert f'postMessage({{ slug: "acme", reason: "{reason}" }})' in failed.text
+
+
+async def test_a_key_without_a_client_and_the_grants_after_approval(
+    declared_services, tmp_path, druks_db
+):
+    class Acme(Service):
+        mcp_host = "mcp.acme.test"
+
+        class Authentication(auth.Authentication):
+            api_key = auth.ApiKey()
+            oauth = auth.Oauth(
+                authorization_endpoint="https://acme.test/start",
+                token_endpoint="https://acme.test/token",
+                identity_endpoint="https://acme.test/who",
+                identity_key="sub",
+            )
+
+    await McpServer.create(druks_db, name="acme", url="https://mcp.acme.test", is_oauth=True)
+    await druks_db.commit()
+    settings = make_settings(tmp_path, urls={"endpoint": "https://acme.test"})
+    async with asgi_client(configure_app_for_test(settings=settings)) as client:
+        key = (await client.post("/api/services/acme", json={"api_key": "key"})).json()
+        assert key["sharedMethods"] == ["api_key", "oauth"]
+        assert key["connectedMethod"] == "api_key" and key["usesCompanyLogin"]
+        assert key["installUrl"] is None
+        for action in ("install", "connect"):
+            response = await client.get(f"/api/oauth/acme/{action}")
+            assert response.status_code == 409
+        saved = (await client.post("/api/services/acme", json=_CLIENT)).json()
+        assert saved["installUrl"] == "/api/oauth/acme/install"
+        assert saved["callbackUrl"] == "https://acme.test/api/oauth/callback"
+        await Acme.install(druks_db, {"access_token": "private"})
+        grant = await Acme.get_grant()
+        live = next(
+            row for row in (await client.get("/api/services")).json() if row["slug"] == Acme.slug
+        )
+        assert live["connectedMethod"] == "oauth"
+        assert live["grant"]["id"] == grant.id
+        assert not live["peopleCount"] and not live["connections"]
+        await grant.revoke("invalid_grant")
+        ended = next(
+            row for row in (await client.get("/api/services")).json() if row["slug"] == Acme.slug
+        )
+        assert not ended["connected"] and not ended["connectedMethod"]
+        assert ended["grant"]["revokedReason"] == "invalid_grant"
+        assert ended["grant"]["revokedAt"]
+
+
+@pytest.mark.parametrize("reconnect", [True, False])
+async def test_a_refused_refresh_notifies_only_the_owner_until_they_act(
+    tmp_path, acme, druks_db, oauth_events, reconnect
+):
+    settings = make_settings(tmp_path, urls={"endpoint": "https://acme.test"})
+    await connect_service("acme", identity={"client_id": "id"}, secrets={"client_secret": "secret"})
+    async with asgi_client(configure_app_for_test(settings=settings)) as client:
+        me = await Account.get_or_create(druks_db, "op@example.com")
+        row = await VaultSecret.connect(
+            druks_db,
+            Audience.service("acme"),
+            account_id=me.id,
+            refresh_token="token",
+            scopes=[],
+            identity={"email": "sam@acme.test"},
+        )
+        await druks_db.commit()
+        refused = AsyncMock(return_value=httpx.Response(400, json={"error": "invalid_grant"}))
+        oauth = OauthClient(provider="acme", post_token=refused)
+        with pytest.raises(OauthRefreshError):
+            await oauth._refresh(druks_db, row, ())
+        await druks_db.refresh(row)
+        stamp = row.revoked_at
+        assert stamp and row.revoked_reason == "invalid_grant"
+        [notice] = await druks_db.scalars(Notification.select_open_notices(me))
+        assert notice.subscription_id == row.id
+        assert notice.reason == "service.signed_out"
+        assert "sam@acme.test" in notice.body
+        assert notice.deep_link == "https://acme.test/settings/connections?service=acme"
+        if reconnect:
+            consent = await client.get(f"/api/oauth/acme/connect?connection={row.id}")
+            state = dict(parse_qsl(urlparse(consent.headers["location"]).query))["state"]
+            response = await client.get(
+                "/api/oauth/callback", params={"state": state, "code": "ok"}
+            )
+            assert response.status_code == 200
+        else:
+            response = await client.delete(f"/api/oauth/connections/{row.id}")
+            assert response.status_code == 204
+            await druks_db.refresh(row)
+            assert row.revoked_at == stamp and row.revoked_reason == "user"
+        assert not await druks_db.scalar(Notification.select_open_notices(me))
+
+
+async def test_daily_check_keeps_a_refusal_until_the_provider_accepts_the_key(
+    declared_services, druks_db, monkeypatch, druks_client
+):
+    class Acme(Service):
+        class Authentication(auth.Authentication):
+            api_key = auth.ApiKey()
+
+        class Settings(BaseModel):
+            workspace: str
+
+    row = await connect_service(
+        "acme", identity={"workspace": "office", "proved": "name"}, secrets={"api_key": "private"}
+    )
+    card = {"acme": row}
+    verify = AsyncMock(side_effect=ServiceStoppedError("sensitive provider details"))
+    monkeypatch.setattr(Acme, "verify", classmethod(verify))
+    await tasks.check_service_access._function()
+    settings = verify.await_args.args[1]
+    assert settings.workspace == "office"
+    assert settings.api_key.get_secret_value() == "private"
+    entry = next(
+        row for row in (await druks_client.get("/api/services")).json() if row["slug"] == "acme"
+    )
+    assert entry["connected"] and entry["stoppedAt"]
+    assert entry["stoppedReason"] == "Acme refused the key."
+    previous = await list_warnings(card)
+    # The page says when the provider first refused the key.
+    await tasks.check_service_access._function()
+    assert await list_warnings(card) == previous
+    verify.side_effect = httpx.ConnectError("unreachable")
+    await tasks.check_service_access._function()
+    assert await list_warnings(card) == previous
+    verify.side_effect = None
+    verify.return_value = {}
+    await tasks.check_service_access._function()
+    assert "stopped_at" not in (await list_warnings(card))["acme"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 408, 429, 503])
+async def test_only_a_401_means_the_key_stopped(status, monkeypatch):
+    client = ServiceClient()
+    client.name = "Acme"
+    client.error = MissingSecretError
+    client.headers = {}
+    client.url = "https://acme.test"
+    monkeypatch.setattr(
+        httpx.AsyncHTTPTransport,
+        "handle_async_request",
+        AsyncMock(return_value=httpx.Response(status)),
+    )
+    with pytest.raises(ServiceConnectError) as caught, client.connecting():
+        await client.send("GET", "/")
+    assert (type(caught.value) is ServiceStoppedError) == (status == 401)
+
+
+async def test_a_removed_github_app_updates_the_card(druks_db, monkeypatch, tmp_path):
+    row = await connect_service(
+        "github",
+        identity={"app_id": "123", "client_id": "id", "slug": "acme", "installations": ["acme"]},
+        secrets={"private_key": _PEM, "client_secret": "secret"},
+    )
+    _mock_authenticated_app(monkeypatch)
+    events = GitHubEvents(request=None, kwargs={}, settings=make_settings(tmp_path))
+    await events.on_installation_deleted()
+    assert row.identity["installations"] == []

@@ -18,7 +18,7 @@ from .service import get_browser_card
 PLANS = {providers.AnthropicProvider.id: "Claude", providers.OpenAiProvider.id: "ChatGPT"}
 # The route that starts a Claude sign-in and opens claude.ai.
 CLAUDE_SIGN_IN_URL = "/api/chat/onboarding/model/sign-ins/anthropic"
-SERVICES_SETTINGS_URL = "/settings/connections?tab=services"
+SERVICES_SETTINGS_URL = "/settings/connections?service={slug}"
 
 
 @ui.page("/model")
@@ -146,9 +146,10 @@ async def tools_card(message_id: str):
                 [
                     ui.Link(
                         "Connect",
+                        # Only a manifest brings the new app's credentials back to Druks.
                         url=await service.get_install_url()
-                        or service.get_create_url()
-                        or SERVICES_SETTINGS_URL,
+                        or (service.get_create_url() if service.manifest else "")
+                        or SERVICES_SETTINGS_URL.format(slug=service.slug),
                     )
                 ]
             )

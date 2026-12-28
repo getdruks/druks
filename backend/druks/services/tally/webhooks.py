@@ -35,7 +35,7 @@ class TallyEvents(Webhook):
         except ServiceNotConnectedError as error:
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED,
-                "Tally is not connected. Connect it in Settings → Connections → Services.",
+                "Tally is not connected. Connect it in Settings → Connections.",
             ) from error
         # Tally signs the body that it sends with HMAC-SHA256, and sends the digest in base64.
         digest = hmac.new(secret.encode(), self.raw_body, hashlib.sha256).digest()

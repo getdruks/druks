@@ -20,7 +20,7 @@ turns it on. See [Services of Druks](/configuration#services-of-druks).
    [Access tokens](https://vercel.com/docs/accounts/access-tokens).
 4. Choose an expiration, click **Create**, and copy the token. Vercel shows it
    only once.
-5. On the Vercel card in **Settings → Connections → Services**, paste the team
+5. On the Vercel card in **Settings → Connections**, paste the team
    ID, and the token as the API key.
 
 Druks checks the token with

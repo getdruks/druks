@@ -20,7 +20,7 @@ on, and it needs the extra `druks[amazon_s3]`. See
    [Manage access keys for IAM users](https://docs.aws.amazon.com/IAM/latest/UserGuide/access-keys-admin-managed.html).
 3. Copy the access key ID and the secret access key. AWS shows the secret
    access key once.
-4. On the Amazon S3 card in **Settings → Connections → Services**, paste the
+4. On the Amazon S3 card in **Settings → Connections**, paste the
    access key ID, the code of the AWS Region of the buckets, such as
    `eu-central-1`, and the secret access key as the API key.
 

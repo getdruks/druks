@@ -30,7 +30,7 @@ but not its secret keys and redirect URIs. See
 3. On the same page, copy the **API Account ID**, and the first part of the
    **Account Base URI**, such as `na3` for `https://na3.docusign.net`, or
    `demo` for `https://demo.docusign.net`.
-4. On the Docusign card in **Settings → Connections → Services**, paste the
+4. On the Docusign card in **Settings → Connections**, paste the
    API Account ID, the server, the integration key of the app as the client ID,
    and the secret key as the client secret. For the server `demo`, enter
    `account-d.docusign.com` as the account server.

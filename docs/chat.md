@@ -136,14 +136,15 @@ gives it a purpose of one line. Druks refuses a slug that names no service. A tu
 you stop shows no card.
 
 The card lists the required tools first, each with its purpose. A tool is a service of
-the installation. It shows **Connected** when **Settings → Connections → Services**
-shows it as connected. The card leaves out a service that `druks.toml` switches off
-later. For an admin, a tool that is not connected shows **Connect**, which opens the
+the installation. It shows **Connected** when an admin connected the service for
+the installation. **Settings → Connections** can still show such a service under
+**Not connected** to a person who has not signed in to it. The card leaves out a
+service that `druks.toml` switches off later. For an admin, a tool that is not connected shows **Connect**, which opens the
 first way to connect that the page of the service offers:
 
 - The install of the service's app, when the service has one.
 - Else the page that creates the app of the service, as for GitHub.
-- Else **Settings → Connections → Services**, where an admin pastes the credentials of
+- Else **Settings → Connections**, where an admin pastes the credentials of
   the service, as for Jira.
 
 The install and the page that creates the app open in a new tab. When you come back to
@@ -203,7 +204,7 @@ before the teammate came. In `none` mode, Druks has one account and no teammate.
 
 The welcome says what is set up already:
 
-- The services that are connected, as the Services page shows them.
+- The services that an admin connected for the installation.
 - The apps that the teammate can use.
 - The instructions and the default models, which the team shares.
 
@@ -1511,13 +1512,13 @@ workspace, the bot, and their Slack account under **Chat Settings → Channels**
 
 ### Link your account
 
-Druks knows you by your Slack account. Open the Slack card under **Settings →
-Connections → Services** and select **Connect your Slack account**. Slack asks
+Druks knows you by your Slack account. Open Slack under **Settings →
+Connections** and select **Connect** beside **Your account**. Slack asks
 you to sign in. Druks saves your Slack token under your
 account, like a Gmail connection. Other apps can use that grant. **Disconnect**
 revokes it. Druks refuses a Slack account from another workspace.
 
-You have one Slack account in Druks. To change it, select **Replace account**
+You have one Slack account in Druks. To change it, select **Use another account**
 and sign in as the other Slack user. Druks then ends the old sign-in.
 
 When you write to the bot before you connect, the bot answers with a private
@@ -1673,9 +1674,9 @@ with their Microsoft account under **Chat Settings → Channels**.
 
 ### Link your Microsoft account
 
-Druks knows you by your Microsoft account. Open the Microsoft Teams card under
-**Settings → Connections → Services** and select **Connect your Microsoft Teams
-account**. Microsoft asks you to sign in. Druks saves the
+Druks knows you by your Microsoft account. Open Microsoft Teams under
+**Settings → Connections** and select **Connect** beside **Your account**.
+Microsoft asks you to sign in. Druks saves the
 sign-in under your account, with your Microsoft user ID in the tenant. Other
 apps can use that sign-in. **Disconnect** revokes it. A sign-in on another
 Microsoft card, such as Outlook Mail, does not link you.
@@ -1754,8 +1755,8 @@ An admin sees the tag and their GitHub account under **Chat Settings → Channel
 
 ### Link your account
 
-Druks knows you by your GitHub account. Open the GitHub card under **Settings →
-Connections → Services** and select **Connect your GitHub account**. GitHub asks
+Druks knows you by your GitHub account. Open GitHub under **Settings →
+Connections** and select **Connect** beside **Your account**. GitHub asks
 you to authorize the App. Druks saves your GitHub sign-in
 under your account, like a Gmail connection. Other apps can use that grant.
 Your Chat sandbox acts on GitHub with it. **Disconnect** revokes it.

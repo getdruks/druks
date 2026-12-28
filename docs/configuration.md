@@ -144,7 +144,7 @@ settings fails with an error that does not show the value.
 ## Managed services
 
 A `[services.<slug>]` table that holds a field of the card makes that service
-managed. `druks.toml` and the secret files own its card. The Services page cannot change or disconnect it.
+managed. `druks.toml` and the secret files own its card. The Connections page cannot change or disconnect it.
 The table is for a platform that writes `druks.toml` itself. The installer
 renders nothing from it and writes it back as it is. The table holds the plain
 fields of the card. Each secret field of the card is a file in
@@ -157,14 +157,13 @@ url = "http://control.example/_instance/<uuid>/waha"
 
 Here the key is the file `services.waha.api_key`. Druks logs and skips a table
 for a service that Druks does not have and that no installed app declares. Druks does not start when a table
-holds an invalid field. Each managed card shows **Managed by configuration**. When the
-service needs an install at its provider, the card shows **Install** until an
-administrator completes it.
+holds an invalid field. For a managed service, an admin selects **Connect**
+to finish any approval at the provider. The service has no **Change** link.
 
 Druks reads the tables at startup. Restart Druks after a change. A change to a
 plain field ends every sign-in of the service, and people sign in again. A new
 secret file keeps them. When you remove a table, the card keeps its
-credentials. You can then change it on the Services page again.
+credentials. You can then change it on the Connections page again.
 
 An installation with a configured `[manager]` can let a person sign in at
 `/mcp` through the manager's sign-in service:
@@ -223,7 +222,7 @@ enabled = true
 ```
 
 A table that holds only `enabled` does not make the service managed. You connect
-the service on the Services page. A service that is not in the installation has
+the service on the Connections page. A service that is not in the installation has
 no card and no line in `druks doctor`, and Druks does not import its package.
 
 A service that needs a library that Druks does not install has an extra with the
@@ -249,7 +248,7 @@ enabled = false
 `enabled` defaults to true. A disabled app or service does not exist in this
 installation. Druks does not load a disabled app. Its pages, its settings, and
 the services that it declares are absent. A disabled service is absent from the
-Services page and from `druks doctor`.
+Connections page and from `druks doctor`.
 
 `[apps.<name>]` also names the app of an App file in
 `<DRUKS_DATA_DIR>/manifests/`. Druks makes no app for a disabled App file. It
@@ -685,11 +684,10 @@ in Postgres.
 Until an operator connects GitHub, agent runs stop with a direct message.
 `druks doctor` reports that no GitHub connection exists.
 
-Connect it from **Settings → Connections → Services**. **Create App** starts the
-GitHub manifest flow. Enter a GitHub organization, or leave the field empty for
-a personal account. Accept the request on GitHub. Druks stores the credentials
-and opens the installation page. Install the GitHub App on the applicable
-repositories.
+In **Settings → Connections**, select **Connect** for GitHub, then **Create it
+at GitHub**. Enter an organization or leave the field empty for a personal
+account. Accept the request. Druks stores the credentials and opens GitHub.
+Choose the repositories that Druks can use.
 
 Before you create the app, set `urls.endpoint` to the dashboard base URL. If
 you set `urls.webhook_host`, the webhook uses that host. Otherwise, it uses the
@@ -698,12 +696,12 @@ webhook address is not HTTPS, as on a [local install](full-local.md), Druks
 creates the App with no webhook and no event subscriptions. GitHub events then do
 not reach Druks. Work starts in the dashboard.
 
-You can paste the credentials of an existing GitHub App into the same card.
+To paste credentials, select **I already have an app**.
 Enter the GitHub App ID, client ID, client secret, original PEM private key, and
 the webhook secret if the App has a webhook. Druks validates the App ID and the
 key against GitHub and stores the app slug. Each operator client then uses this
 service-identity row. Webhook deliveries use its stored secret for validation.
-On a connected card, a secret that you leave blank stays as it is.
+Leave a secret blank to keep it. A new client ID needs a new secret.
 
 The App's slug is the handle that people tag in an issue or pull request comment,
 for example `@druks-acme`. A person signs in to Druks through the same App. Their
@@ -772,15 +770,14 @@ GitHub MCP server for `api.githubcopilot.com`. The build's server acts as the
 operator App. The review's acts as the review identity.
 
 On each active host, the GitHub card holds the credentials of the operator
-GitHub App. Open **Settings → Connections → Services**. Connect GitHub with the
+GitHub App. Open **Settings → Connections**. Connect GitHub with the
 App ID, client ID, client secret, private key, and webhook secret of that App.
 Do not create a replacement GitHub App. Its webhook and installations use the
 pasted credentials.
 
-When the card has no client ID, **Connect GitHub** fails. Open the card and
-select **Replace connection**. Enter the client ID from the App's settings page
-and a client secret that you generate there. Leave the other fields blank and
-save. Then add the callback URL to the App on GitHub.
+If the client ID is missing, open GitHub and select **Change**. Enter the
+client ID and a new client secret from the App settings. Select **Save**.
+Then add the callback URL to the App on GitHub.
 
 ### Repository configuration
 
@@ -875,8 +872,8 @@ Reviewer**. GitHub does not let an App approve a pull request that it authored.
 Without a reviewer App, reviews publish as comments from the operator App.
 Connect a second App to let reviews approve pull requests and request changes.
 
-Open **Settings → Connections → Services → GitHub Reviewer** and select
-**Create App**. The flow is the same as for the operator App. Install the
+In **Settings → Connections**, select **Connect** for GitHub Reviewer, then
+**Create it at GitHub Reviewer**. The flow is the same as for the operator App. Install the
 reviewer App on every repository that has the operator App. A build hands its
 pull request to a review that runs as the reviewer App. When that review fails,
 the build fails with the review's reason.
@@ -894,7 +891,7 @@ To register the reviewer App manually:
    **Generate a private key**. Keep the downloaded PEM file.
 5. Select **Install App**. Install it on every repository that has the operator
    App.
-6. On the **GitHub Reviewer** card, select **Connect an existing App**. Paste the
+6. For **GitHub Reviewer**, select **I already have an app**. Paste the
    App ID and the full PEM private key. Druks encrypts the private key before
    storage.
 
@@ -910,7 +907,7 @@ tracker on the [tools card](chat.md#connect-your-tools). That save changes only 
 tracker. The status settings keep their values.
 
 **Linear** and **Jira** are service identities. Connect them from **Settings →
-Connections → Services**. The Linear identity uses an API key and webhook
+Connections**. For Linear, select **Use an API key instead** to enter a key and webhook
 secret. The Jira identity uses a base URL, email, API key, and webhook secret.
 For an Atlassian service account, the email is its address at
 `serviceaccount.atlassian.com`.
@@ -1097,7 +1094,7 @@ does not send it again. The work item records nothing.
 GitHub has no status field. Thus, the GitHub tracker reads the five status
 settings as **label names**. An issue that gets the trigger label opens a build.
 The label arrives through the operator App's webhook. Thus, the App must
-subscribe to the **issues** event. An App made with **Create App** subscribes to
+subscribe to the **issues** event. An App made with **Create it at GitHub** subscribes to
 it. Add the event to an App that does not subscribe to it, such as one that you
 registered by hand.
 
@@ -1117,7 +1114,7 @@ across repositories. In a URL path, encode its `#` as `%23`.
 
 **WhatsApp** is the service identity that Druks reaches WhatsApp through.
 [WAHA](https://github.com/devlikeapro/waha) is an open source WhatsApp HTTP API
-that you run beside Druks. Connect it from **Settings → Connections → Services**
+that you run beside Druks. Connect it from **Settings → Connections**
 with WAHA's address and a key.
 
 Druks uses this key only to create and delete a linked number's session and its
@@ -1147,14 +1144,14 @@ install it from Druks.
 
 1. Set `urls.endpoint`. Set `urls.webhook_host` when Slack must reach Druks at
    another host.
-2. Open **Settings → Connections → Services → Slack** and select **Create Slack
-   App**. Slack opens its app creation page, which shows the app of Druks's manifest.
+2. In **Settings → Connections**, select **Connect** for Slack, then **Create it
+   at Slack**. Slack opens its app creation page, which shows the app of Druks's
+   manifest.
 3. Select the workspace, review the app, and create it.
-4. On the Slack card, select **Connect Slack** and paste the fields that it
-   shows: the signing secret, the client ID, and the client secret. Slack shows
-   them on **Basic Information**.
-5. Select **Install** on the Slack card. Slack asks you to allow the app in the
-   workspace. Druks keeps the bot token, the workspace, and the bot user.
+4. From **Basic Information**, paste the signing secret, client ID and client
+   secret into Druks. Select **Save**.
+5. Select **Continue to Slack**. Allow the app in the workspace. Druks keeps
+   the bot token, the workspace, and the bot user.
 6. In the Slack app's **Event Subscriptions**, verify the Request URL again.
    Slack's first check ran before the card held the signing secret. Druks
    refused that check.
@@ -1189,7 +1186,7 @@ Interactivity URL. To give an app what it lacks:
 2. Under **Event Subscriptions**, subscribe the bot to each event that it lacks.
 3. Under **Interactivity & Shortcuts**, set **Interactivity** to on. Then set the
    Request URL to the Interactivity URL.
-4. Select **Install** on the Slack card again. The workspace then approves the
+4. Select **Change access at Slack**. The workspace then approves the
    app again, with the new scopes.
 
 Druks reads `chat:write.customize` from that install. Until then, an agent's
@@ -1203,7 +1200,7 @@ next message or edit shows the images.
 
 **Stripe** is in an installation when an enabled app uses it or `druks.toml`
 turns it on. See [Services of Druks](#services-of-druks). Paste a secret key on
-its card in **Settings → Connections → Services**.
+its card in **Settings → Connections**.
 
 To receive the events of Stripe, add a webhook endpoint in the Stripe
 Dashboard:
@@ -1228,7 +1225,7 @@ publishes.
 
 **Speech To Text** is the service that Druks sends voice notes to. It can be a
 server that speaks the OpenAI audio API, such as OpenAI, Groq, or a local server.
-Connect it from **Settings → Connections → Services** with the server's base
+Connect it from **Settings → Connections** with the server's base
 URL, for example `https://api.openai.com/v1`, a key, and a model, for example
 `whisper-1`.
 
@@ -1249,7 +1246,7 @@ is in an installation when an enabled app uses it or `[services.zoom]` in
    scope that your apps need, such as
    `cloud_recording:read:list_user_recordings`.
 4. Paste the client ID and the client secret on the card in **Settings →
-   Connections → Services**.
+   Connections**.
 
 A Zoom app holds the scopes that its builder gives it, and Zoom gives no token
 with fewer. So `zoom` gives no names for `access`: a step writes
@@ -1277,8 +1274,8 @@ and cannot download a file.
 
 ## Calls
 
-Druks answers phone calls on your Twilio numbers. Calls need two cards in
-**Settings → Connections → Services**:
+Druks answers phone calls on your Twilio numbers. Connect two services in
+**Settings → Connections**:
 
 - **Twilio.** Enter your account SID and auth token. Druks checks them with
   Twilio when you save the card.
@@ -1288,7 +1285,7 @@ Druks answers phone calls on your Twilio numbers. Calls need two cards in
   for a voice, such as `marin` or `Kore`. Leave it empty to use the vendor's
   default.
 
-On the **Voice** card, an OpenAI model can also name the transcription model,
+On the **Voice** page, an OpenAI model can also name the transcription model,
 which writes the caller's words as text. Leave it empty to use
 `gpt-4o-mini-transcribe`. Druks checks only that the model's vendor is `openai`
 or `google`, the two that the calls server runs.
@@ -1822,6 +1819,8 @@ Druks sends these notifications:
 
 - **Subscription disconnected.** The provider ended a subscription's login.
   Druks then disconnected it. Reconnect it in **Settings → Providers**.
+- **Service signed out.** A service ended a person's sign-in to it. That person
+  gets the notification. Connect the account again in **Settings → Connections**.
 - **Login expires soon.** An Anthropic login expires in three days or less. The
   notification gives the time in your timezone.
 - **Run failed.** A run with no active chat failed. Either no chat started it,
@@ -1908,7 +1907,7 @@ custom server can sign in with OAuth when it publishes OAuth discovery
 metadata. It stays off until **Connect**. Authentication is one of:
 
 - A key for everyone, which Druks keeps in the vault. Druks sends the key as a
-  bearer token, or in the header that the admin names. **Replace the key** on
+  bearer token, or in the header that the admin names. **Change the key** on
   the server's page replaces it. A catalog entry with
   `"auth": {"type": "static"}` gets its key with **Set the key**. While a server
   that is on has no key, every workflow that gets it fails.

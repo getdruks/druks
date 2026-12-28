@@ -76,10 +76,10 @@ it('shows no Channels tab on a private Bot when calls are the only channel', asy
   expect(screen.queryByRole('link', { name: 'Channels' })).toBeNull()
 })
 
-it('keeps WhatsApp setup out of Connections Accounts', async () => {
+it('keeps WhatsApp setup out of the old Accounts address', async () => {
   mount('/settings/connections?tab=accounts')
 
-  expect(await screen.findByRole('link', { name: 'Accounts' })).toBeTruthy()
+  expect(await screen.findByRole('heading', { name: 'Connections' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Add number' })).toBeNull()
   expect(screen.queryByRole('heading', { name: 'WhatsApp numbers' })).toBeNull()
   expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/waha/'))).toBe(false)
