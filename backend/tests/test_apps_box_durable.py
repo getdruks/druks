@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, create_autospec
 
 import psycopg
 import pytest
+import pytest_asyncio
 import yaml
 from blinker import default_namespace, signal
 from conftest import (
@@ -1462,17 +1463,21 @@ async def test_core_refuses_a_start_with_a_user_that_druks_does_not_have(engine,
     assert len(await list_runs(engine, "test-a-person")) == before
 
 
-@pytest.fixture
-def list_actions(apps_engine):
+@pytest_asyncio.fixture(loop_scope="module")
+async def list_actions(apps_engine):
     """Reads the actions that core did not do yet."""
 
     def read() -> list[Action]:
         with Session(apps_engine) as session:
             return list(session.scalars(select(Action)))
 
+    def clear() -> None:
+        with Session(apps_engine) as session, session.begin():
+            session.execute(delete(Action))
+
     yield read
-    with Session(apps_engine) as session, session.begin():
-        session.execute(delete(Action))
+    # A job that still runs can hold the lock of its action, and it needs this loop to end.
+    await asyncio.to_thread(clear)
 
 
 def save_action(
