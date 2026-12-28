@@ -24,7 +24,7 @@ type AgentDraft = Omit<Agent, 'id' | 'slug'>
 const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif']
 const SKILL_NOT_ENABLED = 'Not enabled in Settings → Skills. Remove it to save.'
 const FIELD_LABELS: Record<keyof AgentDraft, string> = {
-  name: 'name', description: 'description', picture: 'picture', instructions: 'instructions',
+  name: 'name', description: 'description', parentId: 'shown under', picture: 'picture', instructions: 'instructions',
   skills: 'skills', services: 'services', harness: 'harness', model: 'model', isPrivate: 'who can use it',
   ownerId: 'owner', channelId: 'Slack channel', numberId: 'WhatsApp number',
 }
@@ -108,21 +108,23 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   })
   const [previewPending, setPreviewPending] = useState(false)
   const [original] = useState<AgentDraft>(() => agent ? {
-    name: agent.name, description: agent.description, instructions: agent.instructions,
+    name: agent.name, description: agent.description, parentId: agent.parentId, instructions: agent.instructions,
     skills: agent.skills, services: agent.services, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
     ownerId: agent.ownerId, channelId: agent.channelId, numberId: agent.numberId, picture: agent.picture,
   } : duplicate ? {
     ...copyAgent(duplicate), ownerId: account.id, picture: null,
   } : {
     name: '', description: '', instructions: '', skills: [], services: [], harness: initialModel?.harness ?? '', model: initialModel?.model ?? '',
-    isPrivate: true, ownerId: account.id, channelId: null, numberId: null, picture: null,
+    isPrivate: true, ownerId: account.id, parentId: null, channelId: null, numberId: null, picture: null,
   })
-  const [savedDraft] = useState<{ draft: AgentDraft; savedAt: string; job?: string; isDrafted?: boolean; lastFilled?: AgentDraft } | null>(() => {
+  const [savedDraft] = useState<{ original: AgentDraft; draft: AgentDraft; savedAt: string; job?: string; isDrafted?: boolean; lastFilled?: AgentDraft } | null>(() => {
     try {
       const saved = localStorage.getItem(storageKey)
       if (saved) {
         const parsed = JSON.parse(saved)
-        if ((!agent && !duplicate) || JSON.stringify(parsed.original) === JSON.stringify(original)) return parsed
+        // The parent in a read changes when the other agent changes, so it does not make a draft old.
+        const isSameAgent = JSON.stringify({ ...parsed.original, parentId: null }) === JSON.stringify({ ...original, parentId: null })
+        if ((!agent && !duplicate) || isSameAgent) return parsed
         localStorage.removeItem(storageKey)
       }
     } catch {
@@ -130,7 +132,9 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     }
     return null
   })
-  const [draft, setDraft] = useState<AgentDraft>({ ...original, ...savedDraft?.draft })
+  // A kept draft takes the parent of the read, unless the person chose another one.
+  const keptParentId = savedDraft && savedDraft.draft.parentId !== savedDraft.original.parentId ? savedDraft.draft.parentId : original.parentId
+  const [draft, setDraft] = useState<AgentDraft>({ ...original, ...savedDraft?.draft, parentId: keptParentId })
   const [lastFilled, setLastFilled] = useState(savedDraft?.lastFilled ?? original)
   const [savedAt, setSavedAt] = useState<string | null>(savedDraft?.savedAt ?? null)
   const [saving, setSaving] = useState(false)
@@ -163,7 +167,24 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     queryKey: ['agentChannels'], queryFn: api.agentChannels, enabled: isAdmin && !draft.isPrivate, retry: false,
   })
   const appsQuery = useQuery({ queryKey: ['appSettings'], queryFn: api.getAppSettings, enabled: isAdmin && !draft.isPrivate })
-  const agentsQuery = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: isAdmin && !draft.isPrivate })
+  const agentsQuery = useQuery({ queryKey: ['agents'], queryFn: api.agents })
+  const agents = agentsQuery.data ?? []
+  const childCount = agent ? agents.filter((other) => other.parentId === agent.id).length : 0
+  const parentChoices = agents
+    .filter((other) => other.id !== agent?.id && !other.isPrivate && !other.parentId
+      && (other.id === draft.parentId || canEditAgent(account, other)))
+    .sort((left, right) => left.name.localeCompare(right.name))
+  const parent = parentChoices.find((other) => other.id === draft.parentId)
+  let parentHelp = ''
+  if (childCount > 0) {
+    parentHelp = `${childCount} ${childCount === 1 ? 'agent is' : 'agents are'} shown under ${agent?.name}, so it cannot be shown under another agent.`
+  } else if (parent) {
+    parentHelp = `On the Agents page, this agent is inside the row of ${parent.name}. People and workflows use it as before.`
+  } else if (agentsQuery.isSuccess) {
+    parentHelp = draft.parentId
+      ? 'The agent in this field cannot have agents shown under it now. Choose another agent or No one.'
+      : 'On the Agents page, this agent is a row of its own.'
+  }
   const sessionsQueries = useQueries({
     queries: (appsQuery.data?.apps ?? []).filter((app) => app.botAccess === 'public').map((app) => ({
       queryKey: ['wahaSessions', app.name], queryFn: () => api.wahaSessions(app.name),
@@ -172,7 +193,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const numbersQueries = [appsQuery, agentsQuery, ...sessionsQueries]
   const numbers = sessionsQueries.flatMap((query) => query.data ?? []).filter((number) => number.number && !number.revokedAt)
   // Only an admin reads the numbers, so a member sees the field only when the agent has one.
-  const hasNumberField = Boolean(draft.numberId || numbers.length || numbersQueries.some((query) => query.isError))
+  const canChooseNumber = isAdmin && (numbers.length > 0 || numbersQueries.some((query) => query.isError))
+  const hasNumberField = Boolean(draft.numberId) || canChooseNumber
   const billingQuery = useQuery({
     queryKey: ['agentBilling', draft.harness, draft.model, draft.isPrivate, draft.ownerId],
     queryFn: () => api.agentBilling({ harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate, ownerId: draft.ownerId }), enabled: Boolean(draft.harness && draft.model), retry: false,
@@ -375,6 +397,24 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
                 <span className="druks-field-help">{draft.description ? 'One line on what it does, so people know when to pick it. This is how Chat lists it:' : 'One line on what it does, so people know when to pick it in Chat and Slack.'}</span>
                 {draft.description && <span className="agents-listing" aria-hidden="true"><span className="druks-avatar druks-avatar--small">{draft.picture ? <img src={draft.picture.url} alt="" /> : initials(draft.name) || <Image size={14} />}</span><strong>{draft.name}</strong><span>{draft.description}</span></span>}
               </div>
+              <div className="druks-field-group agents-field">
+                <label htmlFor="agent-parent">Shown under <span className="agents-optional">· optional</span></label>
+                <Select
+                  id="agent-parent" aria-describedby="agent-parent-help"
+                  value={draft.parentId ?? ''} disabled={busy || childCount > 0 || !agentsQuery.isSuccess}
+                  onChange={(event) => change({ parentId: event.target.value || null })}
+                >
+                  <option value="">No one</option>
+                  {agentsQuery.isSuccess && draft.parentId && !parent && (
+                    <option value={draft.parentId}>{agents.find((other) => other.id === draft.parentId)?.name ?? 'Not available now'}</option>
+                  )}
+                  {parentChoices.map((other) => (
+                    <option key={other.id} value={other.id} disabled={!canEditAgent(account, other)}>{other.name}</option>
+                  ))}
+                </Select>
+                <span className="druks-field-help" id="agent-parent-help">{parentHelp}</span>
+                {agentsQuery.isError && <span role="alert">Could not load agents. <Button size="compact" onClick={() => void agentsQuery.refetch()}>Try again</Button></span>}
+              </div>
             </div>
           </div>
         </section>
@@ -420,7 +460,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
                     <option value="">No number</option>
                     {draft.numberId && !numbers.some((number) => number.id === draft.numberId) && <option value={draft.numberId}>{agent?.number ?? draft.numberId}</option>}
                     {numbers.map((number) => {
-                      const holder = agentsQuery.data?.find((other) => other.numberId === number.id && other.id !== agent?.id)
+                      const holder = agents.find((other) => other.numberId === number.id && other.id !== agent?.id)
                       return (
                         <option key={number.id} value={number.id} disabled={Boolean(holder)}>
                           {number.number}{number.name ? ` · ${number.name}` : ''}{holder ? ` · ${holder.name} answers there` : ''}

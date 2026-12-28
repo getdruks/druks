@@ -179,13 +179,13 @@ that the tick of a workflow on a record started and did not start. These records
 downstream runs. Run now calls `POST /api/dashboard/schedules/{kind}/run` and works
 while a schedule is paused.
 
-The Agents page at `/agents` lists only the agents that you can use, admins included:
-your own agents under **Yours**, and other people's public agents under **From coworkers**.
-Search matches names and descriptions in both groups. Each group has its own
-headers. Only **From coworkers** shows the owner. Rows open the agent page.
+The Agents page at `/agents` shows one table of the agents you can use.
+It starts on **All**. **Yours** and **From coworkers** filter the table by owner.
+Search matches names and descriptions and updates all three counts.
+Each row shows the owner and opens the agent page.
+An agent with a `parentId` is inside the row of its parent. The arrow of that row opens it.
 The row menu offers Duplicate to everyone who can see the agent.
 It also offers Edit and Delete to its owner or an admin.
-Empty groups stay hidden. A search with no match shows one message.
 At phone width, rows stack and names wrap.
 
 One `/api/agents` read supplies the rows, their owners, model labels, private-agent

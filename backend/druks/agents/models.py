@@ -57,6 +57,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     published_id: Mapped[str | None] = mapped_column(
         ForeignKey("agents.id", ondelete="CASCADE"), default=None
     )
+    # The saved parent. `list_parents` gives the agent that the agent is shown under now.
+    parent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agents.id", ondelete="RESTRICT"), default=None
+    )
     name: Mapped[str]
     # What the file of a workflow names the agent by. Druks makes it from the name when it
     # creates the agent, and a rename keeps it. A draft has none.
@@ -132,6 +136,37 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 .order_by(cls.name)
             )
         )
+
+    @classmethod
+    async def list_parents(cls, session: AsyncSession) -> dict[str, str]:
+        """The agent that each agent is shown under now, by the id of the agent. An agent
+        is under its parent only while the parent is for Everyone and is a row of its own."""
+        public_ids = select(cls.id).where(
+            cls.is_active, cls.kind == AgentKind.PUBLISHED, cls.is_private.is_(False)
+        )
+        rows = await session.execute(
+            select(cls.id, cls.parent_id).where(
+                cls.is_active, cls.kind == AgentKind.PUBLISHED, cls.parent_id.in_(public_ids)
+            )
+        )
+        saved_parent_ids = {agent_id: parent_id for agent_id, parent_id in rows}
+        parent_ids_by_agent = {}
+        # A private agent can get a parent while agents name it as theirs. When it is for
+        # Everyone again, the saved parents are more than one level deep. An agent that is
+        # shown under its parent has no agent under it, so start at the top.
+        while top_ids := set(saved_parent_ids.values()) - saved_parent_ids.keys():
+            shown_under_top = {
+                agent_id: parent_id
+                for agent_id, parent_id in saved_parent_ids.items()
+                if parent_id in top_ids
+            }
+            parent_ids_by_agent.update(shown_under_top)
+            saved_parent_ids = {
+                agent_id: parent_id
+                for agent_id, parent_id in saved_parent_ids.items()
+                if agent_id not in shown_under_top and parent_id not in shown_under_top
+            }
+        return parent_ids_by_agent
 
     @classmethod
     async def get_for_account(
@@ -212,6 +247,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         harness: str,
         model: str,
         is_private: bool,
+        parent_id: str | None = None,
         channel_id: str | None = None,
         number_id: str | None = None,
         picture: str | None = None,
@@ -238,6 +274,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             owner_id=owner.id,
             is_private=is_private,
         )
+        await agent.set_parent(session, editor=owner, parent_id=parent_id)
         await agent.set_channel(session, editor=owner, channel_id=channel_id)
         await agent.set_number(session, editor=owner, number_id=number_id)
         await agent.set_picture(session, editor=owner, picture=picture)
@@ -259,6 +296,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         harness: str,
         model: str,
         is_private: bool,
+        parent_id: str | None,
         channel_id: str | None,
         number_id: str | None,
         picture: str | None,
@@ -273,6 +311,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         await self.check_owner(
             session, editor=editor, owner_id=owner_id, current_owner_id=self.owner_id
         )
+        await self.set_parent(session, editor=editor, parent_id=parent_id)
         becomes_private = not self.is_private and is_private
         if becomes_private:
             channel_id = None
@@ -429,6 +468,44 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         owner = await session.get(Account, owner_id)
         if not owner or owner.kind != AccountKind.OPERATOR:
             raise ValidationError("Choose an operator account as the owner.")
+
+    async def set_parent(
+        self, session: AsyncSession, *, editor: Account, parent_id: str | None
+    ) -> None:
+        """Only an account that can change the parent too gives an agent a new parent."""
+        parent_ids_by_agent = await Agent.list_parents(session)
+        # A form sends the parent that the agent is under now. That is none while the agent
+        # is not shown under its saved parent, and the saved parent stays.
+        if parent_id in (self.parent_id, parent_ids_by_agent.get(self.id)):
+            return
+        if parent_id:
+            if parent_id == self.id:
+                raise ValidationError("An agent cannot be shown under itself.")
+            parent = await Agent.get_for_account(session, parent_id, editor)
+            if parent.is_private:
+                raise ValidationError("Only an agent for Everyone can have agents shown under it.")
+            if not editor.can_edit(parent):
+                raise PermissionDenied(
+                    f"Only the owner of {parent.name!r} or an admin can show an agent under it."
+                )
+            if parent_id in parent_ids_by_agent:
+                raise ValidationError(
+                    f"{parent.name!r} is shown under another agent, so no agent can be shown "
+                    "under it."
+                )
+            if self.id in parent_ids_by_agent.values():
+                raise ValidationError(
+                    "Other agents are shown under this agent, so it cannot be shown under "
+                    "another agent. Some of them can be private to their owner."
+                )
+            # Saved parents that do not apply now can lead from the chosen parent back to this
+            # agent. Agents that name each other in a circle are shown under no agent.
+            ancestor = parent
+            while ancestor.parent_id and ancestor.parent_id != self.id:
+                ancestor = await session.get(Agent, ancestor.parent_id)
+            if ancestor.parent_id:
+                ancestor.parent_id = None
+        self.parent_id = parent_id
 
     async def set_channel(
         self, session: AsyncSession, *, editor: Account, channel_id: str | None

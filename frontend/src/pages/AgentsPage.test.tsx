@@ -14,7 +14,7 @@ const coworker: Account = { id: 'other', username: 'Ravi Patel', isDefault: fals
 const reviewer: AgentListEntry = {
   id: 'agent-1', name: 'Security engineer', slug: 'security-engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
   instructions: '', skills: [], services: [], harness: 'claude', model: 'anthropic/opus', modelLabel: 'Claude Opus 4.5',
-  ownerId: member.id, owner: member, channelId: 'C1', channelName: 'security', numberId: null, number: null, picture: null, isPrivate: false,
+  ownerId: member.id, owner: member, channelId: 'C1', channelName: 'security', numberId: null, parentId: null, number: null, picture: null, isPrivate: false,
   activity: { runs: 14, costUsd: 6.1, people: 2, lastAskAt: '2026-11-17T10:00:00Z' }, billing: null, workflows: [],
 }
 const inbox: AgentListEntry = {
@@ -27,6 +27,11 @@ const writer: AgentListEntry = {
   channelId: null, channelName: null, picture: { id: 'picture', name: 'agent.png', size: 12, contentType: 'image/png', url: '/api/core/files/picture' },
   activity: { runs: 1, costUsd: 0.4, people: 1, lastAskAt: '2026-11-17T11:00:00Z' },
 }
+const parent = { ...writer, id: 'parent', name: 'Review coordinator', description: 'Checks the report', activity: inbox.activity }
+const listed = [
+  parent, { ...reviewer, parentId: parent.id }, { ...inbox, parentId: parent.id },
+  { ...writer, activity: { ...writer.activity, lastAskAt: '2026-11-17T09:00:00Z' } },
+]
 
 function mount(account = member) {
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><AgentsPage account={account} /></QueryClientProvider>)
@@ -34,35 +39,27 @@ function mount(account = member) {
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
-it('loads both groups and their row facts with one request', async () => {
+it('shows owners and weekly activity in one table, newest use first', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-11-17T12:00:00Z'))
   const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify([reviewer, inbox, writer])))
   vi.stubGlobal('fetch', fetch)
   mount()
-  const yours = await screen.findByRole('region', { name: 'Yours 2' })
-  const coworkers = screen.getByRole('region', { name: 'From coworkers 1' })
-  expect(within(yours).getByText('Runs on')).toBeTruthy()
-  expect(within(yours).getByText('Access')).toBeTruthy()
-  expect(within(yours).getByText('Last 7 days')).toBeTruthy()
-  expect(within(yours).queryByText('Owner')).toBeNull()
-  expect(within(coworkers).getByText('Runs on')).toBeTruthy()
-  expect(within(coworkers).getByText('Owner', { selector: '.agents-col-label' })).toBeTruthy()
-  expect(within(coworkers).getByText('Last 7 days')).toBeTruthy()
-  expect(within(coworkers).getByText('Ravi Patel')).toBeTruthy()
-  expect(screen.getByText('Everyone')).toBeTruthy()
-  expect(screen.getByText('Only you')).toBeTruthy()
-  expect(screen.getByText('Answers in #security')).toBeTruthy()
-  expect(screen.getByText('Runs on your Claude plan')).toBeTruthy()
+  const table = within(await screen.findByRole('table', { name: 'Agents' }))
+  expect(table.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Agent', 'Runs on', 'Owner', 'Last 7 days', 'More'])
+  expect(table.getAllByRole('link').map((link) => link.textContent)).toEqual([writer.name, reviewer.name, inbox.name])
+  expect(table.getByRole('cell', { name: 'Ravi Patel' })).toBeTruthy()
+  expect(table.getByRole('cell', { name: 'You Answers in #security' })).toBeTruthy()
+  expect(table.getByRole('cell', { name: 'You Only you · your Claude plan' })).toBeTruthy()
+  expect(table.queryByText('Everyone')).toBeNull()
   expect(screen.getByText('14 runs · $6.10')).toBeTruthy()
   expect(screen.getByText('Used 2h ago')).toBeTruthy()
   expect(screen.getByText('Used yesterday')).toBeTruthy()
   expect(screen.getByText('1 run · $0.40')).toBeTruthy()
-  expect(screen.getByRole('link', { name: /Security engineer/ }).getAttribute('href')).toBe('/agents/agent-1')
+  expect(table.getByRole('link', { name: reviewer.name }).getAttribute('href')).toBe('/agents/agent-1')
   expect(screen.getByRole('link', { name: 'New agent' }).getAttribute('href')).toBe('/agents/new')
   expect(screen.getByText('SE').classList.contains('druks-avatar')).toBe(true)
-  expect(within(coworkers).getByAltText('').getAttribute('src')).toBe(writer.picture!.url)
-  expect(screen.getByRole('button', { name: /More for Release notes/ })).toBeTruthy()
+  expect(table.getByAltText('').getAttribute('src')).toBe(writer.picture!.url)
   expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'More for Security engineer' }))
   expect(screen.getByRole('link', { name: 'Edit' }).getAttribute('href')).toBe('/agents/agent-1/edit')
@@ -73,24 +70,93 @@ it('loads both groups and their row facts with one request', async () => {
   expect(fetch.mock.calls[0]![0]).toBe('/api/agents')
 })
 
-it('filters both groups by name and description as the person types', async () => {
-  vi.spyOn(api, 'agents').mockResolvedValue([reviewer, inbox, writer])
+it('opens a row in place with its own activity and the agents under it in name order', async () => {
+  vi.spyOn(api, 'agents').mockResolvedValue(listed)
+  mount()
+  const table = within(await screen.findByRole('table', { name: 'Agents' }))
+  const toggle = table.getByRole('button', { name: 'Show the 2 agents under Review coordinator', expanded: false })
+  expect(table.getAllByRole('link').map((link) => link.textContent)).toEqual([writer.name, parent.name])
+  expect(table.getByText('5 runs · $1.20')).toBeTruthy()
+  fireEvent.click(toggle)
+  expect(table.getAllByRole('link').map((link) => link.textContent)).toEqual([writer.name, parent.name, inbox.name, reviewer.name])
+  const row = within(table.getByRole('row', { name: /Security engineer/ }))
+  expect(row.getByRole('link', { name: reviewer.name }).getAttribute('href')).toBe('/agents/agent-1')
+  expect(row.getByText(reviewer.modelLabel)).toBeTruthy()
+  expect(row.getByText('You')).toBeTruthy()
+  expect(row.getByText('14 runs · $6.10')).toBeTruthy()
+  fireEvent.click(row.getByRole('button', { name: 'More for Security engineer' }))
+  expect(screen.getByRole('link', { name: 'Edit' }).getAttribute('href')).toBe('/agents/agent-1/edit')
+  fireEvent.keyDown(document, { key: 'Escape' })
+  fireEvent.click(table.getByRole('button', { name: 'Hide the agents under Review coordinator', expanded: true }))
+  expect(table.queryByText(inbox.name)).toBeNull()
+})
+
+it('opens only the matching agents under an agent and marks matches in both fields', async () => {
+  vi.spyOn(api, 'agents').mockResolvedValue(listed)
   mount()
   const search = await screen.findByRole('searchbox', { name: 'Search agents' })
+  fireEvent.change(search, { target: { value: 'security' } })
+  expect(screen.getByRole('button', { name: 'All 2' })).toBeTruthy()
+  expect(screen.getByText('1 of 2 agents')).toBeTruthy()
+  expect(screen.queryByText(inbox.name)).toBeNull()
+  expect(screen.getByText('Security', { selector: 'a mark' })).toBeTruthy()
+  expect(screen.getByText('security', { selector: '.wf-does mark' }).parentElement?.textContent).toBe(writer.description)
+  expect(screen.getByRole('status').textContent).toBe('2 agents match “security”. One of them is shown under Review coordinator.')
+  fireEvent.click(screen.getByRole('button', { name: 'Hide the agents under Review coordinator' }))
+  expect(screen.getByRole('button', { name: 'Show 1 of the 2 agents under Review coordinator', expanded: false })).toBeTruthy()
+  fireEvent.change(search, { target: { value: 'engineer' } })
+  expect(screen.getByRole('status').textContent).toBe('1 agent matches “engineer”. It is shown under Review coordinator.')
+  fireEvent.change(search, { target: { value: 'coordinator' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Show the 2 agents under Review coordinator', expanded: false }))
+  expect(screen.getByText(inbox.name)).toBeTruthy()
+  expect(screen.getByText(reviewer.name)).toBeTruthy()
+  fireEvent.change(search, { target: { value: 'in' } })
+  expect(screen.getByRole('status').textContent).toContain('2 of them are shown under other agents.')
+})
+
+it('counts and opens my agents under the agent of a coworker without counting that agent as mine', async () => {
+  vi.spyOn(api, 'agents').mockResolvedValue(listed)
+  mount()
+  expect(await screen.findByRole('button', { name: 'All 4' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Yours 2' }))
+  expect(screen.getByText('2 agents')).toBeTruthy()
+  expect(screen.getByText(parent.name)).toBeTruthy()
+  expect(screen.getByText(inbox.name)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'From coworkers 2' }))
+  expect(screen.getByText('2 agents')).toBeTruthy()
+  expect(screen.queryByText(inbox.name)).toBeNull()
+})
+
+it('filters the search results by owner and counts matches by name and description', async () => {
+  vi.spyOn(api, 'agents').mockResolvedValue([reviewer, inbox, writer])
+  mount()
+  expect(await screen.findByRole('button', { name: 'All 3', pressed: true })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Yours 2' }))
+  expect(screen.queryByText(writer.name)).toBeNull()
+  const search = screen.getByRole('searchbox', { name: 'Search agents' })
   fireEvent.change(search, { target: { value: 'SECURITY' } })
-  expect(screen.getByRole('region', { name: 'Yours 1' })).toBeTruthy()
-  expect(screen.getByRole('region', { name: 'From coworkers 1' })).toBeTruthy()
-  expect(screen.queryByText('Inbox helper')).toBeNull()
-  fireEvent.change(search, { target: { value: 'no match' } })
-  expect(screen.queryByText('Security engineer')).toBeNull()
-  expect(screen.queryByText('Release notes')).toBeNull()
-  expect(screen.queryByText('No agents yet')).toBeNull()
-  expect(screen.queryByRole('region')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Yours 1', pressed: true })).toBeTruthy()
+  expect(screen.getByRole('link', { name: reviewer.name })).toBeTruthy()
+  expect(screen.queryByText(inbox.name)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'From coworkers 1' }))
+  expect(screen.getByText(writer.name)).toBeTruthy()
+  expect(screen.queryByRole('link', { name: reviewer.name })).toBeNull()
+  fireEvent.change(search, { target: { value: 'inbox' } })
+  expect(screen.getByRole('button', { name: 'From coworkers 0', pressed: true })).toBeTruthy()
   expect(screen.getByRole('status').textContent).toBe('No agents match your search.')
-  fireEvent.change(search, { target: { value: '' } })
-  expect(screen.getByText('Inbox helper')).toBeTruthy()
-  expect(screen.queryByText('No agents match your search.')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'All 1' }))
+  expect(screen.getByRole('link', { name: inbox.name })).toBeTruthy()
   expect(api.agents).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['Yours 0', writer, 'You have no agents yet.'],
+  ['From coworkers 0', reviewer, 'No coworker has an agent for Everyone yet.'],
+] as const)('explains the empty filter %s', async (filter, agent, message) => {
+  vi.spyOn(api, 'agents').mockResolvedValue([agent])
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: filter }))
+  expect(screen.getByRole('status').textContent).toBe(message)
 })
 
 it('explains an empty list and opens New agent', async () => {
@@ -124,13 +190,16 @@ it('lets an admin delete a coworker agent from its menu', async () => {
   expect(await screen.findByRole('heading', { name: 'No agents yet' })).toBeTruthy()
 })
 
-it('hides an empty group and the Used line when an agent has no asks', async () => {
-  vi.spyOn(api, 'agents').mockResolvedValue([{ ...reviewer, activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null } }])
+it('puts unused agents last in name order and keeps a cost without runs', async () => {
+  const activity = { runs: 0, costUsd: 0, people: 0, lastAskAt: null }
+  vi.spyOn(api, 'agents').mockResolvedValue([
+    { ...reviewer, activity }, writer, { ...inbox, activity: { ...activity, costUsd: 0.5 } },
+  ])
   mount()
-  expect(await screen.findByText('Security engineer')).toBeTruthy()
-  expect(screen.queryByRole('region', { name: /From coworkers/ })).toBeNull()
-  expect(screen.getByText('0 runs · $0.00')).toBeTruthy()
-  expect(screen.queryByText(/^Used/)).toBeNull()
+  const table = within(await screen.findByRole('table', { name: 'Agents' }))
+  expect(table.getAllByRole('link').map((link) => link.textContent)).toEqual([writer.name, inbox.name, reviewer.name])
+  expect(table.getByRole('cell', { name: 'No runs' })).toBeTruthy()
+  expect(table.getByRole('cell', { name: '0 runs · $0.50' })).toBeTruthy()
 })
 
 it('offers Duplicate on a coworker row without Edit or Delete', async () => {

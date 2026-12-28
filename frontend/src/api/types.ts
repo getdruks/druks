@@ -1146,6 +1146,7 @@ export interface AgentInput {
   model: string
   isPrivate: boolean
   ownerId: string
+  parentId: string | null
   channelId: string | null
   numberId: string | null
   // The id of an uploaded png, jpg or gif.

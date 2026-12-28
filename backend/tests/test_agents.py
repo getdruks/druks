@@ -60,6 +60,7 @@ async def test_agent_names_are_unique_in_any_case(tmp_path: Path, druks_db):
                 "ownerId": admin.id,
                 "channelId": None,
                 "numberId": None,
+                "parentId": None,
                 "picture": None,
             },
             headers=headers,
@@ -87,6 +88,7 @@ async def test_an_agent_gets_its_slug_from_its_name_and_a_rename_keeps_it(tmp_pa
                 "ownerId": admin.id,
                 "channelId": None,
                 "numberId": None,
+                "parentId": None,
                 "picture": None,
             },
             headers=headers,
@@ -139,6 +141,7 @@ async def test_only_the_owner_sees_or_changes_a_private_agent(tmp_path: Path, dr
             "ownerId": owner.id,
             "channelId": None,
             "numberId": None,
+            "parentId": None,
             "picture": None,
         }
         private_url = f"/api/agents/{private['id']}"
@@ -187,6 +190,7 @@ async def test_only_an_admin_changes_the_owner(tmp_path: Path, druks_db):
                 "ownerId": other.id,
                 "channelId": None,
                 "numberId": None,
+                "parentId": None,
                 "picture": None,
             },
             headers={IDENTITY_HEADER: owner.username},
@@ -198,6 +202,7 @@ async def test_only_an_admin_changes_the_owner(tmp_path: Path, druks_db):
                 "ownerId": other.id,
                 "channelId": None,
                 "numberId": None,
+                "parentId": None,
                 "picture": None,
             },
             headers={IDENTITY_HEADER: admin.username},
@@ -210,6 +215,7 @@ async def test_only_an_admin_changes_the_owner(tmp_path: Path, druks_db):
                     "ownerId": owner_id,
                     "channelId": None,
                     "numberId": None,
+                    "parentId": None,
                     "picture": None,
                 },
                 headers={IDENTITY_HEADER: admin.username},
@@ -241,6 +247,7 @@ async def test_only_an_admin_gives_an_agent_a_channel_the_bot_is_in(
             "ownerId": owner.id,
             "channelId": "C1",
             "numberId": None,
+            "parentId": None,
             "picture": None,
         }
         by_owner = client.put(url, json=update, headers={IDENTITY_HEADER: owner.username})
@@ -282,6 +289,7 @@ async def test_a_channel_has_one_agent_and_only_a_public_one(tmp_path: Path, dru
             "ownerId": admin.id,
             "channelId": "C1",
             "numberId": None,
+            "parentId": None,
             "picture": None,
         }
         client.put(f"/api/agents/{first['id']}", json=bound, headers=headers)
@@ -426,7 +434,7 @@ async def test_a_file_answers_publicly_only_while_it_is_an_agents_picture(tmp_pa
     await Account.get_or_create(druks_db, "admin@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")
     headers = {IDENTITY_HEADER: member.username}
-    update = {**AGENT, "ownerId": member.id, "channelId": None, "numberId": None}
+    update = {**AGENT, "ownerId": member.id, "channelId": None, "numberId": None, "parentId": None}
 
     with header_client(tmp_path) as client:
         agent = client.post("/api/agents", json=AGENT, headers=headers).json()
@@ -465,6 +473,7 @@ async def test_a_picture_must_be_a_png_jpg_or_gif(tmp_path: Path, druks_db):
                 "ownerId": member.id,
                 "channelId": None,
                 "numberId": None,
+                "parentId": None,
                 "picture": uploaded["id"],
             },
             headers=headers,
@@ -492,6 +501,7 @@ async def test_a_picture_must_be_a_file_the_editor_uploaded(tmp_path: Path, druk
                 "ownerId": member.id,
                 "channelId": None,
                 "numberId": None,
+                "parentId": None,
                 "picture": uploaded["id"],
             },
             headers=headers,
@@ -515,6 +525,7 @@ async def test_an_admin_saves_a_members_agent_and_keeps_its_picture(tmp_path: Pa
             "ownerId": member.id,
             "channelId": None,
             "numberId": None,
+            "parentId": None,
             "picture": uploaded["id"],
         }
         client.put(f"/api/agents/{agent['id']}", json=update, headers=headers)

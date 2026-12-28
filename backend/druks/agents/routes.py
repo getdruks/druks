@@ -121,6 +121,7 @@ async def list_agent_details(
     usable_workflows = await account.list_usable_workflows()
     activity = await Agent.list_activity(session, agents, workflows=usable_workflows, since=since)
     workflows = await Agent.list_workflows(session, agents, workflows=usable_workflows)
+    parent_ids_by_agent = await Agent.list_parents(session)
     owners = {
         owner.id: owner
         for owner in await session.scalars(
@@ -158,6 +159,7 @@ async def list_agent_details(
         rows.append(
             {
                 **schemas.AgentResponse.model_validate(agent).model_dump(),
+                "parent_id": parent_ids_by_agent.get(agent.id),
                 "owner": owners[agent.owner_id],
                 "model_label": labels.get(agent.model, agent.model.partition("/")[2]),
                 "activity": activity[agent.id],
@@ -508,7 +510,7 @@ async def update_agent(
     session: SessionDep,
     body: schemas.AgentUpdateRequest,
     account: Account = Depends(current_session_account),
-) -> Agent:
+) -> dict:
     agent = await Agent.get_for_account(session, agent_id, account)
     channel_id = body.channel_id
     if account.is_admin and not body.is_private and channel_id and channel_id != agent.channel_id:
@@ -517,7 +519,11 @@ async def update_agent(
     if account.is_admin and not body.is_private and number_id and number_id != agent.number_id:
         await check_number(session, number_id)
     await agent.replace(session, editor=account, **body.model_dump())
-    return agent
+    parent_ids_by_agent = await Agent.list_parents(session)
+    return {
+        **schemas.AgentResponse.model_validate(agent).model_dump(),
+        "parent_id": parent_ids_by_agent.get(agent.id),
+    }
 
 
 @router.delete("/{agent_id}", status_code=204, dependencies=[Depends(require_agent_editor)])

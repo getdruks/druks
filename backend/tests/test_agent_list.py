@@ -68,6 +68,7 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
     )
     druks_db.add_all([agent, quiet])
     await druks_db.flush()
+    quiet.parent_id = agent.id
     await ProviderCatalog.create(
         druks_db, "anthropic", [{"id": agent.model, "label": "Claude Opus 4.7"}], label="Anthropic"
     )
@@ -137,6 +138,7 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
     assert row["modelLabel"] == "Claude Opus 4.7"
     assert row["channelName"] == "security"
     assert not row["billing"]
+    assert rows[quiet.id]["parentId"] == agent.id
     assert rows[quiet.id]["billing"]["account"]["id"] == member.id
     assert rows[quiet.id]["activity"] == {"runs": 0, "costUsd": 0.0, "people": 0, "lastAskAt": None}
     for private_value in (
