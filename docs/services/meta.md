@@ -175,7 +175,11 @@ The install asks for these permissions:
 - `instagram_manage_comments` receives and reads the comments, and answers
   them in public and in private.
 - `instagram_manage_messages` receives the messages.
+- `instagram_content_publish` publishes posts on the account.
+- `instagram_manage_insights` reads the insights of the account and its posts.
 - `pages_show_list` lists the Pages of the person.
+- `business_management` adds the Pages that a business portfolio owns to that
+  list.
 - `pages_read_engagement` reads the content of each Page. Meta needs it for the
   comments and for the answers.
 - `pages_manage_metadata` subscribes the Meta app to each Page.
@@ -337,6 +341,8 @@ a person, so nobody signs in for a run.
 The install asks for these permissions:
 
 - `pages_show_list` lists the Pages of the person.
+- `business_management` adds the Pages that a business portfolio owns to that
+  list.
 - `pages_manage_metadata` subscribes the Meta app to each Page.
 - `pages_read_engagement` reads the content of each Page.
 - `pages_read_user_content` reads the comments of other people on the posts of
@@ -344,6 +350,8 @@ The install asks for these permissions:
 - `pages_manage_engagement` answers the comments in public.
 - `pages_messaging` receives the messages in Messenger, and answers a comment
   in a private message.
+- `pages_manage_posts` publishes posts on each Page.
+- `read_insights` reads the insights of each Page and its posts.
 
 After the sign-in, Druks lists the
 [Pages of the person](https://developers.facebook.com/docs/graph-api/reference/user/accounts/),

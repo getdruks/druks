@@ -232,11 +232,14 @@ async def test_an_admin_installs_facebook_pages_for_each_page_that_the_person_ma
 
     assert query["scope"].split(",") == [
         "pages_show_list",
+        "business_management",
         "pages_manage_metadata",
         "pages_read_engagement",
         "pages_read_user_content",
         "pages_manage_engagement",
         "pages_messaging",
+        "pages_manage_posts",
+        "read_insights",
     ]
     _, _, listed_next, *subscriptions = meta.requests
     assert listed_next.url.params["after"] == "QVFIUn"
