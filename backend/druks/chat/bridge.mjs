@@ -145,8 +145,9 @@ class Conversation {
   async configure(connection, request, configOptions) {
     const sessionId = this.state.sessionId;
     await connection.setSessionMode({ sessionId, modeId: request.mode });
-    // The session opened on its model through the harness's session setup. The model
-    // option takes only the models the CLI lists, so it switches a live session and no more.
+    // The session opened on its model through the harness's session setup. An
+    // adapter's model option can refuse a model that its CLI does not list, so it switches a
+    // live session and no more.
     if (request.model !== this.state.model) {
       ({ configOptions } = await connection.setSessionConfigOption({ sessionId, configId: request.options.model, value: request.model }));
       this.state.model = request.model;
