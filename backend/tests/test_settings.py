@@ -143,6 +143,21 @@ timeout = 180
         assert secret not in repr(settings)
 
 
+def test_a_provider_entry_takes_its_key_from_a_file_that_no_output_shows(tmp_path, monkeypatch):
+    config_path = tmp_path / "druks.toml"
+    config_path.write_text('[providers.openrouter]\nmodel = "anthropic/claude-sonnet-5.6"\n')
+    monkeypatch.setenv("DRUKS_CONFIG", str(config_path))
+    _write_secrets(tmp_path, monkeypatch, {"providers.openrouter.api_key": "sk-or-secret\n"})
+
+    settings = Settings()
+
+    entry = settings.providers.configured["openrouter"]
+    assert entry.model == "anthropic/claude-sonnet-5.6"
+    assert entry.api_key.get_secret_value() == "sk-or-secret"
+    assert "sk-or-secret" not in repr(settings)
+    assert "sk-or-secret" not in str(settings.model_dump())
+
+
 @pytest.mark.parametrize(
     ("body", "message"),
     [

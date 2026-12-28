@@ -23,6 +23,11 @@ LOGIN_EXPIRING_MESSAGE = (
     "Your {provider} login expires on {expires_at:%d %b %Y at %H:%M %Z}. "
     "Reconnect it in Settings → Providers before then."
 )
+# What an admin reads on a change to a provider key that druks.toml installed.
+MANAGED_KEY_MESSAGE = (
+    "druks.toml configures this provider. Change its [providers.<id>] table and its secret "
+    "file providers.<id>.api_key, and restart Druks."
+)
 
 # Appended to the system prompt of every structured Claude run. Without it, an agent
 # often wraps its result in another key, or passes a list as JSON text; Claude Code

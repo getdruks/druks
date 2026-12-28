@@ -42,6 +42,7 @@ const sharedKey: ProviderKey = {
   updatedBy: { id: 'acc-ops', username: 'ops@corp.com', isDefault: true, role: 'admin' },
   updatedAt: '2026-09-01T00:00:00Z',
   settings: {},
+  managed: false,
 }
 
 function renderCard(
@@ -277,6 +278,24 @@ describe('ProviderConnect', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
     expect(screen.getByLabelText('API key')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy()
+  })
+
+  it('a key from druks.toml says that the configuration holds it, and offers no Replace or Remove', () => {
+    const value = provider({ id: 'openrouter', label: 'OpenRouter', billingOptions: ['api_key'] })
+    const configuredKey = {
+      ...sharedKey,
+      provider: 'openrouter',
+      updatedBy: null,
+      managed: true,
+    }
+
+    renderCard(value, { apiKey: configuredKey })
+
+    expect(screen.getByText('…4f2a')).toBeTruthy()
+    expect(screen.getByText(/Managed by configuration/)).toBeTruthy()
+    expect(screen.queryByText(/set by/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove OpenRouter API key' })).toBeNull()
   })
 
   it('both connected shows both blocks and never the operator account', () => {

@@ -1107,10 +1107,13 @@ export interface ProviderSubscription {
 export interface ProviderKey {
   provider: string
   keyTail: string
-  updatedBy: Account
+  /** Who pasted the key. Null for a key that druks.toml installed. */
+  updatedBy: Account | null
   updatedAt: string
   /** The values of a directory provider's settings, by name. Empty for any other provider. */
   settings: Record<string, string>
+  /** Whether druks.toml installed the key. Nobody can replace or remove it in Settings. */
+  managed: boolean
 }
 
 export interface Account {

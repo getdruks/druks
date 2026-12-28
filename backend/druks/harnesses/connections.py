@@ -8,12 +8,16 @@ from druks.notifications.models import Notification
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.settings import get_settings
 from druks.user_settings.models import InstallationSettings
 from druks.workflows import Instruction
 
+from . import directory
 from .config import check_agent_configs, has_credential
 from .datastructures import CompletedConnect
-from .exceptions import AgentConfigError
+from .exceptions import AgentConfigError, ProviderEntryError
+from .models import ProviderCatalog
+from .opencode import OpenCodeHarness
 from .providers import Provider
 from .registry import get_provider_harness
 
@@ -98,21 +102,62 @@ async def set_shared_defaults(
     """Run the shared defaults on an admin's Anthropic or OpenAI ``credential``, while
     they run on no credential of the installation. Commits."""
     harness = get_provider_harness(credential.audience_name)
-    settings = await InstallationSettings.get_or_create(session)
-    if (
-        account.is_admin
-        and harness
-        and not await has_credential(session, settings.default_model, settings.default_billing)
-    ):
+    if account.is_admin and harness:
         billing = "subscription" if credential.kind == SecretKind.SUBSCRIPTION else "api_key"
+        model = await harness.get_default_model(session)
+        await fill_shared_defaults(session, harness.name, model, billing)
+    await session.commit()
+
+
+async def fill_shared_defaults(
+    session: AsyncSession, harness: str, model: str, billing: str
+) -> None:
+    """Run the shared defaults on this model, while they run on no credential of the
+    installation."""
+    settings = await InstallationSettings.get_or_create(session)
+    if not await has_credential(session, settings.default_model, settings.default_billing):
         try:
             async with session.begin_nested():
                 await settings.update(
-                    default_harness=harness.name,
-                    default_model=await harness.get_default_model(session),
-                    default_billing=billing,
+                    default_harness=harness, default_model=model, default_billing=billing
                 )
                 await check_agent_configs(session, settings)
         except AgentConfigError as error:
             logger.warning("The shared defaults stay as they are: %s", error)
-    await session.commit()
+
+
+async def sync_configuration(session: AsyncSession) -> None:
+    """Install the providers that druks.toml configures, and remove the ones that it no
+    longer does. A start with the same files changes nothing. Raises
+    :class:`ProviderEntryError` for a provider that druks.toml cannot configure."""
+    entries = get_settings().providers.configured
+    configurable_ids = {
+        provider["provider"] for provider in directory.list_providers() if not provider["settings"]
+    }
+    if refused_ids := entries.keys() - configurable_ids:
+        raise ProviderEntryError(
+            f"druks.toml cannot configure these providers: {', '.join(sorted(refused_ids))}. "
+            "Remove their [providers.<id>] tables and secret files, and connect them in "
+            "Settings → Providers."
+        )
+    keys = {key.audience_name: key for key in await VaultSecret.list_keys(session)}
+    for provider_id, key in keys.items():
+        if key.is_managed and provider_id not in entries:
+            await key.revoke("entry_removed")
+            catalog = await session.get(ProviderCatalog, provider_id)
+            await catalog.delete()
+    for provider_id, entry in entries.items():
+        secrets = {"value": entry.api_key.get_secret_value()}
+        key = keys.get(provider_id)
+        is_installed = key and key.is_managed and key.secrets == secrets
+        if not is_installed:
+            await VaultSecret.store(
+                session,
+                SecretKind.STATIC,
+                Audience.provider(provider_id),
+                secrets=secrets,
+                identity={"settings": {}, "managed": True},
+            )
+        model_id = f"{provider_id}/{entry.model}"
+        await directory.add_configured_model(session, provider_id, model_id)
+        await fill_shared_defaults(session, OpenCodeHarness.name, model_id, "api_key")

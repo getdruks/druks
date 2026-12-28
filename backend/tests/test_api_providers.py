@@ -64,6 +64,7 @@ async def test_keys_list_the_installations_keys_for_every_account(tmp_path: Path
         },
         "updatedAt": stored.updated_at.isoformat().replace("+00:00", "Z"),
         "settings": {},
+        "managed": False,
     }
 
 
@@ -172,6 +173,29 @@ async def test_removing_the_key_leaves_every_subscription(tmp_path: Path, druks_
     assert response.status_code == 204
     assert await VaultSecret.list_keys(druks_db) == []
     assert await VaultSecret.reload(druks_db, mine_id)
+
+
+async def test_a_key_from_druks_toml_cannot_be_replaced_or_removed(tmp_path: Path, druks_db):
+    await VaultSecret.store(
+        druks_db,
+        SecretKind.STATIC,
+        Audience.provider("openrouter"),
+        secrets={"value": "sk-or-file"},
+        identity={"settings": {}, "managed": True},
+    )
+    models = [{"id": "openrouter/openai/gpt-5.5", "label": "GPT-5.5"}]
+    await ProviderCatalog.create(druks_db, "openrouter", models, label="OpenRouter")
+    with _build_client(tmp_path) as client:
+        replaced = client.post("/api/providers/openrouter/key", json={"key": "sk-or-pasted"})
+        removed = client.delete("/api/providers/openrouter/key")
+        [key] = client.get("/api/providers/keys").json()
+
+    assert (replaced.status_code, removed.status_code) == (409, 409)
+    assert "druks.toml configures this provider" in replaced.json()["detail"]
+    assert (key["managed"], key["updatedBy"]) == (True, None)
+    [row] = await VaultSecret.list_keys(druks_db)
+    assert row.secrets == {"value": "sk-or-file"}
+    assert await druks_db.get(ProviderCatalog, "openrouter")
 
 
 def _stub_directory(monkeypatch, catalogs: dict[str, list[dict]]) -> None:

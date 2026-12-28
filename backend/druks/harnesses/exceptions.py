@@ -116,6 +116,10 @@ class KeyCheckError(DruksError):
     The message is user-facing."""
 
 
+class ProviderEntryError(DruksError):
+    """druks.toml configures a provider that only an admin can connect. The start stops."""
+
+
 class HarnessNotConnectedError(HarnessError):
     """The run's provider holds no subscription for the account, so nothing that needs
     auth can run. Settings → Providers is the only credential path."""

@@ -572,6 +572,11 @@ class VaultSecret(Base, Uuid7Pk):
         return self.audience.partition(":")[2]
 
     @property
+    def is_managed(self) -> bool:
+        """Whether druks.toml installed this provider key. Only a start changes it then."""
+        return self.identity.get("managed", False)
+
+    @property
     def is_live(self) -> bool:
         return not self.revoked_at
 
