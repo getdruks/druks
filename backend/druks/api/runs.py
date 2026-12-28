@@ -52,16 +52,16 @@ async def get_run(
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
     workflow = run.workflow
-    # Only the workflow of a manifest file names its steps and the types of their answers.
-    texts, steps = {}, []
+    # The manifest of a workflow file names its steps. For a workflow of the apps box, only
+    # the box has it.
+    steps = []
     if workflow and workflow.manifest:
-        texts = await list_texts(workflow, run.id)
         steps = await list_steps(session, workflow, run, account)
     return RunDetailResponse(
         subject=await run.get_subject(),
         run=await get_run_response(run),
         documents=await Artifact.list_for_run(session, run.id),
-        texts=texts,
+        texts=await list_texts(workflow, run.id) if workflow else {},
         steps=steps,
     )
 
