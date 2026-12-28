@@ -11,14 +11,15 @@ from pydantic import StringConstraints
 
 from druks.database import configure_session, create_async_engine_from_url
 from druks.durable.engine import configure_engine
-from druks.manifests.steps import list_held_timers, list_timer_starts
-from druks.registry import get_app, get_workflow
+from druks.manifests.steps import list_held_timers, list_timer_starts, read_tick_rows
+from druks.registry import get_app, get_workflow, workflow_registry
 from druks.settings import get_settings
 from druks.workflows import Workflow
 
 from . import requests, schemas
 from .exceptions import CallRefusedError, FilesRefusedError
 from .loader import load_files
+from .polls import poll
 from .runs import take_step
 from .signature import HEALTH_PATH, PROTOCOL, SignatureMiddleware
 
@@ -140,6 +141,11 @@ def create_app(release_name: str) -> SignatureMiddleware:
         release.check_app(request.app, request.release)
         return await requests.run_webhook(request)
 
+    @app.post("/_druks/events")
+    async def post_event(request: schemas.EventRequest) -> dict:
+        release.check_app(request.app, request.release)
+        return await requests.run_event(request)
+
     @app.post("/_druks/pages")
     async def post_page(request: schemas.RouteRequest) -> dict:
         release.check_app(request.app, request.release)
@@ -162,17 +168,38 @@ def create_app(release_name: str) -> SignatureMiddleware:
         return {"timers": await list_held_timers(get_app(owner.app))}
 
     @app.post("/_druks/starts")
-    async def post_starts(timer: schemas.TimerRequest) -> dict:
-        """What a timer that goes off starts."""
-        workflow = release.get_workflow(timer.kind, timer.release)
-        starts = await list_timer_starts(
-            workflow(),
-            workflow.manifest,
-            row_id=timer.row_id,
-            time=timer.time,
-            account_id=timer.account_id,
-        )
-        return {"starts": starts}
+    async def post_starts(request: schemas.StartsRequest) -> dict:
+        """What a timer that goes off starts, or what a tick of the cron of a workflow with
+        a record finds in the rows."""
+        workflow = release.get_workflow(request.kind, request.release)
+        if timer := request.timer:
+            starts = await list_timer_starts(
+                workflow(),
+                workflow.manifest,
+                row_id=timer.row_id,
+                time=timer.time,
+                account_id=timer.account_id,
+            )
+            return {"starts": starts}
+        return await read_tick_rows(workflow(), workflow.manifest, workflow.records)
+
+    @app.post("/_druks/settings")
+    async def post_setting(request: schemas.SettingRequest) -> dict:
+        """The value that core saves, or why the workflow does not take it."""
+        workflow = release.get_workflow(request.kind, request.release)
+        try:
+            value = workflow._check_setting(request.overrides, request.field, request.value)
+        except ValueError as error:
+            return {"refusal": str(error)}
+        return {"value": value}
+
+    @app.post("/_druks/watchers/{name}/poll")
+    async def post_poll(name: str, request: schemas.PollRequest) -> dict:
+        release.check_app(None, request.release)
+        workflow = workflow_registry.get(name)
+        if not workflow or not workflow.watcher:
+            raise CallRefusedError(404, "no_watcher", f"The box has no watcher {name}.")
+        return await poll(workflow.watcher, request)
 
     @app.post("/_druks/runs/{run_id}/step")
     async def post_step(run_id: str, call: schemas.StepCall, request: Request) -> dict:

@@ -16,6 +16,7 @@ from typing import (
     TYPE_CHECKING,
     ClassVar,
     Literal,
+    NamedTuple,
     Self,
     TypeVar,
     get_args,
@@ -246,6 +247,22 @@ GateReply = TypeVar("GateReply", bound="Gate | dict")
 # the gate parks. It has no default, because Gate.wait() runs only inside a workflow,
 # which sets it.
 current_workflow: ContextVar["Workflow"] = ContextVar("current_workflow")
+
+
+class Cause(NamedTuple):
+    """The run that starts another run or publishes an event."""
+
+    # How many runs started one another before it.
+    depth: int
+    # "watcher" or "workflow".
+    started_by: str
+    is_unattended: bool
+
+
+# The run that published the event that core gives to the apps box now. It has no
+# ``current_workflow``, because the run itself does not go on there. Without it, each start
+# counts as the first of its chain, and a chain of runs through the box never stops.
+current_cause: ContextVar[Cause | None] = ContextVar("current_cause", default=None)
 # True while a @step body runs. That step already memoizes an agent run inside it. Such
 # a run does not wrap itself again. Outside a step, an agent run wraps itself in a step.
 _in_step: ContextVar[bool] = ContextVar("_in_step", default=False)
@@ -1480,6 +1497,12 @@ class Workflow:
     # ``label``, its ``description``, the slug of its saved ``agent``, and its
     # ``text_outputs``. None for a workflow of Python code.
     _box_file: ClassVar[dict | None] = None
+    # For the workflow of a Workflow file in the apps box: the events for which a watcher polls
+    # a sign-in that lists the file.
+    _box_sign_in_events: ClassVar[Sequence[str]] = ()
+    # The fields of the ``Settings`` of a workflow in the apps box, as the Settings page shows
+    # them.
+    _box_settings: ClassVar[Sequence[dict]] = ()
     # The names of the text answers of the steps of a workflow of a file.
     text_answers: ClassVar[list[str]] = []
 
@@ -2061,25 +2084,40 @@ class Workflow:
                     f"The settings of {cls.kind} are not available here: the apps box has only "
                     f"those of {replay.call.run.kind}, the workflow of this run."
                 )
-            values = {
-                name: replay.call.settings.get(name, field.default)
-                for name, field in cls.Settings.model_fields.items()
-            }
-            return cls.Settings.model_validate(values)
+            return cls._fill_settings(replay.call.settings)
+        return cls._fill_settings(
+            await SettingsOverride.get_workflow_overrides(db_session(), cls.kind)
+        )
+
+    @classmethod
+    def _fill_settings(cls, overrides: dict) -> BaseModel:
         values = {
-            name: await SettingsOverride.workflow_setting(
-                db_session(), kind=cls.kind, field=name, default=field.default
-            )
+            name: overrides.get(name, field.default)
             for name, field in cls.Settings.model_fields.items()
         }
         return cls.Settings.model_validate(values)
+
+    @classmethod
+    def _check_setting(cls, overrides: dict, field: str, value: object) -> object:
+        """``value`` in the type of ``field``. Raises ``ValueError`` when ``Settings`` does not
+        take it beside ``overrides``, the values that an operator saved before."""
+        value = coerce_setting_value(cls.Settings, field=field, value=value)
+        validate_setting_override(
+            cls.Settings,
+            current=cls._fill_settings(overrides).model_dump(),
+            field=field,
+            value=value,
+        )
+        return value
 
     @classmethod
     async def override_setting(cls, field: str, value) -> None:
         """Save an operator's override of one setting. ``None`` removes the override. The
         declared default then applies. Raises ``ValueError``, which the API answers with
         422. Druks checks the two schedule settings here and not against ``Settings``,
-        because they are beside ``every``."""
+        because they are beside ``every``. The apps box checks a setting of its workflow."""
+        # Empty for a workflow that runs in web.
+        in_box = [described["name"] for described in cls._box_settings]
         if cls.every and field in ("schedule", "schedule_enabled"):
             # ast-grep-ignore: rule-2 -- None removes the override; an empty cron is invalid.
             if field == "schedule" and value is not None and not croniter.is_valid(str(value)):
@@ -2092,19 +2130,17 @@ class Workflow:
                 raise ValueError(
                     f"schedule_enabled must be a bool, not {value!r}. Send true or false."
                 )
-        elif field not in cls.Settings.model_fields:
+        elif field not in (in_box or cls.Settings.model_fields):
             raise ValueError(
                 f"{cls.kind} has no setting {field!r}. Set a field that its Settings declares."
             )
         # ast-grep-ignore: rule-2 -- None removes an override; false or empty values can set it.
         elif value is not None:
-            value = coerce_setting_value(cls.Settings, field=field, value=value)
-            validate_setting_override(
-                cls.Settings,
-                current=(await cls.settings()).model_dump(),
-                field=field,
-                value=value,
-            )
+            overrides = await SettingsOverride.get_workflow_overrides(db_session(), cls.kind)
+            if in_box:
+                value = await cls.box.check_setting(cls.kind, overrides, field, value)
+            else:
+                value = cls._check_setting(overrides, field, value)
         await SettingsOverride.set_workflow_setting(
             db_session(), kind=cls.kind, field=field, value=value
         )
@@ -2455,11 +2491,11 @@ class Workflow:
                 arguments[_CONVERSATION_INPUT_KEY] = conversation_id
             if is_called:
                 arguments[_CALLED_INPUT_KEY] = True
-            starter = current_workflow.get(None)
-            is_unattended = starter._is_unattended if starter else is_fallback
+            cause = await get_cause(session)
+            is_unattended = cause.is_unattended if cause else is_fallback
             if is_unattended:
                 arguments[_UNATTENDED_INPUT_KEY] = True
-            if not starter:
+            if not cause:
                 await check_start_confirmation(
                     session, conversation, question=cls._get_start_question()
                 )
@@ -2487,18 +2523,9 @@ class Workflow:
             depth = 0
             started_by = None
             delivery = current_delivery.get()
-            if starter:
-                started_by = "watcher" if starter.watcher else "workflow"
-                # A start stamps the depth of a run once, and a retry copies it, so a replay
-                # reads the same number.
-                depth = 1 + (
-                    await session.scalar(
-                        select(workflow_status.c.attributes["depth"].as_integer()).where(
-                            workflow_status.c.workflow_uuid == starter.workflow_id
-                        )
-                    )
-                    or 0
-                )
+            if cause:
+                started_by = cause.started_by
+                depth = 1 + cause.depth
             elif delivery and not actor:
                 started_by = "webhook"
             if cls._max_depth and depth > cls._max_depth:
@@ -2696,6 +2723,25 @@ class Workflow:
         return await cls._start(
             input_, subject=subject, subject_key=subject_key, account_id=account_id
         )
+
+
+async def get_cause(session: AsyncSession) -> Cause | None:
+    """The run that starts a run or publishes an event here. None for a person, a webhook,
+    and a tick."""
+    if starter := current_workflow.get(None):
+        # A start stamps the depth of a run once, and a retry copies it, so a replay reads the
+        # same number.
+        depth = await session.scalar(
+            select(workflow_status.c.attributes["depth"].as_integer()).where(
+                workflow_status.c.workflow_uuid == starter.workflow_id
+            )
+        )
+        return Cause(
+            depth=depth or 0,
+            started_by="watcher" if starter.watcher else "workflow",
+            is_unattended=starter._is_unattended,
+        )
+    return current_cause.get()
 
 
 def _bind_dispatch(method: classmethod) -> classmethod:

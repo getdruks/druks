@@ -14,10 +14,11 @@ from druks.apps.routes import router as apps_router
 from druks.chat.dependencies import current_conversation
 from druks.events.routes import router as events_router
 from druks.inbox.routes import router as inbox_router
+from druks.user_settings.routes import router as settings_router
 from druks.webhooks import router as webhooks_router
 from fastapi import Depends, FastAPI
 
-APPS = ("bulletin", "diary", "errands", "probe")
+APPS = ("bulletin", "diary", "errands", "inbox", "probe")
 
 
 def make_api() -> FastAPI:
@@ -25,7 +26,7 @@ def make_api() -> FastAPI:
     api = FastAPI(dependencies=[Depends(commit_before_response, scope="function")])
     add_error_handlers(api)
     gate = [Depends(current_account), Depends(current_conversation)]
-    for router in (inbox_router, runs_router, apps_router, events_router):
+    for router in (inbox_router, runs_router, apps_router, events_router, settings_router):
         api.include_router(router, dependencies=gate)
     api.include_router(webhooks_router)
     return api

@@ -110,7 +110,7 @@ from druks.workspaces import RepoWorkspace
 from . import actions, constants, pages, python_types, schemas, spec
 from .check import get_field_reads, is_cron
 from .contracts import ManifestOutput, StoredFile
-from .datastructures import NoBox
+from .datastructures import EventSignIn, NoBox
 from .exceptions import StartRefusedError, StepCheckError, StepStoppedError
 
 logger = logging.getLogger(__name__)
@@ -1950,6 +1950,7 @@ async def record_agent(run: Workflow, input_lines: dict[str, str] | None) -> boo
     )
     # The agent tells the outputs to the person of the run. A run that a chat
     # started has its conversation. The caller of a called run takes its outputs.
+    # ast-grep-ignore: rule-2
     if input_lines is None or run.conversation_id or run._is_called:
         return False
     run.conversation_id = await DBOS.run_step_async(
@@ -2650,7 +2651,7 @@ def get_reasons(error: pydantic.ValidationError) -> str:
 
 def get_listed_start(
     listener: type[Workflow],
-    row: models.StoredSubject | Connection | None,
+    row: models.StoredSubject | EventSignIn | None,
     *,
     inputs: dict,
     account_id: str | None,
@@ -2674,7 +2675,7 @@ def get_listed_start(
 
 
 async def check_listed(
-    session: AsyncSession, listed: dict, row: models.StoredSubject | Connection | None
+    session: AsyncSession, listed: dict, row: models.StoredSubject | EventSignIn | None
 ) -> dict:
     """``listed``, a start on ``row`` from ``get_listed_start``, after
     ``actions.check_start``. A start that the check refuses holds why as ``reason``,
@@ -2692,6 +2693,7 @@ async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[d
     with the id of its run as ``run``, or with why it did not start as ``reason``: what
     it held, why Druks refused the account, or that the chain of runs is too long.
     ``is_called`` marks the starts of a ``uses`` step, which takes the outputs of each run.
+    A start of the apps box holds the ``run_id`` of its run.
 
     Call it in a workflow body, or in the session of a delivery, and never in a
     ``@step``. In a body, DBOS records each start as a child of the run, so a replay
@@ -2715,6 +2717,7 @@ async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[d
                 account_id=entry["account"],
                 actor=entry.get("actor"),
                 is_called=is_called,
+                new_run_id=entry.get("run_id"),
             )
         except (PermissionDenied, FatalError) as error:
             entries.append(entry | {"reason": str(error)})
@@ -2910,12 +2913,65 @@ async def start_on_event(name: str, /, **published) -> None:
     start only when it commits. A watcher publishes in the body of its run. There the
     rows are one checkpoint, as ``run_recorded`` says, and DBOS records each start as a
     child of the run, so a replay saves no row and starts no run again."""
-    if any(published.get(field) is value for field, value in constants.DROPPED_EVENTS.items()):
+    if is_dropped(published):
         return
     listed = await run_recorded(
         f"{name}.rows", lambda session: take_event(session, name, published)
     )
     await start_from_trigger(listed, f"The event {name}")
+
+
+def is_dropped(published: dict) -> bool:
+    """Whether the files take no event with the values ``published``."""
+    return any(published.get(field) is value for field, value in constants.DROPPED_EVENTS.items())
+
+
+def list_file_events(owner: type[App] | type[Workflow]) -> set[str]:
+    """The events that the file of ``owner``, an app or the workflow of a Workflow file,
+    names in ``onEvent`` and in ``saves``. An app with no file names none."""
+    if not owner.manifest:
+        return set()
+    if owner.manifest.kind == "Workflow":
+        return set(owner.manifest.runs.on_event)
+    named = [workflow.runs.on_event for workflow in owner.manifest.workflows]
+    named += [record.saves.on_event for record in owner.manifest.records if record.saves]
+    return set().union(*named)
+
+
+def list_sign_in_events(owner: type[App] | type[Workflow]) -> set[str]:
+    """The events for which a watcher polls a sign-in that lists ``owner``, an app or the
+    workflow of a Workflow file: those that a record of the app saves, and those that start
+    a workflow on a sign-in."""
+    if not owner.manifest:
+        # The file of an owner in the apps box is only there. For Python code, this is empty.
+        return set(owner._box_sign_in_events)
+    if owner.manifest.kind == "Workflow":
+        return set(owner.manifest.runs.on_event) if owner.subject is Connection else set()
+    taken = [
+        workflow.manifest.runs.on_event
+        for workflow in owner.workflows.all()
+        if workflow.manifest and workflow.subject is Connection
+    ]
+    taken += [record.saves.on_event for record in owner.manifest.records if record.saves]
+    return set().union(*taken)
+
+
+async def read_sign_in(id: str, apps: list[type[App]]) -> EventSignIn | None:
+    """The sign-in ``id`` for an event that ``apps`` can take. None when it is gone."""
+    if connection := await Connection.get_or_none(id):
+        row = connection.row
+        return EventSignIn(
+            id=connection.id,
+            key=connection.key,
+            service=connection.service.slug,
+            owner_id=connection.owner_id,
+            apps=row.apps,
+            saves_for=[
+                app.name
+                for app in apps
+                if row.is_live and app.name in row.apps and await row.account.can_use_app(app)
+            ],
+        )
 
 
 async def event_matches(entry: spec.OnEvent, given: dict) -> bool:
@@ -2954,7 +3010,14 @@ async def fill_event_values(
     return values
 
 
-async def take_event(session: AsyncSession, name: str, published: dict) -> list[dict]:
+async def take_event(
+    session: AsyncSession,
+    name: str,
+    published: dict,
+    *,
+    owner: type[App] | type[Workflow] | None = None,
+    sign_in: EventSignIn | None = None,
+) -> list[dict]:
     """Save the rows of the event ``name`` with the values ``published``, and list what
     the event starts, each start as ``start_listed`` takes it. A workflow takes the
     event when it has no ``when`` or its ``when`` gives true, and the event of a bot only
@@ -2979,7 +3042,18 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     sign-in. The run is about one item of the sign-in: its key is what ``subject`` gives,
     or else the field that the Watcher file names in ``key``, and it shows itself by the
     field that the file names in ``title``. Each run waits on its item. An event that
-    names no key starts the run on the sign-in itself, and each such run waits on it."""
+    names no key starts the run on the sign-in itself, and each such run waits on it.
+
+    With ``owner``, an app or the workflow of a Workflow file, only that one takes the event.
+    The apps box gives it, with the ``sign_in`` of the event, which only core can read."""
+    if owner:
+        apps = [owner] if owner.manifest.kind == "App" else []
+        listeners = owner.workflows.all() if apps else [owner]
+    else:
+        apps = [app for app in registry.app_registry.all() if app.manifest]
+        listeners = registry.iter_workflows()
+        if published.get("sign_in"):
+            sign_in = await read_sign_in(published["sign_in"], apps)
     model = registry.event_registry[name]
     event = {field: value for field, value in published.items() if field in model.model_fields}
     given = {"event": event, "now": TemplateTime.now(UTC)}
@@ -2987,29 +3061,20 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     emits = None
     if not issubclass(model, WebhookEvent):
         emits = model.emits
-    sign_in = published.get("sign_in")
-    connection = await Connection.get_or_none(sign_in) if sign_in else None
     listed = []
-    for app in registry.app_registry.all():
-        if not app.manifest:
-            continue
+    for app in apps:
         # A person lets an app save the items of a live sign-in of theirs in Settings, while
         # the person can use the app.
-        if sign_in and not (
-            connection
-            and connection.row.is_live
-            and app.name in connection.row.apps
-            and await connection.row.account.can_use_app(app)
-        ):
+        if published.get("sign_in") and not (sign_in and app.name in sign_in.saves_for):
             continue
         for record in app.manifest.records:
             if record.saves and name in record.saves.on_event:
-                listed += await save_row(session, app, record, name, published, connection, given)
-    for listener in registry.iter_workflows():
+                listed += await save_row(session, app, record, name, published, sign_in, given)
+    for listener in listeners:
         manifest = listener.manifest
         if not manifest or name not in manifest.runs.on_event:
             continue
-        if sign_in and listener.subject is not Connection:
+        if published.get("sign_in") and listener.subject is not Connection:
             logger.warning(
                 "The event %s carries a sign-in. Druks skipped %s because other people "
                 "can see its runs.",
@@ -3022,13 +3087,11 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
         held = {}
         if listener.subject is Connection:
             # A person lets an app or a Workflow file run on a sign-in of theirs in Settings.
-            if not connection or (listener.app or listener.kind) not in connection.row.apps:
+            if not sign_in or (listener.app or listener.kind) not in sign_in.apps:
                 continue
-            rows = [connection]
+            rows = [sign_in]
             held = {
-                entry.name: sign_in
-                for entry in manifest.inputs
-                if entry.type == connection.service.slug
+                entry.name: sign_in.id for entry in manifest.inputs if entry.type == sign_in.service
             }
         record = listener.records[manifest.record] if manifest.record else None
         key = record and record.key_field
@@ -3075,7 +3138,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                     manifest.name,
                 )
                 continue
-            rows = [Connection(connection.service, connection.row, str(value))]
+            rows = [sign_in.get_item(str(value))]
             title = emits.title and event.get(emits.title)
             if not is_empty(title):
                 shown = {"key": str(title)}
@@ -3111,7 +3174,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
             continue
         if listener.subject is Connection:
             start = await get_event_start(session, listener, values | held, rows[0])
-            listed.append(start | {"account": connection.owner_id} | shown)
+            listed.append(start | {"account": sign_in.owner_id} | shown)
         else:
             for row in rows:
                 start = await get_event_start(session, listener, values, row)
@@ -3126,7 +3189,7 @@ async def get_event_start(
     session: AsyncSession,
     listener: type[Workflow],
     values: dict,
-    row: models.StoredSubject | Connection | None,
+    row: models.StoredSubject | EventSignIn | None,
 ) -> dict:
     """The start of ``listener``, the workflow of a file, on ``row`` for an event, as
     ``check_listed`` gives it. An input that is no field of the record takes the value
@@ -3151,7 +3214,7 @@ async def save_row(
     record: spec.Record,
     name: str,
     published: dict,
-    connection: Connection | None,
+    sign_in: EventSignIn | None,
     given: dict,
 ) -> list[dict]:
     """Save one row of ``record``, a record of the App file of ``app``, from the event
@@ -3260,10 +3323,10 @@ async def save_row(
         logger.info("The event %s saved no %s: %s", name, record.name, error.detail)
         return []
     users = [field.name for field in record.fields if field.type == "user"]
-    user = users[0] if connection and len(users) == 1 else None
+    user = users[0] if sign_in and len(users) == 1 else None
 
     if user:
-        columns[user] = connection.account_id
+        columns[user] = sign_in.owner_id
     row_id = await session.scalar(
         pg_insert(table).values(columns).on_conflict_do_nothing().returning(table.c.id)
     )
@@ -3319,6 +3382,22 @@ async def list_tick_starts(
     starts, each as ``start_listed`` takes it and with how its row shows as ``name``; the
     rows not started, each with its empty needs; and the rows that did not change, each
     with the version that its last finished run saved."""
+    subject = type(self).subject
+    listed = await check_tick_rows(await read_tick_rows(self, workflow, records))
+    row_ids = [start["row"] for start in listed["starts"]]
+    async with step_session() as session:
+        # A row removed since the first read is gone, and gets no run.
+        kept = set(await session.scalars(select(subject.id).where(subject.id.in_(row_ids))))
+    return listed | {"starts": [start for start in listed["starts"] if start["row"] in kept]}
+
+
+async def read_tick_rows(
+    self: Workflow, workflow: spec.AppWorkflow, records: dict[str, spec.Record]
+) -> dict:
+    """The part of ``list_tick_starts`` that reads the rows, which the apps box runs. It
+    reads no account: a start on a row with no owner has none. ``saved`` holds the value
+    and the saved version of each row that may not have changed, and ``versioned_type`` the
+    type of their field, for ``check_tick_rows``."""
     cls = type(self)
     module = sys.modules[cls.__module__]
     table = cls.subject.__table__
@@ -3340,10 +3419,8 @@ async def list_tick_starts(
     not_started = []
     # The start of each row with no empty need, by the id of the row.
     starts = {}
-    # The value and the saved version of each row that may not have changed.
-    saved = {}
+    saved = []
     async with step_session() as session:
-        default_account = await Account.get_for_run(session, account_id=None)
         rows = (await session.scalars(select(cls.subject).order_by(cls.subject.id))).all()
         for row in rows:
             needs = await actions.list_empty_needs(
@@ -3352,31 +3429,48 @@ async def list_tick_starts(
             if needs:
                 not_started.append({"id": row.id, "key": name(row), "needs": needs})
             else:
-                account_id = row.owner_id or default_account.id
-                starts[row.id] = get_listed_start(cls, row, inputs={}, account_id=account_id) | {
-                    "name": name(row)
-                }
+                start = get_listed_start(cls, row, inputs={}, account_id=row.owner_id)
+                starts[row.id] = start | {"name": name(row)}
         if versioned_field:
             query = select(table.c.id, table.c[versioned_field.name], cls.subject.versions)
-            saved = {
-                row_id: (value, versions[cls.kind]["version"])
+            saved = [
+                {"row": row_id, "value": value, "version": versions[cls.kind]["version"]}
                 for row_id, value, versions in (await session.execute(query)).all()
                 # Another workflow on the record saves its own version beside this one.
                 if value
                 and row_id in starts
                 and (versions or {}).get(cls.kind, {}).get("value") == value
-            }
-    up_to_date = []
-    for row_id, (value, version) in saved.items():
-        if await python_types.IS_UNCHANGED[versioned_field.type](value, version):
-            up_to_date.append({"id": row_id, "key": starts.pop(row_id)["name"], "version": version})
+            ]
+    return {
+        "starts": list(starts.values()),
+        "empty_needs": not_started,
+        "saved": saved,
+        "versioned_type": versioned_field.type if versioned_field else None,
+    }
+
+
+async def check_tick_rows(read: dict) -> dict:
+    """The part of ``list_tick_starts`` that needs what only core has, for ``read``, which
+    ``read_tick_rows`` gives: the default account for a start with none, and the service
+    that says whether a row changed."""
     async with step_session() as session:
-        # A row removed since the first read is gone, and gets no run.
-        kept = await session.scalars(
-            select(cls.subject.id).where(cls.subject.id.in_(starts)).order_by(cls.subject.id)
-        )
-        listed = [starts[row_id] for row_id in kept]
-    return {"starts": listed, "empty_needs": not_started, "up_to_date": up_to_date}
+        default_account = await Account.get_for_run(session, account_id=None)
+    starts = {
+        start["row"]: start | {"account": start["account"] or default_account.id}
+        for start in read["starts"]
+    }
+    up_to_date = []
+    for saved in read["saved"]:
+        is_unchanged = python_types.IS_UNCHANGED[read["versioned_type"]]
+        if await is_unchanged(saved["value"], saved["version"]):
+            row_id = saved["row"]
+            key = starts.pop(row_id)["name"]
+            up_to_date.append({"id": row_id, "key": key, "version": saved["version"]})
+    return {
+        "starts": list(starts.values()),
+        "empty_needs": read["empty_needs"],
+        "up_to_date": up_to_date,
+    }
 
 
 async def read_head_commit(repo: str) -> tuple[str, bool]:
