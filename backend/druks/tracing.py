@@ -37,6 +37,7 @@ _ATTRIBUTES = frozenset(
         "druks.gate",
         "druks.harness",
         "druks.model",
+        "druks.repeated_read",
         "druks.run_id",
         "druks.subject_id",
         "druks.subject_type",
@@ -63,6 +64,9 @@ _ATTRIBUTES = frozenset(
     }
 )
 
+# A repeated read that takes longer sends its span.
+_SLOW_READ_NS = 1_000_000_000
+
 _provider: sdk_trace.TracerProvider | None = None
 
 
@@ -79,7 +83,7 @@ def init_tracing(settings: Settings) -> None:
         exporter = OTLPSpanExporter(endpoint=settings.traces.endpoint, headers=headers)
         # The provider sends the last batch when the process exits.
         _provider = sdk_trace.TracerProvider(sampler=_Sampler(), resource=Resource(resource))
-        _provider.add_span_processor(BatchSpanProcessor(_PrivacyBoundary(exporter)))
+        _provider.add_span_processor(_SpanProcessor(_PrivacyBoundary(exporter)))
         # DBOS makes its spans on the global provider.
         trace.set_tracer_provider(_provider)
         # The baggage of a caller can hold user data, so Druks reads none and sends none.
@@ -132,9 +136,10 @@ def record_gate_wait(run_id: str, gate: str, parked_at: datetime, *, is_answered
 
 
 class _Sampler(Sampler):
-    """Drop a request whose caller sampled none of its trace, with every span under it:
-    the dashboard marks each read that it repeats this way. Keep every other span. A
-    run keeps its trace under any caller. A span takes no trace state from its caller."""
+    """Record a request whose caller sampled none of its trace, but do not sample it, and
+    drop every span under it: the dashboard marks each read that it repeats this way.
+    _SpanProcessor sends the request if it fails or is slow. Keep every other span. A run
+    keeps its trace under any caller. A span takes no trace state from its caller."""
 
     def should_sample(
         self,
@@ -147,14 +152,47 @@ class _Sampler(Sampler):
         trace_state: trace.TraceState | None = None,
     ) -> SamplingResult:
         parent = trace.get_current_span(parent_context).get_span_context()
-        is_unsampled = parent.is_valid and not parent.trace_flags.sampled
-        # DBOS gives a run the context of its start as a remote parent.
-        if is_unsampled and (kind is trace.SpanKind.SERVER or not parent.is_remote):
-            return SamplingResult(Decision.DROP)
+        if parent.is_valid and not parent.trace_flags.sampled:
+            if not parent.is_remote:
+                return SamplingResult(Decision.DROP)
+            # DBOS gives a run the context of its start as a remote parent too.
+            if kind is trace.SpanKind.SERVER:
+                return SamplingResult(Decision.RECORD_ONLY, {"druks.repeated_read": True})
         return SamplingResult(Decision.RECORD_AND_SAMPLE, attributes)
 
     def get_description(self) -> str:
         return "DruksSampler"
+
+
+class _SpanProcessor(BatchSpanProcessor):
+    """Send each sampled span, and the request of a repeated read that failed or was slow.
+    Only the end of the request tells which one it is."""
+
+    def on_end(self, span: sdk_trace.ReadableSpan) -> None:
+        is_failed = span.status.status_code is trace.StatusCode.ERROR
+        is_slow = span.end_time - span.start_time > _SLOW_READ_NS
+        if span.attributes.get("druks.repeated_read") and (is_failed or is_slow):
+            # BatchSpanProcessor takes only a span whose context is sampled.
+            span = sdk_trace.ReadableSpan(
+                name=span.name,
+                context=trace.SpanContext(
+                    span.context.trace_id,
+                    span.context.span_id,
+                    is_remote=False,
+                    trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
+                ),
+                # The caller sampled none of its trace, so no span of the parent arrives.
+                parent=None,
+                resource=span.resource,
+                attributes=span.attributes,
+                events=span.events,
+                kind=span.kind,
+                status=span.status,
+                start_time=span.start_time,
+                end_time=span.end_time,
+                instrumentation_scope=span.instrumentation_scope,
+            )
+        super().on_end(span)
 
 
 class _PrivacyBoundary(SpanExporter):

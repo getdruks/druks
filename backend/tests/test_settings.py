@@ -432,8 +432,8 @@ def test_json_log_format_names_no_trace_outside_a_span(tmp_path, capsys):
     assert record["exception"] is None
 
 
-def test_json_log_format_names_no_trace_in_a_span_that_druks_does_not_send(tmp_path, capsys):
-    # The sampler drops the request of a repeated dashboard read, whose span stays valid.
+def test_json_log_format_names_no_trace_in_a_span_that_is_not_sampled(tmp_path, capsys):
+    # The sampler does not sample a repeated dashboard read, whose span stays valid.
     context = SpanContext(trace_id=0xABC, span_id=0xDEF, is_remote=False)
     with _logging_as_found(), trace.use_span(NonRecordingSpan(context)):
         setup_logging(make_settings(tmp_path, log_level="INFO", log_format="json"))

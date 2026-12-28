@@ -489,17 +489,24 @@ traces of the runs:
 - The health check, `GET /health`.
 - A read that the dashboard repeats. The dashboard sends the first read of a
   URL as usual. It marks each later read of the same URL with a `traceparent`
-  header whose sampled flag is off. Druks drops that request with its
-  statements and calls.
+  header whose sampled flag is off. Druks drops the statements and calls of that
+  request. It sends the span of the request only if the request returns a 5xx
+  status or takes longer than 1 second.
 - The database polls of an open stream. The request that opens the stream
   sends one span.
 
-Every caller can mark its own request this way. Druks then sends no span for
-that request. A run always keeps its trace.
+The span of a repeated read that failed or was slow carries
+`druks.repeated_read`. Druks sends only the slow and failed repeated reads, so
+they make a route look slower than it is. Exclude spans with
+`druks.repeated_read` when you calculate averages, percentiles, or error rates.
+
+Every caller can mark its own request this way. Druks then treats that request
+as a repeated read. A run always keeps its trace.
 
 With [`log_format = "json"`](#core-process-settings), inside a span that Druks
 sends, a log record carries the `trace_id` of the span's trace. A JSON line then
-opens its trace in the collector.
+opens its trace in the collector. The log records of a repeated read carry no
+`trace_id`: Druks knows only at the end of the request whether its span leaves.
 
 A span leaves the process with only its identifiers, its route template, and the
 attributes that this section names. Druks removes the rest before the export:

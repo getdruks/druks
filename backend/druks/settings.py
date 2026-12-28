@@ -657,8 +657,8 @@ class _JsonFormatter(logging.Formatter):
             "exception": self.formatException(record.exc_info) if record.exc_info else None,
         }
         context = trace.get_current_span().get_span_context()
-        # The span of a request that the sampler drops is valid too, but its trace
-        # never reaches the collector.
+        # The span of a repeated read is valid too, but it is not sampled: only its end
+        # tells whether it reaches the collector.
         if context.trace_flags.sampled:
             line["trace_id"] = trace.format_trace_id(context.trace_id)
             line["span_id"] = trace.format_span_id(context.span_id)
