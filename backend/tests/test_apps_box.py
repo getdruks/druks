@@ -304,10 +304,24 @@ class Sweep(Workflow):
 """
 
 
+HAS_SECRET = """\
+from druks.workflows import Workflow
+from pydantic import BaseModel, SecretStr
+
+
+class Post(Workflow):
+    class Settings(BaseModel):
+        token: SecretStr = SecretStr("")
+
+    async def run(self) -> None: ...
+"""
+
+
 def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
     site = tmp_path / "site"
     write_app(site, "broken_import", workflows=BROKEN_WORKFLOWS)
     write_app(site, "has_dispatch", workflows=HAS_DISPATCH)
+    write_app(site, "has_secret", workflows=HAS_SECRET)
     write_app(site, "has_task", tasks=TASK)
     write_app(site, "no_return_type", workflows=NO_RETURN_TYPE)
     write_app(site, "returns_row", models=ROW, workflows=RETURNS_A_ROW)
@@ -332,6 +346,7 @@ def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
         "bulletin",
         "field_notes",
         "has_dispatch",
+        "has_secret",
         "has_task",
         "no_return_type",
         "returns_row",
@@ -339,6 +354,7 @@ def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
     }
     assert apps["broken_import"]["error"] == "RuntimeError: no such library"
     assert "has_dispatch.sweep has every and dispatch()" in apps["has_dispatch"]["error"]
+    assert "The setting token of the workflow has_secret.post" in apps["has_secret"]["error"]
     assert "@task tidy" in apps["has_task"]["error"]
     assert "Count.count() declares no return type" in apps["no_return_type"]["error"]
     assert "Find.run() returns" in apps["returns_row"]["error"]
@@ -732,6 +748,7 @@ PROBE_WORKFLOWS = """\
 import asyncio
 from datetime import datetime
 from itertools import chain, repeat
+from typing import Literal
 
 from druks.chat.workflows import ImproveInstructions
 from druks.exceptions import PermissionDenied
@@ -749,7 +766,7 @@ from druks.workflows import (
     step,
 )
 from druks.workspaces import RepoWorkspace, Workspace
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 from probe_code.app import Declared, Drawing
 from probe_code.models import Counter, Diary
@@ -833,8 +850,15 @@ class Drift(Probe):
 
 class Tuned(Probe):
     class Settings(BaseModel):
-        size: int = 1
+        size: int = Field(1, title="Size", description="How much one time adds.")
         times: int = 2
+        unit: Literal[1, 10] = 1
+
+        @model_validator(mode="after")
+        def check_total(self):
+            if self.size * self.times > 100:
+                raise ValueError("size for each of the times is more than 100")
+            return self
 
     async def run_multistep(self) -> None:
         for _ in range((await self.settings()).times):
@@ -843,7 +867,8 @@ class Tuned(Probe):
     @step
     async def add_size(self) -> None:
         counter = await self.subject
-        counter.count += (await self.settings()).size
+        settings = await self.settings()
+        counter.count += settings.size * settings.unit
         await counter.save()
         await asyncio.sleep(0.5)
 

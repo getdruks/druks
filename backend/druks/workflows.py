@@ -1489,6 +1489,9 @@ class Workflow:
     # For the workflow of a Workflow file in the apps box: the events for which a watcher polls
     # a sign-in that lists the file.
     _box_sign_in_events: ClassVar[Sequence[str]] = ()
+    # The fields of the ``Settings`` of a workflow in the apps box, as the Settings page shows
+    # them.
+    _box_settings: ClassVar[Sequence[dict]] = ()
     # The names of the text answers of the steps of a workflow of a file.
     text_answers: ClassVar[list[str]] = []
 
@@ -2066,25 +2069,40 @@ class Workflow:
                     f"The settings of {cls.kind} are not available here: the apps box has only "
                     f"those of {replay.call.run.kind}, the workflow of this run."
                 )
-            values = {
-                name: replay.call.settings.get(name, field.default)
-                for name, field in cls.Settings.model_fields.items()
-            }
-            return cls.Settings.model_validate(values)
+            return cls._fill_settings(replay.call.settings)
+        return cls._fill_settings(
+            await SettingsOverride.get_workflow_overrides(db_session(), cls.kind)
+        )
+
+    @classmethod
+    def _fill_settings(cls, overrides: dict) -> BaseModel:
         values = {
-            name: await SettingsOverride.workflow_setting(
-                db_session(), kind=cls.kind, field=name, default=field.default
-            )
+            name: overrides.get(name, field.default)
             for name, field in cls.Settings.model_fields.items()
         }
         return cls.Settings.model_validate(values)
+
+    @classmethod
+    def _check_setting(cls, overrides: dict, field: str, value: object) -> object:
+        """``value`` in the type of ``field``. Raises ``ValueError`` when ``Settings`` does not
+        take it beside ``overrides``, the values that an operator saved before."""
+        value = coerce_setting_value(cls.Settings, field=field, value=value)
+        validate_setting_override(
+            cls.Settings,
+            current=cls._fill_settings(overrides).model_dump(),
+            field=field,
+            value=value,
+        )
+        return value
 
     @classmethod
     async def override_setting(cls, field: str, value) -> None:
         """Save an operator's override of one setting. ``None`` removes the override. The
         declared default then applies. Raises ``ValueError``, which the API answers with
         422. Druks checks the two schedule settings here and not against ``Settings``,
-        because they are beside ``every``."""
+        because they are beside ``every``. The apps box checks a setting of its workflow."""
+        # Empty for a workflow that runs in web.
+        in_box = [described["name"] for described in cls._box_settings]
         if cls.every and field in ("schedule", "schedule_enabled"):
             # ast-grep-ignore: rule-2 -- None removes the override; an empty cron is invalid.
             if field == "schedule" and value is not None and not croniter.is_valid(str(value)):
@@ -2097,19 +2115,17 @@ class Workflow:
                 raise ValueError(
                     f"schedule_enabled must be a bool, not {value!r}. Send true or false."
                 )
-        elif field not in cls.Settings.model_fields:
+        elif field not in (in_box or cls.Settings.model_fields):
             raise ValueError(
                 f"{cls.kind} has no setting {field!r}. Set a field that its Settings declares."
             )
         # ast-grep-ignore: rule-2 -- None removes an override; false or empty values can set it.
         elif value is not None:
-            value = coerce_setting_value(cls.Settings, field=field, value=value)
-            validate_setting_override(
-                cls.Settings,
-                current=(await cls.settings()).model_dump(),
-                field=field,
-                value=value,
-            )
+            overrides = await SettingsOverride.get_workflow_overrides(db_session(), cls.kind)
+            if in_box:
+                value = await cls.box.check_setting(cls.kind, overrides, field, value)
+            else:
+                value = cls._check_setting(overrides, field, value)
         await SettingsOverride.set_workflow_setting(
             db_session(), kind=cls.kind, field=field, value=value
         )

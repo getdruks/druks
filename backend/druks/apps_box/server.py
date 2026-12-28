@@ -182,6 +182,16 @@ def create_app(release_name: str) -> SignatureMiddleware:
             return {"starts": starts}
         return await read_tick_rows(workflow(), workflow.manifest, workflow.records)
 
+    @app.post("/_druks/settings")
+    async def post_setting(request: schemas.SettingRequest) -> dict:
+        """The value that core saves, or why the workflow does not take it."""
+        workflow = release.get_workflow(request.kind, request.release)
+        try:
+            value = workflow._check_setting(request.overrides, request.field, request.value)
+        except ValueError as error:
+            return {"refusal": str(error)}
+        return {"value": value}
+
     @app.post("/_druks/runs/{run_id}/step")
     async def post_step(run_id: str, call: schemas.StepCall, request: Request) -> dict:
         workflow = release.get_workflow(call.run.kind, call.run.release)

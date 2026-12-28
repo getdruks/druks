@@ -158,6 +158,7 @@ def declare_workflow(box: BoxClient, workflow: dict, owner: dict) -> None:
             "_release": "" if workflow["fingerprint"] else box.release,
             "_max_depth": MAX_HOPS if workflow["fingerprint"] else 0,
             "_checked_inputs": workflow["checked_inputs"],
+            "_box_settings": workflow["settings"],
             **({"subject": Connection} if workflow["is_on_sign_in"] else {}),
             "_box_row": workflow["row"],
             "_box_file": workflow["file"],

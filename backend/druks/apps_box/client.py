@@ -64,6 +64,21 @@ class BoxClient:
         request = {"release": self.release, "kind": kind, "timer": timer}
         return await self._post_until_answered("/_druks/starts", request, timeout=READ_SECONDS)
 
+    async def check_setting(self, kind: str, overrides: dict, field: str, value: object) -> object:
+        """What ``Workflow._check_setting`` of the workflow ``kind`` gives. This calls one time,
+        because a person waits for the answer."""
+        request = {
+            "release": self.release,
+            "kind": kind,
+            "overrides": overrides,
+            "field": field,
+            "value": value,
+        }
+        answer = await self._post("/_druks/settings", request, timeout=READ_SECONDS)
+        if refusal := answer.get("refusal"):
+            raise ValueError(refusal)
+        return answer["value"]
+
     async def list_held_timers(self, app: str) -> dict[str, list[dict]]:
         """The timers of the rows of ``app`` that hold a time ahead, by workflow. This calls
         one time, because the start of web waits for it."""

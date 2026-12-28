@@ -37,6 +37,7 @@ from druks.accounts.context import (
     current_delivery,
     current_start_confirmed,
 )
+from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.api import runs
@@ -383,6 +384,58 @@ async def test_a_run_keeps_the_settings_that_it_started_with(engine, counter):
     await wait_for(engine, run_id, RunState.FINISHED)
 
     assert counter.read() == 10
+
+
+async def test_an_operator_changes_the_settings_of_a_workflow_of_the_box(
+    engine, client, counter, monkeypatch
+):
+    async with session_scope(engine) as session:
+        await (await Account.get_or_create(session, "admin@example.com")).set_role(Role.ADMIN)
+    client.headers[IDENTITY_HEADER] = "admin@example.com"
+
+    async def save(**changes):
+        body = {"workflowSettings": {"probe.tuned": changes}}
+        return await client.patch("/api/settings/apps", json=body)
+
+    async def read() -> dict:
+        async with get_session(engine) as session:
+            return await SettingsOverride.get_workflow_overrides(session, "probe.tuned")
+
+    await save(size=None)
+    saved = await save(times=50, unit="10")
+    assert saved.status_code == 200, saved.text
+    [probe] = [app for app in saved.json()["apps"] if app["name"] == "probe"]
+    [tuned] = [each for each in probe["workflows"] if each["kind"] == "probe.tuned"]
+    fields = {field["name"]: field for field in tuned["fields"]}
+    assert (fields["times"]["value"], fields["times"]["default"]) == (50, 2)
+    assert (fields["times"]["overridden"], fields["size"]["overridden"]) == (True, False)
+    # The form sends the text of a choice, and the box gives the value of the Literal.
+    assert await read() == {"times": 50, "unit": 10}
+
+    # Only the saved value of the other field makes this one too much.
+    refused = await save(size=3)
+    assert refused.status_code == 422
+    assert "size for each of the times is more than 100" in refused.json()["detail"]
+    unknown = await save(depth=3)
+    assert (unknown.status_code, "no setting 'depth'" in unknown.json()["detail"]) == (422, True)
+
+    down = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r1", secret=SECRET)
+    with monkeypatch.context() as outage:
+        outage.setattr(get_workflow("probe.tuned"), "box", down)
+        away = await save(times=None, size=4)
+    assert (away.status_code, "no change is saved" in away.json()["detail"]) == (503, True)
+    old_box = BoxClient(get_workflow("probe.tuned").box.url, release="r0", secret=SECRET)
+    with monkeypatch.context() as outage:
+        outage.setattr(get_workflow("probe.tuned"), "box", old_box)
+        assert (await save(size=1)).status_code == 502
+    assert await read() == {"times": 50, "unit": 10}
+
+    assert (await save(times=None, size=4)).status_code == 200
+    run_id = await start(engine, "probe.tuned", counter.subject)
+    await wait_for(engine, run_id, RunState.FINISHED)
+    assert counter.read() == 80
+    await save(size=None, unit=None)
+    assert await read() == {}
 
 
 async def test_a_run_of_a_file_reads_when_the_run_before_it_started(engine, place):
@@ -2436,6 +2489,7 @@ async def test_the_pages_the_boards_and_the_counts_are_those_of_web(
         f"/api/probe/diary/{rows.diary_id}",
         "/api/inbox/waiting",
         "/api/apps",
+        "/api/settings/apps",
     ]
 
     for username in ("op@example.com", "second@example.com"):
@@ -2444,12 +2498,14 @@ async def test_the_pages_the_boards_and_the_counts_are_those_of_web(
         for path, (status, body) in zip(paths, expected, strict=True):
             answer = await client.get(path, headers={IDENTITY_HEADER: username})
             found = answer.json()
-            if path == "/api/apps":
+            if path == "/api/settings/apps":
+                body, found = body["apps"], found["apps"]
+            if path in ("/api/apps", "/api/settings/apps"):
                 body, found = (
                     {app["name"]: app for app in roster if app["name"] in APPS}
                     for roster in (body, found)
                 )
-                assert set(found) == set(APPS)
+                assert set(found) == set(APPS) if path == "/api/apps" else "probe" in found
             assert (answer.status_code, found) == (status, body), (username, path)
         if username == "op@example.com":
             # The pages hold a question, a failure and a status to compare.

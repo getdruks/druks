@@ -87,6 +87,15 @@ class StartsRequest(RunReference):
     timer: Timer | None
 
 
+class SettingRequest(RunReference):
+    """What core sends when an operator changes the setting ``field`` of a workflow.
+    ``overrides`` holds the values that core has now, by name."""
+
+    overrides: dict
+    field: str
+    value: JsonValue
+
+
 class Caller(BaseModel, from_attributes=True):
     """The columns of an ``Account`` that the apps box gets of the caller."""
 
