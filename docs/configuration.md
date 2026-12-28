@@ -1678,7 +1678,7 @@ after that reaches that address at that port only. A proxy on a public address
 needs no entry.
 
 When Drukbox cannot load the rules, the browser does not start. See
-["nft could not load the ruleset"](troubleshooting.md#nft-could-not-load-the-ruleset).
+["nft could not load the ruleset"](troubleshooting.md#%E2%80%9Dnft-could-not-load-the-ruleset%E2%80%9D).
 
 **Read only** on a profile makes the browser drop each request that is not a
 GET. It is on when you make the profile. A browser is also read only when the
