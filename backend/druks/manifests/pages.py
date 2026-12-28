@@ -14,6 +14,8 @@ import pydantic
 import pydantic_core
 from sqlalchemy import (
     CTE,
+    Boolean,
+    DateTime,
     Row,
     Select,
     Subquery,
@@ -26,13 +28,19 @@ from sqlalchemy import (
     select,
     union_all,
 )
+from sqlalchemy import column as table_column
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import aliased
-from sqlalchemy.sql import ColumnElement
+from sqlalchemy.sql import ColumnElement, FromClause
+from sqlalchemy.types import TypeEngine
 
 from druks import models, registry, ui
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps import App
+from druks.apps_box.calls import get_page_needs
+from druks.apps_box.exceptions import NotInAppsBoxError
+from druks.apps_box.schemas import OpenQuestion
 from druks.db import db_session
 from druks.durable.enums import STOPPED_STATES, RunState
 from druks.durable.models import Run
@@ -40,6 +48,7 @@ from druks.durable.schemas import SubjectStatus
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
+from druks.services.base import ScopedService, Service
 from druks.ui import constants as ui_constants
 from druks.ui.blocks import get_status_word
 from druks.ui.page import PageFunction, PageRoute
@@ -174,6 +183,23 @@ def get_runs_needing_attention(
 ) -> Subquery:
     """The rows that need the caller or have stopped. A question for someone else
     still takes precedence over a failure on the same row."""
+    if needs := get_page_needs():
+        runs = [
+            run.model_dump(mode="json")
+            for run in needs.row_runs
+            if run.subject_type in subject_types
+        ]
+        rows = get_sent_rows(
+            runs,
+            run_id=Text(),
+            kind=Text(),
+            subject_type=Text(),
+            subject_id=Text(),
+            needs_answer=Boolean(),
+            input_requested_at=DateTime(timezone=True),
+            updated_at=DateTime(timezone=True),
+        )
+        return select(rows).subquery()
     status_runs = Run.get_status_runs([workflow.kind for workflow in app.workflows.all()], account)
     return (
         select(status_runs)
@@ -183,6 +209,73 @@ def get_runs_needing_attention(
         )
         .subquery()
     )
+
+
+def get_sent_rows(rows: list[dict], **columns: TypeEngine) -> FromClause:
+    """``rows``, which core sent to the apps box, as a table with ``columns``."""
+    # A VALUES list cannot be empty, and each of its values is a parameter of the statement.
+    return (
+        func.jsonb_to_recordset(literal(rows, JSONB))
+        .table_valued(*(table_column(name, type_) for name, type_ in columns.items()))
+        .render_derived(with_types=True)
+    )
+
+
+async def list_open_questions(
+    app: type[App], subject_types: Sequence[str], account: Account | None
+) -> list[OpenQuestion]:
+    """The questions for the caller about nothing, or about a row whose type is not in
+    ``subject_types``."""
+    if needs := get_page_needs():
+        return [
+            question for question in needs.questions if question.subject_type not in subject_types
+        ]
+    open_work = (
+        Run.get_open_subjects(
+            workflows=[workflow.kind for workflow in app.workflows.all()],
+            states=(RunState.PARKED,),
+            include_subjectless=True,
+            account=account,
+        )
+        .order_by(None)
+        .subquery()
+    )
+    statement = select(
+        open_work.c.run_id,
+        open_work.c.kind,
+        open_work.c.subject_type,
+        open_work.c.subject_key,
+        open_work.c.input_requested_at.label("since"),
+    ).where(open_work.c.needs_answer, ~has_row_page(open_work, subject_types))
+    return [
+        OpenQuestion.model_validate(dict(row))
+        for row in (await db_session().execute(statement)).mappings()
+    ]
+
+
+async def list_usernames(app: type[App] | None) -> list[str]:
+    """The users that a form offers."""
+    if needs := get_page_needs():
+        return needs.usernames
+    return [user.username for user in await actions.list_users(db_session(), app)]
+
+
+async def list_logins(service: type[Service] | ScopedService) -> list[str]:
+    """The live sign-ins of the caller to ``service`` that a form offers. A body takes the
+    login of a sign-in, so a sign-in with no login is no option."""
+    if needs := get_page_needs():
+        return needs.logins.get(service.slug, [])
+    connections = await service.list_for_account(await Account.get_current(db_session()))
+    return [connection.login for connection in connections if connection.login]
+
+
+def list_form_types(manifest: spec.App) -> set[str]:
+    """The types of the values that the forms of the app can ask for."""
+    values = [field for record in manifest.records for field in record.fields]
+    for workflow in manifest.workflows:
+        for entry in workflow.inputs:
+            values += [entry, *entry.fields]
+    return {value.type for value in values if value.type}
 
 
 def get_records_by_model(app: type[App]) -> dict[type[models.StoredSubject], spec.Record]:
@@ -222,7 +315,8 @@ def list_identities(runs: Sequence[Row]) -> dict[type[App], list[tuple[str, str]
         name = registry.get_workflow(run.kind).app
         if name and run.subject_id:
             app = registry.get_app(name)
-            if app.has_app_file:
+            # The rows of an app of an apps box are in another database.
+            if app.has_app_file and not app.box:
                 identities[app].append((run.subject_type, run.subject_id))
     return identities
 
@@ -293,7 +387,6 @@ async def get_overview_rows(
     failure as its small line."""
     questions = []
     failures = []
-    session = db_session()
     attention = await list_rows_needing_attention(app, account)
     rows_by_model = {}
     for row, *_ in attention:
@@ -321,30 +414,13 @@ async def get_overview_rows(
             )
 
     subject_types = [model.subject_type for model in get_records_by_model(app)]
-    open_work = (
-        Run.get_open_subjects(
-            workflows=[workflow.kind for workflow in app.workflows.all()],
-            states=(RunState.PARKED,),
-            include_subjectless=True,
-            account=account,
-        )
-        .order_by(None)
-        .subquery()
-    )
-    statement = select(
-        open_work.c.input_requested_at,
-        open_work.c.run_id,
-        open_work.c.subject_key,
-        open_work.c.kind,
-    ).where(open_work.c.needs_answer, ~has_row_page(open_work, subject_types))
-
-    for moment, run_id, key, kind in await session.execute(statement):
-        label = app.workflows.get(kind).get_label()
-        link = ui.Link(url=f"/runs/{run_id}")
-        if key:
-            questions.append((moment, run_id, ui.TextValue(key), label, link))
+    for asked in await list_open_questions(app, subject_types, account):
+        label = app.workflows.get(asked.kind).get_label()
+        link = ui.Link(url=f"/runs/{asked.run_id}")
+        if key := asked.subject_key:
+            questions.append((asked.since, asked.run_id, ui.TextValue(key), label, link))
         else:
-            questions.append((moment, run_id, ui.TextValue(label), "", link))
+            questions.append((asked.since, asked.run_id, ui.TextValue(label), "", link))
 
     question_rows = [
         ui.TableRow(
@@ -474,6 +550,25 @@ def list_page_count_queries(app: type[App], waiting: CTE, account: Account | Non
                 rows.c.page
             )
         )
+    return counts
+
+
+async def count_waiting_rows(
+    app: type[App], waiting: list[dict], account: Account
+) -> dict[str, int]:
+    """The count of each page of ``app`` in the apps box, by its address. ``waiting`` holds the
+    ``subject_type`` and the ``subject_id`` of each question of the app for the account."""
+    rows = get_sent_rows(
+        [{**subject, "app": app.name} for subject in waiting],
+        app=Text(),
+        subject_type=Text(),
+        subject_id=Text(),
+    )
+    queries = list_page_count_queries(app, select(rows).cte(), account)
+    counts = {}
+    for _, page, count in await db_session().execute(union_all(*queries)):
+        # The home and the lists count apart, and both can have one address.
+        counts[page] = counts.get(page, 0) + count
     return counts
 
 
@@ -731,6 +826,8 @@ async def get_form_field(
             return ui.MultiSelectField(**shared, options=options, value=default or [])
         return ui.SelectField(**shared, options=options, value=default or "")
     if declaration.type == "agent":
+        if get_page_needs():
+            raise NotInAppsBoxError("The apps box cannot list the agents of a form yet.")
         agents = await Agent.list_public(db_session())
         if declaration.choices:
             agents = [agent for agent in agents if agent.slug in declaration.choices]
@@ -743,8 +840,7 @@ async def get_form_field(
         # The Workflows page has no module, because a Workflow file has no app.
         if module:
             app = registry.get_app_by_module(module.__name__)
-        users = await actions.list_users(db_session(), app)
-        options = [ui.Option(user.username, value=user.username) for user in users]
+        options = [ui.Option(name, value=name) for name in await list_usernames(app)]
         return ui.SelectField(**shared, options=options, value=default or "")
     if declaration.type == "file":
         return ui.UploadField(**shared, value=default)
@@ -845,15 +941,8 @@ def list_form_starts(
 
 async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField:
     """A select of the live sign-ins of the caller to ``service``, on the sign-in named
-    ``value``. A body takes the login of a sign-in, so a sign-in with no login is no
-    option. ``shared`` holds what each field of the form takes."""
-    account = await Account.get_current(db_session())
-    connections = await service.list_for_account(account)
-    options = [
-        ui.Option(connection.login, value=connection.login)
-        for connection in connections
-        if connection.login
-    ]
+    ``value``. ``shared`` holds what each field of the form takes."""
+    options = [ui.Option(login, value=login) for login in await list_logins(service)]
     if not options:
         shared = {
             **shared,
@@ -1419,6 +1508,11 @@ async def get_statuses_for_rows(
     if model.record.name not in app.manifest.subjects:
         return {}
     identities = {row.id: (model.subject_type, str(row.id)) for row in rows}
+    if needs := get_page_needs():
+        sent = {(row.subject_type, row.subject_id): row.status for row in needs.row_statuses}
+        return {
+            row_id: sent.get(identity, SubjectStatus()) for row_id, identity in identities.items()
+        }
     statuses = await app.get_statuses_for_subjects(db_session(), list(identities.values()), account)
     return {row_id: statuses[identity] for row_id, identity in identities.items()}
 
@@ -1863,9 +1957,12 @@ async def list_subject_fields(runs: Sequence[Row], account: Account) -> list[dic
         subject = {"title": None, "subject_type": None, "subject_id": None, "parents": []}
         shown = {"subject_type": run.subject_type, "subject_id": run.subject_id}
         identity = (run.subject_type, run.subject_id)
-        app = registry.get_workflow(run.kind).app
+        workflow = registry.get_workflow(run.kind)
+        app = workflow.app
         if run.subject_id and app not in rows:
-            subject |= {**shown, "title": run.subject_key}
+            # Core cannot tell whether the caller sees an owned row of the apps box.
+            if not (workflow._box_row and workflow._has_owned_rows()):
+                subject |= {**shown, "title": run.subject_key}
         elif run.subject_id and identity in rows[app]:
             row = rows[app][identity]
             parents = await list_parent_links(registry.get_app(app), row)
@@ -2091,7 +2188,8 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
             RunState.SCHEDULED,
             RunState.RUNNING,
         )
-        if is_working_or_stopped and manifest.has_activity(record):
+        # Only core has the lines of the block.
+        if is_working_or_stopped and manifest.has_activity(record) and not get_page_needs():
             main.insert(
                 0, ui.Card(title="What happened", blocks=[ui.SubjectActivity(row, limit=3)])
             )

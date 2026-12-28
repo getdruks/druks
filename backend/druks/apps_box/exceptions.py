@@ -26,6 +26,20 @@ class BoxDownError(DruksError):
     """The apps box did not answer a call. Another call can get the answer."""
 
 
+class BoxNotReachedError(BoxDownError):
+    """The apps box took no call, so the call changed nothing."""
+
+
+class NotInAppsBoxError(DruksError):
+    """The code of an app used a part of Druks that the apps box does not have. The message
+    names the part."""
+
+
+class StartUnconfirmedError(DruksError):
+    """A route started a workflow that the person of the chat must confirm first. It ends the
+    route, so that the route writes nothing."""
+
+
 class AppRefusedError(DruksError):
     """The apps box cannot run an app that Python loads. The message names the part of the
     app and says what to change."""

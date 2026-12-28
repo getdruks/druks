@@ -64,7 +64,7 @@ from druks.mcp.exceptions import (
 )
 from druks.mcp.inbound import check_arguments, get_druks_account_token
 from druks.models import snake_name
-from druks.registry import get_app, iter_apps, iter_bots
+from druks.registry import get_app, iter_apps, iter_bots, iter_workflows
 from druks.settings import get_settings
 
 # The key and the chat that a tool runs with, in place of those of the caller.
@@ -488,13 +488,13 @@ def _list_chat_commands(api: FastAPI, app_names: set[str]) -> dict[str, str]:
     commands = {file.name: get_start_operation(file) for _, file in list_workflow_files()}
     python_apps = set()
     for app in iter_apps():
-        if app.has_app_file:
+        if app.manifest:
             for workflow in app.manifest.workflows:
                 if workflow.runs.on_demand:
                     commands[f"{app.name}.{workflow.name}"] = get_tool_name(
                         get_start_operation(workflow), [app.name], app_names
                     )
-        elif not app.builtin:
+        elif not (app.builtin or app.has_app_file):
             python_apps.add(app.name)
     for route in iter_route_contexts(api.routes):
         if isinstance(route.original_route, APIRoute) and "agent" in route.tags:
@@ -503,6 +503,10 @@ def _list_chat_commands(api: FastAPI, app_names: set[str]) -> dict[str, str]:
                 commands[f"{app_name}.{route.operation_id}"] = get_tool_name(
                     route.operation_id, [app_name], app_names
                 )
+    # Those of the apps box.
+    for workflow in iter_workflows():
+        if workflow._box_file and (operation_id := workflow._box_file["start_operation"]):
+            commands[workflow.kind] = get_tool_name(operation_id, [workflow.app], app_names)
     return commands
 
 
