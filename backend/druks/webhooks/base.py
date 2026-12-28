@@ -202,13 +202,30 @@ class Webhook:
         digest = hashlib.sha256(self.raw_body).hexdigest()
         return claims.get("sub") == delivery and claims.get("body_sha256") == digest
 
+    def _is_managed(self) -> bool:
+        """Whether the manager forwards the events, with its own signature."""
+        service = service_registry.get(self.provider)
+        return bool(service and service.is_managed())
+
+    async def _handle(self) -> Response:
+        """Run the handler of the action."""
+        action = self.get_action()
+        if handler := getattr(self, f"on_{action}", None):
+            return await handler()
+        return await self.on_unhandled(action)
+
+    def _refuse(self, error: PermissionDenied) -> Response:
+        """The answer when Druks refused the account of the delivery. A second delivery gets
+        the same refusal, so the sender gets an acknowledgement."""
+        logger.info("webhook refused: %s", error)
+        return Response(content=b'{"accepted":false,"refused":true}', media_type="application/json")
+
     async def respond(self, session: AsyncSession) -> Response:
         self.raw_body = await self.request.body()
 
-        # The manager forwards a managed service's events with its own signature.
         service = service_registry.get(self.provider)
         try:
-            if service and service.is_managed():
+            if self._is_managed():
                 authentic = await self.request_is_manager_signed()
             else:
                 authentic = await self.request_is_authentic()
@@ -238,26 +255,17 @@ class Webhook:
         # provider then runs the handler again. Without the release, the retry counts as a
         # duplicate until the TTL of the claim ends.
         try:
-            action = self.get_action()
-            handler = getattr(self, f"on_{action}", None)
             token = current_delivery.set(Delivery(provider, key, self.get_actor_id()))
             try:
-                if handler:
-                    response = await handler()
-                else:
-                    response = await self.on_unhandled(action)
+                response = await self._handle()
             finally:
                 current_delivery.reset(token)
             await session.commit()
             return response
         except PermissionDenied as error:
-            # Druks refused the account of the delivery. A second delivery gets the
-            # same answer. The claim thus stays. The sender gets an acknowledgement.
+            # The claim stays, because a second delivery gets the same answer.
             await session.rollback()
-            logger.info("webhook refused: %s", error)
-            return Response(
-                content=b'{"accepted":false,"refused":true}', media_type="application/json"
-            )
+            return self._refuse(error)
         except BaseException:
             await release_delivery(provider, key)
             raise

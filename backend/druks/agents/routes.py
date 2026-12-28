@@ -167,7 +167,7 @@ async def list_agent_details(
                 "channel_name": channels.get(agent.channel_id),
                 "number": numbers.get(agent.number_id),
                 "workflows": [
-                    {"kind": workflow.kind, "agent": workflow.manifest.agent}
+                    {"kind": workflow.kind, "agent": workflow.get_agent_slug()}
                     for workflow in workflows[agent.id]
                 ],
             }
