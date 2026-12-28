@@ -1,5 +1,7 @@
 import argparse
+import asyncio
 import logging
+import os
 from datetime import date
 
 import druks.settings
@@ -220,7 +222,6 @@ def main() -> None:
 
     # An author checks a manifest file with no configured install. Only --step needs one.
     if args.command == "check" and args.artifact == "manifest":
-        import asyncio
         import json
         from pathlib import Path
 
@@ -281,7 +282,15 @@ def main() -> None:
             print(json.dumps(tried["answer"], indent=2))
         return
 
-    settings = druks.settings.load_settings()
+    values = {}
+    if args.command == "apps" and (token := os.environ.get("DRUKS_APPS_BOX_TOKEN")):
+        from .apps_box.startup import fetch_secrets
+
+        try:
+            values = asyncio.run(fetch_secrets(token))
+        except DruksError as error:
+            raise SystemExit(f"druks apps serve: {error}") from error
+    settings = druks.settings.load_settings(**values)
     druks.settings.configure_settings(settings)
     druks.settings.setup_logging(settings)
     druks.settings.ensure_data_dirs(settings)
@@ -320,8 +329,6 @@ def main() -> None:
         return
 
     if args.command == "usage":
-        import asyncio
-
         from .database import create_async_engine_from_url, get_session
         from .usage.reads import list_usage_days
         from .usage.schemas import UsageInstallationResponse
@@ -342,8 +349,6 @@ def main() -> None:
         return
 
     if args.command == "sandboxes":
-        import asyncio
-
         from .browser.sessions import BrowserSession
         from .chat.bridge import Bridge
         from .registry import iter_apps

@@ -24,6 +24,7 @@ from fastapi.routing import APIRoute, _IncludedRouter
 
 # Every /api path that can skip the identity gate. Each addition is deliberate.
 EXEMPT_API_PATHS = {
+    "/api/apps-box/secrets",  # the bearer of an apps box, nothing else
     "/api/secrets/{identity_id}/{name}",  # a box's identity bearer, nothing else
     "/api/{path:path}",  # the JSON-404 catch-all
 }

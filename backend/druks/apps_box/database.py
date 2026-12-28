@@ -33,9 +33,14 @@ def get_login_name(database: str) -> str:
     return f"{database}_box"
 
 
-def get_login_password(settings: Settings) -> str:
+def derive_secret(settings: Settings, label: bytes) -> str:
+    """The secret that the first key of these settings gives for ``label``."""
     first_key = settings.secrets_key.get_secret_value().split(",")[0].strip()
-    return hmac.new(first_key.encode(), _PASSWORD_LABEL, hashlib.sha256).hexdigest()
+    return hmac.new(first_key.encode(), label, hashlib.sha256).hexdigest()
+
+
+def get_login_password(settings: Settings) -> str:
+    return derive_secret(settings, _PASSWORD_LABEL)
 
 
 def create_apps_database(core: Engine, apps: Engine) -> bool:
@@ -119,9 +124,9 @@ def protect_table(apps: Engine, table: str) -> None:
         )
 
 
-def set_login_password(connection: Connection, settings: Settings) -> None:
-    """Give the login of the box the password of these settings. It changes nothing when the
-    server has no such login, or the login of core is not permitted to change it."""
+def set_login_password(connection: Connection, settings: Settings) -> bool:
+    """Give the login of the box the password of these settings. False when the server has no
+    such login, or the login of core is not permitted to change it."""
     url = make_url(settings.apps_database_url.get_secret_value())
     login = get_login_name(url.database)
     if connection.scalar(
@@ -143,6 +148,8 @@ def set_login_password(connection: Connection, settings: Settings) -> None:
             login=Identifier(login),
             verifier=Literal(verifier.decode()),
         )
+        return True
+    return False
 
 
 def _execute(connection: Connection, statement: str, **names: Identifier | Literal) -> None:

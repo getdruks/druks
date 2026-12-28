@@ -24,6 +24,7 @@ from druks.api.transcripts import router as transcripts_router
 from druks.apps.loader import load, load_installed_apps
 from druks.apps.routes import router as apps_router
 from druks.apps_box.database import set_login_password
+from druks.apps_box.secrets import router as apps_box_secrets_router
 from druks.browser.recording_routes import router as browser_recordings_router
 from druks.browser.routes import agent_browser_router
 from druks.browser.routes import router as browser_profiles_router
@@ -201,6 +202,7 @@ app.include_router(lessons_router)
 app.include_router(agents_media_router)
 app.include_router(providers_router)
 app.include_router(secrets_router)
+app.include_router(apps_box_secrets_router)
 app.include_router(browser_profiles_router)
 app.include_router(browser_recordings_router)
 app.include_router(agent_browser_router, dependencies=_identity_gate)
