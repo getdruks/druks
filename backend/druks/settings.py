@@ -508,6 +508,9 @@ class Settings(BaseSettings):
     # The database of the apps box, on the server of ``database_url``. Without a value it is
     # ``druks_apps`` there.
     apps_database_url: SecretStr = Field(default_factory=_get_apps_database_url)
+    # The address of the host where a container reaches the Postgres of the installation. The
+    # apps box gets it in place of a loopback host.
+    apps_database_host: str = Field(default="", alias="DRUKS_APPS_DATABASE_HOST")
     # SQLAlchemy reads a pool size of 0 as unbounded.
     database_pool_size: int = Field(default=20, gt=0, alias="DRUKS_DATABASE_POOL_SIZE")
     database_max_overflow: int = Field(default=30, ge=0, alias="DRUKS_DATABASE_MAX_OVERFLOW")
@@ -615,8 +618,9 @@ class Settings(BaseSettings):
         return self.sandbox_skills_dir or (self.data_dir / "skills")
 
 
-def load_settings() -> Settings:
-    return Settings()  # pyright: ignore[reportCallIssue]
+def load_settings(**values: str) -> Settings:
+    """The settings of the installation. ``values`` win over each source."""
+    return Settings(**values)  # pyright: ignore[reportCallIssue, reportArgumentType]
 
 
 def list_disabled_apps() -> set[str]:

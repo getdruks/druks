@@ -351,6 +351,17 @@ sooner. Drukbox reaps a sandbox at the end of its lease in any case. The
 Drukbox doctor checks the exchange, and `druks doctor` shows that result in
 its `drukbox` check.
 
+The proxy also serves two paths of Druks itself, at names that no DNS answers.
+`SECRETS_PROXY_ROUTES` in `deploy/compose.yaml` names them:
+
+- `https://druks.internal/mcp` is the MCP server, for a sandbox.
+- `https://apps.druks.internal/api/apps-box/secrets` is for the apps box, which
+  asks one time, at its start. It authenticates the bearer of the box and nothing
+  else. It answers the secret that signs the messages between Druks and that box,
+  the URL of the apps database with the login of the box, and the key of the
+  encrypted columns of apps. Druks derives each secret from `secrets_key` and
+  stores none.
+
 Drukbox encrypts the secret entries of each sandbox with `SECRETS_KEY`. The
 installer generates `SECRETS_KEY` in `.env` for the API and the exchange.
 
