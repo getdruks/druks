@@ -1,3 +1,4 @@
+import asyncio
 import threading
 from collections.abc import AsyncIterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,7 +20,7 @@ from druks.durable.live import EventStream
 from druks.settings import get_settings
 from druks.testing import TEST_DATABASE_URL, asgi_client, make_settings
 from druks.tracing import init_tracing
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -29,6 +30,8 @@ from starlette.requests import HTTPConnection
 
 COLLECTOR = "https://collector.example.com/v1/traces"
 TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+# The dashboard marks a read that it repeats.
+REPEATED_READ = {"traceparent": f"{TRACEPARENT[:-2]}00"}
 
 
 @pytest.fixture
@@ -247,10 +250,38 @@ async def test_a_read_leaves_a_trace_unless_its_caller_samples_none(spans, probe
     async with asgi_client(probe) as client:
         await client.get("/health")
         await client.get("/notes/7")
-        # The dashboard marks a read that it repeats.
-        await client.get("/notes/7", headers={"traceparent": f"{TRACEPARENT[:-2]}00"})
+        await client.get("/notes/7", headers=REPEATED_READ)
+        assert (await client.get("/missing", headers=REPEATED_READ)).status_code == 404
 
-    assert sorted(span.name for span in spans()) == ["GET /notes/{note}", "SELECT"]
+    exported = spans()
+    assert sorted(span.name for span in exported) == ["GET /notes/{note}", "SELECT"]
+    assert not [span for span in exported if "druks.repeated_read" in span.attributes]
+
+
+async def test_a_repeated_read_that_fails_or_is_slow_sends_the_span_of_its_request_only(
+    spans, probe
+):
+    @probe.get("/unavailable")
+    async def get_unavailable() -> None:
+        await get_slow(seconds=0)
+        raise HTTPException(502)
+
+    @probe.get("/slow")
+    async def get_slow(seconds: float) -> None:
+        with trace.get_tracer(__name__).start_as_current_span("work"):
+            await asyncio.sleep(seconds)
+
+    async with asgi_client(probe) as client:
+        await client.get("/unavailable", headers=REPEATED_READ)
+        await client.get("/slow?seconds=1.01", headers=REPEATED_READ)
+
+    sent = [
+        (span.name, span.attributes["http.status_code"], span.attributes["druks.repeated_read"])
+        for span in spans()
+    ]
+    assert sent == [("GET /unavailable", 502, True), ("GET /slow", 200, True)]
+    # The parent that the dashboard names is not a span that anything sends.
+    assert [span.parent for span in spans()] == [None, None]
 
 
 async def test_a_stream_sends_the_span_of_its_request_and_none_of_its_polls(spans, probe):
