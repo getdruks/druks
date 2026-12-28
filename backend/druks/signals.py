@@ -38,7 +38,7 @@ def matches(published: dict, filters: dict) -> bool:
     """Whether ``published`` has each value of ``filters``, whose names are the lookups of
     ``subscribe``."""
     for lookup, expected in filters.items():
-        value: Any = published
+        value: object = published
         for part in lookup.split("__"):
             value = value.get(part) if isinstance(value, dict) else None
         if value != expected:

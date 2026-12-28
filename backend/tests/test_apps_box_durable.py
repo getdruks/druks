@@ -3057,6 +3057,22 @@ async def test_a_chain_of_runs_keeps_its_depth_through_a_subscriber(
     assert run.started_by == "workflow"
 
 
+async def test_a_start_that_follows_the_event_of_a_person_names_no_person(
+    engine, counter, account_id
+):
+    token = current_account_id.set(account_id)
+    try:
+        await publish_told(engine, counter, what="start")
+    finally:
+        current_account_id.reset(token)
+    await wait_until_asked(engine, counter)
+
+    [run] = await list_asks(engine, counter)
+    assert run.account_id == account_id
+    [line] = await list_lines(engine, "workflow.scheduled", counter.subject)
+    assert "person" not in line.payload
+
+
 async def wait_until_asked(engine, counter) -> None:
     async with asyncio.timeout(30):
         while not await list_asks(engine, counter):

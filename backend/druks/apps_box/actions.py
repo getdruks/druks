@@ -33,6 +33,7 @@ from .steps import check_start_input, find_workflow
 logger = logging.getLogger(__name__)
 
 # How many events in a row, with no run between them, led to the one that core handles now.
+# Without it, two subscribers that announce to each other never stop.
 event_number: ContextVar[int] = ContextVar("event_number", default=0)
 
 # The run or the request that got an action does it at once. After this time, it is gone.

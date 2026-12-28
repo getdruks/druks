@@ -259,7 +259,8 @@ class Cause(NamedTuple):
 
 
 # The run that published the event that core gives to the apps box now. It has no
-# ``current_workflow``, because the run itself does not go on there.
+# ``current_workflow``, because the run itself does not go on there. Without it, each start
+# counts as the first of its chain, and a chain of runs through the box never stops.
 current_cause: ContextVar[Cause | None] = ContextVar("current_cause", default=None)
 # True while a @step body runs. That step already memoizes an agent run inside it. Such
 # a run does not wrap itself again. Outside a step, an agent run wraps itself in a step.

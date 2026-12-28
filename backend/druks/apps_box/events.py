@@ -23,7 +23,7 @@ from druks.durable.enums import WorkflowEvent
 from druks.durable.exceptions import FatalError
 from druks.manifests import steps as file_steps
 from druks.manifests.constants import MAX_HOPS
-from druks.signals import is_following_event, matches
+from druks.signals import matches
 
 from .actions import do_actions, event_number, notify_failure
 from .calls import to_json_value
@@ -38,7 +38,9 @@ def connect_events(manifest: dict) -> None:
     """Listen to each event that an app or a Workflow file of ``manifest`` takes."""
     takers = defaultdict(lambda: defaultdict(list))
     for app in manifest["apps"]:
-        for taken in app.get("subscriptions", []):
+        if app["status"] != "loaded":
+            continue
+        for taken in app["subscriptions"]:
             takers[taken["topic"]][app["name"], None].append(taken["filters"])
     for workflow in manifest["workflows"]:
         for taken in workflow["subscriptions"]:
@@ -125,12 +127,7 @@ async def _enqueue(topic: str, facts: dict, owners: list[tuple[str | None, str |
 async def send_event(app: str | None, workflow: str | None, event: dict) -> None:
     """Give ``event`` to ``app`` or to the Workflow file ``workflow`` of the apps box, and do
     what the box answers. Core tries for a day."""
-    topic, delivery, cause = event["topic"], event["delivery"], event["cause"]
-    context.current_account_id.set(event["account_id"])
-    context.current_delivery.set(context.Delivery(**delivery) if delivery else None)
-    workflows.current_cause.set(workflows.Cause(**cause) if cause else None)
-    is_following_event.set(True)
-    event_number.set(event["number"])
+    topic = event["topic"]
     owner = app or workflow
     published_at = datetime.fromisoformat(event["published_at"])
 
