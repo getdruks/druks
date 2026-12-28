@@ -84,13 +84,14 @@ export function serviceMethod(service: Service) {
 
 export function serviceSteps(service: Service, method = serviceMethod(service), manual = false) {
   const steps: Step[] = []
-  if (method === 'api_key' || (!service.hasInstall && !service.isOauth && method !== 'jwt')) return ['paste'] as Step[]
+  const personal = method === 'sign_in' && Boolean(service.methods.sign_in)
+  if (method === 'api_key' || (!service.hasInstall && !personal && method !== 'jwt')) return ['paste'] as Step[]
   if (!service.managed) {
     steps.push('create')
     if (!service.returnsCredentials || manual) steps.push('paste')
   }
   if (service.hasInstall) steps.push('approve')
-  if (service.isOauth && !service.sharedMethods.length) steps.push('personal')
+  if (personal) steps.push('personal')
   return steps
 }
 
@@ -104,9 +105,11 @@ export interface Problem {
 
 export function serviceState(service: Service, isAdmin: boolean, timezone: string, agents: string[] = []) {
   const { title, isOauth, grant, sharedMethods, installUrl, managed, facts, isSetUp } = service
+  const hasKeyOrSignIn = Boolean(service.methods.api_key && service.methods.sign_in)
   const peopleOnly = isOauth && !sharedMethods.length
-  const live = service.connections.filter(one => !one.revokedAt)
-  const accounts = service.connections.filter(one => {
+  const connections = isOauth ? service.connections : []
+  const live = connections.filter(one => !one.revokedAt)
+  const accounts = connections.filter(one => {
     if (!one.revokedAt) return true
     if (!['invalid_grant', 'card_changed', 'client_replaced'].includes(one.revokedReason)) return false
     const identity = one.identity.subject ?? connectionIdentity(one)
@@ -220,7 +223,7 @@ export function serviceState(service: Service, isAdmin: boolean, timezone: strin
   const canChange = isAdmin && !managed && isSetUp
   const canContinue = canChange && ((peopleOnly && canSignIn) || (Boolean(installUrl) && service.connectedMethod === 'api_key'))
   return {
-    ...service, group, users, accounts, live, problems, account, left, note, company, peopleOnly,
+    ...service, group, users, accounts, live, problems, account, left, note, company, peopleOnly, hasKeyOrSignIn,
     needsApproval, canSignIn, canSetup, canContinue, canChange, canDisconnect: canChange || accounts.length > 0,
     showCompany: isAdmin || !peopleOnly,
     // With a key that acts, the install replaces the key, and the setup says so.

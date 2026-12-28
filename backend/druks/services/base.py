@@ -333,14 +333,16 @@ class Service:
         cls.Authentication = authentication
         cls.secret_kind = SecretKind.APP_KEY if authentication.jwt else SecretKind.STATIC
         # The card: ``Settings``, then each method's fields. With two shared methods, each is
-        # pasted whole or left out.
+        # pasted whole or left out. So are the key and the sign-in client of a card that takes
+        # one of the two.
         is_exclusive = len(authentication.get_shared_methods()) > 1
+        has_key_or_sign_in = authentication.has_key_or_sign_in()
         pieces: dict = {}
         for name, method in authentication.get_methods():
             for field_name, (annotation, info) in method.fields.items():
                 if field_name in pieces or field_name in settings_base.model_fields:
                     raise TypeError(f"{cls.__name__} declares the field {field_name!r} twice")
-                if is_exclusive and name != "sign_in":
+                if has_key_or_sign_in or (is_exclusive and name != "sign_in"):
                     pieces[field_name] = (
                         annotation | None,
                         FieldInfo.merge_field_infos(info, default=None),
@@ -520,6 +522,10 @@ class Service:
                 ) from None
             row = await VaultSecret.lookup(session, service.secret_kind, Audience.service(slug))
             facts = row.identity if row else {}
+            has_key_or_sign_in = service.Authentication.has_key_or_sign_in()
+            if has_key_or_sign_in and facts.get("client_id") != entry.get("client_id"):
+                # The entry changes the method, and the other method proved the facts.
+                facts = {}
             await service._store(
                 session,
                 settings,
@@ -544,6 +550,15 @@ class Service:
             for name, value in settings.model_dump().items()
             if name not in secrets and value
         } | proven_facts
+        if cls.Authentication.has_key_or_sign_in():
+            has_key = "api_key" in secrets
+            has_client = "client_id" in identity
+            if has_key == has_client:
+                raise ServiceConnectError(
+                    f"Give {cls.title} an API key or a sign-in client. Choose one method."
+                )
+            if has_client and not cls.is_managed() and "client_secret" not in secrets:
+                raise ServiceConnectError(f"Enter the client secret for {cls.title}.")
         audience = Audience.service(cls.slug)
         if cls.Authentication.get_client():
             previous_row = await VaultSecret.lookup(session, cls.secret_kind, audience)
@@ -761,13 +776,29 @@ class Service:
         return cls.Authentication.is_connected(row, grant)
 
     @classmethod
+    async def _get_connected_method(cls) -> str | None:
+        """The method that the stored card is connected with, as
+        ``Authentication.get_connected_method`` says. None with no card."""
+        row = await VaultSecret.lookup(db_session(), cls.secret_kind, Audience.service(cls.slug))
+        if row:
+            grant = await cls.get_grant() if cls.Authentication.oauth else None
+            return cls.Authentication.get_connected_method(row, grant)
+
+    @classmethod
+    async def signs_people_in(cls) -> bool:
+        """Whether people sign in to this service on this Druks. A card that takes a key or a
+        sign-in client signs people in only while it holds the client."""
+        if cls.Authentication.has_key_or_sign_in():
+            return await cls._get_connected_method() == "sign_in"
+        return cls.Authentication.has_sign_in()
+
+    @classmethod
     async def has_login(cls) -> bool:
         """Whether the service holds a login of its own: a pasted key, or the installed app's
         grant. An App's private key is no login."""
-        return (
-            bool(cls.Authentication.api_key or cls.Authentication.oauth)
-            and await cls.is_connected()
-        )
+        if cls.Authentication.api_key or cls.Authentication.oauth:
+            return await cls._get_connected_method() not in (None, "sign_in")
+        return False
 
     @classmethod
     async def check_access(cls, row: VaultSecret) -> None:
@@ -777,7 +808,7 @@ class Service:
         service has no key of its own to ask about."""
         has_verify = cls.verify.__func__ is not Service.verify.__func__
         has_key = (
-            cls.Authentication.get_connected_method(row, None)
+            cls.Authentication.get_connected_method(row, None) in ("api_key", "jwt")
             or not cls.Authentication.get_methods()
         )
         if has_verify and has_key and not cls.is_managed():
@@ -794,8 +825,10 @@ class Service:
         """Verify and store a paste of the service's fields: secrets encrypted, the rest as
         identity facts. On a connected card a blank secret keeps the stored one, and so does a
         plain field that the paste leaves out. A blank plain field clears it. A pasted key
-        ends the installed app's grant: a service holds one method at a time. Another value of a
-        plain field, such as the client ID, revokes every connection, as ``_store`` says."""
+        ends the installed app's grant: a service holds one method at a time. On a card that
+        takes a key or a sign-in client, a pasted key deletes the client, and a pasted client
+        deletes the key. Another value of a plain field, such as the client ID, revokes every
+        connection, as ``_store`` says."""
         if cls.is_configured():
             raise ServiceManagedError(cls.slug)
         fields = cls.settings_model.model_fields
@@ -809,6 +842,12 @@ class Service:
                 name: value for name, value in previous_row.identity.items() if name in fields
             } | dict(previous_row.secrets)
             client_id = payload.get("client_id", "").strip()
+            if cls.Authentication.has_key_or_sign_in():
+                if payload.get("api_key"):
+                    pasted.pop("client_id", None)
+                    pasted.pop("client_secret", None)
+                if client_id:
+                    pasted.pop("api_key", None)
             if client_id and client_id != pasted.get("client_id"):
                 # The stored secret belongs to the client that the paste replaces.
                 pasted.pop("client_secret", None)

@@ -52,7 +52,7 @@ def list_event_values(event: type[WebhookEvent]) -> list[dict]:
     ]
 
 
-def list_events(manifests: dict[str, spec.Manifest]) -> dict[str, WorkflowEventChoice]:
+async def list_events(manifests: dict[str, spec.Manifest]) -> dict[str, WorkflowEventChoice]:
     """Each event that can start a workflow, by its name. ``manifests`` holds each watcher
     that comes with a service by its absolute path, as ``folder.read_folder`` gives it."""
     events = {}
@@ -71,7 +71,7 @@ def list_events(manifests: dict[str, spec.Manifest]) -> dict[str, WorkflowEventC
         if manifest.kind == "Watcher":
             service = services.get(manifest.watches)
             sign_in = None
-            if service and service.Authentication.has_sign_in():
+            if service and await service.signs_people_in():
                 access = list(service.Authentication.get_client().access)
                 sign_in = {"slug": service.slug, "access": access}
             events[manifest.emits.name] = {
