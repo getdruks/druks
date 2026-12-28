@@ -22,12 +22,12 @@ export function copyAgent(agent: Agent): Omit<AgentInput, 'ownerId'> {
   return {
     name: `Copy of ${agent.name}`, description: agent.description, instructions: agent.instructions,
     skills: agent.skills, services: agent.services, harness: agent.harness, model: agent.model,
-    isPrivate: true, picture: null, channelId: null, numberId: null,
+    isPrivate: true, picture: null, channelId: null, numberId: null, parentId: null,
   }
 }
 
 // What the reader's own sign-in at a listed service is. An agent can list a service that
-// is gone from the installation.
+// the installation no longer has.
 export function serviceSignIn(service: AgentService | undefined): string {
   if (!service) return 'Not available now'
   if (service.credential === 'service_login') return "Druks's own account"

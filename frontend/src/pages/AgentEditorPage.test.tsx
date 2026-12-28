@@ -15,7 +15,7 @@ import { AgentEditorPage } from './AgentEditorPage'
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const member: Account = { id: 'member', username: 'member@example.com', isDefault: false, role: 'member' }
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
-const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', numberId: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', number: null, workflows: [] }
+const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', numberId: null, parentId: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', number: null, workflows: [] }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600 }
 
@@ -110,7 +110,7 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
   await waitFor(() => expect(create).toHaveBeenCalledWith({
     name: proposal.name, description: proposal.description, instructions: proposal.instructions,
     skills: proposal.skills, services: proposal.services, harness: proposal.harness, model: proposal.model, isPrivate: false,
-    picture: null, channelId: null, numberId: null,
+    picture: null, channelId: null, numberId: null, parentId: null,
   }))
   expect(localStorage.length).toBe(0)
   expect(chatApi.deletePreview).toHaveBeenCalledWith('draft-1')
@@ -243,8 +243,66 @@ it('cleans the example URL before drafting and ignores the reply after leaving t
   expect(localStorage.getItem('druks:agent-draft:member:new')).toBe(stored)
 })
 
+it('lists the agents for Everyone that you can change, in name order, and saves the choice on New agent', async () => {
+  const parent = { ...agent, id: 'parent', name: 'Coordinator' }
+  vi.mocked(api.agents).mockResolvedValue([
+    agent, parent,
+    { ...agent, id: 'private', name: 'Private', isPrivate: true },
+    { ...agent, id: 'theirs', name: 'Writer', ownerId: other.id, owner: other },
+    { ...agent, id: 'child', name: 'Reader', parentId: parent.id },
+  ])
+  const create = vi.spyOn(api, 'createAgent').mockResolvedValue(agent)
+  renderEditor()
+  await screen.findByRole('option', { name: parent.name })
+  const field = screen.getByRole('combobox', { name: /Shown under/ })
+  expect(within(field).getAllByRole('option').map((option) => option.textContent)).toEqual(['No one', parent.name, agent.name])
+  fireEvent.change(field, { target: { value: parent.id } })
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Helper' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
+  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ parentId: parent.id })))
+})
+
+it('keeps the agent of a coworker on Edit and lets the owner discard or save No one', async () => {
+  const parent = { ...agent, id: 'parent', name: 'Coordinator', ownerId: other.id, owner: other }
+  const child = { ...agent, parentId: parent.id }
+  vi.mocked(api.agent).mockResolvedValue(child)
+  vi.mocked(api.agents).mockResolvedValue([parent, child])
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  renderEditor(member, agent.id)
+  const field = await screen.findByDisplayValue(parent.name)
+  fireEvent.change(field, { target: { value: '' } })
+  expect(screen.getByText('Unsaved change: shown under')).toBeTruthy()
+  expect(within(field).getAllByRole('option')).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(field).toHaveProperty('value', parent.id)
+  fireEvent.change(field, { target: { value: '' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ parentId: null })))
+})
+
+it('disables Shown under for an agent with agents under it and counts only the agents in the list', async () => {
+  vi.mocked(api.agents).mockResolvedValue([agent, { ...agent, id: 'child', name: 'Reader', parentId: agent.id }])
+  renderEditor(member, agent.id)
+  await screen.findByText('1 agent is shown under Reviewer, so it cannot be shown under another agent.')
+  expect(screen.getByDisplayValue('No one')).toHaveProperty('disabled', true)
+})
+
+it('keeps a chosen parent in the field when it is no longer a choice', async () => {
+  const parent = { ...agent, id: 'parent', name: 'Coordinator' }
+  vi.mocked(api.agents).mockResolvedValue([parent])
+  const first = renderEditor()
+  await screen.findByRole('option', { name: parent.name })
+  fireEvent.change(screen.getByRole('combobox', { name: /Shown under/ }), { target: { value: parent.id } })
+  first.unmount()
+  vi.mocked(api.agents).mockResolvedValue([{ ...parent, isPrivate: true }])
+  renderEditor()
+  expect(await screen.findByDisplayValue(parent.name)).toHaveProperty('value', parent.id)
+})
+
 it('opens a copy with the Duplicate fields from the chosen usable agent', async () => {
-  vi.spyOn(api, 'agents').mockResolvedValue([{ ...agent, ownerId: other.id, owner: other }])
+  const source = { ...agent, ownerId: other.id, owner: other, parentId: 'parent' }
+  vi.mocked(api.agent).mockResolvedValue(source)
+  vi.mocked(api.agents).mockResolvedValue([source, { ...agent, id: 'parent', name: 'Coordinator' }])
   vi.spyOn(api, 'agentFromPrompt').mockResolvedValue({ ...agent, name: 'Drafted copy' })
   const create = vi.spyOn(api, 'createAgent')
   const { location } = renderEditor()
@@ -253,6 +311,7 @@ it('opens a copy with the Duplicate fields from the chosen usable agent', async 
   fireEvent.change(screen.getByRole('combobox', { name: 'Copy an existing agent' }), { target: { value: agent.id } })
   await waitFor(() => expect(screen.getByLabelText('Name')).toHaveProperty('value', `Copy of ${agent.name}`))
   expect(location.history).toContain(`/agents/new?duplicate=${agent.id}`)
+  expect(screen.getByDisplayValue('No one')).toBeTruthy()
   expect(screen.getByRole('radio', { name: /^Only you/ })).toHaveProperty('checked', true)
   expect(screen.getByLabelText('Description')).toHaveProperty('value', agent.description)
   expect(screen.getByRole('textbox', { name: 'Instructions' }).textContent).toBe(agent.instructions)
@@ -483,6 +542,15 @@ it('drops an old draft when the saved agent changes', async () => {
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New draft' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ model: 'anthropic/sonnet', isPrivate: true })))
+})
+
+it('keeps a draft when only the parent in the read changes', async () => {
+  const first = renderEditor(member, agent.id)
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Draft name' } })
+  first.unmount()
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, parentId: 'parent' })
+  renderEditor(member, agent.id)
+  expect(await screen.findByLabelText('Name')).toHaveProperty('value', 'Draft name')
 })
 
 it('removes a draft when edits or skill choices return to the saved values', async () => {

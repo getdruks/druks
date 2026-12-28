@@ -22,6 +22,97 @@ AGENT = {
 }
 
 
+async def test_only_setting_a_parent_needs_edit_rights_on_both_agents(tmp_path: Path, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    coworker = await Account.get_or_create(druks_db, "coworker@example.com")
+    headers = {IDENTITY_HEADER: owner.username}
+    with header_client(tmp_path) as client:
+        parent = client.post(
+            "/api/agents",
+            json={**AGENT, "name": "Coordinator"},
+            headers={IDENTITY_HEADER: coworker.username},
+        ).json()
+        agent = client.post("/api/agents", json=AGENT, headers=headers).json()
+        url = f"/api/agents/{agent['id']}"
+        update = {**agent, "parentId": parent["id"]}
+        assert client.put(url, json=update, headers=headers).status_code == 403
+        assigned = client.put(url, json=update, headers={IDENTITY_HEADER: admin.username})
+        assert assigned.json()["parentId"] == parent["id"]
+        renamed = client.put(url, json={**update, "name": "Reviewer A"}, headers=headers)
+        assert renamed.json()["parentId"] == parent["id"]
+        detached = client.put(url, json={**renamed.json(), "parentId": None}, headers=headers)
+        assert detached.json()["parentId"] is None
+
+
+async def test_an_agent_cannot_be_shown_under_itself_or_at_a_second_level(tmp_path: Path, druks_db):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    with header_client(tmp_path) as client:
+        client.headers[IDENTITY_HEADER] = owner.username
+        parent = client.post("/api/agents", json={**AGENT, "name": "Coordinator"}).json()
+        child = client.post("/api/agents", json={**AGENT, "parentId": parent["id"]}).json()
+        assert child["parentId"] == parent["id"]
+        other = client.post("/api/agents", json={**AGENT, "name": "Other"}).json()
+        for agent, new_parent in ((other, other), (other, child), (parent, other)):
+            response = client.put(
+                f"/api/agents/{agent['id']}", json={**agent, "parentId": new_parent["id"]}
+            )
+            assert response.status_code == 422
+
+
+async def test_a_missing_private_or_deleted_agent_cannot_be_a_parent(tmp_path: Path, druks_db):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    with header_client(tmp_path) as client:
+        client.headers[IDENTITY_HEADER] = owner.username
+        parent = client.post(
+            "/api/agents", json={**AGENT, "name": "Coordinator", "isPrivate": True}
+        ).json()
+        child = {**AGENT, "parentId": parent["id"]}
+        assert client.post("/api/agents", json=child).status_code == 422
+        client.delete(f"/api/agents/{parent['id']}")
+        assert client.post("/api/agents", json=child).status_code == 404
+        missing = {**AGENT, "parentId": "missing"}
+        assert client.post("/api/agents", json=missing).status_code == 404
+
+
+async def test_an_agent_is_under_its_parent_only_while_the_parent_has_a_row_of_its_own(
+    tmp_path: Path, druks_db
+):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    with header_client(tmp_path) as client:
+        client.headers[IDENTITY_HEADER] = owner.username
+        parent = client.post("/api/agents", json={**AGENT, "name": "Coordinator"}).json()
+        child = client.post("/api/agents", json={**AGENT, "parentId": parent["id"]}).json()
+        parent_url = f"/api/agents/{parent['id']}"
+        child_url = f"/api/agents/{child['id']}"
+        client.put(parent_url, json={**parent, "isPrivate": True})
+        alone = client.get(child_url).json()
+        assert alone["parentId"] is None
+        assert client.put(child_url, json=child).json()["parentId"] is None
+        edit = client.put(child_url, json={**alone, "description": "Check the change."})
+        assert edit.status_code == 200
+        other = client.post("/api/agents", json={**AGENT, "name": "Other"}).json()
+        moved = client.put(parent_url, json={**parent, "parentId": other["id"]})
+        assert moved.json()["parentId"] == other["id"]
+        assert client.get(child_url).json()["parentId"] is None
+        client.put(parent_url, json=parent)
+        assert client.get(child_url).json()["parentId"] == parent["id"]
+        client.delete(parent_url)
+        assert client.get(child_url).json()["parentId"] is None
+
+
+async def test_two_agents_never_name_each_other_as_parent(tmp_path: Path, druks_db):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    with header_client(tmp_path) as client:
+        client.headers[IDENTITY_HEADER] = owner.username
+        parent = client.post("/api/agents", json={**AGENT, "name": "Coordinator"}).json()
+        child = client.post("/api/agents", json={**AGENT, "parentId": parent["id"]}).json()
+        parent_url = f"/api/agents/{parent['id']}"
+        client.put(parent_url, json={**parent, "isPrivate": True})
+        swapped = client.put(parent_url, json={**parent, "parentId": child["id"]})
+        assert swapped.json()["parentId"] == child["id"]
+
+
 async def test_create_accepts_a_picture_and_an_admin_channel(tmp_path: Path, druks_db, monkeypatch):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")
@@ -78,6 +169,7 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
             "ownerId": owner.id,
             "channelId": "C1",
             "numberId": None,
+            "parentId": None,
             "picture": None,
         }
         assert (

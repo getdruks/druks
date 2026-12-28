@@ -46,14 +46,15 @@ test('a private agent shows to its owner only', async ({ page, request, browser 
   const sharedId = await createAgent(member.request, sharedName, false)
 
   await member.goto('/agents')
-  const yours = member.getByRole('region', { name: 'Yours' })
-  for (const [name, access] of [[privateName, 'Only you'], [sharedName, 'Everyone']]) {
-    await expect(yours.getByRole('listitem').filter({ has: member.getByRole('link', { name, exact: true }) })).toContainText(access)
-  }
+  await member.getByRole('button', { name: 'Yours' }).click()
+  const yours = member.getByRole('table', { name: 'Agents' })
+  await expect(yours.getByRole('row', { name: privateName })).toContainText('Only you')
+  await expect(yours.getByRole('row', { name: sharedName }).getByRole('cell', { name: 'You', exact: true })).toBeVisible()
   await member.close()
 
   await page.goto('/agents')
-  await expect(page.getByRole('region', { name: 'From coworkers' }).getByRole('link', { name: sharedName, exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'From coworkers' }).click()
+  await expect(page.getByRole('table', { name: 'Agents' }).getByRole('link', { name: sharedName, exact: true })).toBeVisible()
   await page.getByRole('searchbox', { name: 'Search agents' }).fill(privateName)
   await expect(page.getByRole('status').filter({ hasText: 'No agents match your search.' })).toBeVisible()
   const agents: Agent[] = await (await request.get('/api/agents')).json()
@@ -90,7 +91,8 @@ test('an agent given to a member for the member only leaves the admin', async ({
   await page.getByRole('button', { name: 'Save changes' }).click()
   await expect(page).toHaveURL('/agents')
   expect((await request.get(`/api/agents/${givenId}`)).status()).toBe(404)
-  await expect(page.getByRole('region', { name: 'Yours' }).getByRole('link', { name: keptName, exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Yours' }).click()
+  await expect(page.getByRole('table', { name: 'Agents' }).getByRole('link', { name: keptName, exact: true })).toBeVisible()
 
   await member.goto(`/agents/${givenId}/edit`)
   await expect(member.getByRole('heading', { name: `Edit ${givenName}`, exact: true })).toBeVisible()
@@ -107,14 +109,14 @@ test('a tab that changes person shows the agents of the new person', async ({ br
   await secondContext.close()
 
   await tab.goto('/agents')
-  const yours = tab.getByRole('region', { name: 'Yours' })
-  await expect(yours.getByRole('link', { name: firstName, exact: true })).toBeVisible()
+  const agents = tab.getByRole('table', { name: 'Agents' })
+  await expect(agents.getByRole('link', { name: firstName, exact: true })).toBeVisible()
   await tab.context().setExtraHTTPHeaders(secondHeader)
   await expect(tab.getByRole('link', { name: firstName, exact: true })).toBeHidden()
-  await expect(yours.getByRole('link', { name: secondName, exact: true })).toBeVisible()
+  await expect(agents.getByRole('link', { name: secondName, exact: true })).toBeVisible()
 
   await tab.reload()
-  await expect(yours.getByRole('link', { name: secondName, exact: true })).toBeVisible()
+  await expect(agents.getByRole('link', { name: secondName, exact: true })).toBeVisible()
   await expect(tab.getByRole('link', { name: firstName, exact: true })).toBeHidden()
   await tab.close()
 })

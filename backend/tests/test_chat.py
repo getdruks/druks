@@ -4140,6 +4140,7 @@ async def test_a_run_tells_the_person_itself_once_the_agent_no_longer_answers_th
         druks_db,
         editor=owner,
         owner_id=owner.id,
+        parent_id=None,
         channel_id=None,
         number_id=None,
         picture=None,
@@ -4441,6 +4442,7 @@ async def test_each_agent_turn_answers_by_the_agents_instructions_at_that_turn(
             await agent.replace(
                 druks_db,
                 editor=owner,
+                parent_id=None,
                 channel_id=None,
                 number_id=None,
                 picture=None,
@@ -4942,6 +4944,7 @@ async def test_a_task_run_refuses_once_a_public_agent_turns_private(druks_db, mo
         druks_db,
         editor=owner,
         owner_id=owner.id,
+        parent_id=None,
         channel_id=None,
         number_id=None,
         picture=None,

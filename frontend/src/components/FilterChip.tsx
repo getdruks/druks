@@ -1,10 +1,12 @@
+import type { ReactNode } from 'react'
+
 import { Button } from './Control'
 
 interface FilterChipProps<T extends string> {
   value: T
   current: T
   onSelect: (next: T) => void
-  label: string
+  label: ReactNode
   disabled?: boolean
 }
 

@@ -583,23 +583,41 @@ Its picker lists only agents that you can use.
 **Duplicate first** in the delete dialog creates a private copy for you. The dialog
 stays open. **Delete agent** then deletes the original.
 
-The Agents page lists only the agents that you can use, admins included. Your own
-agents show under **Yours**. Other people's public agents show under **From coworkers**.
-Only its owner can open a private agent, also from its link. To an admin, another
-person's private agent does not exist.
-Search matches names and descriptions.
+The Agents page opens with **All** selected. It shows all the agents you can use.
+Select **Yours** to see your agents or **From coworkers** to see public agents
+that other people own. Search matches names and descriptions. Each filter shows
+the number of matches. Only the owner can open a private agent, even with a
+direct link. This rule also applies to admins.
+
+In **Who it is**, use **Shown under** to put the agent inside the row of an
+agent for **Everyone** that you can change. That agent must have a row of its
+own. This changes only where the Agents page shows the agent. People and
+workflows use it as before. Choose **No one** to give the agent its own row.
+
+The row of an agent with agents under it has an arrow and a count. Select the
+arrow to see them. The count includes only the agents that you can use. While
+an agent is private or deleted, the agents shown under it have rows of their
+own. A search or a filter opens each row with a match inside.
+
+The table shows the most recently used agents first. Agents with no use in the
+last 7 days come last, in name order. Each row shows the owner. It also
+shows the model, but not on a page of medium width, such as a tablet.
+**You** means you own the agent. For a private agent, the row shows **Only you**
+and who pays, if known. For an agent with a Slack channel, it shows the channel.
 Each row opens the agent page. Its menu offers Duplicate to everyone who can see it.
 It also offers Edit and Delete when you can change it.
-The list shows the model, access or owner, and the Slack channel when it has one.
+
 **Last 7 days** shows runs and the cost of runs plus chat turns in the 7 days
-before now. The runs are those that a chat with the agent starts, and those of a workflow
+before now. **No runs** means the agent had no runs and no cost in that time.
+The runs are those that a chat with the agent starts, and those of a workflow
 that worked as the agent. The run count and run cost include only workflows that you
 can use.
 Two people can thus see different numbers for the same agent. Chat-turn cost includes
 all of the agent's turns except Try it. **Used** is the last ask in that period: a person's message,
 including a Slack message, or a run of a workflow that you can use.
 Druks's internal messages do not count as asks. A person counts once when they ask
-in that period. When there is no ask, the row shows no **Used** line.
+in that period. When there is no ask, the row shows no **Used** line. A row
+inside another row never shows it.
 
 In a new web conversation, choose the agent in **Talk to**. The list shows only the
 agents that you can talk to. The conversation list and the conversation header show the
