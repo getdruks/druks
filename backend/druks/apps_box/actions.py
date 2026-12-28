@@ -1,6 +1,7 @@
 """What core does for the apps box after a step or a route: the actions that it saved."""
 
 import logging
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
@@ -29,6 +30,9 @@ from .models import Action, Receipt
 from .steps import check_start_input, find_workflow
 
 logger = logging.getLogger(__name__)
+
+# How many events in a row, with no run between them, led to the one that core handles now.
+event_number: ContextVar[int] = ContextVar("event_number", default=0)
 
 # The run or the request that got an action does it at once. After this time, it is gone.
 _WAIT_FOR_CALLER = timedelta(minutes=1)
@@ -101,6 +105,7 @@ async def run_action(action: dict) -> dict:
     context.current_delivery.set(context.Delivery(**delivery) if delivery else None)
     if event := action["event"]:
         is_following_event.set(True)
+        event_number.set(event["number"])
         current_cause.set(Cause(**event["cause"]) if event["cause"] else None)
     result = {}
     try:

@@ -42,7 +42,8 @@ class Action(Uuid7Pk, AppsBase):
     account_id: Mapped[str | None]
     # The webhook delivery of the call. A run that core then starts runs as its person.
     delivery: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
-    # For an action of a subscriber: when its event was published, and the ``Cause`` of it.
+    # For an action of a subscriber: when its event was published, its ``Cause``, and its
+    # number.
     event: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     op: Mapped[str]
     name: Mapped[str]

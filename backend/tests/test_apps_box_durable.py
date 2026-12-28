@@ -3000,6 +3000,16 @@ async def test_a_chain_at_the_limit_starts_no_run_of_a_file(engine, apps_engine)
     assert f"a chain of {MAX_HOPS + 1} runs" in line.payload["summary"]
 
 
+async def test_subscribers_that_announce_to_each_other_stop_at_the_limit(
+    engine, counter, caplog, list_actions
+):
+    await publish_told(engine, counter, what="loop")
+    await wait_until(lambda: "it ends a chain of" in caplog.text)
+    await wait_for_jobs()
+
+    assert counter.read() == MAX_HOPS
+
+
 async def test_a_late_event_cancels_only_a_run_from_before_it(
     engine, counter, monkeypatch, list_actions
 ):

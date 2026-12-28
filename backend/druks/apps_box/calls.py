@@ -110,7 +110,7 @@ class EventCall(RouteCall):
     def __init__(self, request: schemas.EventRequest) -> None:
         super().__init__(request)
         self.delivery = request.delivery.model_dump() if request.delivery else None
-        self.event = request.model_dump(mode="json", include={"published_at", "cause"})
+        self.event = request.model_dump(mode="json", include={"published_at", "cause", "number"})
 
     def __str__(self) -> str:
         return f"event {self.request.topic}"

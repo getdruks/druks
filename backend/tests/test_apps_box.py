@@ -644,6 +644,13 @@ async def announce(counter_id: int, **facts) -> None:
     await (await Counter.get(id=counter_id)).announce("probe.repeated", counter_id=counter_id)
 
 
+@subscribe("probe.told", what="loop")
+async def announce_again(counter_id: int, **facts) -> None:
+    counter = await Counter.get(id=counter_id)
+    counter.count += 1
+    await counter.announce("probe.told", counter_id=counter_id, what="loop")
+
+
 @subscribe("probe.repeated")
 async def start_again(counter_id: int, **facts) -> None:
     await Ask.start(subject=await Counter.get(id=counter_id))

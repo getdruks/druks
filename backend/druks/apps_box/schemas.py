@@ -199,6 +199,8 @@ class EventRequest(BaseModel):
     published_at: AwareDatetime
     # The run that published it, as ``workflows.Cause``.
     cause: dict | None
+    # Its place in a row of events with no run between them.
+    number: int
     # For the event of a watcher on a sign-in, as ``manifests.datastructures.EventSignIn``.
     sign_in: dict | None
     # What a ``RouteRequest`` says of the caller. An event has no caller and no chat.

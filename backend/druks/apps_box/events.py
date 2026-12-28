@@ -15,17 +15,17 @@ from dbos import error as dbos_error
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid_utils.compat import uuid7
 
-from druks import registry
+from druks import registry, workflows
 from druks.accounts import context
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import bound_session, enqueue_in_transaction, step_session
 from druks.durable.enums import WorkflowEvent
 from druks.durable.exceptions import FatalError
 from druks.manifests import steps as file_steps
+from druks.manifests.constants import MAX_HOPS
 from druks.signals import is_following_event, matches
-from druks.workflows import Cause, current_cause, get_cause
 
-from .actions import do_actions, notify_failure
+from .actions import do_actions, event_number, notify_failure
 from .calls import to_json_value
 from .constants import EVENT_FAILED_REASON, EVENT_WORKFLOW, GIVE_UP_AFTER
 from .steps import check_start_input, find_workflow
@@ -70,10 +70,19 @@ def _make_receiver(owners: dict[tuple[str | None, str | None], list[dict]]):
 
 async def _enqueue(topic: str, facts: dict, owners: list[tuple[str | None, str | None]]) -> None:
     """Save a job for each of ``owners`` in the transaction of the publish."""
+    # The depth of a run limits a chain with runs in it.
+    number = 1 if workflows.current_workflow.get(None) else event_number.get() + 1
+    if number > MAX_HOPS:
+        logger.error(
+            "The event %s goes to nobody: it ends a chain of %s events with no run between them.",
+            topic,
+            number,
+        )
+        return
     delivery = context.current_delivery.get()
 
     async def describe(session: AsyncSession) -> dict:
-        cause = await get_cause(session)
+        cause = await workflows.get_cause(session)
         return {
             "topic": topic,
             "facts": facts,
@@ -81,6 +90,7 @@ async def _enqueue(topic: str, facts: dict, owners: list[tuple[str | None, str |
             "delivery": delivery._asdict() if delivery else None,
             "published_at": datetime.now(UTC).isoformat(),
             "cause": cause._asdict() if cause else None,
+            "number": number,
         }
 
     async def enqueue(session: AsyncSession, event: dict, publish_id: str) -> None:
@@ -119,8 +129,9 @@ async def send_event(app: str | None, workflow: str | None, event: dict) -> None
     topic, delivery, cause = event["topic"], event["delivery"], event["cause"]
     context.current_account_id.set(event["account_id"])
     context.current_delivery.set(context.Delivery(**delivery) if delivery else None)
-    current_cause.set(Cause(**cause) if cause else None)
+    workflows.current_cause.set(workflows.Cause(**cause) if cause else None)
     is_following_event.set(True)
+    event_number.set(event["number"])
     owner = app or workflow
     published_at = datetime.fromisoformat(event["published_at"])
 
