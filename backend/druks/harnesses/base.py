@@ -139,10 +139,25 @@ class Harness(ABC):
         raise exceptions.HarnessError(f"{cls.name} prices no session files.")
 
     @classmethod
-    def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
-        """The arguments of each call to ``tool`` of the MCP server ``server`` among
+    def list_mcp_calls(cls, tool_calls: list[dict], server: str) -> list[tuple[str, dict]]:
+        """The tool and the arguments of each call to the MCP server ``server`` among
         ``tool_calls``: the tool calls of a chat reply that this harness wrote, as its ACP
         adapter reported them."""
+        raise exceptions.HarnessError(f"{cls.name} has no ACP adapter.")
+
+    @classmethod
+    def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
+        """The arguments of each call to ``tool`` of the MCP server ``server`` among
+        ``tool_calls``."""
+        return [
+            arguments for name, arguments in cls.list_mcp_calls(tool_calls, server) if name == tool
+        ]
+
+    @classmethod
+    def get_web_tool(cls, tool_call: dict) -> str | None:
+        """The name of the harness's own web tool, which reads a page or the results of a
+        search, that ``tool_call`` called, or None. ``tool_call`` is as ``list_mcp_calls``
+        takes it."""
         raise exceptions.HarnessError(f"{cls.name} has no ACP adapter.")
 
     @classmethod

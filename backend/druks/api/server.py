@@ -50,6 +50,7 @@ from druks.files.routes import router as files_router
 from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
 from druks.inbox.routes import router as inbox_router
+from druks.lessons.routes import router as lessons_router
 from druks.manifests.exceptions import ManifestError
 from druks.manifests.routes import router as workflows_router
 from druks.manifests.tables import check_file_tables
@@ -384,6 +385,7 @@ app.include_router(auth_router)
 app.include_router(teams_router)
 app.include_router(workflows_router)
 app.include_router(agents_router)
+app.include_router(lessons_router)
 app.include_router(agents_media_router)
 app.include_router(providers_router)
 app.include_router(secrets_router)

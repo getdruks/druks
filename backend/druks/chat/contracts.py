@@ -39,3 +39,10 @@ class ImprovedInstructionsOutput(InstructionOutput):
 
     def to_result(self) -> str:
         return self.instructions
+
+
+class LessonProposalOutput(InstructionOutput):
+    # At most one change to a saved agent's lessons: the rule with one clause of why, and
+    # the ids of the accepted lessons that it replaces. An empty ``text`` changes nothing.
+    text: str
+    replaces: list[str]

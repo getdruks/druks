@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 
 from dbos import DBOS, StepOptions
@@ -5,7 +6,7 @@ from dbos import DBOS, StepOptions
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
-from druks.db import db_session
+from druks.db import atomic, db_session
 from druks.durable.engine import step_session
 from druks.exceptions import PermissionDenied, ValidationError
 from druks.harnesses.connections import connect_subscription
@@ -13,13 +14,21 @@ from druks.harnesses.exceptions import ConnectError, HarnessError
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import OpenAiProvider
 from druks.harnesses.registry import get_harnesses
+from druks.lessons.constants import LESSONS_CAP
+from druks.lessons.enums import LessonState
+from druks.lessons.models import Lesson
+from druks.locks import lock
 from druks.services.sign_ins import list_sign_ins
 from druks.skills.models import Skill
-from druks.workflows import FatalError, Workflow
+from druks.workflows import FatalError, Workflow, step
 
 from . import service
 from .app import Chat
-from .models import Conversation
+from .constants import LESSON_REVIEW_WORKFLOW
+from .enums import MessageRole
+from .models import Conversation, Message
+
+logger = logging.getLogger(__name__)
 
 
 class RunTask(Workflow):
@@ -129,6 +138,145 @@ class ImproveInstructions(Workflow):
 
     async def run(self, instructions: str) -> str:
         return await Chat.improve_instructions(instructions=instructions)
+
+
+class ProposeLesson(Workflow):
+    """Reviews the conversation's messages from the last review up to ``until_message_id``,
+    and proposes at most one change to the agent's lessons. Returns the proposal's id.
+
+    The starter passes ``until_message_id``, so a recovered run reads the same messages as
+    the agent call that it resumes. The run belongs to the default account, and only that
+    account sees it: its prompt holds the conversation."""
+
+    async def run_multistep(self, conversation_id: str, until_message_id: str) -> str | None:
+        # The reviews of a conversation take turns, so each one reads the mark that the one
+        # before it stored.
+        async with lock(f"chat:{conversation_id}:review"):
+            return await self.propose(conversation_id, until_message_id)
+
+    @step
+    async def propose(self, conversation_id: str, until_message_id: str) -> str | None:
+        """Store the proposal with the reply that asks about it. A turn can end during the
+        model call, so the newest reply is read again under the lock of the turns."""
+        session = db_session()
+        conversation = await session.get(Conversation, conversation_id)
+        if not conversation.has_lesson_reviews:
+            return
+        if (await conversation.get_newest_written_message(session)).asks:
+            return
+        until = await session.get(Message, until_message_id)
+        reviewed_messages, new_messages = await conversation.list_messages_for_review(
+            session, until
+        )
+        if not any(message.role == MessageRole.USER for message in new_messages):
+            return
+        agent = conversation.agent
+        lessons = await Lesson.list_for_agent(session, agent)
+        messages = [
+            {
+                "role": "person" if message.role == MessageRole.USER else "agent",
+                "text": message.review_text,
+            }
+            for message in [*reviewed_messages, *new_messages]
+        ]
+        proposal = await Chat.propose_lesson(
+            agent=agent.prompt,
+            lessons=[{"id": lesson.id, "text": lesson.text} for lesson in lessons],
+            waiting_rules=[
+                lesson.text
+                for lesson in await Lesson.list_for_agent(
+                    session, agent, states=(LessonState.UNSENT, LessonState.PROPOSED)
+                )
+                if lesson.state == LessonState.PROPOSED
+                or lesson.corrected_by == conversation.account_id
+            ],
+            declined_rules=[
+                lesson.text
+                for lesson in await Lesson.list_for_agent(
+                    session, agent, states=(LessonState.WITHDRAWN, LessonState.DECLINED)
+                )
+                if lesson.state == LessonState.DECLINED
+                or lesson.corrected_by == conversation.account_id
+            ],
+            size=sum(len(lesson.text) for lesson in lessons),
+            cap=LESSONS_CAP,
+            reviewed_messages=messages[: len(reviewed_messages)],
+            new_messages=messages[len(reviewed_messages) :],
+        )
+        logger.info(
+            "The review of conversation %s read %d new messages for agent %s.",
+            conversation.id,
+            len(new_messages),
+            agent.id,
+        )
+        text = proposal.text.strip()
+        outside_read = None
+        if text:
+            outside_read = await Conversation.get_outside_read(
+                session, [*reviewed_messages, *new_messages]
+            )
+        lesson = None
+        async with lock(f"chat:{conversation.id}:delivery"), atomic():
+            newest = await conversation.get_newest_written_message(session)
+            if newest.asks:
+                logger.info(
+                    "The review of conversation %s stores nothing: reply %s asks the person.",
+                    conversation.id,
+                    newest.id,
+                )
+                return
+            conversation.reviewed_message_id = until.id
+            if text:
+                try:
+                    lesson = await Lesson.propose(
+                        session,
+                        agent_id=agent.id,
+                        text=text,
+                        corrected_by=conversation.account_id,
+                        conversation_id=conversation.id,
+                        replaces=proposal.replaces,
+                        outside_read=outside_read,
+                    )
+                except ValidationError as error:
+                    # The review read the messages. A later review reads only newer ones.
+                    logger.info(
+                        "Druks drops the lesson that the review of conversation %s proposed: %s",
+                        conversation.id,
+                        error,
+                    )
+                    return
+                replaced_size = sum(
+                    len(replaced.text) for replaced in lessons if replaced.id in lesson.replaces
+                )
+                logger.info(
+                    "Lesson %s of agent %s is proposed. It replaces %d lessons of %d "
+                    "characters with %d.",
+                    lesson.id,
+                    agent.id,
+                    len(lesson.replaces),
+                    replaced_size,
+                    len(lesson.text),
+                )
+                await service.ask_about_lesson(session, conversation, lesson)
+        if lesson:
+            await service.publish(conversation.id, {"type": "messages"})
+            return lesson.id
+
+
+@DBOS.workflow(name=LESSON_REVIEW_WORKFLOW)
+async def start_review(conversation_id: str, until_message_id: str) -> None:
+    """DBOS runs this when the conversation stayed quiet: ``service.queue_review`` delays
+    it. The start names no account, so the review runs as the default account."""
+    options = StepOptions(name="chat.lesson_review.read")
+    if await DBOS.run_step_async(options, has_lesson_reviews, conversation_id):
+        await ProposeLesson.start(
+            subject=None, conversation_id=conversation_id, until_message_id=until_message_id
+        )
+
+
+async def has_lesson_reviews(conversation_id: str) -> bool:
+    async with step_session() as session:
+        return (await session.get(Conversation, conversation_id)).has_lesson_reviews
 
 
 @DBOS.workflow(name="chat.wait_for_sign_in")

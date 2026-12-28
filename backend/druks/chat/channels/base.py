@@ -49,6 +49,12 @@ class Channel:
         channel_registry.register(cls)
 
     @classmethod
+    def shows_question(cls, ask: dict) -> bool:
+        """Whether the channel shows the question's fields as inputs, or its choices as
+        buttons."""
+        return cls.has_inputs if ask["fields"] else cls.has_buttons
+
+    @classmethod
     async def get_prompt_context(cls, session: AsyncSession, conversation: Conversation) -> dict:
         """Facts about where the conversation lives, for the Bot's prompt."""
         return {}

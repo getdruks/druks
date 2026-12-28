@@ -1174,7 +1174,7 @@ returns the harness shapes and the secret refs for every MCP server of a
 sandbox: the workspace's servers and the enabled registry servers. With
 `services=`, it returns only the registry servers that the list names. Druks
 passes the list of a saved agent. An instruction that declares
-`include_mcp=False` gets none of them. With `include_mcp=None`, a call as a saved
+`include_mcp=False` gets none of them, and no app of the subscription. With `include_mcp=None`, a call as a saved
 agent gets them as with `include_mcp=True`, and a call with no saved agent gets
 none. `agent_services=` on a call as a saved agent keeps only the services of
 the agent that the list names: the registry server and the sign-in of each one.

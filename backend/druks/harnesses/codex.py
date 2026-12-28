@@ -346,17 +346,24 @@ class CodexHarness(Harness):
         return cost, dict(tokens) or None
 
     @classmethod
-    def list_mcp_arguments(cls, tool_calls: list[dict], server: str, tool: str) -> list[dict]:
+    def list_mcp_calls(cls, tool_calls: list[dict], server: str) -> list[tuple[str, dict]]:
         """The adapter marks an MCP call. The input of a marked call holds the server, the
         tool, and the arguments."""
         mcp_calls = [
             call["rawInput"] for call in tool_calls if call.get("_meta", {}).get("is_mcp_tool_call")
         ]
         return [
-            mcp_call["arguments"]
+            (mcp_call["tool"], mcp_call["arguments"])
             for mcp_call in mcp_calls
-            if (mcp_call["server"], mcp_call["tool"]) == (server, tool)
+            if mcp_call["server"] == server
         ]
+
+    @classmethod
+    def get_web_tool(cls, tool_call: dict) -> str | None:
+        """The adapter marks a web search in its input. Its action opens a page, finds in
+        one, or searches."""
+        if (tool_call.get("rawInput") or {}).get("type") == "webSearch":
+            return "webSearch"
 
     @classmethod
     def get_acp_session(

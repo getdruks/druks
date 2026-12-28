@@ -291,6 +291,7 @@ level.
 
 **Include apps** is off by default. When it is on, a run loads the apps of the
 subscription that it runs on in its sandbox: claude.ai connectors or ChatGPT apps.
+An instruction that takes no MCP server loads none.
 For an agent, see [Talk to an agent](chat.md#talk-to-an-agent).
 See [Harnesses](#harnesses) for what the switch changes in a sandbox.
 

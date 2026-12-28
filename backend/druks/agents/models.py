@@ -28,6 +28,7 @@ from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedErro
 from druks.harnesses.providers import provider_label
 from druks.harnesses.registry import get_harness, get_harnesses
 from druks.models import Model
+from druks.prompts.resolver import render_prompt
 from druks.schedules.models import Schedule
 from druks.services.sign_ins import list_sign_ins
 from druks.settings import get_settings
@@ -35,6 +36,7 @@ from druks.skills.models import Skill
 from druks.user_settings.models import InstallationSettings
 
 if TYPE_CHECKING:
+    from druks.lessons.models import Lesson
     from druks.workflows import Workflow
 
 
@@ -87,6 +89,13 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         instructions. A preview in the editor can have no name yet."""
         name = f"You are {self.name}." if self.name else ""
         return "\n\n".join(part for part in (name, self.description, self.instructions) if part)
+
+    async def get_prompt(self, lessons: Sequence["Lesson"]) -> str:
+        """``prompt`` with the agent's accepted ``lessons`` after its instructions."""
+        if not lessons:
+            return self.prompt
+        block = await render_prompt("chat/_lessons.md", lessons=lessons)
+        return f"{self.prompt}\n\n{block.rstrip()}"
 
     @hybrid_method
     def is_visible_to(self, account: Account) -> bool:

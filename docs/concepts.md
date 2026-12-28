@@ -156,6 +156,8 @@ and events. If the card names a sign-in, use its link to sign in again. Select
 the failure. The failure also leaves the list when its row is deleted.
 When work continues after a usage limit, the wait leaves the list. A workflow
 that finished for a web chat stays in the list until you see it in the chat.
+A review of a chat for a [lesson](chat.md#lessons) of its agent shows only to
+the default account, because its prompt holds the chat.
 
 Admins also see files that are not valid, local watchers whose events nothing
 takes, and skill collections that did not sync. Open the file to correct it
