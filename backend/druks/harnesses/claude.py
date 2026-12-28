@@ -78,8 +78,8 @@ class ClaudeHarness(Harness):
         mcp_servers: list[dict],
         include_apps: bool = False,
     ) -> dict:
-        """Chat has no asks, and the model goes in the _meta because the adapter's model
-        option takes only the models its CLI lists."""
+        """Chat has no asks, and the model goes in the _meta so that the session opens on
+        it."""
         model_id = model.partition("/")[2]
         # The CLI records the system prompt on a conversation's first request and sends
         # that record on every resume, so a reloaded session would keep its old instructions.
