@@ -52,8 +52,7 @@ class NotionClient(ServiceClient):
 
     def get_error(self, response: httpx.Response, message: str) -> NotionError:
         if response.status_code == 401:
-            # Notion refuses an expired token as it refuses a wrong one.
-            message += " Paste the current API token of the connection on the Notion card."
+            message = "Notion refused the token. Connect Notion again in Settings → Connections."
         return NotionError(message)
 
     async def list_results(self, method: str, path: str, **values) -> list[dict]:

@@ -2848,6 +2848,16 @@ from one sign-in:
 - or the sign-in that started a
   [workflow on a sign-in](#a-workflow-on-a-sign-in), with no `actor`.
 
+A service that takes either an API key or a sign-in client on the card
+declares `get_client(connection=None)`. Write the file for one method.
+A call without `access` uses the key. A call with `access` uses one of the
+three sign-ins above. Include `access` if the record key or the workflow
+input holds a sign-in to that service. Druks checks the file without reading
+the card. The call stops if the card holds the other method. The same Watcher
+file polls once with the key or once for each sign-in that allows the app or
+workflow. For these services, `saves` needs no `user` field. An event with a
+sign-in fills that field only if the record has exactly one and it is empty.
+
 For a service that people sign in to, `access` names what the call needs of
 the sign-in, only of that service, as for a box. The page of the provider says
 what each call needs. The App file or the Workflow file asks for that access,

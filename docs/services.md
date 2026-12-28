@@ -71,7 +71,7 @@ person, Druks tells that person in the Inbox.
 | [Microsoft Excel](/services/microsoft) | `microsoft_excel` | People sign in | `graph.microsoft.com` |
 | [Microsoft Teams](/services/microsoft#set-up-the-microsoft-teams-bot) | `microsoft_teams` | People sign in, and the Druks bot | `graph.microsoft.com` |
 | [Neon](/services/neon) | `neon` | An API key | `console.neon.tech` |
-| [Notion](/services/notion) | `notion` | An API token | `api.notion.com` |
+| [Notion](/services/notion) | `notion` | Each person signs in, or the team shares one API token | `api.notion.com` |
 | [OneDrive](/services/microsoft) | `onedrive` | People sign in | `graph.microsoft.com` |
 | [Outlook Calendar](/services/microsoft) | `outlook_calendar` | People sign in | `graph.microsoft.com` |
 | [Outlook Mail](/services/microsoft) | `outlook_mail` | People sign in | `graph.microsoft.com` |

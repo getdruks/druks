@@ -1,21 +1,76 @@
 ---
 title: "Notion"
-description: "Connect an internal connection of Notion, and see what its API token reaches."
+description: "Let each person choose their Notion pages or use one API token for the team."
 ---
 
-Druks has one Notion service: `notion`. It acts with the API token of one
-internal connection of your Notion workspace. It is in an installation when an
-enabled app uses it or `[services.notion]` in `druks.toml` turns it on. See
+An admin chooses one method in **Settings → Connections → Notion**.
+
+- With a **public connection**, each person signs in and selects the pages
+  that Druks can read and change for them.
+- With an **internal connection**, the team shares one API token. Each
+  member's runs can use the pages that you share with the connection.
+
+The card holds the sign-in client or the shared token. If you change to
+the client, Druks deletes the token. If you change to the token, Druks
+signs everyone out of Notion. Check your [steps](#read-a-page-in-a-step)
+before you change the method.
+
+Druks loads `notion` when an enabled app or a manifest file uses it, or
+when `[services.notion]` in `druks.toml` turns it on. See
 [Services of Druks](/configuration#services-of-druks).
+
+## Connect a public connection
+
+If the card already offers **Connect** under **Your account**, go to
+[Sign in to Notion](#sign-in-to-notion). Else an admin registers a public
+connection in Notion's
+[Developer portal](https://app.notion.com/developers/connections).
+
+1. Set `urls.endpoint` to the address of Druks in your browser. Open
+   **Settings → Connections → Notion**. Select **Connect** on a new card
+   or **Change** on a card with a shared token. Select
+   **Let each person sign in instead**.
+2. In the Developer portal, create a public connection. Select **OAuth**
+   and allow installation in any workspace. You cannot change the
+   installation scope later.
+3. Give Notion the redirect address of Druks. For example, if
+   `urls.endpoint` is `https://druks.example`, use
+   `https://druks.example/api/oauth/callback`.
+4. Give the connection **Read content** and **User information with email
+   addresses**. To change content, add **Update content**. To add pages
+   or blocks, add **Insert content**.
+5. Copy the client ID and client secret to the Notion card in Druks.
+   Select **Save**.
+
+## Sign in to Notion
+
+1. Open **Settings → Connections → Notion**. Select **Connect** under
+   **Your account**.
+2. In Notion, select the workspace. Tick the pages that Druks can use.
+   Select **Allow access**.
+3. Check your name and workspace on the card. Select each app or workflow
+   that you allow to run on this sign-in.
+
+To add pages, select **Connect another account** and sign in to the same
+workspace. Select the pages in Notion. Druks updates your sign-in for that
+workspace. If you select another workspace, Druks keeps a separate sign-in
+for it.
+
+In a chat, an agent that lists `notion` can use your sign-in only at
+`api.notion.com`. If you have more than one sign-in, the card shows which
+one the agent uses. A chat gets no shared API token.
+
+Notion has no scopes, so `notion` gives no names for `access`. Each token has
+all the capabilities of the connection on the pages that you select. When Druks creates a page, Notion shows the
+connection as its author.
 
 ## Connect an internal connection
 
 A workspace owner creates the connection in Notion. Older Notion material calls
 an internal connection an internal integration.
 
-1. In Notion's
-   [Developer portal](https://app.notion.com/developers/connections), create a
-   connection with the authentication method **API token**.
+1. In Notion's Developer portal, create an internal connection with the
+   authentication method **API token**.
 2. Keep **Token expiration** at **No expiration**, the default. Notion refuses
    an expired token as it refuses a wrong one. If you choose an expiration,
    paste the new token on the card before the old token expires.
@@ -35,13 +90,11 @@ Druks checks the token with
 [`GET /v1/users/me`](https://developers.notion.com/reference/get-self), and the
 card shows the name of the workspace.
 
-## What the API token permits
+### What the API token permits
 
 The token reaches each page and data source that the workspace shares with the
-connection, with each capability of the connection. Druks cannot narrow it for
-an app, a step, or a request, because Notion gives no token with less. So
-`notion` gives no names for `access`. Give the connection only the capabilities
-and the pages that your apps need.
+connection. Give the connection only the capabilities and the pages that
+your apps need.
 
 The card expects the token of an internal connection. A personal access token
 acts as the person who created it, and so it reaches each page that the person
@@ -54,23 +107,44 @@ reach of the token. The secrets proxy puts in the token only on requests to
 
 ## Read a page in a step
 
-`notion.read_page` takes the ID of a page in `page_id`. Share the page
-with the connection and give it **Read content**. For a page with people, give
+`notion.read_page` takes the ID of a page in `page_id`. Give the connection
+**Read content**. For a page with people, give
 it [User information with email addresses](https://developers.notion.com/reference/capabilities)
-too. The call uses the token on the card. The step needs no `access`, `secrets`
-or box.
+too. The step needs no box.
+
+With the **shared token**, share the page with the internal connection.
+Omit `access`.
 
 ```yaml
-steps:
-  - name: read
-    call: notion.read_page
-    with:
-      page_id: "{{ workflow.page_id }}"
-    outputs:
-      - {name: body, type: markdown}
-      - {name: is_trashed, type: boolean}
-      - {name: stage, type: text, from: properties.Stage, optional: true}
-      - {name: due, type: time, from: properties.Due date, optional: true}
+- name: read
+  call: notion.read_page
+  with: {page_id: "{{ record.page_id }}"}
+```
+
+With **personal sign-ins**, `owner` is a field of type `user` on the record.
+That person selects the page in Notion and allows the app on their sign-in.
+The step uses that sign-in, even when someone else starts the run.
+
+```yaml
+- name: read
+  call: notion.read_page
+  actor: owner
+  access: [notion]
+  with: {page_id: "{{ record.page_id }}"}
+```
+
+Use `access: [notion]` without `actor` when the record key or the input of
+a [workflow on a sign-in](/manifest-files#a-workflow-on-a-sign-in) has
+type `notion`. A call stops if the card holds the other method.
+
+To keep values from either call, add `outputs` beside `with`.
+
+```yaml
+outputs:
+  - {name: body, type: markdown}
+  - {name: is_trashed, type: boolean}
+  - {name: stage, type: text, from: properties.Stage, optional: true}
+  - {name: due, type: time, from: properties.Due date, optional: true}
 ```
 
 The call gives `url`, `edited_at`, `is_trashed`, `body` and `properties`.
@@ -101,8 +175,9 @@ time, Druks keeps the offset or uses the timezone that Notion gives.
 
 `notion.list_pages` reads each page of a
 [data source](https://developers.notion.com/reference/query-a-data-source)
-and gives plain values of its properties. Share the data source with the
-connection and give it **Read content**. Give the ID of the data source in
+and gives plain values of its properties. This example uses the shared
+token. Share the data source with the connection and give it **Read content**.
+Give the ID of the data source in
 `data_source_id`. In `properties`, map each name that you want in the answer
 to the exact name of a property.
 
@@ -160,8 +235,9 @@ no app loads Notion, then restart Druks.
 enabled = true
 ```
 
-An admin can select the event before anyone connects the Notion card. The
-watcher reads each database that the workspace shares with the connection.
+Both Notion watchers use the same files for either method. With personal
+sign-ins, set up the client before you select the event. The editor then
+adds an input of type `notion` for the sign-in.
 
 1. As an admin, open **Workflows → New workflow**. Give the workflow a name
    in **Setup**.
@@ -169,9 +245,10 @@ watcher reads each database that the workspace shares with the connection.
 3. Select **Notion**, then **A new page is added to a Notion database**.
 4. Add a step. For example, ask an agent to sort a new lead by its title.
 5. Save the workflow and restart Druks.
-6. [Connect the internal connection](#connect-an-internal-connection) on the
-   Notion card. Give it **Read content**, and share each database that the
-   workflow watches with it.
+6. With personal sign-ins, [sign in to Notion](#sign-in-to-notion), select
+   the databases and allow the workflow. With a shared token, give the
+   [internal connection](#connect-an-internal-connection) **Read content**
+   and share the databases with it.
 
 For each field of `notion.page_created` that a step reads, the editor adds an
 optional input.
@@ -202,11 +279,22 @@ runs:
 
 ### When the watcher delivers pages
 
-Druks polls the Notion card every five minutes, as the default account, while
-at least one workflow or app takes the event. With no saved position, the
-first successful poll saves a position and gives no page. A page that someone
-adds before that poll starts no run. Each later poll gives up to 50 new pages,
-in the order of their creation, and the next poll gives the rest.
+Each watcher polls every five minutes while something takes its event.
+With a shared token, Druks polls once as the default account. With personal
+sign-ins, Druks polls each sign-in that allows an app or workflow that takes
+the event. Each sign-in has its own position. Only its owner sees the poll
+and the runs of a workflow on that sign-in. Druks skips a workflow that
+takes the event directly without an input of type `notion`.
+
+For team pages, one member can select the pages and allow the app.
+If the app uses `saves`, everyone who can use the app can read the saved
+rows. If the record has exactly one `user` field, Druks fills it with the
+person who signed in when the field is empty.
+
+With no saved position, the first successful poll saves a position and gives
+no page. A page that someone adds before that poll starts no run. Each later
+poll gives up to 50 new pages in the order of their creation. The next poll
+gives the rest.
 
 Notion keeps the time of creation to the minute. So each poll reads the pages
 from one minute on, and leaves out the pages that Druks already gave. Druks
@@ -376,8 +464,10 @@ the 60 seconds and the 10,000 pages above.
 
 ## Notion in a Python app
 
-`Notion.get_client()`, from `druks.services.notion`, gives the client of the
-connection. It makes these calls of the
+Import `Notion` from `druks.services.notion`. Use `await Notion.get_client()`
+for the shared token. For a personal sign-in, pass its
+[`Connection`](/writing-an-app#connect-provider-accounts-oauth) to
+`await Notion.get_client(connection)`. The client makes these calls of the
 [Notion API](https://developers.notion.com/reference/intro). Each call sends
 Notion's JSON as it is, and returns Notion's answer:
 
@@ -413,8 +503,9 @@ of the row before you create the page. Do not set `retries` on a step that
 creates a page with no such query.
 
 When Notion refuses a request, the client raises `NotionError`, from
-`druks.services.notion`. Its message names the request, and Notion's status,
-error code, and message. The client sends each request once, so a 429 of the
+`druks.services.notion`. After a 401, sign in again or ask an admin to
+replace the shared token in **Settings → Connections**. For other errors,
+the message names the request and gives Notion's status, error code and
+message. The client sends each request once, so a 429 of the
 [request limits](https://developers.notion.com/reference/request-limits) raises
-`NotionError` too. After a 401, for an expired or a wrong token, paste the
-current API token of the connection on the card.
+`NotionError` too.

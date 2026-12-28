@@ -12,11 +12,19 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from conftest import bind_ambient_session, set_endpoint
+from druks.accounts.models import Account
+from druks.apps.loader import load_installed_apps
 from druks.manifests import loader
 from druks.manifests.check import check_manifests
+from druks.manifests.steps import take_event
+from druks.manifests.tables import change_file_tables
 from druks.registry import get_workflow, service_registry
-from druks.services import ServiceConnectError
+from druks.services.exceptions import NoApiKeyError, OauthExchangeError, ServiceConnectError
+from druks.services.sign_ins import list_connections
 from druks.settings import configure_settings, get_settings
+from druks.testing import seed_run
+from druks.workflows import _bind_instance
 
 API = "https://api.notion.com"
 TOKEN = "secret-notion-token"
@@ -186,6 +194,32 @@ async def client(notion, monkeypatch):
 
 
 @pytest.fixture
+async def public_connection(notion, druks_client):
+    set_endpoint("https://druks.example")
+    await notion.Notion.connect({"client_id": "client", "client_secret": "secret"})
+    return notion.Notion
+
+
+async def sign_in(
+    http: httpx.AsyncClient, notion_api, *, workspace_id: str = "team", user_id: str = PERSON
+) -> httpx.URL:
+    consent = await http.get("/api/oauth/notion/connect")
+    url = httpx.URL(consent.headers["location"])
+    bot = {
+        "workspace_id": workspace_id,
+        "workspace_name": "Acme",
+        "owner": {"type": "user", "user": {"id": user_id, "name": "Ana Lima"}},
+    }
+    notion_api.answers = [
+        httpx.Response(200, json={"access_token": "first", "refresh_token": "refresh-1"}),
+        httpx.Response(200, json={"type": "bot", "bot": bot}),
+    ]
+    page = await http.get("/api/oauth/callback", params={"state": url.params["state"], "code": "c"})
+    assert page.status_code == 200, page.text
+    return url
+
+
+@pytest.fixture
 def clock(notion, monkeypatch):
     """The clock of the Notion client, at 10:31:20 of 2026-12-18 until a test moves it."""
     clock = Mock(wraps=datetime)
@@ -256,11 +290,176 @@ def notion_server(client, clock):
     server.server_close()
 
 
+async def test_the_code_exchange_and_refresh_send_json_with_http_basic(
+    public_connection, druks_client, druks_db, notion_api
+):
+    url = await sign_in(druks_client, notion_api)
+    assert str(url).startswith(f"{API}/v1/oauth/authorize?")
+    assert url.params["owner"] == "user"
+    assert url.params["client_id"] == "client"
+    assert url.params["response_type"] == "code"
+    assert url.params["redirect_uri"] == "https://druks.example/api/oauth/callback"
+    assert "scope" not in url.params
+
+    owner = await Account.get_default(druks_db)
+    [connection] = await public_connection.list_for_account(owner)
+    notion_api.answers = [
+        httpx.Response(200, json={"access_token": "second", "refresh_token": "refresh-2"})
+    ]
+    assert await connection.get_access_token() == "second"
+    assert (await connection.row.get_grant())["refresh_token"] == "refresh-2"
+
+    exchange, identity, refresh = notion_api.requests
+    for request in (exchange, refresh):
+        assert (request.method, str(request.url)) == ("POST", f"{API}/v1/oauth/token")
+        assert request.headers["Content-Type"] == "application/json"
+        assert request.headers["Notion-Version"] == "2026-12-01"
+        assert request.headers["Authorization"] == "Basic Y2xpZW50OnNlY3JldA=="
+    assert json.loads(exchange.content) == {
+        "grant_type": "authorization_code",
+        "code": "c",
+        "redirect_uri": url.params["redirect_uri"],
+    }
+    assert json.loads(refresh.content) == {
+        "grant_type": "refresh_token",
+        "refresh_token": "refresh-1",
+    }
+    assert (identity.method, str(identity.url)) == ("GET", f"{API}/v1/users/me")
+    assert identity.headers["Authorization"] == "Bearer first"
+
+
+async def test_the_card_keeps_one_sign_in_per_workspace_and_user(
+    public_connection, druks_client, notion_api
+):
+    await sign_in(druks_client, notion_api)
+    [first] = (await druks_client.get("/api/oauth/connections")).json()
+    assert first["identity"]["login"] == "Ana Lima (Acme)"
+
+    await sign_in(druks_client, notion_api)
+    await sign_in(druks_client, notion_api, workspace_id="personal")
+    await sign_in(druks_client, notion_api, user_id=EDITOR)
+    connections = (await druks_client.get("/api/oauth/connections")).json()
+    assert len(connections) == 3
+    assert connections[0]["id"] == first["id"]
+    assert {row["identity"]["subject"] for row in connections} == {
+        f"team:{PERSON}",
+        f"personal:{PERSON}",
+        f"team:{EDITOR}",
+    }
+
+
 @pytest.mark.parametrize(
-    ("workspace_name", "fact"), [("Acme", "Acme"), (None, "")], ids=["named", "no name"]
+    "answer",
+    [
+        refused(401, "unauthorized", "Token expired."),
+        httpx.Response(200, json={"bot": {"workspace_id": "team", "owner": {"type": "workspace"}}}),
+        httpx.Response(200, json={"bot": {"owner": {"type": "user", "user": {"id": PERSON}}}}),
+    ],
+    ids=["unauthorized", "no user", "no workspace"],
+)
+async def test_a_sign_in_needs_both_the_workspace_and_the_user(notion, notion_api, answer):
+    notion_api.answers = [answer]
+    with pytest.raises(OauthExchangeError):
+        await notion.Notion.Authentication.get_identity("first")
+
+
+async def test_a_call_without_a_sign_in_needs_the_shared_token(public_connection):
+    with pytest.raises(NoApiKeyError):
+        await public_connection.get_client()
+
+
+async def test_a_card_with_only_a_configured_api_key_refuses_sign_in(
+    notion, druks_db, druks_client
+):
+    set_endpoint("https://druks.example")
+    services = {"notion": {"api_key": TOKEN}}
+    configure_settings(get_settings().model_copy(update={"services": services}))
+    await notion.Notion.sync_configuration(druks_db)
+    client = await notion.Notion.get_client()
+    assert client.headers["Authorization"] == f"Bearer {TOKEN}"
+
+    response = await druks_client.get("/api/oauth/notion/connect")
+    assert response.status_code == 409
+    assert "notion is not connected" in response.text
+
+
+async def test_a_chat_gets_only_a_personal_token(
+    public_connection, druks_client, druks_db, notion_api
+):
+    await sign_in(druks_client, notion_api)
+    owner = await Account.get_default(druks_db)
+    [connection] = await list_connections(druks_db, owner, ["notion"])
+    notion_api.answers = [
+        httpx.Response(200, json={"access_token": "personal", "refresh_token": "refresh-2"}),
+        httpx.Response(200, json={"bot": {"workspace_name": "Acme"}}),
+    ]
+    token, _ = await connection.row.issue_token((), name="notion")
+    assert (await connection.service.get_host(), token) == ("api.notion.com", "personal")
+
+    await public_connection.connect({"api_key": TOKEN})
+    assert not await list_connections(druks_db, owner, ["notion"])
+
+
+async def test_a_step_reads_the_page_as_its_actor(
+    public_connection, druks_client, druks_db, notion_api, manifests, direct_steps
+):
+    bind_ambient_session(druks_db)
+    (manifests / "leads.yaml").write_text("""
+apiVersion: druks/v1
+kind: App
+name: leads
+records:
+  - name: Lead
+    fields:
+      - {name: page_id, type: text, key: true}
+      - {name: owner, type: user}
+    saves: {onEvent: {notion.page_created: {}}}
+workflows:
+  - name: read_lead
+    record: Lead
+    runs: {onRecordAdd: true}
+    steps:
+      - name: read
+        call: notion.read_page
+        actor: owner
+        access: [notion]
+        with: {page_id: "{{ record.page_id }}"}
+        outputs: [{name: url, type: text}]
+    outputs: [{name: url}]
+""")
+    load_installed_apps()
+    await (await druks_db.connection()).run_sync(change_file_tables)
+    await sign_in(druks_client, notion_api)
+    owner = await Account.get_default(druks_db)
+    [connection] = await public_connection.list_for_account(owner)
+    connection.row.apps = ["leads"]
+    await druks_db.flush()
+    event = {"page_id": PAGE["id"], "sign_in": connection.id}
+    [start] = await take_event(druks_db, "notion.page_created", event)
+    workflow = get_workflow(start["workflow"])
+    lead = await druks_db.get(workflow.subject, start["row"])
+    caller = await Account.get_or_create(druks_db, "bo@example.com")
+    run = await seed_run(druks_db, kind=workflow.kind, subject=lead, account_id=caller.id)
+    instance, inputs = _bind_instance(workflow, lead.identity, start["inputs"], account=caller)
+    instance._workflow_id = run.id
+    notion_api.answers = [
+        httpx.Response(200, json={"access_token": "owner-token", "refresh_token": "refresh-2"}),
+        httpx.Response(200, json=PAGE),
+        listed(),
+    ]
+
+    assert await instance.run_multistep(**inputs) == {"url": PAGE["url"]}
+    page, blocks = notion_api.requests[-2:]
+    assert page.headers["Authorization"] == blocks.headers["Authorization"] == "Bearer owner-token"
+
+
+@pytest.mark.parametrize(
+    ("workspace_name", "facts"),
+    [("Acme", {"workspace_name": "Acme"}), (None, {})],
+    ids=["named", "no name"],
 )
 async def test_the_card_names_the_workspace_of_the_connection(
-    notion, notion_api, workspace_name, fact
+    notion, notion_api, workspace_name, facts
 ):
     bot = {
         "object": "user",
@@ -273,9 +472,7 @@ async def test_the_card_names_the_workspace_of_the_connection(
     }
     notion_api.answers = [httpx.Response(200, json=bot)]
 
-    assert await notion.Notion.verify(notion.Notion.settings_model(api_key=TOKEN)) == {
-        "workspace_name": fact
-    }
+    assert await notion.Notion.verify(notion.Notion.settings_model(api_key=TOKEN)) == facts
 
     [request] = notion_api.requests
     assert (request.method, str(request.url)) == ("GET", f"{API}/v1/users/me")
@@ -286,12 +483,12 @@ async def test_the_card_names_the_workspace_of_the_connection(
     [
         (
             refused(401, "unauthorized", "API token is invalid."),
-            "HTTP 401: unauthorized: API token is invalid. Paste the current API token of the "
-            "connection on the Notion card.",
+            "Notion refused the token. Connect Notion again in Settings → Connections.",
         ),
         (
             refused(503, "service_unavailable", "Notion is unavailable."),
-            "HTTP 503: service_unavailable: Notion is unavailable.",
+            f"Notion answered GET {API}/v1/users/me with HTTP 503: service_unavailable: "
+            "Notion is unavailable.",
         ),
     ],
     ids=["unauthorized", "unavailable"],
@@ -304,7 +501,7 @@ async def test_the_card_refuses_a_token_that_notion_does_not_accept(
     with pytest.raises(ServiceConnectError) as raised:
         await notion.Notion.verify(notion.Notion.settings_model(api_key=TOKEN))
 
-    assert str(raised.value) == f"Notion answered GET {API}/v1/users/me with {reason}"
+    assert str(raised.value) == reason
 
 
 async def test_the_card_refuses_a_token_when_notion_gives_no_answer(notion, monkeypatch, caplog):
