@@ -9,6 +9,8 @@ import os
 import socket
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from types import SimpleNamespace
@@ -16,7 +18,9 @@ from unittest.mock import AsyncMock, create_autospec
 
 import psycopg
 import pytest
-from blinker import signal
+import pytest_asyncio
+import yaml
+from blinker import default_namespace, signal
 from conftest import (
     IDENTITY_HEADER,
     PINNED,
@@ -27,33 +31,37 @@ from conftest import (
     snapshot_apps,
     snapshot_webhooks,
 )
-from dbos import DBOS
+from dbos import DBOS, WorkflowStatus
 from druks.accounts.context import (
     Delivery,
     current_account_id,
     current_delivery,
     current_start_confirmed,
 )
+from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.api import runs
-from druks.apps_box import actions, routes, steps
+from druks.apps_box import actions, events, routes, steps
 from druks.apps_box import client as box_client
 from druks.apps_box.apps import connect_box
 from druks.apps_box.client import BoxClient
 from druks.apps_box.exceptions import BoxDownError
 from druks.apps_box.models import Action, Receipt
 from druks.chat.constants import CONVERSATION_HEADER
-from druks.chat.models import Conversation
+from druks.chat.models import Conversation, Message
 from druks.chat.workflows import ImproveInstructions
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState
+from druks.durable.dbos_state import latest_invocations, workflow_status
 from druks.durable.engine import (
+    apply_schedules,
     configure_engine,
     get_dbos_client,
     init_dbos,
     launch,
     shutdown,
+    trigger_schedule,
 )
 from druks.durable.enums import AgentCallStatus
 from druks.durable.exceptions import WorkflowError
@@ -64,8 +72,13 @@ from druks.files.models import FileRecord
 from druks.harnesses.config import get_config
 from druks.harnesses.exceptions import HarnessTimeoutError
 from druks.harnesses.providers import AnthropicProvider
+from druks.manifests import constants as manifest_constants
+from druks.manifests import spec, watchers
 from druks.manifests.actions import enqueue_timer
-from druks.manifests.constants import TIMER_WORKFLOW
+from druks.manifests.constants import MAX_HOPS, TIMER_WORKFLOW
+from druks.manifests.loader import declare_watcher
+from druks.manifests.models import WatcherPosition
+from druks.manifests.workflow_map import list_event_targets
 from druks.mcp.server import create_mcp_app
 from druks.notifications.models import Notification
 from druks.notifications.services import validate_in_app_answer
@@ -84,16 +97,25 @@ from druks.schedules.service import list_answer_names
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
+from druks.services import Connection
+from druks.services.cal_com.webhooks import BookingCreated
 from druks.services.cloudflare import Cloudflare
 from druks.services.github import Github
 from druks.services.github.exceptions import RepositoryNotFoundError
 from druks.services.routes import set_connection_apps
 from druks.settings import Settings, Urls, configure_settings, get_settings
+from druks.signals import publish
 from druks.teams.models import Team
 from druks.testing import asgi_client, init_db, worker_name
 from druks.user_settings.models import SettingsOverride
 from druks.webhooks.deliveries import release_delivery
-from druks.workflows import register_workflows
+from druks.workflows import (
+    Cause,
+    Workflow,
+    current_cause,
+    current_workflow,
+    register_workflows,
+)
 from druks.workspaces import RepoWorkspace
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import NullPool, create_engine, delete, select, text
@@ -101,7 +123,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 from test_apps_box import (  # noqa: F401 — the fixtures of the box
     FILES,
+    READ_ORDERS,
     SECRET,
+    WATCH,
     apps_engine,
     box,
     counter,
@@ -178,6 +202,9 @@ async def engine(box, apps_engine, tmp_path_factory, web):
     app_registry._items.pop("field_notes", None)
     client = BoxClient(box.url, release="r1", secret=SECRET)
     connect_box(web, client, box.call("GET", "/_druks/manifest").json())
+    # Druks declares a watcher only when something takes its event, so the box comes first.
+    for file in (WATCH, READ_ORDERS):
+        declare_watcher(spec.Watcher.model_validate(yaml.safe_load(file)))
     create_mcp_app(web)
     # The box can come after the launch.
     register_workflows()
@@ -186,6 +213,7 @@ async def engine(box, apps_engine, tmp_path_factory, web):
     finally:
         shutdown()
         actions.configure_apps_engine(None)
+        watchers.configure_box(None)
         await web_apps_engine.dispose()
         await engine.dispose()
         configure_settings(original_settings)
@@ -194,6 +222,11 @@ async def engine(box, apps_engine, tmp_path_factory, web):
             registry._items.update(items)
         restore_apps()
         restore_webhooks()
+        # The box has gone, so nobody can take an event.
+        for name, topic in default_namespace.items():
+            for listener in topic.receivers_for(name):
+                if listener.__module__ == events.__name__:
+                    topic.disconnect(listener)
         service_registry._items.clear()
         service_registry._items.update(services)
         for name in [name for name in sys.modules if name.startswith("druks_box_")]:
@@ -231,6 +264,11 @@ async def retry(engine, run: Run) -> Run:
 async def restart() -> None:
     """Restart web, as DBOS sees it."""
     shutdown()
+    # A process that stops takes its runs with it. Here they would go on in the new web.
+    left = asyncio.all_tasks() - {asyncio.current_task()}
+    for task in left:
+        task.cancel()
+    await asyncio.wait_for(asyncio.gather(*left, return_exceptions=True), 20)
     init_dbos()
     await launch()
 
@@ -352,6 +390,58 @@ async def test_a_run_keeps_the_settings_that_it_started_with(engine, counter):
     await wait_for(engine, run_id, RunState.FINISHED)
 
     assert counter.read() == 10
+
+
+async def test_an_operator_changes_the_settings_of_a_workflow_of_the_box(
+    engine, client, counter, monkeypatch
+):
+    async with session_scope(engine) as session:
+        await (await Account.get_or_create(session, "admin@example.com")).set_role(Role.ADMIN)
+    client.headers[IDENTITY_HEADER] = "admin@example.com"
+
+    async def save(**changes):
+        body = {"workflowSettings": {"probe.tuned": changes}}
+        return await client.patch("/api/settings/apps", json=body)
+
+    async def read() -> dict:
+        async with get_session(engine) as session:
+            return await SettingsOverride.get_workflow_overrides(session, "probe.tuned")
+
+    await save(size=None)
+    saved = await save(times=50, unit="10")
+    assert saved.status_code == 200, saved.text
+    [probe] = [app for app in saved.json()["apps"] if app["name"] == "probe"]
+    [tuned] = [each for each in probe["workflows"] if each["kind"] == "probe.tuned"]
+    fields = {field["name"]: field for field in tuned["fields"]}
+    assert (fields["times"]["value"], fields["times"]["default"]) == (50, 2)
+    assert (fields["times"]["overridden"], fields["size"]["overridden"]) == (True, False)
+    # The form sends the text of a choice, and the box gives the value of the Literal.
+    assert await read() == {"times": 50, "unit": 10}
+
+    # Only the saved value of the other field makes this one too much.
+    refused = await save(size=3)
+    assert refused.status_code == 422
+    assert "size for each of the times is more than 100" in refused.json()["detail"]
+    unknown = await save(depth=3)
+    assert (unknown.status_code, "no setting 'depth'" in unknown.json()["detail"]) == (422, True)
+
+    down = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r1", secret=SECRET)
+    with monkeypatch.context() as outage:
+        outage.setattr(get_workflow("probe.tuned"), "box", down)
+        away = await save(times=None, size=4)
+    assert (away.status_code, "no change is saved" in away.json()["detail"]) == (503, True)
+    old_box = BoxClient(get_workflow("probe.tuned").box.url, release="r0", secret=SECRET)
+    with monkeypatch.context() as outage:
+        outage.setattr(get_workflow("probe.tuned"), "box", old_box)
+        assert (await save(size=1)).status_code == 502
+    assert await read() == {"times": 50, "unit": 10}
+
+    assert (await save(times=None, size=4)).status_code == 200
+    run_id = await start(engine, "probe.tuned", counter.subject)
+    await wait_for(engine, run_id, RunState.FINISHED)
+    assert counter.read() == 80
+    await save(size=None, unit=None)
+    assert await read() == {}
 
 
 async def test_a_run_of_a_file_reads_when_the_run_before_it_started(engine, place):
@@ -1293,6 +1383,12 @@ async def test_each_sandbox_of_a_run_has_the_repository_at_one_commit_and_its_sa
     assert prompt.endswith(f"Survey acme/site in {get_repo_root('root')}.")
     [call] = await list_calls(engine, run.id)
     assert call.model == "anthropic/claude-opus-4-7"
+    # The chat that gets the outputs starts with the inputs, which only the box can read.
+    async with get_session(engine) as session:
+        messages = await session.scalars(
+            select(Message.body).where(Message.conversation_id == run.conversation_id)
+        )
+        assert any("acme/site" in body for body in messages)
 
 
 @pytest.mark.parametrize("stops_at", ["pin", "script", "agent"])
@@ -1373,17 +1469,21 @@ async def test_core_refuses_a_start_with_a_user_that_druks_does_not_have(engine,
     assert len(await list_runs(engine, "test-a-person")) == before
 
 
-@pytest.fixture
-def list_actions(apps_engine):
+@pytest_asyncio.fixture(loop_scope="module")
+async def list_actions(apps_engine):
     """Reads the actions that core did not do yet."""
 
     def read() -> list[Action]:
         with Session(apps_engine) as session:
             return list(session.scalars(select(Action)))
 
+    def clear() -> None:
+        with Session(apps_engine) as session, session.begin():
+            session.execute(delete(Action))
+
     yield read
-    with Session(apps_engine) as session, session.begin():
-        session.execute(delete(Action))
+    # A job that still runs can hold the lock of its action, and it needs this loop to end.
+    await asyncio.to_thread(clear)
 
 
 def save_action(
@@ -1664,6 +1764,176 @@ async def test_a_timer_fails_when_the_box_gives_no_answer(engine, place, monkeyp
     assert (
         f"started no run on the row {place.subject['id']}: no answer in 0.2 seconds" in caplog.text
     )
+
+
+async def tick(engine, kind: str) -> str:
+    """Fire one tick of the cron of ``kind`` now, and give its id when it ended."""
+    async with session_scope(engine) as session:
+        await apply_schedules(session)
+    tick_id = await trigger_schedule(kind)
+    await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+    return tick_id
+
+
+async def read_tick(engine, kind: str) -> dict:
+    """What the Schedules page shows of the last tick of ``kind``."""
+    async with get_session(engine) as session:
+        [invocation] = (await session.execute(latest_invocations([kind], limit=1))).all()
+    return invocation.rows
+
+
+@pytest.mark.parametrize(
+    ("kind", "result"), [("diary.close", {"note": "closed"}), ("probe.nightly", "swept")]
+)
+async def test_the_tick_of_a_workflow_with_no_record_is_a_run(engine, account_id, kind, result):
+    run = await wait_for(engine, await tick(engine, kind), RunState.FINISHED, RunState.FAILED)
+
+    assert run.state == RunState.FINISHED, run.failure
+    assert run.account_id == account_id
+    # DBOS keeps no output for a tick, so this reads the last answer of the box.
+    steps = await DBOS.list_workflow_steps_async(run.id)
+    calls = [step["output"] for step in steps if step["function_name"].startswith(f"{kind}.")]
+    assert (calls[-1]["op"], calls[-1]["result"]) == ("done", result)
+
+
+async def test_a_run_of_a_tick_stays_on_the_release_it_started_on(engine, monkeypatch):
+    old_box = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r0", secret=SECRET)
+    workflow = get_workflow("probe.nightly")
+    async with session_scope(engine) as session:
+        await apply_schedules(session)
+    with monkeypatch.context() as past:
+        past.setattr(workflow, "_release", "r0")
+        past.setattr(workflow, "box", old_box)
+        run_id = await trigger_schedule(workflow.kind)
+        async with asyncio.timeout(30):
+            while "run.context" not in [
+                step["function_name"] for step in await DBOS.list_workflow_steps_async(run_id)
+            ]:
+                await asyncio.sleep(0.05)
+    await restart()
+
+    run = await wait_for(engine, run_id, RunState.FAILED, RunState.FINISHED)
+
+    assert "release r0, and the box serves the release r1" in run.failure
+
+
+INSPECT = "diary.inspect"
+
+
+@pytest.fixture
+def sites(apps_engine) -> Iterator[Callable[..., int]]:
+    """Adds a row to the record that the cron of ``diary.inspect`` reads."""
+
+    def add(repo: str, brief: str | None = "Look") -> int:
+        with apps_engine.begin() as connection:
+            return connection.scalar(
+                text(
+                    "INSERT INTO diary_site (repo, brief, created_at, updated_at) "
+                    "VALUES (:repo, :brief, now(), now()) RETURNING id"
+                ),
+                {"repo": repo, "brief": brief},
+            )
+
+    yield add
+    with apps_engine.begin() as connection:
+        connection.execute(text("DELETE FROM diary_site"))
+
+
+async def test_a_tick_starts_a_run_for_each_row_that_has_its_needs_and_a_new_commit(
+    engine, sites, account_id, monkeypatch
+):
+    heads = {"acme/one": "a1", "acme/two": "b1"}
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit",
+        AsyncMock(side_effect=lambda repo: heads[repo]),
+    )
+    one, two = sites("acme/one"), sites("acme/two")
+    empty = sites("acme/empty", brief=None)
+
+    async def tick_and_finish() -> dict:
+        await tick(engine, INSPECT)
+        rows = await read_tick(engine, INSPECT)
+        for entry in rows["started"]:
+            run = await wait_for(engine, entry["run"], RunState.FINISHED, RunState.FAILED)
+            assert run.state == RunState.FINISHED, run.failure
+            assert run.account_id == account_id
+        return rows
+
+    first = await tick_and_finish()
+    heads["acme/two"] = "b2"
+    second = await tick_and_finish()
+
+    assert [(entry["id"], entry["key"]) for entry in first["started"]] == [
+        (one, "acme/one"),
+        (two, "acme/two"),
+    ]
+    assert first["empty_needs"] == [{"id": empty, "key": "acme/empty", "needs": ["brief"]}]
+    assert first["up_to_date"] == []
+    assert [entry["id"] for entry in second["started"]] == [two]
+    assert second["up_to_date"] == [{"id": one, "key": "acme/one", "version": "a1"}]
+
+
+async def test_a_tick_starts_a_row_with_an_owner_as_its_owner(engine, sites, monkeypatch):
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit", AsyncMock(return_value="a1")
+    )
+    async with session_scope(engine) as session:
+        owner_id = (await Account.get_or_create(session, "site-owner@example.com")).id
+    sites("acme/owned")
+    read_rows = BoxClient.read_tick_rows
+
+    # The database of the box has no sign-ins, which give a row its owner.
+    async def read_owned_rows(self, kind):
+        answer = await read_rows(self, kind)
+        starts = [start | {"account": owner_id, "owner": owner_id} for start in answer["starts"]]
+        return answer | {"starts": starts}
+
+    monkeypatch.setattr(BoxClient, "read_tick_rows", read_owned_rows)
+
+    await tick(engine, INSPECT)
+
+    [started] = (await read_tick(engine, INSPECT))["started"]
+    run = await wait_for(engine, started["run"], RunState.FINISHED, RunState.FAILED)
+    assert run.account_id == owner_id
+
+
+async def test_an_operator_pauses_a_cron_of_the_box_and_changes_it(engine):
+    async def change(**values) -> dict:
+        async with session_scope(engine) as session:
+            for field, value in values.items():
+                await SettingsOverride.set_workflow_setting(
+                    session, kind=INSPECT, field=field, value=value
+                )
+        async with session_scope(engine) as session:
+            await apply_schedules(session)
+        return await DBOS.get_schedule_async(INSPECT)
+
+    changed = await change(schedule="0 0 2 1 *", schedule_enabled=False)
+    restored = await change(schedule=None, schedule_enabled=None)
+
+    assert (changed["schedule"], changed["status"]) == ("0 0 2 1 *", "PAUSED")
+    assert (restored["schedule"], restored["status"]) == ("0 0 1 1 *", "ACTIVE")
+
+
+async def test_a_tick_fails_when_the_box_gives_no_answer_and_the_next_one_runs(
+    engine, sites, monkeypatch
+):
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit", AsyncMock(return_value="a1")
+    )
+    site = sites("acme/late")
+    down = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r1", secret=SECRET)
+    with monkeypatch.context() as outage:
+        outage.setattr(box_client, "GIVE_UP_SECONDS", 1)
+        outage.setattr(get_workflow(INSPECT), "box", down)
+        with pytest.raises(BoxDownError):
+            await tick(engine, INSPECT)
+
+    await tick(engine, INSPECT)
+
+    [started] = (await read_tick(engine, INSPECT))["started"]
+    assert started["id"] == site
+    await wait_for(engine, started["run"], RunState.FINISHED)
 
 
 @pytest.fixture
@@ -2235,6 +2505,7 @@ async def test_the_pages_the_boards_and_the_counts_are_those_of_web(
         f"/api/probe/diary/{rows.diary_id}",
         "/api/inbox/waiting",
         "/api/apps",
+        "/api/settings/apps",
     ]
 
     for username in ("op@example.com", "second@example.com"):
@@ -2243,12 +2514,14 @@ async def test_the_pages_the_boards_and_the_counts_are_those_of_web(
         for path, (status, body) in zip(paths, expected, strict=True):
             answer = await client.get(path, headers={IDENTITY_HEADER: username})
             found = answer.json()
-            if path == "/api/apps":
+            if path == "/api/settings/apps":
+                body, found = body["apps"], found["apps"]
+            if path in ("/api/apps", "/api/settings/apps"):
                 body, found = (
                     {app["name"]: app for app in roster if app["name"] in APPS}
                     for roster in (body, found)
                 )
-                assert set(found) == set(APPS)
+                assert set(found) == set(APPS) if path == "/api/apps" else "probe" in found
             assert (answer.status_code, found) == (status, body), (username, path)
         if username == "op@example.com":
             # The pages hold a question, a failure and a status to compare.
@@ -2531,3 +2804,759 @@ async def test_core_deletes_only_the_receipts_of_old_deliveries(apps_engine):
     with Session(apps_engine) as session:
         found = select(Receipt.run_id).where(Receipt.run_id.in_(expiries))
         assert set(session.scalars(found)) == {"new", "step"}
+
+
+async def publish_told(engine, counter, **facts) -> None:
+    async with session_scope(engine):
+        await publish("probe.told", counter_id=int(counter.subject["id"]), **facts)
+
+
+async def list_jobs() -> list[WorkflowStatus]:
+    """The jobs that did not end."""
+    return await DBOS.list_workflows_async(
+        name="apps_box.event", status=["ENQUEUED", "PENDING"], load_output=False
+    )
+
+
+async def wait_for_jobs() -> None:
+    async with asyncio.timeout(30):
+        while await list_jobs():
+            await asyncio.sleep(0.05)
+
+
+async def list_asks(engine, counter) -> list[Run]:
+    async with get_session(engine) as session:
+        return await Run.list_for_subject(
+            session, subject_type="counter", subject_id=counter.subject["id"], kind="probe.ask"
+        )
+
+
+async def test_a_subscriber_takes_an_event_after_the_commit_when_its_filter_matches(
+    engine, counter, monkeypatch
+):
+    send = create_autospec(BoxClient.send_event, side_effect=BoxClient.send_event)
+    monkeypatch.setattr(BoxClient, "send_event", send)
+
+    with pytest.raises(RuntimeError):
+        async with session_scope(engine):
+            await publish("probe.told", counter_id=int(counter.subject["id"]), loud=True, amount=5)
+            raise RuntimeError("The publisher fails.")
+    await publish_told(engine, counter, loud=False, amount=5)
+    await publish_told(engine, counter, loud=True, amount=1)
+    await wait_for_jobs()
+
+    assert counter.read() == 1
+    assert send.await_count == 1
+
+
+async def test_an_event_with_a_fact_that_is_not_json_goes_to_nobody_and_the_publisher_goes_on(
+    engine, counter, caplog
+):
+    await publish_told(engine, counter, loud=True, amount=object())
+
+    assert await list_jobs() == []
+    assert "probe cannot take the event probe.told" in caplog.text
+
+
+BOOKING = {
+    "event_type_id": 1,
+    "starts_at": datetime(2031, 3, 1, 10, tzinfo=UTC),
+    "ends_at": datetime(2031, 3, 1, 11, tzinfo=UTC),
+    "organizer_email": "nobody@example.com",
+    "attendee_emails": [],
+}
+
+
+def read_meetings(apps_engine, uid: str) -> list[tuple]:
+    with apps_engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT id, starts_at, log FROM diary_meeting WHERE booking_uid = :uid"),
+            {"uid": uid},
+        )
+        return [tuple(row) for row in rows]
+
+
+async def list_meeting_runs(engine, meeting_id: int) -> list[Run]:
+    async with get_session(engine) as session:
+        return await Run.list_for_subject(
+            session, subject_type="meeting", subject_id=str(meeting_id), kind="diary.prepare"
+        )
+
+
+async def test_the_event_of_a_webhook_saves_a_row_and_starts_runs_as_its_person(
+    engine, apps_engine, monkeypatch
+):
+    async with session_scope(engine) as session:
+        writer = await Account.get_or_create(session, "event-writer@example.com")
+        writer_id = writer.id
+    monkeypatch.setattr(VaultSecret, "get_owner_id", AsyncMock(return_value=writer_id))
+    token = current_delivery.set(Delivery("github", "key-1", "583"))
+    try:
+        async with session_scope(engine):
+            booking = BOOKING | {"organizer_email": "ada@example.com"}
+            await BookingCreated(booking_uid="uid-1", **booking).publish()
+    finally:
+        current_delivery.reset(token)
+    await wait_for_jobs()
+
+    [(meeting_id, starts_at, _)] = read_meetings(apps_engine, "uid-1")
+    assert starts_at == BOOKING["starts_at"]
+    [run] = await list_meeting_runs(engine, meeting_id)
+    [thanks] = await list_runs(engine, "thank-the-organizer")
+    for each in (run, thanks):
+        ended = await wait_for(engine, each.id, RunState.FINISHED, RunState.FAILED)
+        assert (ended.state, ended.account_id) == (RunState.FINISHED, writer_id), ended.failure
+    assert read_meetings(apps_engine, "uid-1")[0][2] == "prepared"
+    [line] = await list_lines(engine, "workflow.scheduled", {"type": "meeting", "id": meeting_id})
+    assert "person" not in line.payload
+    with apps_engine.connect() as connection:
+        # The Python subscriber got a time and not a text.
+        assert connection.scalar(text("SELECT count(*) FROM probe_counter WHERE count = 2031"))
+
+
+async def test_an_event_of_a_person_who_cannot_write_saves_no_row(engine, apps_engine):
+    review = {
+        "repo": "acme/site",
+        "pr_number": 1,
+        "branch": "main",
+        "action": "approved",
+        "reviewer": "ada",
+        "author_is_bot": False,
+        "is_latest_commit": True,
+    }
+    for uid, can_write in (("uid-stranger", False), ("uid-writer", True)):
+        async with session_scope(engine):
+            await publish(
+                "github.pr_review_submitted", body=uid, author_can_write=can_write, **review
+            )
+    await wait_for_jobs()
+
+    assert read_meetings(apps_engine, "uid-stranger") == []
+    assert len(read_meetings(apps_engine, "uid-writer")) == 1
+
+
+async def test_an_event_arrives_when_the_box_is_up_again(engine, counter, monkeypatch, caplog):
+    app = get_app("probe")
+    down = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r1", secret=SECRET)
+    with monkeypatch.context() as outage:
+        outage.setattr(app, "box", down)
+        await publish_told(engine, counter, loud=True, amount=1)
+        await wait_until(lambda: "probe did not take the event probe.told" in caplog.text)
+    await wait_for_jobs()
+
+    assert counter.read() == 1
+
+
+@pytest.mark.parametrize("is_answered", [False, True])
+async def test_a_stop_of_web_around_the_answer_gives_one_write_and_one_run(
+    engine, counter, monkeypatch, list_actions, is_answered
+):
+    send_event = BoxClient.send_event
+    is_stopping = asyncio.Event()
+
+    async def send_and_stop(self, request):
+        if is_stopping.is_set():
+            return await send_event(self, request)
+        if is_answered:
+            await send_event(self, request)
+        is_stopping.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(BoxClient, "send_event", send_and_stop)
+    await publish_told(engine, counter, loud=True, what="start", amount=1)
+    await asyncio.wait_for(is_stopping.wait(), 20)
+
+    await restart()
+    await wait_for_jobs()
+    await wait_until(lambda: not list_actions())
+
+    [run] = await list_asks(engine, counter)
+    await park(engine, run.id, "password")
+    # The gate of the run adds 100.
+    assert counter.read() == 101
+
+
+async def test_a_lost_answer_runs_the_subscriber_one_time(
+    engine, counter, monkeypatch, list_actions
+):
+    send_event = BoxClient.send_event
+    requests = []
+
+    async def lose_answer(self, request):
+        requests.append(request["id"])
+        answer = await send_event(self, request)
+        if len(requests) == 1:
+            raise BoxDownError("The connection ended.")
+        return answer
+
+    monkeypatch.setattr(BoxClient, "send_event", lose_answer)
+
+    await publish_told(engine, counter, loud=True, what="start", amount=1)
+    await wait_for_jobs()
+
+    assert requests == [requests[0]] * 2
+    [run] = await list_asks(engine, counter)
+    await park(engine, run.id, "password")
+    # The gate of the run adds 100.
+    assert counter.read() == 101
+
+
+async def test_an_app_that_fails_stops_no_other_app_and_tells_its_account_after_a_day(
+    engine, apps_engine, account_id, monkeypatch
+):
+    monkeypatch.setattr(events, "GIVE_UP_AFTER", timedelta(0))
+    with apps_engine.connect() as connection:
+        count_bookings = text("SELECT count(*) FROM probe_counter WHERE count = 2031")
+        before = connection.scalar(count_bookings)
+
+    async with session_scope(engine):
+        await publish("cal_com.booking_created", booking_uid="uid-fails", **BOOKING)
+    await wait_for_jobs()
+
+    assert len(read_meetings(apps_engine, "uid-fails")) == 1
+    with apps_engine.connect() as connection:
+        # The write of the subscriber that failed is gone.
+        assert connection.scalar(count_bookings) == before
+    async with get_session(engine) as session:
+        notification = await session.scalar(
+            select(Notification).where(
+                Notification.account_id == account_id,
+                Notification.reason == "apps_box.event_failed",
+            )
+        )
+    assert notification.body == (
+        "Druks tried for a day and could not give the event cal_com.booking_created to probe: "
+        "The apps box refused the call: The event cal_com.booking_created failed: "
+        "its own code raised RuntimeError"
+    )
+
+
+@contextmanager
+def publishing_at(depth: int) -> Iterator[None]:
+    """Publish as a run at this place of a chain."""
+    token = current_cause.set(Cause(depth, "workflow", True))
+    try:
+        yield
+    finally:
+        current_cause.reset(token)
+
+
+@pytest.mark.parametrize("what", ["start", "announce"])
+@pytest.mark.parametrize("is_left", [False, True])
+async def test_a_chain_of_runs_keeps_its_depth_through_a_subscriber(
+    engine, counter, monkeypatch, list_actions, what, is_left
+):
+    if is_left:
+        # The job ends before it does the actions of the subscriber.
+        monkeypatch.setattr(events, "do_actions", AsyncMock())
+        monkeypatch.setattr(actions, "_WAIT_FOR_CALLER", timedelta(0))
+    with publishing_at(6):
+        await publish_told(engine, counter, what=what)
+    if is_left:
+        await wait_for_jobs()
+        monkeypatch.undo()
+        monkeypatch.setattr(actions, "_WAIT_FOR_CALLER", timedelta(0))
+        await enqueue_remaining(engine)
+    await wait_until_asked(engine, counter)
+
+    [run] = await list_asks(engine, counter)
+    async with get_session(engine) as session:
+        attributes = await session.scalar(
+            select(workflow_status.c.attributes).where(workflow_status.c.workflow_uuid == run.id)
+        )
+    assert (attributes["depth"], attributes["started_by"]) == (7, "workflow")
+    assert run.started_by == "workflow"
+
+
+async def test_a_start_that_follows_the_event_of_a_person_names_no_person(
+    engine, counter, account_id
+):
+    token = current_account_id.set(account_id)
+    try:
+        await publish_told(engine, counter, what="start")
+    finally:
+        current_account_id.reset(token)
+    await wait_until_asked(engine, counter)
+
+    [run] = await list_asks(engine, counter)
+    assert run.account_id == account_id
+    [line] = await list_lines(engine, "workflow.scheduled", counter.subject)
+    assert "person" not in line.payload
+
+
+async def wait_until_asked(engine, counter) -> None:
+    async with asyncio.timeout(30):
+        while not await list_asks(engine, counter):
+            await asyncio.sleep(0.05)
+
+
+async def test_a_chain_at_the_limit_starts_no_run_of_a_file(engine, apps_engine):
+    with publishing_at(MAX_HOPS):
+        async with session_scope(engine):
+            await publish("cal_com.booking_created", booking_uid="uid-3", **BOOKING)
+    await wait_for_jobs()
+
+    [(meeting_id, *_)] = read_meetings(apps_engine, "uid-3")
+    assert await list_meeting_runs(engine, meeting_id) == []
+    [line] = await list_lines(engine, "workflow.not_started", {"type": "meeting", "id": meeting_id})
+    assert f"a chain of {MAX_HOPS + 1} runs" in line.payload["summary"]
+
+
+async def test_subscribers_that_announce_to_each_other_stop_at_the_limit(
+    engine, counter, caplog, list_actions
+):
+    await publish_told(engine, counter, what="loop")
+    await wait_until(lambda: "it ends a chain of" in caplog.text)
+    await wait_for_jobs()
+
+    assert counter.read() == MAX_HOPS
+
+
+@pytest.mark.parametrize("is_queued", [False, True])
+async def test_a_start_of_a_file_that_fails_gives_one_run_after_the_next_try(
+    engine, apps_engine, monkeypatch, list_actions, is_queued
+):
+    owner, name = (Run, "create_row") if is_queued else (Workflow, "_get_run_account")
+    call = getattr(owner, name).__func__
+    is_away = True
+
+    async def fail(cls, *args, **kwargs):
+        # The run itself makes its row too, and must not fail.
+        if is_away and current_workflow.get(None) is None:
+            raise ConnectionError("The database is away.")
+        return await call(cls, *args, **kwargs)
+
+    monkeypatch.setattr(owner, name, classmethod(fail))
+    monkeypatch.setattr(actions, "_WAIT_FOR_CALLER", timedelta(0))
+    uid = f"uid-away-{is_queued}"
+    thanks = len(await list_runs(engine, "thank-the-organizer"))
+
+    async with session_scope(engine):
+        booking = BOOKING | {"organizer_email": "ada@example.com"}
+        await publish("cal_com.booking_created", booking_uid=uid, **booking)
+    await wait_for_jobs()
+    assert len(list_actions()) == 2
+    is_away = False
+    await enqueue_remaining(engine)
+    await wait_until(lambda: not list_actions())
+
+    [(meeting_id, *_)] = read_meetings(apps_engine, uid)
+    [run] = await list_meeting_runs(engine, meeting_id)
+    ended = await wait_for(engine, run.id, RunState.FINISHED, RunState.FAILED)
+    assert ended.state == RunState.FINISHED, ended.failure
+    assert len(await list_runs(engine, "thank-the-organizer")) == thanks + 1
+    subject = {"type": "meeting", "id": meeting_id}
+    assert len(await list_lines(engine, "workflow.scheduled", subject)) == 1
+
+
+async def test_a_start_of_a_file_that_fails_for_a_day_tells_the_account(
+    engine, apps_engine, account_id, monkeypatch, list_actions
+):
+    fail = AsyncMock(side_effect=ConnectionError("The database is away."))
+    monkeypatch.setattr(Workflow, "_get_run_account", fail)
+    monkeypatch.setattr(actions, "GIVE_UP_AFTER", timedelta(0))
+
+    async with session_scope(engine):
+        await publish("cal_com.booking_created", booking_uid="uid-day", **BOOKING)
+    await wait_for_jobs()
+
+    assert len(read_meetings(apps_engine, "uid-day")) == 1
+    async with get_session(engine) as session:
+        bodies = await session.scalars(
+            select(Notification.body).where(
+                Notification.account_id == account_id,
+                Notification.reason == "apps_box.action_failed",
+            )
+        )
+    assert (
+        "Druks tried for a day and could not start diary.prepare for the app diary: "
+        "The database is away."
+    ) in bodies.all()
+
+
+async def test_an_event_starts_a_run_as_each_actor_and_says_who_has_no_account(
+    engine, apps_engine, monkeypatch, list_actions
+):
+    async with session_scope(engine) as session:
+        guest = await Account.get_or_create(session, "event-guest@example.com")
+        guest_id = guest.id
+    owners = {"guest": guest_id, "stranger": None}
+
+    async def get_owner_id(session, *, authority, subject):
+        return owners[subject]
+
+    monkeypatch.setattr(VaultSecret, "get_owner_id", get_owner_id)
+    token = current_delivery.set(Delivery("github", "key-2", None))
+    try:
+        async with session_scope(engine):
+            booking = BOOKING | {"event_type_id": 2, "attendee_emails": list(owners)}
+            await publish("cal_com.booking_created", booking_uid="uid-actors", **booking)
+    finally:
+        current_delivery.reset(token)
+    await wait_for_jobs()
+
+    [(meeting_id, *_)] = read_meetings(apps_engine, "uid-actors")
+    async with get_session(engine) as session:
+        [run] = await Run.list_for_subject(
+            session, subject_type="meeting", subject_id=str(meeting_id), kind="diary.remind"
+        )
+    assert run.account_id == guest_id
+    [line] = await list_lines(engine, "workflow.not_started", {"type": "meeting", "id": meeting_id})
+    assert "No account has a sign-in to GitHub with the id stranger" in line.payload["summary"]
+
+
+async def test_a_late_event_cancels_only_a_run_from_before_it(
+    engine, counter, monkeypatch, list_actions
+):
+    is_held = asyncio.Event()
+    send_event = BoxClient.send_event
+
+    async def wait_and_send(self, request):
+        await is_held.wait()
+        return await send_event(self, request)
+
+    monkeypatch.setattr(BoxClient, "send_event", wait_and_send)
+    await publish_told(engine, counter, what="cancel")
+    late_id = await start(engine, "probe.ask", counter.subject)
+    await park(engine, late_id, "password")
+    is_held.set()
+    await wait_for_jobs()
+
+    assert (await park(engine, late_id, "password")).state == RunState.PARKED
+
+    await publish_told(engine, counter, what="cancel")
+    await wait_for(engine, late_id, RunState.CANCELLED)
+
+
+async def test_the_start_of_a_run_in_a_body_tells_the_subscriber_and_replays(
+    engine, apps_engine, counter
+):
+    run_id = await start(
+        engine, "probe.relay", counter.subject, counter_id=int(counter.subject["id"])
+    )
+    await park(engine, run_id, "password")
+    await wait_for_jobs()
+
+    await restart()
+    await (await park(engine, run_id, "password")).resume(word="sesame")
+
+    run = await wait_for(engine, run_id, RunState.FINISHED, RunState.FAILED)
+    assert await get_output(run) == "sesame"
+    with apps_engine.connect() as connection:
+        starts = text("SELECT count(*) FROM probe_counter WHERE count = 777")
+        assert connection.scalar(starts) == 1
+
+
+is_past_events = asyncio.Event()
+
+
+@DBOS.workflow(name="test.publish_in_a_body")
+async def publish_in_a_body(counter_id: int) -> None:
+    for amount in (1, 2):
+        await publish("probe.told", counter_id=counter_id, loud=True, amount=amount)
+    await DBOS.run_step_async({"name": "wait"}, wait_once)
+
+
+async def wait_once() -> None:
+    if not is_past_events.is_set():
+        is_past_events.set()
+        await asyncio.Event().wait()
+
+
+async def test_an_event_that_a_body_publishes_is_sent_one_time_in_a_replay(engine, counter):
+    handle = await DBOS.start_workflow_async(publish_in_a_body, int(counter.subject["id"]))
+    await asyncio.wait_for(is_past_events.wait(), 20)
+
+    await restart()
+    await (await DBOS.retrieve_workflow_async(handle.workflow_id)).get_result()
+    await wait_for_jobs()
+
+    assert counter.read() == 3
+
+
+async def poll_gmail(engine) -> list[Run]:
+    """Fire one tick of the watcher of Gmail, and give the runs that it started."""
+    kind = "gmail-new-emails"
+    known = {run.id for run in await list_runs(engine, kind)}
+    await tick(engine, kind)
+    runs = [run for run in await list_runs(engine, kind) if run.id not in known]
+    return [await wait_for(engine, run.id, RunState.FINISHED, RunState.FAILED) for run in runs]
+
+
+@pytest.fixture
+async def mailbox(monkeypatch, engine):
+    """What each poll of Gmail gives, and a second person who allows no app."""
+    client = import_module("druks.services.gmail.client").GmailClient
+    mail = {
+        "message_id": "mail-1",
+        "thread_id": "thread-1",
+        "sender": "bo@example.com",
+        "subject": "Tides",
+        "snippet": "Hi",
+    }
+    poll = AsyncMock(return_value=("position-1", [mail]))
+    monkeypatch.setattr(client, "list_new_messages", poll)
+    async with session_scope(engine) as session:
+        bo = await Account.get_or_create(session, "bo@example.com")
+        sign_in = await VaultSecret.connect(
+            session,
+            Audience.service("gmail"),
+            account_id=bo.id,
+            refresh_token="refresh",
+            scopes=get_gmail_scopes("gmail.read"),
+            identity={"email": "bo@example.com"},
+        )
+    yield SimpleNamespace(mail=mail, poll=poll)
+    async with session_scope(engine) as session:
+        await (await session.get(VaultSecret, sign_in.id)).revoke("user")
+
+
+async def list_sign_in_runs(engine, kind: str, sign_in: str) -> list[str]:
+    async with get_session(engine) as session:
+        runs = await Run.list_for_subject(
+            session, subject_type=Connection.subject_type, subject_id=sign_in, kind=kind
+        )
+    return [run.id for run in runs]
+
+
+def read_mails(apps_engine, message_id: str) -> list[tuple]:
+    with apps_engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT subject, host, log FROM inbox_mail WHERE message_id = :id"),
+            {"id": message_id},
+        )
+        return [tuple(row) for row in rows]
+
+
+def count_mails(apps_engine) -> int:
+    """The calls of the Python subscriber of the mails."""
+    with apps_engine.connect() as connection:
+        return connection.scalar(text("SELECT count(*) FROM probe_counter WHERE count = 555"))
+
+
+async def test_a_watcher_polls_only_a_sign_in_that_lists_an_app_of_the_box(
+    engine, apps_engine, ana, mailbox, list_actions
+):
+    async with get_session(engine) as session:
+        ana_id = (await session.get(VaultSecret, ana.sign_in)).account_id
+    with apps_engine.begin() as connection:
+        connection.execute(text("INSERT INTO accounts VALUES (:id)"), {"id": ana_id})
+    assert await poll_gmail(engine) == []
+
+    # An app that does not take the event gets the watcher no work.
+    await ana.allow("errands")
+    assert await poll_gmail(engine) == []
+    mailbox.poll.assert_not_awaited()
+    counted = count_mails(apps_engine)
+
+    await ana.allow("inbox")
+    [polled] = await poll_gmail(engine)
+    await wait_for_jobs()
+    await wait_until(lambda: not list_actions())
+    assert (polled.state, polled.account_id) == (RunState.FINISHED, ana_id), polled.failure
+    assert await list_sign_in_runs(engine, "gmail-new-emails", ana.sign_in) == [polled.id]
+    [run] = await list_runs(engine, "inbox.greet")
+    run = await wait_for(engine, run.id, RunState.FINISHED, RunState.FAILED)
+    assert (run.state, run.account_id) == (RunState.FINISHED, ana_id), run.failure
+    assert run.started_by == "watcher"
+    assert read_mails(apps_engine, "mail-1") == [("Tides", ana_id, "greeted")]
+    # The sign-in does not list the Workflow file.
+    assert await list_sign_in_runs(engine, "sort-box-mail", f"{ana.sign_in}/mail-1") == []
+    assert count_mails(apps_engine) == counted + 1
+
+
+async def test_a_workflow_of_the_box_runs_on_a_sign_in(engine, apps_engine, ana, mailbox):
+    mailbox.mail["message_id"] = "mail-2"
+
+    await ana.allow("sort-box-mail")
+    [polled] = await poll_gmail(engine)
+    await wait_for_jobs()
+
+    assert polled.state == RunState.FINISHED, polled.failure
+    [run] = await list_runs(engine, "sort-box-mail")
+    run = await wait_for(engine, run.id, RunState.FINISHED, RunState.FAILED)
+    assert run.state == RunState.FINISHED, run.failure
+    assert run.account_id == polled.account_id
+    item = f"{ana.sign_in}/mail-2"
+    assert await list_sign_in_runs(engine, "sort-box-mail", item) == [run.id]
+    assert run.subject_key == "Tides"
+    assert await get_output(run) == {"note": "From bo@example.com"}
+    # The app is not on the sign-in, so it saves no mail.
+    assert read_mails(apps_engine, "mail-2") == []
+
+
+async def test_a_sign_in_that_its_person_takes_back_after_the_event_saves_nothing(
+    engine, apps_engine, ana, mailbox, monkeypatch
+):
+    mailbox.mail["message_id"] = "mail-3"
+    await ana.allow("inbox", "sort-box-mail")
+    is_held = asyncio.Event()
+    monkeypatch.setattr(events, "_ask", hold_until(is_held, events._ask))
+    before = len(await list_runs(engine, "sort-box-mail"))
+
+    await poll_gmail(engine)
+    await ana.allow()
+    is_held.set()
+    await wait_for_jobs()
+
+    assert read_mails(apps_engine, "mail-3") == []
+    assert len(await list_runs(engine, "sort-box-mail")) == before
+
+
+def hold_until(event: asyncio.Event, answer):
+    async def hold(*args):
+        await event.wait()
+        return await answer(*args)
+
+    return hold
+
+
+async def test_the_map_shows_the_python_subscriber_of_an_app_of_the_box(engine):
+    watcher = spec.Watcher.model_validate(yaml.safe_load(WATCH))
+
+    targets = list_event_targets({watcher.name: watcher})
+
+    # The file of the app inbox names its own event, so this list has only the Python code.
+    assert targets == {"gmail.email_received": [{"kind": "App", "name": "probe", "label": None}]}
+
+
+class ShopError(Exception): ...
+
+
+class Shop:
+    """The client of a service, in web."""
+
+    token = "secret"
+
+    def __init__(self) -> None:
+        self.page = {"then": "read", "cursor": "c1", "orders": [4401, 4402]}
+        self.calls = []
+
+    async def read_page(self, position, *, shop: str, at: list[int]) -> dict:
+        self.calls.append((position, shop))
+        self.pid = at[1]
+        return self.page | {"at": at[0]}
+
+    async def get_order(self, id: int) -> dict:
+        self.calls.append(id)
+        if not id:
+            raise ShopError("No order has this number.")
+        # JSON makes a list of a tuple.
+        return {"number": id, "lines": (1, 2)}
+
+    async def get_item(self, id: int) -> dict:
+        return await self.get_order(id)
+
+    async def get_time(self, _id: int) -> datetime:
+        return datetime.now(UTC)
+
+    async def refuse(self, _id: int) -> None:
+        raise ShopError("The shop is closed.")
+
+    async def _delete(self, _id: int) -> None:
+        self.calls.append("deleted")
+
+    def count(self, _id: int) -> int:
+        self.calls.append("counted")
+        return 1
+
+
+@pytest.fixture
+async def shop(engine, postiz, monkeypatch):
+    shop = Shop()
+    monkeypatch.setattr(
+        service_registry.get("postiz"), "get_client", AsyncMock(side_effect=lambda: shop)
+    )
+    return shop
+
+
+async def poll_orders(engine) -> Run:
+    known = {run.id for run in await list_runs(engine, "read-orders")}
+    await tick(engine, "read-orders")
+    [run] = [run for run in await list_runs(engine, "read-orders") if run.id not in known]
+    run = await wait_for(engine, run.id, RunState.FINISHED, RunState.FAILED)
+    await wait_for_jobs()
+    return run
+
+
+async def read_position(engine) -> object:
+    async with get_session(engine) as session:
+        return await session.scalar(
+            select(WatcherPosition.position).where(WatcherPosition.name == "read-orders")
+        )
+
+
+def count_orders(apps_engine, number: int) -> int:
+    with apps_engine.connect() as connection:
+        query = text("SELECT count(*) FROM probe_counter WHERE count = :number")
+        return connection.scalar(query, {"number": number})
+
+
+@pytest.mark.parametrize("has_box", [True, False])
+async def test_the_code_of_a_watcher_polls_in_the_box_as_in_web(
+    engine, apps_engine, shop, monkeypatch, has_box
+):
+    if not has_box:
+        monkeypatch.setattr(watchers, "_box", None)
+    before = [count_orders(apps_engine, number) for number in (4401, 4402)]
+    position = await read_position(engine)
+
+    first = await poll_orders(engine)
+    assert (first.state, await read_position(engine)) == (RunState.FINISHED, "c1"), first.failure
+    assert (shop.pid == os.getpid()) == (not has_box)
+    # The box runs the code once more for each call, and web makes each call one time.
+    assert shop.calls == [(position, "north"), 4401, 4402]
+    assert [count_orders(apps_engine, number) for number in (4401, 4402)] == [
+        count + 1 for count in before
+    ]
+
+    shop.calls.clear()
+    shop.page = {"then": "catch", "cursor": "c2"}
+    caught = await poll_orders(engine)
+    assert (caught.state, await read_position(engine)) == (RunState.FINISHED, "c2"), caught.failure
+    assert shop.calls == [("c1", "north"), 0]
+    assert count_orders(apps_engine, len("No order has this number."))
+
+
+@pytest.mark.parametrize(
+    ("then", "failure", "tries"),
+    [
+        ("change", "where it called get_", 1),
+        ("stop early", "ended where it called get_order before", 1),
+        ("give a time", "called get_order with a value that is not JSON", 1),
+        ("get_time", "called get_time, and its answer cannot go to the apps box as JSON", 1),
+        ("_delete", "called _delete, which is no async method of its client", 1),
+        ("token", "called token, which is no async method of its client", 1),
+        ("count", "called count, which is no async method of its client", 1),
+        ("exit", "raised SystemExit", 1),
+        ("wait", "ran longer than 3 seconds", 1),
+        ("fail", "No order in north.", 3),
+        ("refuse", "The shop is closed.", 3),
+    ],
+)
+async def test_a_poll_that_the_box_cannot_end_fails_and_keeps_the_position(
+    engine, shop, monkeypatch, then, failure, tries
+):
+    monkeypatch.setattr(manifest_constants, "TIME_LIMIT", 3)
+    position = await read_position(engine)
+    shop.page = {"then": then, "cursor": "lost"}
+
+    run = await poll_orders(engine)
+
+    assert (run.state, failure in run.failure) == (RunState.FAILED, True), run.failure
+    assert await read_position(engine) == position
+    assert shop.calls.count((position, "north")) == tries
+    assert not {"deleted", "counted"} & set(shop.calls)
+
+
+async def test_a_poll_fails_while_the_box_is_away_and_the_next_one_goes_on(
+    engine, shop, monkeypatch
+):
+    down = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r1", secret=SECRET)
+    with monkeypatch.context() as outage:
+        outage.setattr(watchers, "_box", down)
+        failed = await poll_orders(engine)
+    assert failed.state == RunState.FAILED
+    assert "The watcher 'read-orders' did not run: the apps box does not answer" in failed.failure
+
+    assert (await poll_orders(engine)).state == RunState.FINISHED

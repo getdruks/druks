@@ -13,8 +13,8 @@ class AppsBase(DeclarativeBase):
 
 
 class Receipt(AppsBase):
-    """The result of a step that ran, or the answer to a webhook delivery, so that a repeated
-    call does not run it again."""
+    """The result of a step that ran, or the answer to a webhook delivery or an event, so
+    that a repeated call does not run it again."""
 
     __tablename__ = "druks_receipts"
 
@@ -42,6 +42,9 @@ class Action(Uuid7Pk, AppsBase):
     account_id: Mapped[str | None]
     # The webhook delivery of the call. A run that core then starts runs as its person.
     delivery: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    # For an action of a subscriber: when its event was published, its ``Cause``, and its
+    # number.
+    event: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     op: Mapped[str]
     name: Mapped[str]
     fields: Mapped[dict] = mapped_column(JSON)
@@ -73,6 +76,7 @@ class Action(Uuid7Pk, AppsBase):
             "app": self.app,
             "account_id": self.account_id,
             "delivery": self.delivery,
+            "event": self.event,
             "op": self.op,
             "name": self.name,
             "fields": self.fields,

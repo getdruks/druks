@@ -162,6 +162,11 @@ class App:
     manifest: "ClassVar[spec.App | None]" = None
     # The apps box that runs the code of the app. None for an app that runs in web.
     box: "ClassVar[BoxClient | None]" = None
+    # For an app of the apps box: the events for which a watcher polls a sign-in that lists
+    # the app, as ``manifests.steps.list_sign_in_events`` says, and the events of its Python
+    # subscribers.
+    _box_sign_in_events: ClassVar[Sequence[str]] = ()
+    _box_subscriber_events: ClassVar[Sequence[str]] = ()
     # The app's declared ``Settings`` inner class, if it has one. It holds the values
     # that the operator sets for the app itself, not for one of its workflows. It
     # has the same role as the ``Settings`` of a workflow.

@@ -74,6 +74,7 @@ def write_probe(site: Path) -> None:
         routes=PROBE_ROUTES,
         pages=PROBE_PAGES,
         webhooks=PROBE_WEBHOOKS,
+        subscribers=PROBE_SUBSCRIBERS,
     )
 
 
@@ -289,9 +290,38 @@ class Find(Workflow):
 """
 
 
+HAS_DISPATCH = """\
+from druks.workflows import Workflow
+
+
+class Sweep(Workflow):
+    every = "0 3 * * *"
+
+    async def run(self) -> None: ...
+
+    @classmethod
+    async def dispatch(cls) -> None: ...
+"""
+
+
+HAS_SECRET = """\
+from druks.workflows import Workflow
+from pydantic import BaseModel, SecretStr
+
+
+class Post(Workflow):
+    class Settings(BaseModel):
+        token: SecretStr = SecretStr("")
+
+    async def run(self) -> None: ...
+"""
+
+
 def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
     site = tmp_path / "site"
     write_app(site, "broken_import", workflows=BROKEN_WORKFLOWS)
+    write_app(site, "has_dispatch", workflows=HAS_DISPATCH)
+    write_app(site, "has_secret", workflows=HAS_SECRET)
     write_app(site, "has_task", tasks=TASK)
     write_app(site, "no_return_type", workflows=NO_RETURN_TYPE)
     write_app(site, "returns_row", models=ROW, workflows=RETURNS_A_ROW)
@@ -315,12 +345,16 @@ def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
         "broken_import",
         "bulletin",
         "field_notes",
+        "has_dispatch",
+        "has_secret",
         "has_task",
         "no_return_type",
         "returns_row",
         "works",
     }
     assert apps["broken_import"]["error"] == "RuntimeError: no such library"
+    assert "has_dispatch.sweep has every and dispatch()" in apps["has_dispatch"]["error"]
+    assert "The setting token of the workflow has_secret.post" in apps["has_secret"]["error"]
     assert "@task tidy" in apps["has_task"]["error"]
     assert "Count.count() declares no return type" in apps["no_return_type"]["error"]
     assert "Find.run() returns" in apps["returns_row"]["error"]
@@ -391,7 +425,7 @@ load_files(json.load(sys.stdin))
 tables = [
     table
     for name, table in Base.metadata.tables.items()
-    if name.startswith(("bulletin_", "probe_", "diary_", "errands_"))
+    if name.startswith(("bulletin_", "probe_", "diary_", "errands_", "inbox_"))
 ]
 Base.metadata.create_all(
     create_engine_from_url(settings.database_url.get_secret_value()), tables=tables
@@ -595,6 +629,70 @@ class Pings(Webhook):
     async def respond_to_check(self) -> Response:
         return Response(self.request.query_params["challenge"])
 """
+PROBE_SUBSCRIBERS = """\
+from datetime import datetime
+
+from druks.signals import subscribe
+
+from probe_code.models import Counter
+from probe_code.workflows import Ask, Echo
+
+
+@subscribe("probe.told", loud=True)
+async def hear(counter_id: int, amount: int, **facts) -> None:
+    counter = await Counter.get(id=counter_id)
+    # Two events can run at the same time.
+    counter.count = Counter.count + amount
+
+
+@subscribe("probe.told", what="start")
+async def start(counter_id: int, **facts) -> None:
+    await Ask.start(subject=await Counter.get(id=counter_id))
+
+
+@subscribe("probe.told", what="cancel")
+async def cancel(counter_id: int, **facts) -> None:
+    await Ask.cancel(await Counter.get(id=counter_id), failure="told")
+
+
+@subscribe("probe.told", what="announce")
+async def announce(counter_id: int, **facts) -> None:
+    await (await Counter.get(id=counter_id)).announce("probe.repeated", counter_id=counter_id)
+
+
+@subscribe("probe.told", what="loop")
+async def announce_again(counter_id: int, **facts) -> None:
+    counter = await Counter.get(id=counter_id)
+    counter.count += 1
+    await counter.announce("probe.told", counter_id=counter_id, what="loop")
+
+
+@subscribe("probe.repeated")
+async def start_again(counter_id: int, **facts) -> None:
+    await Ask.start(subject=await Counter.get(id=counter_id))
+
+
+@subscribe("cal_com.booking_created")
+async def book(booking_uid: str, starts_at: datetime, **facts) -> None:
+    await Counter.create(count=starts_at.year)
+    if booking_uid == "uid-fails":
+        raise RuntimeError("no luck")
+
+
+@subscribe("gmail.email_received", sender="bo@example.com")
+async def count_mail(**facts) -> None:
+    await Counter.create(count=555)
+
+
+@subscribe("postiz.order_read")
+async def save_order(number: int, **facts) -> None:
+    await Counter.create(count=number)
+
+
+@subscribe("workflow.scheduled", workflow=Echo)
+async def count_start(**facts) -> None:
+    await Counter.create(count=777)
+"""
 PROBE_PAGES = """\
 from druks import ui
 from druks.db import db_session
@@ -655,6 +753,7 @@ PROBE_WORKFLOWS = """\
 import asyncio
 from datetime import datetime
 from itertools import chain, repeat
+from typing import Literal
 
 from druks.chat.workflows import ImproveInstructions
 from druks.exceptions import PermissionDenied
@@ -672,7 +771,7 @@ from druks.workflows import (
     step,
 )
 from druks.workspaces import RepoWorkspace, Workspace
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 from probe_code.app import Declared, Drawing
 from probe_code.models import Counter, Diary
@@ -688,6 +787,13 @@ class StopWithObject(FatalError):
     code = "stopped"
     broadcast_topic = "probe.stopped"
     broadcast_facts = {"reason": object()}
+
+
+class Nightly(Workflow):
+    every = "0 0 1 1 *"
+
+    async def run(self) -> str:
+        return "swept"
 
 
 class Probe(Workflow):
@@ -749,8 +855,15 @@ class Drift(Probe):
 
 class Tuned(Probe):
     class Settings(BaseModel):
-        size: int = 1
+        size: int = Field(1, title="Size", description="How much one time adds.")
         times: int = 2
+        unit: Literal[1, 10] = 1
+
+        @model_validator(mode="after")
+        def check_total(self):
+            if self.size * self.times > 100:
+                raise ValueError("size for each of the times is more than 100")
+            return self
 
     async def run_multistep(self) -> None:
         for _ in range((await self.settings()).times):
@@ -759,7 +872,8 @@ class Tuned(Probe):
     @step
     async def add_size(self) -> None:
         counter = await self.subject
-        counter.count += (await self.settings()).size
+        settings = await self.settings()
+        counter.count += settings.size * settings.unit
         await counter.save()
         await asyncio.sleep(0.5)
 
@@ -884,6 +998,16 @@ class Ask(Probe):
             if is_patient:
                 return "nobody"
             raise
+
+
+class Echo(Probe):
+    async def run(self) -> None: ...
+
+
+class Relay(Probe):
+    async def run_multistep(self, counter_id: int) -> str:
+        await Echo.start(subject=Counter(id=counter_id, count=0))
+        return (await Password.wait(ttl_seconds=3600)).word
 
 
 class Listen(Probe):
@@ -1054,7 +1178,34 @@ records:
     fields:
       - {name: starts_at, type: time, key: true}
       - {name: ends_at, type: time}
+  - name: Site
+    fields:
+      - {name: repo, type: repository, key: true}
+      - {name: brief, type: text}
+  - name: Meeting
+    fields:
+      - {name: booking_uid, type: text, key: true}
+      - {name: starts_at, type: time}
+      - {name: log, type: text}
+    saves:
+      onEvent:
+        cal_com.booking_created: {}
+        github.pr_review_submitted: {fields: {booking_uid: "{{ event.body }}"}}
 workflows:
+  - name: prepare
+    record: Meeting
+    runs: {onRecordAdd: true}
+    steps:
+      - {name: prepare, outputs: [{name: log, value: prepared}]}
+  - name: remind
+    record: Meeting
+    runs:
+      onEvent:
+        cal_com.booking_created:
+          when: "{{ event.event_type_id == 2 }}"
+          actor: "{{ event.attendee_emails }}"
+    steps:
+      - {name: remind, outputs: [{name: note, type: text, value: reminded}]}
   - name: describe
     record: Place
     inputs:
@@ -1091,6 +1242,17 @@ workflows:
     runs: {onSchedule: opens_at}
     steps:
       - {name: open, outputs: [{name: log, value: open}]}
+  - name: inspect
+    record: Site
+    needs: [brief]
+    runs: {onSchedule: "0 0 1 1 *", skipUnchanged: true}
+    steps:
+      - {name: inspect, outputs: [{name: brief, value: "{{ record.brief }}!"}]}
+  - name: close
+    runs: {onSchedule: "0 0 1 1 *"}
+    steps:
+      - {name: close, outputs: [{name: note, type: text, value: closed}]}
+    outputs: [{name: note}]
   - name: guide
     record: Visit
     steps:
@@ -1113,6 +1275,20 @@ steps:
     outputs: [{name: greeting, type: text, value: "Hello {{ workflow.person }}"}]
 outputs:
   - {name: greeting}
+"""
+THANK = """\
+apiVersion: druks/v1
+kind: Workflow
+name: thank-the-organizer
+inputs:
+  - {name: organizer_email, type: text}
+runs:
+  onEvent:
+    cal_com.booking_created: {when: "{{ event.organizer_email != 'nobody@example.com' }}"}
+steps:
+  - name: thank
+    outputs: [{name: note, type: text, value: "Thanks {{ workflow.organizer_email }}"}]
+outputs: [{name: note}]
 """
 PRAISE = """\
 apiVersion: druks/v1
@@ -1252,6 +1428,88 @@ instructions:
     prompt: "Advise {{ workflow.host }}."
     outputs: [{name: advice, type: text}]
 """
+INBOX = """\
+apiVersion: druks/v1
+kind: App
+name: inbox
+records:
+  - name: Mail
+    fields:
+      - {name: message_id, type: text, key: true}
+      - {name: subject, type: text}
+      - {name: host, type: user}
+      - {name: log, type: text}
+    saves: {onEvent: {gmail.email_received: {}}}
+workflows:
+  - name: greet
+    record: Mail
+    runs: {onRecordAdd: true}
+    steps:
+      - {name: greet, outputs: [{name: log, value: greeted}]}
+"""
+SORT = """\
+apiVersion: druks/v1
+kind: Workflow
+name: sort-box-mail
+runs: {onEvent: {gmail.email_received: {}}}
+inputs:
+  - {name: account, type: gmail}
+  - {name: sender, type: text}
+steps:
+  - name: sort
+    outputs: [{name: note, type: text, value: "From {{ workflow.sender }}"}]
+outputs: [{name: note}]
+"""
+# The watcher of Gmail that Druks ships, with a cron that never comes in a test.
+WATCH = (
+    (TESTS.parent / "druks/services/gmail/watchers" / "gmail-new-emails.yaml")
+    .read_text()
+    .replace("*/5 * * * *", "0 0 1 1 *")
+)
+# The first call of its client says what the poll does next.
+READ_ORDERS = """\
+apiVersion: druks/v1
+kind: Watcher
+name: read-orders
+watches: postiz
+runs: {onSchedule: "0 0 1 1 *"}
+emits: {name: postiz.order_read, fields: [{name: number, type: number}]}
+with: {shop: north}
+run: |
+  import asyncio
+  import os
+  import sys
+  from datetime import datetime
+
+  async def poll(client, position, shop):
+      sys.polls = getattr(sys, "polls", 0) + 1
+      page = await client.read_page(position, shop=shop, at=[sys.polls, os.getpid()])
+      number = 0
+      match page["then"]:
+          case "read":
+              orders = await asyncio.gather(*(client.get_order(id) for id in page["orders"]))
+              return page["cursor"], [{"number": each["number"], "at": 1} for each in orders]
+          case "catch":
+              try:
+                  await client.get_order(0)
+              except Exception as error:
+                  number = len(str(error))
+          case "change":
+              await getattr(client, "get_order" if sys.polls % 2 else "get_item")(1)
+          case "stop early" if sys.polls % 2 != page["at"] % 2:
+              await client.get_order(1)
+          case "give a time":
+              await client.get_order(datetime.now())
+          case "exit":
+              sys.exit()
+          case "wait":
+              await asyncio.sleep(30)
+          case "fail":
+              raise ValueError(f"No order in {shop}.")
+          case name if name != "stop early":
+              await getattr(client, name)(1)
+      return page["cursor"], [{"number": number}]
+"""
 SURVEY = """\
 apiVersion: druks/v1
 kind: Workflow
@@ -1308,13 +1566,18 @@ outputs: [{name: grade}]
 FILES = BULLETIN | {
     "ask-for-a-test.yaml": ASK_FOR_A_TEST,
     "errands.yaml": ERRANDS,
+    "inbox.yaml": INBOX,
+    "sort.yaml": SORT,
+    "watch.yaml": WATCH,
     "publish-once.yaml": PUBLISH_ONCE,
+    "read-orders.yaml": READ_ORDERS,
     "survey.yaml": SURVEY,
     "test-a-person.yaml": TEST_A_PERSON,
     "diary.yaml": DIARY,
     "greet.yaml": GREET,
     "greet-each.yaml": GREET_EACH,
     "praise.yaml": PRAISE,
+    "thank.yaml": THANK,
     "praise-as-an-agent.yaml": PRAISE_AS_AN_AGENT,
     "look-up.yaml": LOOK_UP,
     "open-a-mailbox.yaml": OPEN_MAILBOX,
@@ -1349,6 +1612,9 @@ def box(tmp_path_factory, apps_engine) -> Iterator[Box]:
     write_probe(folder / "site")
     write_app(folder / "site", "broken_import", workflows=BROKEN_WORKFLOWS)
     database_url = apps_engine.url.render_as_string(hide_password=False)
+    with apps_engine.begin() as connection:
+        # A ``user`` field needs the table. Nothing puts the accounts of core here yet.
+        connection.execute(text("CREATE TABLE accounts (id VARCHAR PRIMARY KEY, username VARCHAR)"))
     subprocess.run(
         [sys.executable, "-c", MAKE_TABLES],
         env=get_environment(folder, database_url),
