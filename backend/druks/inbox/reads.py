@@ -8,6 +8,7 @@ from druks import ui
 from druks.accounts.models import Account
 from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
+from druks.apps_box.pages import count_pages
 from druks.browser.models import BrowserProfile
 from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.models import Conversation, Message
@@ -41,8 +42,13 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
     }
     # Inbox counts every question for the caller, even on a row the caller cannot see.
     counts = [select(waiting.c.app, null().label("page"), func.count()).group_by(waiting.c.app)]
+    boxed = []
     # An App file gets its tile count from its pages. Each visible row counts once.
     for app in app_files.values():
+        # The rows of an app of an apps box are in another database.
+        if app.box:
+            boxed.append(app)
+            continue
         counts.extend(pages.list_page_count_queries(app, waiting, account))
     question_count = (
         Message.select_open_questions(account.id)
@@ -70,6 +76,18 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
             total += count
             if app_name and app_name not in app_files:
                 by_app[app_name] += count
+
+    if boxed:
+        subjects = {app.name: [] for app in boxed}
+        for app_name, subject_type, subject_id in await session.execute(
+            select(waiting).where(waiting.c.app.in_(subjects))
+        ):
+            subjects[app_name].append({"subject_type": subject_type, "subject_id": subject_id})
+        # A box can take seconds to answer.
+        await session.commit()
+        for app_name, page_counts in (await count_pages(boxed, subjects, account)).items():
+            by_page.update(page_counts)
+            by_app[app_name] += sum(page_counts.values())
 
     return schemas.WaitingCounts(total=total, by_app=by_app, by_page=by_page)
 

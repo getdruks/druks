@@ -173,6 +173,7 @@ class Event(Base):
                             .in_(
                                 sa.select(Run.id).where(Run.account_id == (account and account.id))
                             ),
+                            cls.payload["row_owner"].as_string() == (account and account.id),
                         )
                     )
         if app:
@@ -218,15 +219,20 @@ class Event(Base):
         facts: dict[str, Any] | None = None,
         app: str | None = None,
         is_feed_only: bool = False,
+        row_owner: str | None = None,
     ) -> None:
         """Record the work identity, the run, and the announced facts in this transaction.
-        ``is_feed_only`` marks a fact that is no line of ``SubjectActivity``."""
+        ``is_feed_only`` marks a fact that is no line of ``SubjectActivity``. ``row_owner``
+        is the only account that sees a row of the apps box, for a line that no run wrote.
+        Core cannot read the row to find it."""
         # The durable package imports this module.
         from druks.durable.exceptions import WorkflowError
 
         subject = subject or {}
         facts = facts or {}
         recorded = {"run": run, "kind": kind, "is_feed_only": is_feed_only}
+        if row_owner:
+            recorded["row_owner"] = row_owner
         if taken := recorded.keys() & facts.keys():
             raise WorkflowError(f"{type} facts {sorted(taken)} belong to Druks. Rename them.")
         session.add(
@@ -252,6 +258,7 @@ class Event(Base):
         """Record a subject's domain fact and notify subscribers, in the session's
         transaction. A failing subscriber rolls the domain change back with it."""
         # The durable package imports this module.
+        from druks.apps_box.replay import get_box_call
         from druks.durable.exceptions import WorkflowError
 
         try:
@@ -262,6 +269,18 @@ class Event(Base):
                 "every app package. Declare it in a module of the app's package, and "
                 "import that module after the App class."
             ) from None
+        if call := get_box_call():
+            await call.save_action(
+                session,
+                "announce",
+                topic,
+                subject=subject.identity,
+                key=subject.key,
+                app=app,
+                owner=subject.owner_id,
+                facts=facts,
+            )
+            return
         await cls.emit(
             session,
             type=topic,

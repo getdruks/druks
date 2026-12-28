@@ -12,12 +12,7 @@ from druks.browser.enums import BrowserClient
 from druks.browser.sessions import BrowserSession
 from druks.durable.exceptions import FatalError
 from druks.files import File
-from druks.manifests.steps import (
-    PinnedWorkspace,
-    check_held_sign_ins,
-    get_github_token,
-    get_run_secrets,
-)
+from druks.manifests import steps as file_steps
 from druks.prompts.resolver import resolve_override
 from druks.sandbox.datastructures import SandboxSecret
 from druks.schemas import InstructionOutput
@@ -102,7 +97,7 @@ def set_workspace(run: workflows.Workflow, checkout: dict | None = None) -> None
     """Give ``run`` the workspace of its next operation. ``checkout`` holds the repository of
     a subject. The classes of the subject and of the workspace are in the box."""
     run.subject = None
-    run.workspace_class = PinnedWorkspace if run.pin else Workspace
+    run.workspace_class = file_steps.PinnedWorkspace if run.pin else Workspace
     if checkout:
         run.subject = SimpleNamespace(**checkout)
         run.workspace_class = RepoWorkspace
@@ -127,7 +122,7 @@ async def run_instruction(run: workflows.Workflow, operation: dict, call: dict) 
         if grants["sign_ins"]:
             await DBOS.run_step_async(
                 StepOptions(name=f"{run.kind}.{operation['name']}.sign_ins"),
-                check_held_sign_ins,
+                file_steps.check_held_sign_ins,
                 run,
                 operation["step"],
                 grants,
@@ -136,12 +131,12 @@ async def run_instruction(run: workflows.Workflow, operation: dict, call: dict) 
         async def read_token(sign_in_id: str, access: str) -> SandboxSecret:
             return await DBOS.run_step_async(
                 StepOptions(name=f"{run.kind}.{operation['name']}.github"),
-                get_github_token,
+                file_steps.get_github_token,
                 sign_in_id,
                 access,
             )
 
-        secrets = await get_run_secrets(run, grants, read_token)
+        secrets = await file_steps.get_run_secrets(run, grants, read_token)
     return await instruction(
         agent_id=operation["agent_id"],
         step=operation["step"],

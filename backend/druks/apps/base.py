@@ -36,11 +36,13 @@ if TYPE_CHECKING:
     from fastapi import APIRouter
 
     from druks.accounts.models import Account
+    from druks.apps_box.client import BoxClient
     from druks.chat.bots.base import Bot
     from druks.doctor import CheckResult
     from druks.durable.datastructures import Subject
     from druks.durable.models import Run
     from druks.durable.schemas import SubjectStatus, SubjectSummary
+    from druks.manifests import spec
     from druks.models import StoredSubject
     from druks.ui import Page, Stack
     from druks.ui.page import PageRoute
@@ -150,6 +152,11 @@ class App:
     # Druks sets this on the app that it makes from an App file. ``druks init-db`` then
     # makes the tables of its records, because such an app has no migrations.
     has_app_file: ClassVar[bool] = False
+    # The App file, when this process loaded it. The file of an app of the apps box is only
+    # in the box.
+    manifest: "ClassVar[spec.App | None]" = None
+    # The apps box that runs the code of the app. None for an app that runs in web.
+    box: "ClassVar[BoxClient | None]" = None
     # The app's declared ``Settings`` inner class, if it has one. It holds the values
     # that the operator sets for the app itself, not for one of its workflows. It
     # has the same role as the ``Settings`` of a workflow.
@@ -387,6 +394,19 @@ class App:
                     f"list_summaries() on {subject_class.__name__}."
                 )
         return sorted(declared, key=lambda subject_class: subject_class.subject_type)
+
+    @classmethod
+    def subject_types(cls) -> list[str]:
+        """The type of each subject of ``subjects()``."""
+        return [subject.subject_type for subject in cls.subjects()]
+
+    @classmethod
+    async def has_subject(cls, session: AsyncSession, subject_type: str, subject_id: str) -> bool:
+        """Whether the subject of an Activity line still exists."""
+        for subject_class in cls.subjects():
+            if subject_class.subject_type == subject_type:
+                return bool(await subject_class.get_or_none(id=subject_id))
+        return False
 
     @classmethod
     def pages(cls) -> "list[PageRoute]":
@@ -697,8 +717,10 @@ class App:
         from fastapi.responses import JSONResponse
 
         from druks.accounts.models import Account
+        from druks.apps_box.calls import current_route_call
+        from druks.apps_box.exceptions import NotInAppsBoxError
         from druks.db import db_session
-        from druks.ui import Action, EmptyState, Link, Page
+        from druks.ui import Action, EmptyState, Link, Page, SubjectActivity
 
         controls = []
         if back and back is not declaration:
@@ -710,6 +732,9 @@ class App:
                 page = await declaration.function(**parameters)
             except ObjectNotFound as error:
                 return Page(str(error), blocks=[EmptyState(str(error), controls=controls)])
+            except NotInAppsBoxError as error:
+                reason = str(error).removesuffix(".")
+                raise PageReadError(cls.name, declaration.name, reason) from error
             except Exception as error:
                 raise PageReadError(
                     cls.name, declaration.name, f"its own code raised {type(error).__name__}"
@@ -725,9 +750,16 @@ class App:
                     action.check_operation(cls.name, operations)
             except ValueError as error:
                 raise PageContractError(cls.name, declaration.name, str(error)) from error
-            session = db_session()
-            account = await Account.get_current(session)
-            context = await cls._get_serialization_context(session, page, account)
+            if route_call := current_route_call.get():
+                if next(page.iter_parts(SubjectActivity), None):
+                    raise PageReadError(
+                        cls.name, declaration.name, "the apps box cannot show SubjectActivity yet"
+                    )
+                context = {"statuses": route_call.mark_statuses(page.subjects())}
+            else:
+                session = db_session()
+                account = await Account.get_current(session)
+                context = await cls._get_serialization_context(session, page, account)
             return JSONResponse(page.model_dump(mode="json", by_alias=True, context=context))
 
         return read_page
@@ -791,15 +823,49 @@ class App:
         return [subject.get_summary() for subject in subjects]
 
     @classmethod
+    async def _get_summary(
+        cls,
+        subject_class: "type[Subject] | type[StoredSubject]",
+        subject_id: str,
+        account: "Account | None",
+    ) -> "SubjectSummary | None":
+        """The header of one subject for the account. A row of another account answers as a
+        row that does not exist."""
+        subject = await subject_class.get_or_none(id=subject_id)
+        if subject and subject.is_visible_to(account):
+            return subject.get_summary()
+
+    @classmethod
     def _get_subject_routes(
         cls, subject_class: "type[Subject] | type[StoredSubject]"
+    ) -> "APIRouter":
+        """The board and the detail of ``subject_class``, as ``_make_subject_routes`` says."""
+
+        async def list_summaries(
+            session: AsyncSession, account: "Account | None"
+        ) -> "Sequence[SubjectSummary]":
+            return await cls._list_summaries(subject_class, account)
+
+        async def get_summary(
+            session: AsyncSession, subject_id: str, account: "Account"
+        ) -> "SubjectSummary | None":
+            return await cls._get_summary(subject_class, subject_id, account)
+
+        return cls._make_subject_routes(
+            subject_class.subject_type, list_summaries=list_summaries, get_summary=get_summary
+        )
+
+    @classmethod
+    def _make_subject_routes(
+        cls, subject_type: str, *, list_summaries: "Callable", get_summary: "Callable"
     ) -> "APIRouter":
         """The board and one subject (header, status, timeline and phase). Each has a
         point-in-time read and a ``/stream`` that pushes the whole snapshot on a change.
         Druks mounts them at ``/api/<name>/<subject_type>`` for every subject that the
         app's workflows declare. Identity keys every read here. An app that keeps no row
-        for its subject thus gets the same surface as one that does. The board reads pass
-        the caller to ``list_summaries``."""
+        for its subject thus gets the same surface as one that does.
+        ``list_summaries`` gives the board of the account that it takes, and ``get_summary``
+        one subject for the account, or None."""
         from fastapi import APIRouter, Depends, HTTPException, status
         from fastapi.responses import StreamingResponse
 
@@ -811,11 +877,10 @@ class App:
         from druks.durable.live import EventStream, stream
         from druks.durable.schemas import SubjectList, SubjectResponse, SubjectRow
 
-        subject_type = subject_class.subject_type
         router = APIRouter(prefix=f"/{subject_type}", tags=[f"{cls.name}:{subject_type}"])
 
         async def board(session: AsyncSession, account: Account | None) -> SubjectList:
-            summaries = await cls._list_summaries(subject_class, account)
+            summaries = await list_summaries(session, account)
             statuses = await reads.get_subject_statuses(
                 session,
                 subject_type,
@@ -833,13 +898,12 @@ class App:
         async def subject_response(
             session: AsyncSession, subject_id: str, account: Account, workflows: list[str]
         ) -> SubjectResponse | None:
-            subject = await subject_class.get_or_none(id=subject_id)
-            if subject and subject.is_visible_to(account):
+            if summary := await get_summary(session, subject_id, account):
                 return await reads.get_subject_response(
                     session,
                     subject_type,
                     subject_id,
-                    summary=subject.get_summary(),
+                    summary=summary,
                     workflows=workflows,
                     account=account,
                 )

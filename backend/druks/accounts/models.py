@@ -151,7 +151,21 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
 
     @classmethod
     async def get_current(cls, session: AsyncSession) -> "Account | None":
-        """The account of the request or workflow. A system call can have no account."""
+        """The account of the request or workflow. A system call can have no account. In a
+        route of the apps box it has only the columns that core sent."""
+        # The apps box imports the workflows, which import this module.
+        from druks.apps_box.calls import current_route_call  # noqa: PLC0415
+        from druks.apps_box.exceptions import NotInAppsBoxError  # noqa: PLC0415
+        from druks.apps_box.replay import current_replay  # noqa: PLC0415
+
+        if current_replay.get():
+            raise NotInAppsBoxError(
+                "A step in the apps box has no accounts and no runs, so Account.get_current(), "
+                "get_status() and get_statuses() do not work there."
+            )
+        if route_call := current_route_call.get():
+            caller = route_call.request.account
+            return cls(**caller.model_dump()) if caller else None
         if account_id := current_account_id.get():
             return await session.get(cls, account_id)
 
