@@ -1840,6 +1840,7 @@ async def test_a_refused_consent_tells_the_page_that_waits(tmp_path, acme, druks
             state = dict(parse_qsl(urlparse(consent.headers["location"]).query))["state"]
             failed = await client.get("/api/oauth/callback", params={"state": state, "code": "bad"})
             assert failed.status_code == 400
+            assert f"<b>Acme</b> did not connect: {reason}." in failed.text
             assert f'postMessage({{ slug: "acme", reason: "{reason}" }})' in failed.text
 
 
