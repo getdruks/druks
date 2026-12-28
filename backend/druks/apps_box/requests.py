@@ -1,21 +1,23 @@
-"""Run one route, one page, one board or one webhook of an app in the apps box."""
+"""Run one route, one page, one board, one webhook or one event of an app in the apps box."""
 
 import asyncio
 import base64
 import inspect
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from typing import NoReturn
 from urllib.parse import unquote
 
+from blinker import default_namespace
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.dependencies.models import Dependant
 from fastapi.dependencies.utils import get_flat_params
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute, iter_route_contexts
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Message
 
 from druks import registry
@@ -27,14 +29,17 @@ from druks.api.errors import add_error_handlers
 from druks.apps import App
 from druks.durable.engine import step_session
 from druks.exceptions import PermissionDenied
+from druks.manifests import steps
 from druks.manifests.actions import get_checked_values, get_workflow_routes
+from druks.manifests.datastructures import EventSignIn
 from druks.manifests.pages import count_waiting_rows
 from druks.settings import get_settings
-from druks.webhooks import Webhook
+from druks.webhooks import Webhook, WebhookEvent
 from druks.webhooks.constants import DELIVERY_SEEN_SECONDS
+from druks.workflows import Workflow
 
-from . import schemas
-from .calls import RouteCall, WebhookCall, current_route_call
+from . import calls, schemas
+from .constants import EVENT_SEEN
 from .exceptions import AppRefusedError, CallRefusedError, NotInAppsBoxError
 from .models import Action, Receipt
 
@@ -45,14 +50,14 @@ async def run_route(request: schemas.RouteRequest) -> dict:
     """The answer of a route or a page, with the actions that it saved. The route is one
     transaction, which commits before this returns."""
     app = registry.get_app(request.app) if request.app else None
-    return await _call_api(get_api(app), RouteCall(request))
+    return await _call_api(get_api(app), calls.RouteCall(request))
 
 
 async def run_webhook(request: schemas.WebhookRequest) -> dict:
     """The answer of a webhook to one question of core. ``is_handled`` says that the handler
     ran and its writes are saved. A repeat of such a call gets the same answer, with the
     actions that remain."""
-    call = WebhookCall(request)
+    call = calls.WebhookCall(request)
     saved = await _get_saved_answer(request)
     if not saved:
         answer = await _call_api(get_webhook_api(), call)
@@ -69,15 +74,15 @@ async def _get_saved_answer(request: schemas.WebhookRequest) -> dict | None:
             return receipt.result
 
 
-async def _list_actions(call: RouteCall) -> list[dict]:
+async def _list_actions(call: calls.RouteCall) -> list[dict]:
     async with step_session() as session:
         return [action.dump() for action in await Action.list_for_call(session, call.id)]
 
 
-async def _call_api(api: FastAPI, call: RouteCall) -> dict:
+async def _call_api(api: FastAPI, call: calls.RouteCall) -> dict:
     """The answer of ``api`` to the request of ``call``, with the actions that it saved."""
     request = call.request
-    current_route_call.set(call)
+    calls.current_route_call.set(call)
     current_account_id.set(request.account_id)
     answer = {}
 
@@ -149,7 +154,7 @@ def get_webhook_api() -> FastAPI:
 
 
 async def _answer_webhook(request: Request, session: SessionDep) -> Response:
-    asked = current_route_call.get().request
+    asked = calls.current_route_call.get().request
     webhook = registry.webhook_registry.get(asked.webhook)(
         request, asked.path_values, get_settings()
     )
@@ -212,7 +217,7 @@ async def _describe_delivery(webhook: Webhook, asked: schemas.WebhookRequest) ->
 
 async def list_summaries(request: schemas.SummariesRequest) -> list[dict]:
     """The board that the caller sees, or its one subject that ``request`` names."""
-    current_route_call.set(RouteCall(request))
+    calls.current_route_call.set(calls.RouteCall(request))
     current_account_id.set(request.account_id)
     app = registry.get_app(request.app)
     [subject_class] = [
@@ -229,13 +234,96 @@ async def list_summaries(request: schemas.SummariesRequest) -> list[dict]:
             return [summary.model_dump(mode="json", by_alias=True) for summary in summaries]
     except Exception as error:
         logger.exception("The board %s of the app %s failed.", request.subject_type, app.name)
-        reason = f"its own code raised {type(error).__name__}"
-        # ast-grep-ignore: rule-3 -- the message of another error can hold a credential.
-        if isinstance(error, NotInAppsBoxError):
-            reason = str(error)
         raise CallRefusedError(
-            422, "board_failed", f"The board {request.subject_type} of the app failed: {reason}"
+            422,
+            "board_failed",
+            f"The board {request.subject_type} of the app failed: {_get_reason(error)}",
         ) from error
+
+
+def _get_reason(error: Exception) -> str:
+    # ast-grep-ignore: rule-3 -- the message of another error can hold a credential.
+    if isinstance(error, NotInAppsBoxError):
+        return str(error)
+    return f"its own code raised {type(error).__name__}"
+
+
+async def run_event(request: schemas.EventRequest) -> dict:
+    """What an event starts in the files of its owner, with the actions of its Python
+    subscribers. All of it is one transaction with the receipt, so a repeat gets the same
+    answer, with the actions that remain."""
+    call = calls.EventCall(request)
+    calls.current_route_call.set(call)
+    current_account_id.set(request.account_id)
+    try:
+        async with step_session() as session:
+            receipt = await session.get(Receipt, (request.id, 0))
+            if not receipt:
+                receipt = Receipt(
+                    run_id=request.id,
+                    position=0,
+                    name="event",
+                    result=calls.to_json_value(await _take_event(session, request)),
+                    expires_at=datetime.now(UTC) + EVENT_SEEN,
+                )
+                # Of two calls for one event that run together, the second fails here, and
+                # core asks again.
+                session.add(receipt)
+            starts = receipt.result
+    except Exception as error:
+        logger.exception("The event %s failed.", request.topic)
+        raise CallRefusedError(
+            422, "event_failed", f"The event {request.topic} failed: {_get_reason(error)}"
+        ) from error
+    return {"starts": starts, "actions": await _list_actions(call)}
+
+
+async def _take_event(session: AsyncSession, request: schemas.EventRequest) -> list[dict]:
+    """Give the event to the files of its owner, and then to the Python subscribers of the
+    app. Return the starts that the files list."""
+    topic, facts = request.topic, request.facts
+    model = registry.event_registry.get(topic)
+    if model and issubclass(model, WebhookEvent):
+        # JSON has no time, and a subscriber in web gets one.
+        facts = model.model_validate(facts).model_dump()
+    owner = (
+        registry.get_app(request.app) if request.app else registry.get_workflow(request.workflow)
+    )
+    starts = []
+    if topic in steps.list_file_events(owner) and not steps.is_dropped(facts):
+        sign_in = EventSignIn(**request.sign_in) if request.sign_in else None
+        starts = await steps.take_event(session, topic, facts, owner=owner, sign_in=sign_in)
+    if request.app:
+        for receiver in list_subscribers(owner, topic):
+            await receiver(topic, **facts)
+    return starts
+
+
+def list_subscribers(app: type[App], topic: str) -> list[Callable]:
+    """The Python subscribers of ``app`` for ``topic``."""
+    found = []
+    for receiver in default_namespace.signal(topic).receivers_for(topic):
+        try:
+            owner = registry.get_app_by_module(receiver.__module__)
+        except LookupError:
+            continue
+        if owner is app and hasattr(receiver, "filters"):
+            found.append(receiver)
+    return found
+
+
+def describe_subscriptions(owner: type[App] | type[Workflow]) -> list[dict]:
+    """The events that ``owner``, an app or the workflow of a Workflow file, takes: those of
+    its file, and each Python subscriber with its filters."""
+    taken = [{"topic": topic, "filters": {}} for topic in sorted(steps.list_file_events(owner))]
+    # A Workflow file has no Python.
+    if issubclass(owner, App):
+        taken += [
+            {"topic": topic, "filters": calls.to_json_value(receiver.filters)}
+            for topic in sorted(default_namespace)
+            for receiver in list_subscribers(owner, topic)
+        ]
+    return taken
 
 
 async def count_pages(request: schemas.CountsRequest) -> dict[str, int]:

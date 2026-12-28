@@ -34,6 +34,18 @@ def following_event() -> Iterator[None]:
 _ROUTING = frozenset({"run", "kind"})
 
 
+def matches(published: dict, filters: dict) -> bool:
+    """Whether ``published`` has each value of ``filters``, whose names are the lookups of
+    ``subscribe``."""
+    for lookup, expected in filters.items():
+        value: Any = published
+        for part in lookup.split("__"):
+            value = value.get(part) if isinstance(value, dict) else None
+        if value != expected:
+            return False
+    return True
+
+
 def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
     """Register an async subscriber for the named signal.
 
@@ -76,19 +88,13 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
                     "Subject or StoredSubject subclass."
                 )
             filters["subject__type"] = subject_class.subject_type
-        matches = {}
         for lookup, expected in filters.items():
             if isinstance(expected, type) and issubclass(expected, Gate):
-                expected = expected.name
-            matches[lookup] = expected
+                filters[lookup] = expected.name
 
         async def receiver(_sender: Any, **published: Any) -> None:
-            for lookup, expected in matches.items():
-                value: Any = published
-                for part in lookup.split("__"):
-                    value = value.get(part) if isinstance(value, dict) else None
-                if value != expected:
-                    return
+            if not matches(published, filters):
+                return
             delivered = {key: value for key, value in published.items() if key not in _ROUTING}
             if subject_class:
                 subject = await subject_class.get_or_none(id=published["subject"]["id"])
@@ -99,6 +105,8 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
 
         # The Map page finds the app of a subscriber by its module.
         receiver.__module__ = fn.__module__
+        # The apps box tells core which events the subscriber takes.
+        receiver.filters = filters  # type: ignore[attr-defined]
         # weak=False: ``receiver`` is a local closure nothing else references, so a
         # weak ref would drop it the moment registration returns.
         signal(name).connect(receiver, weak=False)

@@ -104,6 +104,10 @@ class BoxClient:
         because the sender of a delivery sends it again."""
         return await self._post("/_druks/webhooks", request)
 
+    async def send_event(self, request: dict) -> dict:
+        """The answer of the box to ``request``, an ``EventRequest``. This calls one time."""
+        return await self._post("/_druks/events", request)
+
     async def read_page(self, request: dict) -> dict:
         """The answer of the box to ``request``, a ``RouteRequest`` for a page."""
         return await self._post("/_druks/pages", request, timeout=READ_SECONDS)

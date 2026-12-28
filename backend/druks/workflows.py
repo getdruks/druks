@@ -16,6 +16,7 @@ from typing import (
     TYPE_CHECKING,
     ClassVar,
     Literal,
+    NamedTuple,
     Self,
     TypeVar,
     get_args,
@@ -245,6 +246,21 @@ GateReply = TypeVar("GateReply", bound="Gate | dict")
 # the gate parks. It has no default, because Gate.wait() runs only inside a workflow,
 # which sets it.
 current_workflow: ContextVar["Workflow"] = ContextVar("current_workflow")
+
+
+class Cause(NamedTuple):
+    """The run that starts another run or publishes an event."""
+
+    # How many runs started one another before it.
+    depth: int
+    # "watcher" or "workflow".
+    started_by: str
+    is_unattended: bool
+
+
+# The run that published the event that core gives to the apps box now. It has no
+# ``current_workflow``, because the run itself does not go on there.
+current_cause: ContextVar[Cause | None] = ContextVar("current_cause", default=None)
 # True while a @step body runs. That step already memoizes an agent run inside it. Such
 # a run does not wrap itself again. Outside a step, an agent run wraps itself in a step.
 _in_step: ContextVar[bool] = ContextVar("_in_step", default=False)
@@ -2441,11 +2457,11 @@ class Workflow:
                 arguments[_CONVERSATION_INPUT_KEY] = conversation_id
             if is_called:
                 arguments[_CALLED_INPUT_KEY] = True
-            starter = current_workflow.get(None)
-            is_unattended = starter._is_unattended if starter else is_fallback
+            cause = await get_cause(session)
+            is_unattended = cause.is_unattended if cause else is_fallback
             if is_unattended:
                 arguments[_UNATTENDED_INPUT_KEY] = True
-            if not starter:
+            if not cause:
                 await check_start_confirmation(
                     session, conversation, question=cls._get_start_question()
                 )
@@ -2473,18 +2489,9 @@ class Workflow:
             depth = 0
             started_by = None
             delivery = current_delivery.get()
-            if starter:
-                started_by = "watcher" if starter.watcher else "workflow"
-                # A start stamps the depth of a run once, and a retry copies it, so a replay
-                # reads the same number.
-                depth = 1 + (
-                    await session.scalar(
-                        select(workflow_status.c.attributes["depth"].as_integer()).where(
-                            workflow_status.c.workflow_uuid == starter.workflow_id
-                        )
-                    )
-                    or 0
-                )
+            if cause:
+                started_by = cause.started_by
+                depth = 1 + cause.depth
             elif delivery and not actor:
                 started_by = "webhook"
             if cls._max_depth and depth > cls._max_depth:
@@ -2682,6 +2689,25 @@ class Workflow:
         return await cls._start(
             input_, subject=subject, subject_key=subject_key, account_id=account_id
         )
+
+
+async def get_cause(session: AsyncSession) -> Cause | None:
+    """The run that starts a run or publishes an event here. None for a person, a webhook,
+    and a tick."""
+    if starter := current_workflow.get(None):
+        # A start stamps the depth of a run once, and a retry copies it, so a replay reads the
+        # same number.
+        depth = await session.scalar(
+            select(workflow_status.c.attributes["depth"].as_integer()).where(
+                workflow_status.c.workflow_uuid == starter.workflow_id
+            )
+        )
+        return Cause(
+            depth=depth or 0,
+            started_by="watcher" if starter.watcher else "workflow",
+            is_unattended=starter._is_unattended,
+        )
+    return current_cause.get()
 
 
 def _bind_dispatch(method: classmethod) -> classmethod:

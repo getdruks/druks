@@ -74,6 +74,7 @@ def write_probe(site: Path) -> None:
         routes=PROBE_ROUTES,
         pages=PROBE_PAGES,
         webhooks=PROBE_WEBHOOKS,
+        subscribers=PROBE_SUBSCRIBERS,
     )
 
 
@@ -612,6 +613,53 @@ class Pings(Webhook):
     async def respond_to_check(self) -> Response:
         return Response(self.request.query_params["challenge"])
 """
+PROBE_SUBSCRIBERS = """\
+from datetime import datetime
+
+from druks.signals import subscribe
+
+from probe_code.models import Counter
+from probe_code.workflows import Ask, Echo
+
+
+@subscribe("probe.told", loud=True)
+async def hear(counter_id: int, amount: int, **facts) -> None:
+    counter = await Counter.get(id=counter_id)
+    # Two events can run at the same time.
+    counter.count = Counter.count + amount
+
+
+@subscribe("probe.told", what="start")
+async def start(counter_id: int, **facts) -> None:
+    await Ask.start(subject=await Counter.get(id=counter_id))
+
+
+@subscribe("probe.told", what="cancel")
+async def cancel(counter_id: int, **facts) -> None:
+    await Ask.cancel(await Counter.get(id=counter_id), failure="told")
+
+
+@subscribe("probe.told", what="announce")
+async def announce(counter_id: int, **facts) -> None:
+    await (await Counter.get(id=counter_id)).announce("probe.repeated", counter_id=counter_id)
+
+
+@subscribe("probe.repeated")
+async def start_again(counter_id: int, **facts) -> None:
+    await Ask.start(subject=await Counter.get(id=counter_id))
+
+
+@subscribe("cal_com.booking_created")
+async def book(booking_uid: str, starts_at: datetime, **facts) -> None:
+    await Counter.create(count=starts_at.year)
+    if booking_uid == "uid-fails":
+        raise RuntimeError("no luck")
+
+
+@subscribe("workflow.scheduled", workflow=Echo)
+async def count_start(**facts) -> None:
+    await Counter.create(count=777)
+"""
 PROBE_PAGES = """\
 from druks import ui
 from druks.db import db_session
@@ -910,6 +958,16 @@ class Ask(Probe):
             raise
 
 
+class Echo(Probe):
+    async def run(self) -> None: ...
+
+
+class Relay(Probe):
+    async def run_multistep(self, counter_id: int) -> str:
+        await Echo.start(subject=Counter(id=counter_id, count=0))
+        return (await Password.wait(ttl_seconds=3600)).word
+
+
 class Listen(Probe):
     async def run_multistep(self) -> str:
         try:
@@ -1082,7 +1140,21 @@ records:
     fields:
       - {name: repo, type: repository, key: true}
       - {name: brief, type: text}
+  - name: Meeting
+    fields:
+      - {name: booking_uid, type: text, key: true}
+      - {name: starts_at, type: time}
+      - {name: log, type: text}
+    saves:
+      onEvent:
+        cal_com.booking_created: {}
+        github.pr_review_submitted: {fields: {booking_uid: "{{ event.body }}"}}
 workflows:
+  - name: prepare
+    record: Meeting
+    runs: {onRecordAdd: true}
+    steps:
+      - {name: prepare, outputs: [{name: log, value: prepared}]}
   - name: describe
     record: Place
     inputs:
@@ -1152,6 +1224,20 @@ steps:
     outputs: [{name: greeting, type: text, value: "Hello {{ workflow.person }}"}]
 outputs:
   - {name: greeting}
+"""
+THANK = """\
+apiVersion: druks/v1
+kind: Workflow
+name: thank-the-organizer
+inputs:
+  - {name: organizer_email, type: text}
+runs:
+  onEvent:
+    cal_com.booking_created: {when: "{{ event.organizer_email != 'nobody@example.com' }}"}
+steps:
+  - name: thank
+    outputs: [{name: note, type: text, value: "Thanks {{ workflow.organizer_email }}"}]
+outputs: [{name: note}]
 """
 PRAISE = """\
 apiVersion: druks/v1
@@ -1354,6 +1440,7 @@ FILES = BULLETIN | {
     "greet.yaml": GREET,
     "greet-each.yaml": GREET_EACH,
     "praise.yaml": PRAISE,
+    "thank.yaml": THANK,
     "praise-as-an-agent.yaml": PRAISE_AS_AN_AGENT,
     "look-up.yaml": LOOK_UP,
     "open-a-mailbox.yaml": OPEN_MAILBOX,

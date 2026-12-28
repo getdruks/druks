@@ -140,6 +140,11 @@ def create_app(release_name: str) -> SignatureMiddleware:
         release.check_app(request.app, request.release)
         return await requests.run_webhook(request)
 
+    @app.post("/_druks/events")
+    async def post_event(request: schemas.EventRequest) -> dict:
+        release.check_app(request.app, request.release)
+        return await requests.run_event(request)
+
     @app.post("/_druks/pages")
     async def post_page(request: schemas.RouteRequest) -> dict:
         release.check_app(request.app, request.release)

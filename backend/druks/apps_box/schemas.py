@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import ClassVar, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, Base64Bytes, BaseModel, JsonValue
@@ -181,6 +181,35 @@ class WebhookRequest(RouteRequest):
     # Core then checked the signature of the manager, and the box checks nothing.
     is_managed: bool
     delivery: WebhookDelivery | None
+
+
+class EventRequest(BaseModel):
+    """What core sends to one app or one Workflow file when an event that it takes is
+    published. ``id`` is the same for each try."""
+
+    id: str
+    release: str
+    # One of the two.
+    app: str | None
+    workflow: str | None
+    topic: str
+    facts: dict
+    account_id: str | None
+    delivery: WebhookDelivery | None
+    published_at: AwareDatetime
+    # The run that published it, as ``workflows.Cause``.
+    cause: dict | None
+    # For the event of a watcher on a sign-in, as ``manifests.datastructures.EventSignIn``.
+    sign_in: dict | None
+    # What a ``RouteRequest`` says of the caller. An event has no caller and no chat.
+    refuses_starts: ClassVar[bool] = False
+    account: ClassVar[None] = None
+    needs: ClassVar[None] = None
+    caller: ClassVar[dict] = {
+        "conversation_id": None,
+        "schedule_id": None,
+        "schedule_item": None,
+    }
 
 
 class SummariesRequest(RouteRequest):

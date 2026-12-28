@@ -21,8 +21,8 @@ from druks.manifests.workflow_pages import list_text_outputs
 from druks.services.base import ScopedService
 from druks.workflows import Workflow
 
+from . import requests
 from .exceptions import AppRefusedError, FilesRefusedError
-from .requests import describe_openapi, describe_routes, describe_webhooks
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +77,10 @@ def get_manifest(errors: dict[str, Exception]) -> dict:
                 "workflows": [describe_workflow(workflow) for workflow in app.workflows.all()],
                 "instructions": describe_instructions(app.instructions),
                 "services": describe_services(app),
-                "routes": describe_routes(app),
-                "openapi": describe_openapi(app),
-                "webhooks": describe_webhooks(app),
+                "routes": requests.describe_routes(app),
+                "openapi": requests.describe_openapi(app),
+                "webhooks": requests.describe_webhooks(app),
+                "subscriptions": requests.describe_subscriptions(app),
                 "subject_types": app.subject_types(),
                 "navigation": [page.name for page in app.navigation_pages()],
                 "pages": describe_pages(app),
@@ -99,14 +100,18 @@ def get_manifest(errors: dict[str, Exception]) -> dict:
     return {
         "apps": [apps[name] for name in sorted(apps)],
         "workflows": [
-            describe_workflow(workflow) | {"services": describe_services(workflow)}
+            describe_workflow(workflow)
+            | {
+                "services": describe_services(workflow),
+                "subscriptions": requests.describe_subscriptions(workflow),
+            }
             for workflow in registry.workflow_registry.all()
             # The workflow of a Watcher file has no manifest.
             if workflow.manifest
         ],
         # The starts of the Workflow files.
-        "routes": describe_routes(None),
-        "openapi": describe_openapi(None),
+        "routes": requests.describe_routes(None),
+        "openapi": requests.describe_openapi(None),
         # Those of the Workflow files and of the Step files.
         "instructions": describe_instructions(registry.instruction_registry),
     }

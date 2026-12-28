@@ -32,6 +32,7 @@ from .actions import do_actions
 from .calls import to_json_value
 from .client import BoxClient
 from .errors import dump_error, load_error
+from .events import connect_events
 from .exceptions import BoxDownError
 from .routes import join_openapi, make_router
 from .schemas import AnyInput
@@ -42,7 +43,8 @@ logger = logging.getLogger(__name__)
 
 def declare_apps(box: BoxClient, manifest: dict) -> None:
     """Make the App class of each app of ``manifest`` that loaded in ``box``, its webhooks, and
-    the Workflow class of each workflow. ``register_workflows()`` then gives them to DBOS."""
+    the Workflow class of each workflow, and listen to the events that they take.
+    ``register_workflows()`` then gives the workflows to DBOS."""
     for app in manifest["apps"]:
         if app["status"] != "loaded":
             continue
@@ -91,6 +93,7 @@ def declare_apps(box: BoxClient, manifest: dict) -> None:
             **instructions.declare_services(workflow["services"]),
         }
         declare_workflow(box, workflow, owner)
+    connect_events(manifest)
 
 
 def _get_routers(manifest: dict, app: type[App], modules: list[ModuleType]) -> list[APIRouter]:
