@@ -105,6 +105,19 @@ async def get_workflow_settings(
         )
         for name, field in workflow.Settings.model_fields.items()
     ]
+    # The class of the settings is only in the apps box.
+    fields += [
+        SettingsFieldResponse(
+            **described
+            | {
+                "value": await SettingsOverride.workflow_setting(
+                    session, kind, described["name"], described["default"], overrides=overrides
+                ),
+                "overridden": f"workflow:{kind}:{described['name']}" in overrides,
+            }
+        )
+        for described in workflow._box_settings
+    ]
     if workflow.every:
         # The schedule pair renders like any declared field. The label carries
         # the workflow's name since an app's fields show as one flat list.
@@ -181,7 +194,7 @@ async def get_app_settings(
         workflows=[
             await get_workflow_settings(session, workflow, overrides=overrides)
             for workflow in app.workflows.all()
-            if workflow.Settings.model_fields or workflow.every
+            if workflow.Settings.model_fields or workflow._box_settings or workflow.every
         ],
         settings=[
             SettingsFieldResponse.from_field(

@@ -13,16 +13,19 @@ from sqlalchemy.orm import configure_mappers
 from druks import registry
 from druks.apps import App
 from druks.apps.loader import collect_error, discover_apps, load_installed_apps
+from druks.apps.settings import field_kind
 from druks.manifests.actions import get_checked_inputs, get_start_operation
 from druks.manifests.exceptions import ManifestError
 from druks.manifests.pages import list_form_types
 from druks.manifests.spec import list_user_sign_ins
+from druks.manifests.steps import list_sign_in_events
 from druks.manifests.workflow_pages import list_text_outputs
-from druks.services.base import ScopedService
+from druks.services.base import Connection, ScopedService
+from druks.user_settings.schemas import SettingsFieldResponse
 from druks.workflows import Workflow
 
+from . import requests
 from .exceptions import AppRefusedError, FilesRefusedError
-from .requests import describe_openapi, describe_routes, describe_webhooks
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +80,11 @@ def get_manifest(errors: dict[str, Exception]) -> dict:
                 "workflows": [describe_workflow(workflow) for workflow in app.workflows.all()],
                 "instructions": describe_instructions(app.instructions),
                 "services": describe_services(app),
-                "routes": describe_routes(app),
-                "openapi": describe_openapi(app),
-                "webhooks": describe_webhooks(app),
+                "routes": requests.describe_routes(app),
+                "openapi": requests.describe_openapi(app),
+                "webhooks": requests.describe_webhooks(app),
+                "subscriptions": requests.describe_subscriptions(app),
+                "sign_in_events": sorted(list_sign_in_events(app)),
                 "subject_types": app.subject_types(),
                 "navigation": [page.name for page in app.navigation_pages()],
                 "pages": describe_pages(app),
@@ -99,14 +104,19 @@ def get_manifest(errors: dict[str, Exception]) -> dict:
     return {
         "apps": [apps[name] for name in sorted(apps)],
         "workflows": [
-            describe_workflow(workflow) | {"services": describe_services(workflow)}
+            describe_workflow(workflow)
+            | {
+                "services": describe_services(workflow),
+                "subscriptions": requests.describe_subscriptions(workflow),
+                "sign_in_events": sorted(list_sign_in_events(workflow)),
+            }
             for workflow in registry.workflow_registry.all()
             # The workflow of a Watcher file has no manifest.
             if workflow.manifest
         ],
         # The starts of the Workflow files.
-        "routes": describe_routes(None),
-        "openapi": describe_openapi(None),
+        "routes": requests.describe_routes(None),
+        "openapi": requests.describe_openapi(None),
         # Those of the Workflow files and of the Step files.
         "instructions": describe_instructions(registry.instruction_registry),
     }
@@ -148,15 +158,26 @@ def describe_workflow(workflow: type[Workflow]) -> dict:
         }
     return {
         "kind": workflow.kind,
+        # Core has the class of a sign-in.
+        "is_on_sign_in": workflow.subject is Connection,
         # The class of the row is only in the box, and core decides who sees a run on it.
         "row": {
             "type": workflow.subject.subject_type,
             "has_owner": workflow._has_owned_rows(),
         }
-        if workflow.subject
+        if workflow.subject and workflow.subject is not Connection
         else None,
         "input_schema": input_model.model_json_schema() if input_model else None,
+        # Core puts the saved value in each one.
+        "settings": [
+            SettingsFieldResponse.from_field(
+                name, field, value=field.default, overridden=False, managed=False
+            ).model_dump(mode="json")
+            for name, field in workflow.Settings.model_fields.items()
+        ],
         "every": workflow.every,
+        # Whether a tick starts a run for each row. Without it, the tick is the run.
+        "ticks_on_rows": hasattr(workflow, "schedule.tick"),
         # Whether a time field of a row starts it.
         "has_timers": hasattr(workflow, "schedule.time"),
         "fingerprint": workflow._fingerprint,
@@ -234,6 +255,18 @@ def check_app(app: type[App]) -> None:
     for workflow in app.workflows.all():
         # Druks writes the steps of a workflow of a file.
         if not workflow.manifest:
+            if workflow.every and workflow.dispatch:
+                raise AppRefusedError(
+                    f"The workflow {workflow.kind} has every and dispatch(), and a schedule "
+                    "runs no dispatch() of the apps box. Make it a workflow of an App file with "
+                    "a record and onSchedule."
+                )
+            for name, field in workflow.Settings.model_fields.items():
+                if field_kind(field) == "secret":
+                    raise AppRefusedError(
+                        f"The setting {name} of the workflow {workflow.kind} is a secret, and "
+                        "the apps box gets no secret. Remove it from Settings."
+                    )
             check_return_types(workflow)
 
 

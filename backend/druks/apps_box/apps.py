@@ -23,8 +23,10 @@ from druks.durable import exceptions as durable_exceptions
 from druks.durable.engine import step_session
 from druks.durable.models import Run
 from druks.manifests import steps as file_steps
+from druks.manifests import watchers
 from druks.manifests.constants import MAX_HOPS
 from druks.sandbox.datastructures import Sandbox
+from druks.services import Connection
 from druks.user_settings.models import SettingsOverride
 
 from . import instructions, pages, steps
@@ -32,6 +34,7 @@ from .actions import do_actions
 from .calls import to_json_value
 from .client import BoxClient
 from .errors import dump_error, load_error
+from .events import connect_events
 from .exceptions import BoxDownError
 from .routes import join_openapi, make_router
 from .schemas import AnyInput
@@ -42,7 +45,8 @@ logger = logging.getLogger(__name__)
 
 def declare_apps(box: BoxClient, manifest: dict) -> None:
     """Make the App class of each app of ``manifest`` that loaded in ``box``, its webhooks, and
-    the Workflow class of each workflow. ``register_workflows()`` then gives them to DBOS."""
+    the Workflow class of each workflow, and listen to the events that they take.
+    ``register_workflows()`` then gives the workflows to DBOS."""
     for app in manifest["apps"]:
         if app["status"] != "loaded":
             continue
@@ -62,6 +66,10 @@ def declare_apps(box: BoxClient, manifest: dict) -> None:
                 "icon": app["icon"],
                 "description": app["description"],
                 "has_app_file": app["has_app_file"],
+                "_box_sign_in_events": app["sign_in_events"],
+                "_box_subscriber_events": [
+                    taken["topic"] for taken in app["subscriptions"] if taken["is_python"]
+                ],
                 "get_routers": classmethod(partial(_get_routers, app)),
                 "on_startup": classmethod(_set_held_timers),
                 **pages.declare_pages(app),
@@ -88,9 +96,11 @@ def declare_apps(box: BoxClient, manifest: dict) -> None:
         owner = {
             "app": None,
             "name": workflow["kind"],
+            "_box_sign_in_events": workflow["sign_in_events"],
             **instructions.declare_services(workflow["services"]),
         }
         declare_workflow(box, workflow, owner)
+    connect_events(manifest)
 
 
 def _get_routers(manifest: dict, app: type[App], modules: list[ModuleType]) -> list[APIRouter]:
@@ -113,6 +123,7 @@ def connect_box(api: FastAPI, box: BoxClient, manifest: dict) -> None:
     ``api``. Call it before ``create_mcp_app()``, which reads the routes, and before
     ``Run.list_changed``, which cancels the runs of a workflow that web does not know."""
     declare_apps(box, manifest)
+    watchers.configure_box(box)
     # No app can have the name "workflows".
     documents = {"workflows": manifest["openapi"]}
     for app in manifest["apps"]:
@@ -149,9 +160,20 @@ def declare_workflow(box: BoxClient, workflow: dict, owner: dict) -> None:
             "_release": "" if workflow["fingerprint"] else box.release,
             "_max_depth": MAX_HOPS if workflow["fingerprint"] else 0,
             "_checked_inputs": workflow["checked_inputs"],
+            "_box_settings": workflow["settings"],
+            **({"subject": Connection} if workflow["is_on_sign_in"] else {}),
             "_box_row": workflow["row"],
             "_box_file": workflow["file"],
             "text_answers": workflow["text_answers"],
+            "every": workflow["every"],
+            **(
+                {
+                    "schedule.tick": list_tick_starts,
+                    "dispatch": classmethod(file_steps.run_tick),
+                }
+                if workflow["ticks_on_rows"]
+                else {}
+            ),
             **({"schedule.time": list_timer_starts} if workflow["has_timers"] else {}),
         },
     )
@@ -165,15 +187,9 @@ async def list_timer_starts(
 ) -> list[dict]:
     """Ask the box what the timer of the row starts, as ``manifests.steps.list_timer_starts``
     says. A timer that gets no answer fails, and Druks does not set it again."""
-    timer = {
-        "release": self.box.release,
-        "kind": self.kind,
-        "row_id": row_id,
-        "time": time.isoformat(),
-        "account_id": account_id,
-    }
+    timer = {"row_id": row_id, "time": time.isoformat(), "account_id": account_id}
     try:
-        return await file_steps.name_accounts(await self.box.list_timer_starts(timer))
+        return await file_steps.name_accounts(await self.box.list_timer_starts(self.kind, timer))
     except (BoxDownError, durable_exceptions.FatalError) as error:
         logger.error(
             "The timer of %s at %s started no run on the row %d: %s",
@@ -183,6 +199,14 @@ async def list_timer_starts(
             error,
         )
         raise
+
+
+@workflows.step(name="schedule.tick")
+async def list_tick_starts(self: workflows.Workflow) -> dict:
+    """Ask the box for the rows of a tick, and list what it starts, as
+    ``manifests.steps.list_tick_starts`` says. A row that a person removes after the answer
+    of the box still gets its run."""
+    return await file_steps.check_tick_rows(await self.box.read_tick_rows(self.kind))
 
 
 def get_sandbox(workflow: dict) -> Sandbox:
@@ -202,7 +226,8 @@ async def run_in_box(self: workflows.Workflow, /, **_input) -> object:
             run = await session.get_one(Run, self.workflow_id)
             since = await run.get_since()
             return {
-                "release": await run.get_release(),
+                # DBOS starts the run of a tick, so ``start()`` stamps no release on it.
+                "release": await run.get_release() or self._release,
                 "settings": await SettingsOverride.get_workflow_overrides(session, self.kind),
                 "started_at": (await run.get_first_started_at()).isoformat(),
                 "since": since.isoformat() if since else None,

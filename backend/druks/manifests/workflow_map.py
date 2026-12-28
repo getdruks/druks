@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks import registry
 from druks.accounts.models import Account
 from druks.agents.models import Agent
+from druks.apps import App
 from druks.durable import Run
 from druks.durable.enums import ACTIVE_STATES
 
@@ -53,12 +54,15 @@ async def list_files_by_service() -> dict[str, set[str]]:
     return files
 
 
-def list_subscriptions(package: str, events: Iterable[str]) -> set[str]:
+def list_subscriptions(app: type[App], events: Iterable[str]) -> set[str]:
+    """Those of ``events`` that a Python subscriber of ``app`` takes."""
+    if app.box:
+        return set(app._box_subscriber_events).intersection(events)
     return {
         name
         for name in events
         for receiver in signal(name).receivers_for(name)
-        if f"{receiver.__module__}.".startswith(f"{package}.")
+        if f"{receiver.__module__}.".startswith(f"{app.package}.")
     }
 
 
@@ -82,7 +86,7 @@ def list_event_targets(manifests: dict[str, spec.Manifest]) -> dict[str, list[di
     events = [part.emits.name for part in manifests.values() if part.kind == "Watcher"]
     for subscriber in registry.app_registry.all():
         if not subscriber.builtin:
-            for name in list_subscriptions(subscriber.package, events):
+            for name in list_subscriptions(subscriber, events):
                 targets[name].append({"kind": "App", "name": subscriber.name, "label": None})
     return targets
 
@@ -244,7 +248,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
             }
         if f"App:{app.name}" in parts:
             parts[f"App:{app.name}"]["uses"] |= {
-                events[name] for name in list_subscriptions(app.package, events)
+                events[name] for name in list_subscriptions(app, events)
             }
 
     used = set().union(*(part["uses"] for part in parts.values()))
