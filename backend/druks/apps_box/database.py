@@ -1,0 +1,149 @@
+"""The database of the apps box, and the login that the box opens it with. Both are on the
+server of the core database."""
+
+import hashlib
+import hmac
+import logging
+
+from psycopg.errors import InsufficientPrivilege
+from psycopg.sql import SQL, Identifier, Literal
+from sqlalchemy import Connection, Engine, make_url, text
+from sqlalchemy.exc import ProgrammingError
+
+from druks.settings import Settings
+
+logger = logging.getLogger(__name__)
+
+DRUKBOX_DATABASE = "drukbox"
+# Each password that Druks derives from the secrets key has a label of its own. A change of
+# this one changes the password of each installation.
+_PASSWORD_LABEL = b"druks-apps-box-login-v1"
+
+_LIST_OPEN_DATABASES = text(
+    "SELECT datname FROM pg_database"
+    " WHERE datname IN (current_database(), :drukbox) AND EXISTS ("
+    "SELECT FROM aclexplode(coalesce(datacl, acldefault('d', datdba)))"
+    " WHERE grantee = 0 AND privilege_type = 'CONNECT')"
+)
+
+
+def get_login_name(database: str) -> str:
+    """The login of the box for ``database``. Two installations on one server name two
+    databases, so each gets a login of its own."""
+    return f"{database}_box"
+
+
+def get_login_password(settings: Settings) -> str:
+    first_key = settings.secrets_key.get_secret_value().split(",")[0].strip()
+    return hmac.new(first_key.encode(), _PASSWORD_LABEL, hashlib.sha256).hexdigest()
+
+
+def create_apps_database(core: Engine, apps: Engine) -> bool:
+    """Make the database of ``apps`` and the login of the box, and give the login its
+    rights. False when the login of ``core`` is not permitted to make them."""
+    database = apps.url.database
+    login = get_login_name(database)
+    names = {"database": Identifier(database), "login": Identifier(login)}
+    # CREATE DATABASE runs in no transaction.
+    with core.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
+        try:
+            if not connection.scalar(
+                text("SELECT 1 FROM pg_roles WHERE rolname = :login"), {"login": login}
+            ):
+                _execute(connection, "CREATE ROLE {login} LOGIN", **names)
+            if not connection.scalar(
+                text("SELECT 1 FROM pg_database WHERE datname = :database"), {"database": database}
+            ):
+                _execute(connection, "CREATE DATABASE {database}", **names)
+            # An administrator can have made the database. Only its owner makes tables there.
+            _execute(connection, "ALTER DATABASE {database} OWNER TO CURRENT_USER", **names)
+            _execute(connection, "REVOKE ALL ON DATABASE {database} FROM PUBLIC", **names)
+            _execute(connection, "GRANT CONNECT ON DATABASE {database} TO {login}", **names)
+        except ProgrammingError as error:
+            if error.orig.sqlstate != InsufficientPrivilege.sqlstate:
+                raise
+            logger.warning(
+                "Druks has no apps database, because its login cannot make %(database)s and "
+                "%(login)s: %(error)s. Run this SQL as an administrator of the server: "
+                'ALTER ROLE "%(core)s" CREATEDB CREATEROLE; If the database exists, also run: '
+                'ALTER DATABASE "%(database)s" OWNER TO "%(core)s"; Then run the installer again.',
+                {
+                    "database": database,
+                    "login": login,
+                    "error": error.orig,
+                    "core": connection.scalar(text("SELECT current_user")),
+                },
+            )
+            return False
+        _close_core_databases(connection)
+    with apps.begin() as connection:
+        # These hold for each table and sequence that the login of core makes later.
+        _execute(
+            connection,
+            "ALTER DEFAULT PRIVILEGES GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {login}",
+            **names,
+        )
+        _execute(
+            connection, "ALTER DEFAULT PRIVILEGES GRANT USAGE ON SEQUENCES TO {login}", **names
+        )
+    return True
+
+
+def _close_core_databases(connection: Connection) -> None:
+    """Postgres lets each login connect to each database, and the box may open only its own."""
+    drukbox = {"drukbox": DRUKBOX_DATABASE}
+    for database in connection.scalars(_LIST_OPEN_DATABASES, drukbox).all():
+        _execute(
+            connection,
+            "REVOKE CONNECT ON DATABASE {database} FROM PUBLIC",
+            database=Identifier(database),
+        )
+    # Postgres answers a REVOKE of a login that does not own the database with a warning.
+    for database in connection.scalars(_LIST_OPEN_DATABASES, drukbox):
+        logger.warning(
+            "The login of the apps box can connect to the database %s. Run this SQL as its "
+            'owner: REVOKE CONNECT ON DATABASE "%s" FROM PUBLIC;',
+            database,
+            database,
+        )
+
+
+def protect_table(apps: Engine, table: str) -> None:
+    """Take from the login of the box each right on ``table``."""
+    with apps.begin() as connection:
+        _execute(
+            connection,
+            "REVOKE ALL ON {table} FROM {login}",
+            table=Identifier(table),
+            login=Identifier(get_login_name(apps.url.database)),
+        )
+
+
+def set_login_password(connection: Connection, settings: Settings) -> None:
+    """Give the login of the box the password of these settings. It changes nothing when the
+    server has no such login, or the login of core is not permitted to change it."""
+    url = make_url(settings.apps_database_url.get_secret_value())
+    login = get_login_name(url.database)
+    if connection.scalar(
+        text(
+            "SELECT (core.rolsuper OR core.rolcreaterole)"
+            " AND pg_has_role(core.oid, box.oid, 'MEMBER WITH ADMIN OPTION')"
+            " FROM pg_roles core, pg_roles box"
+            " WHERE core.rolname = current_user AND box.rolname = :login"
+        ),
+        {"login": login},
+    ):
+        # The log of Postgres can hold each statement, so it gets no plain password.
+        verifier = connection.connection.driver_connection.pgconn.encrypt_password(
+            get_login_password(settings).encode(), login.encode(), b"scram-sha-256"
+        )
+        _execute(
+            connection,
+            "ALTER ROLE {login} PASSWORD {verifier}",
+            login=Identifier(login),
+            verifier=Literal(verifier.decode()),
+        )
+
+
+def _execute(connection: Connection, statement: str, **names: Identifier | Literal) -> None:
+    connection.exec_driver_sql(SQL(statement).format(**names).as_string())

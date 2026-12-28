@@ -310,7 +310,10 @@ def main() -> None:
     load_installed_apps()
 
     if args.command == "init-db":
-        run_migrations(settings.database_url.get_secret_value())
+        run_migrations(
+            settings.database_url.get_secret_value(),
+            settings.apps_database_url.get_secret_value(),
+        )
         return
 
     if args.command == "makemigrations":

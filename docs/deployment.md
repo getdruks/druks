@@ -46,8 +46,60 @@ The Druks services use the **host network** so they can connect to Postgres, Red
 Drukbox, and provider-specific sandbox addresses from the host network
 namespace. The exe.dev shape reaches VMs over the host tailnet. Other providers
 can return SSH addresses that are directly reachable.
-Postgres listens on `127.0.0.1:5432` and Redis on `127.0.0.1:6379`, so neither
-answers from the network.
+Redis listens on `127.0.0.1:6379`, so it does not answer from the network. For
+Postgres, see [Databases and access to Postgres](#databases-and-access-to-postgres).
+
+## Databases and access to Postgres
+
+One Postgres holds three databases:
+
+| Database | Holds |
+| --- | --- |
+| `druks` | The state of Druks and DBOS |
+| `drukbox` | The state of Drukbox |
+| `druks_apps` | The tables for the apps box, a container that will run the code of apps apart from `web`. No app uses it yet |
+
+`druks init-db` makes `druks_apps`, its tables, and the login `druks_apps_box`.
+The login can read, add, change, and delete rows of `druks_apps`. It cannot
+make a table or connect to another database of Druks. `web` sets its password at
+each start. Druks derives the password from the first `secrets_key`.
+
+Postgres listens on port 5432 of two addresses: `127.0.0.1`, and the address of
+the host on the Docker network `bridge`, by default `172.17.0.1`. The file
+`~/druks/postgres/pg_hba.conf` says who can connect. The installer writes it
+again on each run:
+
+- Each login can connect from the host itself, without a password.
+- From the `bridge` network, only `druks_apps_box` can connect, only to
+  `druks_apps`, and only with its password.
+- Postgres refuses all other connections.
+
+A container on the `bridge` network, such as a sandbox of the `docker` provider,
+can open a TCP connection to the port. It cannot log in.
+
+`druks init-db` also removes the right of all logins to connect to `druks` and
+`drukbox`. The owner of a database keeps its access. If you made a login of your
+own, such as one for reports, permit it again:
+
+```sql
+GRANT CONNECT ON DATABASE druks TO <login>;
+```
+
+### A Postgres that Compose does not run
+
+`druks init-db` needs a login that can make databases and logins. Without these
+rights it makes no apps database, continues, and logs what is missing. Druks
+operates without this database. To add it, run this SQL one time as an
+administrator, then run the installer again:
+
+```sql
+ALTER ROLE <login of DRUKS_DATABASE_URL> CREATEDB CREATEROLE;
+```
+
+If a `druks_apps` database exists already, make the same login its owner.
+
+When two installations share one server, give each its own
+[`DRUKS_APPS_DATABASE_URL`](configuration.md#core-process-settings).
 
 ## First-time setup on a fresh box
 
@@ -332,7 +384,8 @@ local Drukbox: the exchange reaches web on loopback.
 ## Update and redeploy
 
 Edit `druks.toml`. Then run the installer from the version that you will deploy.
-The installer creates `.env` and refreshes `compose.yaml` and the Caddyfile. It
+The installer creates `.env` and refreshes `compose.yaml`, the Caddyfile, and
+`postgres/pg_hba.conf`. It
 applies new migrations with `docker compose run --rm web druks init-db`. A remote
 installation also migrates Drukbox.
 

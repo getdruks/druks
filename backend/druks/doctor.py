@@ -18,7 +18,7 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from dbos._dbos import _get_or_create_dbos_registry
 from drukbox_sdk import SandboxAPI, Secret
-from sqlalchemy import select, text
+from sqlalchemy import Connection, make_url, select, text
 from sqlalchemy.orm import Session
 
 from .accounts.models import Account
@@ -29,6 +29,7 @@ from .chat.channels.base import Channel
 from .database import (
     create_async_engine_from_url,
     create_engine_from_url,
+    get_apps_box_history,
     list_migration_histories,
     session_scope,
 )
@@ -325,20 +326,36 @@ def check_database(settings: Settings) -> CheckResult:
     return CheckResult(name="database", ok=True, detail="reachable")
 
 
+def _get_revisions(connection: Connection, histories: list) -> dict[str, tuple[str, ...]]:
+    return {
+        version_table: MigrationContext.configure(
+            connection, opts={"version_table": version_table}
+        ).get_current_heads()
+        for _, version_table, _ in histories
+    }
+
+
 async def check_migrations(settings: Settings) -> list[CheckResult]:
     """One result per migration history that ``druks init-db`` upgrades."""
     try:
         histories = list_migration_histories(settings.database_url.get_secret_value())
+        apps_database_url = settings.apps_database_url.get_secret_value()
         async with _check_engine(settings) as engine, session_scope(engine) as session:
-            revisions = await (await session.connection()).run_sync(
-                lambda sync_connection: {
-                    version_table: MigrationContext.configure(
-                        sync_connection, opts={"version_table": version_table}
-                    ).get_current_heads()
-                    for _, version_table, _ in histories
-                }
+            has_apps_database = await session.scalar(
+                text("SELECT 1 FROM pg_database WHERE datname = :database"),
+                {"database": make_url(apps_database_url).database},
             )
+            revisions = await (await session.connection()).run_sync(_get_revisions, histories)
         results = []
+        if has_apps_database:
+            apps_history = get_apps_box_history(apps_database_url)
+            apps = create_engine_from_url(apps_database_url)
+            with apps.connect() as connection:
+                revisions |= _get_revisions(connection, [apps_history])
+            apps.dispose()
+            histories.append(apps_history)
+        else:
+            results.append(CheckResult("apps_box:migrations", ok=True, detail="no apps database"))
         for app_name, version_table, config in histories:
             name = f"{app_name}:migrations" if app_name else "migrations"
             scripts = ScriptDirectory.from_config(config)
