@@ -417,6 +417,11 @@ class Installation:
             for service in registry.service_registry.declared()
             if service.Authentication.has_sign_in()
         }
+        self.key_or_sign_in_services = {
+            service.slug
+            for service in registry.service_registry.declared()
+            if service.Authentication.has_key_or_sign_in()
+        }
         # The names that each service gives to what the token of a sign-in can do.
         self.access_names = {
             service.slug: set(service.Authentication.get_client().access)
@@ -454,11 +459,14 @@ class Installation:
         for manifest in manifests.values():
             if manifest.kind == "Watcher":
                 self.watchers.setdefault(manifest.emits.name, manifest)
-        # The event of each watcher on a sign-in: an event of the person who signed in.
+        # The event of each watcher on a sign-in: an event of the person who signed in. The
+        # watcher of a service whose card takes a key or a sign-in client can also poll the
+        # card, so ``get_sign_in_events`` says when its event is one of these.
         self.sign_in_events = {
             name: watcher
             for name, watcher in self.watchers.items()
             if watcher.watches in self.sign_in_services
+            and watcher.watches not in self.key_or_sign_in_services
         }
         # The first file of each name, and the first record of each name.
         self.holders = {}
@@ -1604,8 +1612,8 @@ class Installation:
 
     def check_saves(self, record, place, records, owners):
         """Check the ``saves`` of ``record``: each event finds one row by the key, and
-        the row belongs to no person. The event of a watcher on a
-        sign-in needs one ``user`` field, which takes the person who signed in.
+        the row belongs to no person. A watcher that always polls sign-ins needs
+        one ``user`` field for the person who signed in.
         With ``saves.in``, the event also names one owner row, by its key or by a
         ``text`` field that ``lookup`` names."""
         saves = record.saves
@@ -1758,6 +1766,17 @@ class Installation:
                 "typed with a service.",
             )
 
+    def get_sign_in_events(self, workflow: spec.WorkflowPart) -> dict[str, spec.Watcher]:
+        """The events that can give a sign-in to a workflow with these inputs and record."""
+        if workflow.record:
+            return self.sign_in_events
+        services = self.key_or_sign_in_services.intersection(
+            entry.type for entry in workflow.inputs
+        )
+        return self.sign_in_events | {
+            name: watcher for name, watcher in self.watchers.items() if watcher.watches in services
+        }
+
     def check_finished(self, workflow, place, record, records, named):
         """A run that starts after another one works on the row of that one. ``named``
         holds the workflows of the App file by name."""
@@ -1787,7 +1806,11 @@ class Installation:
                     "from 'onWorkflowFinished'.",
                 )
             followed = finished or self.workflows.get(name)
-            if not record and followed and self.sign_in_events.keys() & followed.runs.on_event:
+            if (
+                not record
+                and followed
+                and self.get_sign_in_events(followed).keys() & followed.runs.on_event
+            ):
                 yield (
                     f"{place}runs.onWorkflowFinished",
                     f"The workflow '{workflow.name}' runs after '{name}', and each run of "
@@ -1803,8 +1826,9 @@ class Installation:
         record takes the event of a watcher on a sign-in. Each run of it is on the sign-in
         of the event, which its one input typed with the service holds, and nothing else
         starts it."""
-        taken = [name for name in workflow.runs.on_event if name in self.sign_in_events]
-        services = sorted({self.sign_in_events[name].watches for name in taken})
+        sign_in_events = self.get_sign_in_events(workflow)
+        taken = [name for name in workflow.runs.on_event if name in sign_in_events]
+        services = sorted({sign_in_events[name].watches for name in taken})
         events = f"{', '.join(taken)}, of a watcher on each sign-in to {', '.join(services)}"
         if record and taken:
             yield (
@@ -2157,7 +2181,7 @@ class Installation:
         and ``kind`` is the kind of the workflow."""
         fields = record.fields_by_name if record else {}
         sign_ins = list_sign_ins(record, records)
-        if not record and self.sign_in_events.keys() & workflow.runs.on_event:
+        if not record and self.get_sign_in_events(workflow).keys() & workflow.runs.on_event:
             # A workflow on a sign-in holds it in its input typed with the service.
             sign_ins = {
                 entry.name: entry.type
@@ -2309,12 +2333,13 @@ class Installation:
         # An event gives an agent only through a line of ``inputs``, never by name.
         agent_inputs = {entry.name for entry in workflow.inputs if entry.type == "agent"}
         # The event of a watcher on a sign-in also gives the input typed with its service.
+        sign_in_events = self.get_sign_in_events(workflow)
         event_values = {
             event: (self.events[event] - agent_inputs)
             | {
                 entry.name
                 for entry in workflow.inputs
-                if event in self.sign_in_events and entry.type == self.sign_in_events[event].watches
+                if event in sign_in_events and entry.type == sign_in_events[event].watches
             }
             for _, _, event, _ in [*on_event, *saved_starts]
         }
@@ -2447,6 +2472,7 @@ class Installation:
         record_key = record and record.key_field
         inputs = {entry.name for entry in workflow.inputs}
         yield from self.check_events(workflow.runs.on_event, f"{place}runs.onEvent")
+        sign_in_events = self.get_sign_in_events(workflow)
         for name, run in workflow.runs.on_event.items():
             if name not in self.events:
                 continue
@@ -2457,13 +2483,13 @@ class Installation:
                     f"{event_key}.actor",
                     "Only an event from a webhook takes 'actor'. Remove 'actor'.",
                 )
-            if run.subject and not record and name not in self.sign_in_events:
+            if run.subject and not record and name not in sign_in_events:
                 yield (
                     f"{event_key}.subject",
                     "'subject' needs a workflow with a record, or the event of a watcher "
                     "on a sign-in. Remove 'subject'.",
                 )
-            elif record and name not in self.sign_in_events:
+            elif record and name not in sign_in_events:
                 if not record_key:
                     yield (
                         event_key,
@@ -2901,7 +2927,9 @@ class Installation:
         service that people sign in to acts with one of ``sign_ins``, the sign-ins that the
         step can act with, by name, and ``access`` names what it needs of that sign-in
         alone. A call of another service acts with the client of its card, and takes no
-        ``access``. Druks makes the client as ``check_client_factory`` says.
+        ``access``. A service whose card takes a key or a sign-in client is the first kind
+        for a step with ``access`` or with one of ``sign_ins``, and else the second. Druks
+        makes the client as ``check_client_factory`` says.
         Return the signature for the check of file arguments and outputs."""
         slug = step.call.partition(".")[0]
         get_client = self.client_factories.get(slug)
@@ -2917,6 +2945,10 @@ class Installation:
             yield from refusals
             return
         signature = yield from self.check_client_call(get_client, step, f"{key}.")
+        has_sign_in = slug in sign_ins.values()
+
+        if slug in self.key_or_sign_in_services and not step.access and not has_sign_in:
+            return signature
         if slug in self.sign_in_services:
             if not step.access:
                 names = sorted(f"{slug}.{name}" for name in self.access_names[slug]) or [slug]
@@ -2937,7 +2969,7 @@ class Installation:
                     )
                 else:
                     yield from self.check_access_name(slug, name, f"{key}.access")
-            if slug not in sign_ins.values():
+            if not has_sign_in:
                 yield (
                     f"{key}.call",
                     f"People sign in to '{slug}', and nothing gives the step a sign-in. The "
@@ -3071,7 +3103,7 @@ class Installation:
                     )
             if (
                 used_file.kind == "Workflow"
-                and self.sign_in_events.keys() & used_file.runs.on_event
+                and self.get_sign_in_events(used_file).keys() & used_file.runs.on_event
             ):
                 yield (
                     f"{key}.uses",
@@ -3352,16 +3384,29 @@ class Installation:
         """Yield a refusal at ``key`` when Druks cannot make the client of the service
         ``slug`` with ``get_client``. Druks makes the client of a sign-in with
         ``get_client(connection)``, and the client of a card with ``get_client()``. A
-        Watcher file polls with the client, and a step makes a call with it."""
+        service whose card takes a key or a sign-in client makes both, with
+        ``get_client(connection=None)``. A Watcher file polls with the client, and a step
+        makes a call with it."""
         # Druks gives get_client the sign-in as its first argument, not by its name.
+        parameters = inspect.signature(get_client).parameters
         taken = []
-        for parameter in inspect.signature(get_client).parameters.values():
+
+        for parameter in parameters.values():
             if parameter.kind == parameter.KEYWORD_ONLY:
                 taken.append(f"{parameter.name} only as a keyword argument")
             else:
                 taken.append(parameter.name)
         advice = "Watch another service." if is_watcher else "Call another service."
-        if slug in self.sign_in_services and taken != ["connection"]:
+
+        if slug in self.key_or_sign_in_services:
+            # ast-grep-ignore: rule-2 -- False and an empty string are different defaults.
+            if taken != ["connection"] or parameters["connection"].default is not None:
+                yield (
+                    key,
+                    f"Druks can use the card of '{slug}' or a sign-in. "
+                    f"Define get_client(connection=None) on '{slug}'.",
+                )
+        elif slug in self.sign_in_services and taken != ["connection"]:
             does = "polls each sign-in" if is_watcher else "makes the call"
             yield (
                 key,

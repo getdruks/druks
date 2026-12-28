@@ -190,10 +190,11 @@ def declare_workflow_file(
     for name, instruction in instructions.items():
         instruction.register(registry.instruction_registry, f"{manifest.name}.{name}")
     attributes = {"app": None}
+    input_types = {entry.type for entry in manifest.inputs}
     sign_in_services = {
         service.slug: service
         for service in registry.service_registry.declared()
-        if service.Authentication.has_sign_in()
+        if service.slug in input_types and service.Authentication.has_sign_in()
     }
     watched = {
         watcher.watches
