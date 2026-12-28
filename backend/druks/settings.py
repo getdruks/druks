@@ -28,6 +28,7 @@ from pydantic_settings import (
     SettingsConfigDict,
     TomlConfigSettingsSource,
 )
+from sqlalchemy import make_url
 from sqlalchemy_encrypted_field import validate_keys
 
 from druks.core.utils.time import validate_timezone
@@ -54,6 +55,11 @@ def _expand_path(value):
 
 def _expand_optional_path(value):
     return _expand_path(value) if value else None
+
+
+def _get_apps_database_url(values: dict) -> SecretStr:
+    url = make_url(values["database_url"].get_secret_value()).set(database="druks_apps")
+    return SecretStr(url.render_as_string(hide_password=False))
 
 
 SecretsKey = Annotated[SecretStr, BeforeValidator(validate_keys)]
@@ -499,6 +505,9 @@ class Settings(BaseSettings):
 
     # Postgres connection URL. Every engine factory and Alembic read this.
     database_url: SecretStr = SecretStr("postgresql+psycopg://druks:druks@localhost:5432/druks")
+    # The database of the apps box, on the server of ``database_url``. Without a value it is
+    # ``druks_apps`` there.
+    apps_database_url: SecretStr = Field(default_factory=_get_apps_database_url)
     # SQLAlchemy reads a pool size of 0 as unbounded.
     database_pool_size: int = Field(default=20, gt=0, alias="DRUKS_DATABASE_POOL_SIZE")
     database_max_overflow: int = Field(default=30, ge=0, alias="DRUKS_DATABASE_MAX_OVERFLOW")
