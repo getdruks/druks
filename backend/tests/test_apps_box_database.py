@@ -12,7 +12,9 @@ from alembic.migration import MigrationContext
 from druks import doctor
 from druks.apps_box import database
 from druks.apps_box.database import create_apps_database, get_login_password, set_login_password
+from druks.apps_box.exceptions import AppsDatabaseError
 from druks.apps_box.models import AppsBase
+from druks.apps_box.secrets import open_apps_database
 from druks.database import create_engine_from_url, run_migrations
 from druks.settings import Settings
 from druks.testing import TEST_DATABASE_URL, make_settings, worker_name
@@ -195,3 +197,32 @@ def test_init_db_finishes_when_another_login_owns_the_apps_database(
     _migrate(_settings(tmp_path, server))
 
     assert f'ALTER DATABASE "{APPS}" OWNER TO "{CORE}";' in caplog.text
+
+
+def test_the_box_opens_its_database_after_the_sql_that_the_refusal_gives(tmp_path, server) -> None:
+    server.admin.exec_driver_sql(f"CREATE ROLE {BOX} LOGIN PASSWORD 'theirs'")
+    settings = _settings(tmp_path, server)
+    core, apps = _engines(settings)
+    assert create_apps_database(core, apps)
+    apps.dispose()
+
+    with core.begin() as connection:
+        with pytest.raises(AppsDatabaseError) as refused:
+            open_apps_database(connection, settings)
+        _, _, sql = str(refused.value).partition("of the server: ")
+        server.admin.exec_driver_sql(sql)
+        open_apps_database(connection, settings)
+    core.dispose()
+
+    _connect_box(server, settings).close()
+
+
+def test_the_box_gets_no_apps_database_of_another_owner(tmp_path, server) -> None:
+    server.admin.exec_driver_sql(f"CREATE DATABASE {APPS}")
+    settings = _settings(tmp_path, server)
+    core, apps = _engines(settings)
+    assert not create_apps_database(core, apps)
+
+    with core.connect() as connection, pytest.raises(AppsDatabaseError, match="installer again"):
+        open_apps_database(connection, settings)
+    core.dispose()

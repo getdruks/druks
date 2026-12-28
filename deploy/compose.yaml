@@ -177,8 +177,9 @@ services:
       SECRETS_EXCHANGE_URL: http://127.0.0.1:8781
       SECRETS_PROXY_BIND_HOST: ${DRUKS_SECRETS_PROXY_BIND_HOST:-127.0.0.1}
       # A sandbox reaches Druks' /mcp at druks.internal, a name that only the proxy
-      # answers. The proxy sends that path, and no other, to web.
-      SECRETS_PROXY_ROUTES: druks.internal/mcp=127.0.0.1:${DRUKS_WEB_PORT:-8001}
+      # answers. The apps box gets its secrets at apps.druks.internal. The proxy sends
+      # these two paths, and no other, to web.
+      SECRETS_PROXY_ROUTES: druks.internal/mcp=127.0.0.1:${DRUKS_WEB_PORT:-8001},apps.druks.internal/api/apps-box/secrets=127.0.0.1:${DRUKS_WEB_PORT:-8001}
     volumes:
       - secrets_proxy_ca:/home/mitmproxy/.mitmproxy
     depends_on:

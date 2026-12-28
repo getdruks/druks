@@ -22,6 +22,14 @@ class CallRefusedError(DruksError):
         self.detail = detail
 
 
+class AppsDatabaseError(DruksError):
+    """The box cannot open the apps database. The message says what a person must do."""
+
+
+class SecretsRefusedError(DruksError):
+    """The box got no secrets from web at its start, so it cannot serve."""
+
+
 class BoxDownError(DruksError):
     """The apps box did not answer a call. Another call can get the answer."""
 
