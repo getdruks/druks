@@ -1,0 +1,197 @@
+"""The apps database and the login of the box, on a server where core is no superuser."""
+
+import base64
+import logging
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
+from druks import doctor
+from druks.apps_box import database
+from druks.apps_box.database import create_apps_database, get_login_password, set_login_password
+from druks.apps_box.models import AppsBase
+from druks.database import create_engine_from_url, run_migrations
+from druks.settings import Settings
+from druks.testing import TEST_DATABASE_URL, make_settings, worker_name
+from sqlalchemy import NullPool, make_url, text
+from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.ext.asyncio import create_async_engine
+
+CORE = worker_name("box_test_core")
+APPS = worker_name("box_test_apps")
+BOX = f"{APPS}_box"
+KEYS = [base64.b64encode(bytes([number]) * 32).decode() for number in (1, 2)]
+
+
+@pytest.fixture
+def server(monkeypatch) -> Iterator[SimpleNamespace]:
+    """A core database whose owner can make databases and roles. ``admin`` is a connection of
+    the superuser."""
+    monkeypatch.setattr(database, "DRUKBOX_DATABASE", worker_name("box_test_drukbox"))
+    engine = create_engine_from_url(TEST_DATABASE_URL)
+    drops = [
+        f"DROP DATABASE IF EXISTS {APPS} WITH (FORCE)",
+        f"DROP DATABASE IF EXISTS {CORE} WITH (FORCE)",
+        f"DROP ROLE IF EXISTS {BOX}",
+        f"DROP ROLE IF EXISTS {CORE}",
+    ]
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
+        for statement in [
+            *drops,
+            f"CREATE ROLE {CORE} LOGIN CREATEDB CREATEROLE PASSWORD 'core'",
+            f"CREATE DATABASE {CORE} OWNER {CORE}",
+        ]:
+            admin.exec_driver_sql(statement)
+        url = make_url(TEST_DATABASE_URL).set(username=CORE, password="core", database=CORE)
+        yield SimpleNamespace(admin=admin, url=url)
+        for statement in drops:
+            admin.exec_driver_sql(statement)
+    engine.dispose()
+
+
+def _settings(tmp_path: Path, server: SimpleNamespace, **overrides) -> Settings:
+    return make_settings(
+        tmp_path,
+        **{
+            "database_url": server.url.render_as_string(hide_password=False),
+            "apps_database_url": server.url.set(database=APPS).render_as_string(
+                hide_password=False
+            ),
+            "secrets_key": KEYS[0],
+        }
+        | overrides,
+    )
+
+
+def _engines(settings: Settings) -> tuple:
+    return (
+        create_engine_from_url(settings.database_url.get_secret_value()),
+        create_engine_from_url(settings.apps_database_url.get_secret_value()),
+    )
+
+
+def _migrate(settings: Settings) -> None:
+    run_migrations(
+        settings.database_url.get_secret_value(), settings.apps_database_url.get_secret_value()
+    )
+
+
+async def _start_web(settings: Settings) -> None:
+    core = create_async_engine(settings.database_url.get_secret_value(), poolclass=NullPool)
+    async with core.begin() as connection:
+        await connection.run_sync(set_login_password, settings)
+
+
+def _connect_box(server: SimpleNamespace, settings: Settings, name: str = APPS):
+    url = server.url.set(username=BOX, password=get_login_password(settings), database=name)
+    return create_engine_from_url(url).connect()
+
+
+async def test_the_box_changes_rows_of_the_apps_database_and_nothing_else(tmp_path, server) -> None:
+    settings = _settings(tmp_path, server)
+    # An upgrade runs druks init-db again.
+    for _ in range(2):
+        _migrate(settings)
+    await _start_web(settings)
+
+    _, apps = _engines(settings)
+    with apps.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE later (id serial PRIMARY KEY)")
+    with _connect_box(server, settings) as box:
+        box.exec_driver_sql(
+            "INSERT INTO druks_receipts (run_id, position, name, result) VALUES ('r', 0, 'x', '1')"
+        )
+        box.exec_driver_sql("INSERT INTO later DEFAULT VALUES")
+        box.commit()
+        for statement in (
+            "CREATE TABLE of_the_box (id int)",
+            "UPDATE alembic_version_apps_box SET version_num = 'x'",
+        ):
+            with pytest.raises(ProgrammingError, match="permission denied"):
+                box.exec_driver_sql(statement)
+            box.rollback()
+    with pytest.raises(OperationalError, match="permission denied for database"):
+        _connect_box(server, settings, CORE)
+
+    result = next(
+        result
+        for result in await doctor.check_migrations(settings)
+        if result.name == "apps_box:migrations"
+    )
+    assert result.ok
+    assert "at head" in result.detail
+    with apps.connect() as connection:
+        connection.exec_driver_sql("DROP TABLE later")
+        context = MigrationContext.configure(
+            connection, opts={"version_table": "alembic_version_apps_box"}
+        )
+        assert not compare_metadata(context, AppsBase.metadata)
+    apps.dispose()
+
+
+async def test_init_db_finishes_without_the_rights_to_make_the_apps_database(
+    tmp_path, server, caplog
+) -> None:
+    server.admin.exec_driver_sql(f"ALTER ROLE {CORE} NOCREATEDB NOCREATEROLE")
+    settings = _settings(tmp_path, server)
+
+    _migrate(settings)
+    await _start_web(settings)
+
+    assert f'ALTER ROLE "{CORE}" CREATEDB CREATEROLE;' in caplog.text
+    core, _ = _engines(settings)
+    with core.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM alembic_version"))
+    core.dispose()
+
+
+async def test_a_new_first_key_changes_the_password_at_the_start_of_web(tmp_path, server) -> None:
+    old = _settings(tmp_path, server)
+    assert create_apps_database(*_engines(old))
+    await _start_web(old)
+    new = _settings(tmp_path, server, secrets_key=f"{KEYS[1]},{KEYS[0]}")
+
+    await _start_web(new)
+
+    _connect_box(server, new).close()
+    # A later removal of the old key keeps the password.
+    alone = _settings(tmp_path, server, secrets_key=KEYS[1])
+    assert get_login_password(new) == get_login_password(alone)
+    with pytest.raises(OperationalError, match="password authentication failed"):
+        _connect_box(server, old)
+
+
+async def test_web_starts_when_another_login_made_the_login_of_the_box(tmp_path, server) -> None:
+    server.admin.exec_driver_sql(f"CREATE ROLE {BOX} LOGIN PASSWORD 'theirs'")
+    settings = _settings(tmp_path, server)
+
+    await _start_web(settings)
+
+    with pytest.raises(OperationalError, match="password authentication failed"):
+        create_engine_from_url(
+            server.url.set(username=BOX, password=get_login_password(settings))
+        ).connect()
+
+
+def test_a_core_database_of_another_owner_logs_the_sql_that_closes_it(
+    tmp_path, server, caplog
+) -> None:
+    caplog.set_level(logging.WARNING)
+    server.admin.exec_driver_sql(f"ALTER DATABASE {CORE} OWNER TO CURRENT_USER")
+
+    assert create_apps_database(*_engines(_settings(tmp_path, server)))
+
+    assert f'REVOKE CONNECT ON DATABASE "{CORE}" FROM PUBLIC;' in caplog.text
+
+
+def test_init_db_finishes_when_another_login_owns_the_apps_database(
+    tmp_path, server, caplog
+) -> None:
+    server.admin.exec_driver_sql(f"CREATE DATABASE {APPS}")
+
+    _migrate(_settings(tmp_path, server))
+
+    assert f'ALTER DATABASE "{APPS}" OWNER TO "{CORE}";' in caplog.text

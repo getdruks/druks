@@ -73,7 +73,7 @@ scripted writes.
 ## Secrets
 
 `druks.toml` holds no secret. The secrets of Druks are `secrets_key`,
-`database_url`, `redis_url`, `manager.token`, `sandbox.service_token`, `browser.proxy`, and
+`database_url`, `apps_database_url`, `redis_url`, `manager.token`, `sandbox.service_token`, `browser.proxy`, and
 `traces.headers`. Druks takes each one from an environment variable. The name is
 `DRUKS_` and the key path, with `_` for each dot: `DRUKS_SECRETS_KEY`,
 `DRUKS_SANDBOX_SERVICE_TOKEN`. Druks does not start when `druks.toml` holds a
@@ -388,6 +388,8 @@ rejects execution settings. The installation API rejects timezone changes.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DRUKS_DATABASE_URL` | local `druks` Postgres | Runtime and DBOS database. A [secret](#secrets) |
+| `DRUKS_APPS_DATABASE_URL` | `druks_apps` on the server of `DRUKS_DATABASE_URL` | The [database for the apps box](deployment.md#databases-and-access-to-postgres). It must be on the same server. Its login has the name of the database with `_box` at the end. The Postgres of Compose admits only the default. A [secret](#secrets) |
+| `DRUKS_APPS_DATABASE_HOST` | set by the installer | For Compose, not for Druks: the second address where its Postgres listens. Without a value, it listens only on `127.0.0.1` |
 | `DRUKS_DATABASE_POOL_SIZE` | `20` | Connections each process keeps open for requests and workflow steps |
 | `DRUKS_DATABASE_MAX_OVERFLOW` | `30` | Extra connections each process opens under load and closes after use |
 | `DRUKS_DBOS_POOL_SIZE` | `20` | Connections each process keeps for DBOS |
