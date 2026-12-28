@@ -289,9 +289,24 @@ class Find(Workflow):
 """
 
 
+HAS_DISPATCH = """\
+from druks.workflows import Workflow
+
+
+class Sweep(Workflow):
+    every = "0 3 * * *"
+
+    async def run(self) -> None: ...
+
+    @classmethod
+    async def dispatch(cls) -> None: ...
+"""
+
+
 def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
     site = tmp_path / "site"
     write_app(site, "broken_import", workflows=BROKEN_WORKFLOWS)
+    write_app(site, "has_dispatch", workflows=HAS_DISPATCH)
     write_app(site, "has_task", tasks=TASK)
     write_app(site, "no_return_type", workflows=NO_RETURN_TYPE)
     write_app(site, "returns_row", models=ROW, workflows=RETURNS_A_ROW)
@@ -315,12 +330,14 @@ def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
         "broken_import",
         "bulletin",
         "field_notes",
+        "has_dispatch",
         "has_task",
         "no_return_type",
         "returns_row",
         "works",
     }
     assert apps["broken_import"]["error"] == "RuntimeError: no such library"
+    assert "has_dispatch.sweep has every and dispatch()" in apps["has_dispatch"]["error"]
     assert "@task tidy" in apps["has_task"]["error"]
     assert "Count.count() declares no return type" in apps["no_return_type"]["error"]
     assert "Find.run() returns" in apps["returns_row"]["error"]
@@ -690,6 +707,13 @@ class StopWithObject(FatalError):
     broadcast_facts = {"reason": object()}
 
 
+class Nightly(Workflow):
+    every = "0 0 1 1 *"
+
+    async def run(self) -> str:
+        return "swept"
+
+
 class Probe(Workflow):
     subject = Counter
 
@@ -1054,6 +1078,10 @@ records:
     fields:
       - {name: starts_at, type: time, key: true}
       - {name: ends_at, type: time}
+  - name: Site
+    fields:
+      - {name: repo, type: repository, key: true}
+      - {name: brief, type: text}
 workflows:
   - name: describe
     record: Place
@@ -1091,6 +1119,17 @@ workflows:
     runs: {onSchedule: opens_at}
     steps:
       - {name: open, outputs: [{name: log, value: open}]}
+  - name: inspect
+    record: Site
+    needs: [brief]
+    runs: {onSchedule: "0 0 1 1 *", skipUnchanged: true}
+    steps:
+      - {name: inspect, outputs: [{name: brief, value: "{{ record.brief }}!"}]}
+  - name: close
+    runs: {onSchedule: "0 0 1 1 *"}
+    steps:
+      - {name: close, outputs: [{name: note, type: text, value: closed}]}
+    outputs: [{name: note}]
   - name: guide
     record: Visit
     steps:

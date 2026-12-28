@@ -152,6 +152,15 @@ def declare_workflow(box: BoxClient, workflow: dict, owner: dict) -> None:
             "_box_row": workflow["row"],
             "_box_file": workflow["file"],
             "text_answers": workflow["text_answers"],
+            "every": workflow["every"],
+            **(
+                {
+                    "schedule.tick": list_tick_starts,
+                    "dispatch": classmethod(file_steps.run_tick),
+                }
+                if workflow["ticks_on_rows"]
+                else {}
+            ),
             **({"schedule.time": list_timer_starts} if workflow["has_timers"] else {}),
         },
     )
@@ -165,15 +174,9 @@ async def list_timer_starts(
 ) -> list[dict]:
     """Ask the box what the timer of the row starts, as ``manifests.steps.list_timer_starts``
     says. A timer that gets no answer fails, and Druks does not set it again."""
-    timer = {
-        "release": self.box.release,
-        "kind": self.kind,
-        "row_id": row_id,
-        "time": time.isoformat(),
-        "account_id": account_id,
-    }
+    timer = {"row_id": row_id, "time": time.isoformat(), "account_id": account_id}
     try:
-        return await file_steps.name_accounts(await self.box.list_timer_starts(timer))
+        return await file_steps.name_accounts(await self.box.list_timer_starts(self.kind, timer))
     except (BoxDownError, durable_exceptions.FatalError) as error:
         logger.error(
             "The timer of %s at %s started no run on the row %d: %s",
@@ -183,6 +186,14 @@ async def list_timer_starts(
             error,
         )
         raise
+
+
+@workflows.step(name="schedule.tick")
+async def list_tick_starts(self: workflows.Workflow) -> dict:
+    """Ask the box for the rows of a tick, and list what it starts, as
+    ``manifests.steps.list_tick_starts`` says. A row that a person removes after the answer
+    of the box still gets its run."""
+    return await file_steps.check_tick_rows(await self.box.read_tick_rows(self.kind))
 
 
 def get_sandbox(workflow: dict) -> Sandbox:
@@ -202,7 +213,8 @@ async def run_in_box(self: workflows.Workflow, /, **_input) -> object:
             run = await session.get_one(Run, self.workflow_id)
             since = await run.get_since()
             return {
-                "release": await run.get_release(),
+                # DBOS starts the run of a tick, so ``start()`` stamps no release on it.
+                "release": await run.get_release() or self._release,
                 "settings": await SettingsOverride.get_workflow_overrides(session, self.kind),
                 "started_at": (await run.get_first_started_at()).isoformat(),
                 "since": since.isoformat() if since else None,

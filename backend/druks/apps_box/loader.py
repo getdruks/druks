@@ -157,6 +157,8 @@ def describe_workflow(workflow: type[Workflow]) -> dict:
         else None,
         "input_schema": input_model.model_json_schema() if input_model else None,
         "every": workflow.every,
+        # Whether a tick starts a run for each row. Without it, the tick is the run.
+        "ticks_on_rows": hasattr(workflow, "schedule.tick"),
         # Whether a time field of a row starts it.
         "has_timers": hasattr(workflow, "schedule.time"),
         "fingerprint": workflow._fingerprint,
@@ -234,6 +236,12 @@ def check_app(app: type[App]) -> None:
     for workflow in app.workflows.all():
         # Druks writes the steps of a workflow of a file.
         if not workflow.manifest:
+            if workflow.every and workflow.dispatch:
+                raise AppRefusedError(
+                    f"The workflow {workflow.kind} has every and dispatch(), and a schedule "
+                    "runs no dispatch() of the apps box. Make it a workflow of an App file with "
+                    "a record and onSchedule."
+                )
             check_return_types(workflow)
 
 

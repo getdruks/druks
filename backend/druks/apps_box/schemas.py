@@ -71,15 +71,20 @@ class StepCall(BaseModel):
     question: Question | None = None
 
 
-class TimerRequest(BaseModel):
-    """What core sends when the timer of a row goes off."""
+class Timer(BaseModel):
+    """The timer of a row that went off."""
 
-    release: str
-    kind: str
     row_id: int
     time: AwareDatetime
     # The account that wrote the time. None for a timer that core set at its start.
     account_id: str | None
+
+
+class StartsRequest(RunReference):
+    """What core sends when the ``timer`` of a row goes off, or with no timer at each tick
+    of the cron of the workflow."""
+
+    timer: Timer | None
 
 
 class Caller(BaseModel, from_attributes=True):

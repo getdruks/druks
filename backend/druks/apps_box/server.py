@@ -11,7 +11,7 @@ from pydantic import StringConstraints
 
 from druks.database import configure_session, create_async_engine_from_url
 from druks.durable.engine import configure_engine
-from druks.manifests.steps import list_held_timers, list_timer_starts
+from druks.manifests.steps import list_held_timers, list_timer_starts, read_tick_rows
 from druks.registry import get_app, get_workflow
 from druks.settings import get_settings
 from druks.workflows import Workflow
@@ -162,17 +162,20 @@ def create_app(release_name: str) -> SignatureMiddleware:
         return {"timers": await list_held_timers(get_app(owner.app))}
 
     @app.post("/_druks/starts")
-    async def post_starts(timer: schemas.TimerRequest) -> dict:
-        """What a timer that goes off starts."""
-        workflow = release.get_workflow(timer.kind, timer.release)
-        starts = await list_timer_starts(
-            workflow(),
-            workflow.manifest,
-            row_id=timer.row_id,
-            time=timer.time,
-            account_id=timer.account_id,
-        )
-        return {"starts": starts}
+    async def post_starts(request: schemas.StartsRequest) -> dict:
+        """What a timer that goes off starts, or what a tick of the cron of a workflow with
+        a record finds in the rows."""
+        workflow = release.get_workflow(request.kind, request.release)
+        if timer := request.timer:
+            starts = await list_timer_starts(
+                workflow(),
+                workflow.manifest,
+                row_id=timer.row_id,
+                time=timer.time,
+                account_id=timer.account_id,
+            )
+            return {"starts": starts}
+        return await read_tick_rows(workflow(), workflow.manifest, workflow.records)
 
     @app.post("/_druks/runs/{run_id}/step")
     async def post_step(run_id: str, call: schemas.StepCall, request: Request) -> dict:

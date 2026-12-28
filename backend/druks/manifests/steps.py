@@ -3180,6 +3180,22 @@ async def list_tick_starts(
     starts, each as ``start_listed`` takes it and with how its row shows as ``name``; the
     rows not started, each with its empty needs; and the rows that did not change, each
     with the version that its last finished run saved."""
+    subject = type(self).subject
+    listed = await check_tick_rows(await read_tick_rows(self, workflow, records))
+    row_ids = [start["row"] for start in listed["starts"]]
+    async with step_session() as session:
+        # A row removed since the first read is gone, and gets no run.
+        kept = set(await session.scalars(select(subject.id).where(subject.id.in_(row_ids))))
+    return listed | {"starts": [start for start in listed["starts"] if start["row"] in kept]}
+
+
+async def read_tick_rows(
+    self: Workflow, workflow: spec.AppWorkflow, records: dict[str, spec.Record]
+) -> dict:
+    """The part of ``list_tick_starts`` that reads the rows, which the apps box runs. It
+    reads no account: a start on a row with no owner has none. ``saved`` holds the value
+    and the saved version of each row that may not have changed, and ``versioned_type`` the
+    type of their field, for ``check_tick_rows``."""
     cls = type(self)
     module = sys.modules[cls.__module__]
     table = cls.subject.__table__
@@ -3201,10 +3217,8 @@ async def list_tick_starts(
     not_started = []
     # The start of each row with no empty need, by the id of the row.
     starts = {}
-    # The value and the saved version of each row that may not have changed.
-    saved = {}
+    saved = []
     async with step_session() as session:
-        default_account = await Account.get_for_run(session, account_id=None)
         rows = (await session.scalars(select(cls.subject).order_by(cls.subject.id))).all()
         for row in rows:
             needs = await actions.list_empty_needs(
@@ -3213,31 +3227,48 @@ async def list_tick_starts(
             if needs:
                 not_started.append({"id": row.id, "key": name(row), "needs": needs})
             else:
-                account_id = row.owner_id or default_account.id
-                starts[row.id] = get_listed_start(cls, row, inputs={}, account_id=account_id) | {
-                    "name": name(row)
-                }
+                start = get_listed_start(cls, row, inputs={}, account_id=row.owner_id)
+                starts[row.id] = start | {"name": name(row)}
         if versioned_field:
             query = select(table.c.id, table.c[versioned_field.name], cls.subject.versions)
-            saved = {
-                row_id: (value, versions[cls.kind]["version"])
+            saved = [
+                {"row": row_id, "value": value, "version": versions[cls.kind]["version"]}
                 for row_id, value, versions in (await session.execute(query)).all()
                 # Another workflow on the record saves its own version beside this one.
                 if value
                 and row_id in starts
                 and (versions or {}).get(cls.kind, {}).get("value") == value
-            }
-    up_to_date = []
-    for row_id, (value, version) in saved.items():
-        if await python_types.IS_UNCHANGED[versioned_field.type](value, version):
-            up_to_date.append({"id": row_id, "key": starts.pop(row_id)["name"], "version": version})
+            ]
+    return {
+        "starts": list(starts.values()),
+        "empty_needs": not_started,
+        "saved": saved,
+        "versioned_type": versioned_field.type if versioned_field else None,
+    }
+
+
+async def check_tick_rows(read: dict) -> dict:
+    """The part of ``list_tick_starts`` that needs what only core has, for ``read``, which
+    ``read_tick_rows`` gives: the default account for a start with none, and the service
+    that says whether a row changed."""
     async with step_session() as session:
-        # A row removed since the first read is gone, and gets no run.
-        kept = await session.scalars(
-            select(cls.subject.id).where(cls.subject.id.in_(starts)).order_by(cls.subject.id)
-        )
-        listed = [starts[row_id] for row_id in kept]
-    return {"starts": listed, "empty_needs": not_started, "up_to_date": up_to_date}
+        default_account = await Account.get_for_run(session, account_id=None)
+    starts = {
+        start["row"]: start | {"account": start["account"] or default_account.id}
+        for start in read["starts"]
+    }
+    up_to_date = []
+    for saved in read["saved"]:
+        is_unchanged = python_types.IS_UNCHANGED[read["versioned_type"]]
+        if await is_unchanged(saved["value"], saved["version"]):
+            row_id = saved["row"]
+            key = starts.pop(row_id)["name"]
+            up_to_date.append({"id": row_id, "key": key, "version": saved["version"]})
+    return {
+        "starts": list(starts.values()),
+        "empty_needs": read["empty_needs"],
+        "up_to_date": up_to_date,
+    }
 
 
 async def read_head_commit(repo: str) -> tuple[str, bool]:

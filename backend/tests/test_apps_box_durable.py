@@ -9,6 +9,7 @@ import os
 import socket
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from types import SimpleNamespace
@@ -48,12 +49,15 @@ from druks.chat.models import Conversation
 from druks.chat.workflows import ImproveInstructions
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, Run, RunState
+from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import (
+    apply_schedules,
     configure_engine,
     get_dbos_client,
     init_dbos,
     launch,
     shutdown,
+    trigger_schedule,
 )
 from druks.durable.enums import AgentCallStatus
 from druks.durable.exceptions import WorkflowError
@@ -1664,6 +1668,176 @@ async def test_a_timer_fails_when_the_box_gives_no_answer(engine, place, monkeyp
     assert (
         f"started no run on the row {place.subject['id']}: no answer in 0.2 seconds" in caplog.text
     )
+
+
+async def tick(engine, kind: str) -> str:
+    """Fire one tick of the cron of ``kind`` now, and give its id when it ended."""
+    async with session_scope(engine) as session:
+        await apply_schedules(session)
+    tick_id = await trigger_schedule(kind)
+    await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+    return tick_id
+
+
+async def read_tick(engine, kind: str) -> dict:
+    """What the Schedules page shows of the last tick of ``kind``."""
+    async with get_session(engine) as session:
+        [invocation] = (await session.execute(latest_invocations([kind], limit=1))).all()
+    return invocation.rows
+
+
+@pytest.mark.parametrize(
+    ("kind", "result"), [("diary.close", {"note": "closed"}), ("probe.nightly", "swept")]
+)
+async def test_the_tick_of_a_workflow_with_no_record_is_a_run(engine, account_id, kind, result):
+    run = await wait_for(engine, await tick(engine, kind), RunState.FINISHED, RunState.FAILED)
+
+    assert run.state == RunState.FINISHED, run.failure
+    assert run.account_id == account_id
+    # DBOS keeps no output for a tick, so this reads the last answer of the box.
+    steps = await DBOS.list_workflow_steps_async(run.id)
+    calls = [step["output"] for step in steps if step["function_name"].startswith(f"{kind}.")]
+    assert (calls[-1]["op"], calls[-1]["result"]) == ("done", result)
+
+
+async def test_a_run_of_a_tick_stays_on_the_release_it_started_on(engine, monkeypatch):
+    old_box = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r0", secret=SECRET)
+    workflow = get_workflow("probe.nightly")
+    async with session_scope(engine) as session:
+        await apply_schedules(session)
+    with monkeypatch.context() as past:
+        past.setattr(workflow, "_release", "r0")
+        past.setattr(workflow, "box", old_box)
+        run_id = await trigger_schedule(workflow.kind)
+        async with asyncio.timeout(30):
+            while "run.context" not in [
+                step["function_name"] for step in await DBOS.list_workflow_steps_async(run_id)
+            ]:
+                await asyncio.sleep(0.05)
+    await restart()
+
+    run = await wait_for(engine, run_id, RunState.FAILED, RunState.FINISHED)
+
+    assert "release r0, and the box serves the release r1" in run.failure
+
+
+INSPECT = "diary.inspect"
+
+
+@pytest.fixture
+def sites(apps_engine) -> Iterator[Callable[..., int]]:
+    """Adds a row to the record that the cron of ``diary.inspect`` reads."""
+
+    def add(repo: str, brief: str | None = "Look") -> int:
+        with apps_engine.begin() as connection:
+            return connection.scalar(
+                text(
+                    "INSERT INTO diary_site (repo, brief, created_at, updated_at) "
+                    "VALUES (:repo, :brief, now(), now()) RETURNING id"
+                ),
+                {"repo": repo, "brief": brief},
+            )
+
+    yield add
+    with apps_engine.begin() as connection:
+        connection.execute(text("DELETE FROM diary_site"))
+
+
+async def test_a_tick_starts_a_run_for_each_row_that_has_its_needs_and_a_new_commit(
+    engine, sites, account_id, monkeypatch
+):
+    heads = {"acme/one": "a1", "acme/two": "b1"}
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit",
+        AsyncMock(side_effect=lambda repo: heads[repo]),
+    )
+    one, two = sites("acme/one"), sites("acme/two")
+    empty = sites("acme/empty", brief=None)
+
+    async def tick_and_finish() -> dict:
+        await tick(engine, INSPECT)
+        rows = await read_tick(engine, INSPECT)
+        for entry in rows["started"]:
+            run = await wait_for(engine, entry["run"], RunState.FINISHED, RunState.FAILED)
+            assert run.state == RunState.FINISHED, run.failure
+            assert run.account_id == account_id
+        return rows
+
+    first = await tick_and_finish()
+    heads["acme/two"] = "b2"
+    second = await tick_and_finish()
+
+    assert [(entry["id"], entry["key"]) for entry in first["started"]] == [
+        (one, "acme/one"),
+        (two, "acme/two"),
+    ]
+    assert first["empty_needs"] == [{"id": empty, "key": "acme/empty", "needs": ["brief"]}]
+    assert first["up_to_date"] == []
+    assert [entry["id"] for entry in second["started"]] == [two]
+    assert second["up_to_date"] == [{"id": one, "key": "acme/one", "version": "a1"}]
+
+
+async def test_a_tick_starts_a_row_with_an_owner_as_its_owner(engine, sites, monkeypatch):
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit", AsyncMock(return_value="a1")
+    )
+    async with session_scope(engine) as session:
+        owner_id = (await Account.get_or_create(session, "site-owner@example.com")).id
+    sites("acme/owned")
+    read_rows = BoxClient.read_tick_rows
+
+    # The database of the box has no sign-ins, which give a row its owner.
+    async def read_owned_rows(self, kind):
+        answer = await read_rows(self, kind)
+        starts = [start | {"account": owner_id, "owner": owner_id} for start in answer["starts"]]
+        return answer | {"starts": starts}
+
+    monkeypatch.setattr(BoxClient, "read_tick_rows", read_owned_rows)
+
+    await tick(engine, INSPECT)
+
+    [started] = (await read_tick(engine, INSPECT))["started"]
+    run = await wait_for(engine, started["run"], RunState.FINISHED, RunState.FAILED)
+    assert run.account_id == owner_id
+
+
+async def test_an_operator_pauses_a_cron_of_the_box_and_changes_it(engine):
+    async def change(**values) -> dict:
+        async with session_scope(engine) as session:
+            for field, value in values.items():
+                await SettingsOverride.set_workflow_setting(
+                    session, kind=INSPECT, field=field, value=value
+                )
+        async with session_scope(engine) as session:
+            await apply_schedules(session)
+        return await DBOS.get_schedule_async(INSPECT)
+
+    changed = await change(schedule="0 0 2 1 *", schedule_enabled=False)
+    restored = await change(schedule=None, schedule_enabled=None)
+
+    assert (changed["schedule"], changed["status"]) == ("0 0 2 1 *", "PAUSED")
+    assert (restored["schedule"], restored["status"]) == ("0 0 1 1 *", "ACTIVE")
+
+
+async def test_a_tick_fails_when_the_box_gives_no_answer_and_the_next_one_runs(
+    engine, sites, monkeypatch
+):
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit", AsyncMock(return_value="a1")
+    )
+    site = sites("acme/late")
+    down = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r1", secret=SECRET)
+    with monkeypatch.context() as outage:
+        outage.setattr(box_client, "GIVE_UP_SECONDS", 1)
+        outage.setattr(get_workflow(INSPECT), "box", down)
+        with pytest.raises(BoxDownError):
+            await tick(engine, INSPECT)
+
+    await tick(engine, INSPECT)
+
+    [started] = (await read_tick(engine, INSPECT))["started"]
+    assert started["id"] == site
+    await wait_for(engine, started["run"], RunState.FINISHED)
 
 
 @pytest.fixture
