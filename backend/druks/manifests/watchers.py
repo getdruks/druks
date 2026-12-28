@@ -3,12 +3,15 @@ vault row that it polls: each sign-in of the service that something listens to, 
 card of a service that people do not sign in to. A run reads the position of its vault
 row in ``<kind>.watcher.read``, polls in ``<kind>.watcher.run``, and saves the new
 position in ``<kind>.watcher.save``. To poll, it makes the client of the service, and it
-calls the ``call`` of the file or the ``poll`` that the Python of ``run`` defines. Its body
-then publishes the event of each new item."""
+calls the ``call`` of the file or the ``poll`` that the Python of ``run`` defines. When Druks
+has an apps box, that Python runs there, and the client stays in core. Its body then publishes
+the event of each new item."""
 
 import asyncio
 import copy
 import functools
+import inspect
+import json
 import logging
 from collections.abc import Callable
 
@@ -19,6 +22,9 @@ from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 
 from druks import registry, signals
+from druks.apps_box.client import BoxClient
+from druks.apps_box.errors import dump_error
+from druks.apps_box.exceptions import BoxDownError, StepFailedError
 from druks.durable import FatalError
 from druks.durable.engine import step_session
 from druks.exceptions import PermissionDenied
@@ -35,11 +41,19 @@ from .models import WatcherPosition
 
 logger = logging.getLogger(__name__)
 
+_box: BoxClient | None = None
+
 
 def is_taken(name: str) -> bool:
     """Whether something takes the event ``name``: the ``saves`` of a record, the
     ``onEvent`` of a workflow, or a Python subscriber."""
     return any(event_signal(name).receivers_for(name))
+
+
+def configure_box(box: BoxClient | None) -> None:
+    """Let ``box`` run the ``poll`` of each Watcher file. With None, it runs in this process."""
+    global _box
+    _box = box
 
 
 def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Callable]:
@@ -57,20 +71,16 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
                 return [card_start]
             rows = await VaultSecret.list_connections(session, Audience.service(service.slug))
 
+        name = manifest.emits.name
         takers = {
             app.name
             for app in registry.app_registry.all()
-            if app.manifest
-            and any(
-                record.saves and manifest.emits.name in record.saves.on_event
-                for record in app.manifest.records
-            )
+            if name in steps.list_sign_in_events(app)
+        } | {
+            workflow.kind
+            for workflow in registry.workflow_registry.all()
+            if name in steps.list_sign_in_events(workflow)
         }
-        for listener in registry.iter_workflows():
-            workflow = listener.manifest
-            is_taker = workflow and manifest.emits.name in workflow.runs.on_event
-            if is_taker and listener.subject is Connection:
-                takers.add(listener.app or listener.kind)
         starts = []
         for row in rows:
             # The grant of the service itself belongs to nobody.
@@ -157,40 +167,13 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             raise WatcherNotConnectedError(f"{failure} did not run: {error}") from error
         except service_errors.OauthRefreshError as error:
             raise FatalError(f"{failure} did not run: {error}") from error
-        if manifest.run:
-            # Each attempt runs the code in a new namespace, so no global of one poll stays
-            # for the next. An error of the code names the file as its source.
-            names = {}
-            try:
-                exec(compile(manifest.run, manifest.name, "exec"), names)
-            # The code runs inside Druks, where an exit stops the server. No new try gives
-            # another answer, so the error ends the step.
-            except (Exception, SystemExit) as error:
-                raise FatalError(
-                    f"{failure} did not run: its code raised {type(error).__name__}: {error}. "
-                    "Correct the code of 'run', or install the package that it imports."
-                ) from error
-            call = functools.partial(names["poll"], client)
-        else:
+        if not manifest.run:
             call = getattr(client, manifest.call.partition(".")[2])
-        try:
-            async with asyncio.timeout(constants.TIME_LIMIT) as limit:
-                # A poll can change the values that it gets. Each attempt gets copies, so a
-                # retry gets the saved position and each sign-in the 'with' of the file.
-                answer = await call(copy.deepcopy(position), **copy.deepcopy(manifest.arguments))
-        except TimeoutError as error:
-            # A client can raise a TimeoutError of its own, which DBOS tries again.
-            if limit.expired():
-                raise FatalError(
-                    f"{failure} ran longer than {constants.TIME_LIMIT} seconds, so Druks "
-                    "stopped it."
-                ) from error
-            raise
-        except SystemExit as error:
-            raise FatalError(
-                f"{failure} raised SystemExit, which stops Druks. Raise an error to fail a poll."
-            ) from error
-        return read_answer(answer, manifest, failure=failure)
+        elif _box:
+            call = functools.partial(poll_in_box, _box, manifest, client)
+        else:
+            call = functools.partial(load_poll(manifest), client)
+        return await run_poll(call, manifest, position)
 
     async def save(self: Workflow, read: dict, answer: dict) -> bool:
         """Save the position of ``answer`` over the position that ``read`` read. A run
@@ -256,6 +239,101 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
         "dispatch": classmethod(dispatch),
         "run_multistep": run_multistep,
     }
+
+
+def load_poll(manifest: spec.Watcher) -> Callable:
+    """The function ``poll`` that the Python of ``run`` defines."""
+    # Each attempt runs the code in a new namespace, so no global of one poll stays for the
+    # next. An error of the code names the file as its source.
+    names = {}
+    try:
+        exec(compile(manifest.run, manifest.name, "exec"), names)
+    # The code runs inside Druks, where an exit stops the server. No new try gives another
+    # answer, so the error ends the step.
+    except (Exception, SystemExit) as error:
+        raise FatalError(
+            f"The watcher '{manifest.name}' did not run: its code raised "
+            f"{type(error).__name__}: {error}. Correct the code of 'run', or install the "
+            "package that it imports."
+        ) from error
+    return names["poll"]
+
+
+async def run_poll(call: Callable, manifest: spec.Watcher, position: JsonValue) -> dict:
+    """What ``call`` answers for ``position`` and the ``with`` of the file, as ``read_answer``
+    gives it."""
+    failure = f"The watcher '{manifest.name}'"
+    try:
+        async with asyncio.timeout(constants.TIME_LIMIT) as limit:
+            # A poll can change the values that it gets. Each attempt gets copies, so a retry
+            # gets the saved position and each sign-in the 'with' of the file.
+            answer = await call(copy.deepcopy(position), **copy.deepcopy(manifest.arguments))
+    except TimeoutError as error:
+        # A client can raise a TimeoutError of its own, which DBOS tries again.
+        if limit.expired():
+            raise FatalError(
+                f"{failure} ran longer than {constants.TIME_LIMIT} seconds, so Druks stopped it."
+            ) from error
+        raise
+    except SystemExit as error:
+        raise FatalError(
+            f"{failure} raised SystemExit, which stops Druks. Raise an error to fail a poll."
+        ) from error
+    return read_answer(answer, manifest, failure=failure)
+
+
+async def poll_in_box(
+    box: BoxClient, manifest: spec.Watcher, client: object, position: JsonValue, **_arguments
+) -> tuple:
+    """The pair that the ``poll`` of the file gives in ``box``, which has the ``with`` of the
+    file too. The box runs ``poll`` from its start for each call of the client that it makes,
+    with the answers to the calls before it. ``client`` and its credentials stay here."""
+    failure = f"The watcher '{manifest.name}'"
+    answers = []
+    while True:
+        try:
+            answer = await box.poll(manifest.name, position, answers)
+        except BoxDownError as error:
+            raise BoxDownError(
+                f"{failure} did not run: the apps box does not answer: {error}"
+            ) from error
+        match answer["op"]:
+            case "done":
+                return answer["position"], answer["events"]
+            case "failed" if answer["retryable"]:
+                raise StepFailedError(answer["error"])
+            case "failed":
+                raise FatalError(answer["error"])
+        answers.append(await call_client(client, answer, failure))
+
+
+async def call_client(client: object, asked: dict, failure: str) -> dict:
+    """Make the call ``asked`` of the ``poll`` in the box, and give its ``result`` or its
+    ``error``."""
+    name = asked["name"]
+    method = None if name.startswith("_") else getattr(client, name, None)
+    if not inspect.iscoroutinefunction(method):
+        raise FatalError(
+            f"{failure} called {name}, which is no async method of its client. In the apps box, "
+            "poll can only await a method of the client."
+        )
+    try:
+        result = await method(*asked["args"], **asked["kwargs"])
+    except Exception as error:  # noqa: BLE001 -- poll gets each error of the client
+        return {"name": name, "error": dump_error(error)}
+    try:
+        return {"name": name, "result": to_strict_json(result)}
+    except (TypeError, ValueError) as error:
+        raise FatalError(
+            f"{failure} called {name}, and its answer cannot go to the apps box as JSON: {error}. "
+            "Call a method that gives plain values."
+        ) from error
+
+
+def to_strict_json(value: object) -> JsonValue:
+    """``value`` after its way through JSON. A tuple becomes a list. Raises for a value that
+    JSON does not have, such as a time, because the other side would get a text."""
+    return json.loads(json.dumps(value, allow_nan=False))
 
 
 def read_answer(answer: tuple, manifest: spec.Watcher, *, failure: str) -> dict:
