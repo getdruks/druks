@@ -264,25 +264,16 @@ REFUSED_BLOCKS = {
     ),
 }
 
-# A review of an agent's lessons reads at most this many messages before the last review,
-# as context, and this many new ones, the newest. A longer message gives its head and its
-# tail, with LESSON_REVIEW_CUT_MARKER between them, in at most LESSON_REVIEW_MESSAGE_CHARS
-# characters. So a review reads at most 140,000 characters of a conversation, also of a
-# direct chat that is one conversation for good.
+# A review reads at most 140,000 characters, also of a direct chat that never ends.
 LESSON_REVIEW_EARLIER_MESSAGES = 20
 LESSON_REVIEW_NEW_MESSAGES = 50
 LESSON_REVIEW_MESSAGE_CHARS = 2000
 LESSON_REVIEW_CUT_MARKER = "\n[…]\n"
-# Druks reviews a conversation once it stays quiet this long after the person's newest
-# message and the agent's answer. A conversation that never goes quiet gets its review this
-# long after the wait began. The workflow of that name starts the review.
+# A conversation that never goes quiet gets its review at the wait limit.
 LESSON_REVIEW_QUIET_SECONDS = 30 * 60
 LESSON_REVIEW_WAIT_LIMIT_SECONDS = 4 * 60 * 60
 LESSON_REVIEW_WORKFLOW = "chat.lesson_review"
 
-# Druks asks the person whose correction proposed a lesson in a reply of the agent. The
-# agent's owner accepts their own proposal with one "OK". Another person first sends the
-# proposal to the owner. The person answers with a choice's label or its number.
 LESSON_PROPOSAL_MESSAGE = "From this conversation, the agent proposes a rule for itself:\n\n{rule}"
 LESSON_REPLACES_MESSAGE = "\n\nIt replaces these rules:\n\n{rules}"
 LESSON_ACCEPT_QUESTION = {
@@ -304,7 +295,6 @@ LESSON_SEND_QUESTION = {
     ],
     "fields": [],
 }
-# A flagged proposal goes to the owner with what its conversation read.
 LESSON_SEND_FLAGGED_QUESTION = {
     **LESSON_SEND_QUESTION,
     "question": (
@@ -313,8 +303,6 @@ LESSON_SEND_FLAGGED_QUESTION = {
         "agent's page."
     ),
 }
-# A person's message that picks a choice of one of these questions answers it. It is no
-# reply to the agent, so it starts no review.
 LESSON_QUESTIONS = (LESSON_ACCEPT_QUESTION, LESSON_SEND_QUESTION, LESSON_SEND_FLAGGED_QUESTION)
 LESSON_ACCEPTED_MESSAGE = "The agent follows this rule from now on."
 LESSON_DECLINED_MESSAGE = "The agent does not learn this rule."
@@ -331,7 +319,6 @@ LESSON_DECIDED_MESSAGE = "This rule was {state} on the agent's page already."
 # it shows the notice, and the notice's message stops each later list.
 LESSON_NOTICE_CLAIM_KEY = "chat:lesson-notice:{lesson}"
 LESSON_NOTICE_CLAIM_SECONDS = 5 * 60
-# The agent's owner reads this once for each proposal from another person.
 LESSON_NOTICE_MESSAGE = "Someone who talks to this agent proposes a rule for it:\n\n{rule}"
 LESSON_ON_PAGE_MESSAGE = "\n\nAccept, edit or decline it on the agent's page."
 LESSON_PAGE_LINK = " Open {endpoint}/agents/{agent}?lesson={lesson}"

@@ -31,8 +31,7 @@ from druks.accounts.context import current_conversation_id
 from druks.accounts.enums import AccountKind, Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
-from druks.agents.enums import LessonState
-from druks.agents.models import Agent, Lesson
+from druks.agents.models import Agent
 from druks.browser.models import BrowserProfile
 from druks.chat import service, sockets
 from druks.chat.app import Chat
@@ -83,6 +82,8 @@ from druks.harnesses.datastructures import CompletedConnect
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.opencode import OpenCodeHarness
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
+from druks.lessons.enums import LessonState
+from druks.lessons.models import Lesson
 from druks.mcp.enums import Credential, Toolkit
 from druks.mcp.exceptions import ToolCallRefused
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
@@ -4528,7 +4529,7 @@ async def test_an_agent_turn_reads_the_accepted_lessons_after_the_instructions_a
         select(Message).where(Message.conversation_id == conversation.id)
     )
     await druks_db.refresh(message)
-    assert message.lessons == [accepted.id]
+    assert message.lessons_used == [accepted.id]
 
 
 async def test_an_agent_turn_runs_on_the_agents_harness_in_the_agents_box(druks_db, monkeypatch):

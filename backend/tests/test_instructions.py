@@ -12,8 +12,7 @@ from drukbox_sdk import Secret
 from drukbox_sdk.exceptions import SandboxConflictError, SandboxValidationError
 from druks import workflows
 from druks.accounts.models import Account
-from druks.agents.enums import LessonState
-from druks.agents.models import Agent, Lesson
+from druks.agents.models import Agent
 from druks.apps import App
 from druks.browser import BrowserClient, BrowserSession
 from druks.browser.agent_browsers import AgentBrowser
@@ -49,6 +48,8 @@ from druks.harnesses.exceptions import (
 )
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import AnthropicProvider
+from druks.lessons.enums import LessonState
+from druks.lessons.models import Lesson
 from druks.notifications.models import Notification
 from druks.registry import service_registry
 from druks.sandbox import Sandbox

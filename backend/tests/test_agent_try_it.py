@@ -11,13 +11,14 @@ from conftest import (
 from dbos import DBOS
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
-from druks.agents.enums import LessonState
-from druks.agents.models import Agent, Lesson
+from druks.agents.models import Agent
 from druks.chat import service
 from druks.chat.bridge import Bridge
 from druks.chat.constants import CONVERSATION_HEADER
 from druks.chat.enums import MessageState
 from druks.chat.models import Conversation, Reminder
+from druks.lessons.enums import LessonState
+from druks.lessons.models import Lesson
 from druks.redis import close_client
 from druks.sandbox.models import SandboxIdentity
 from druks.secrets.datastructures import Audience

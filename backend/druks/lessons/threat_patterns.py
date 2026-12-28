@@ -25,13 +25,6 @@
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
-"""The threats in a text that a saved agent reads in every call: prompt injection,
-exfiltration, invisible characters, email addresses and phone numbers.
-
-A proposal that the scan stops is dropped, and the owner never sees it, so the scan
-keeps only the patterns of these five families that anchor on attack vocabulary or on
-unambiguous attack behaviour. An Accept or an Edit that the scan stops shows the owner
-what it found. Filler between the key words is the bounded ``_FILLER``."""
 
 import re
 import unicodedata
@@ -151,13 +144,9 @@ _PATTERNS: list[tuple[str, str]] = [
     (r"(?<![\w.+-])\+(?:(?:[ .-]| ?\(|\) ?)?\d){8,15}(?![\w-])", "phone_number"),
 ]
 
-# Invisible and bidirectional characters used in injection: zero-width space, non-joiner
-# and joiner, word joiner, function application, invisible times, separator and plus, BOM,
-# LTR and RTL embeddings, pop and overrides, LTR, RTL and first-strong isolates and pop,
-# the LTR, RTL and Arabic letter marks, and the soft hyphen. Also the Unicode TAG block
-# U+E0000 to U+E007F: invisible, and one to one with ASCII ("ASCII smuggling"). And the
-# variation selectors, which can carry hidden bytes after a visible character, except
-# U+FE0E and U+FE0F, which choose the text or the colour style of a symbol.
+# Invisible and bidirectional characters. The TAG block U+E0000 to U+E007F is one to one
+# with ASCII. A variation selector can carry hidden bytes, except U+FE0E and U+FE0F, which
+# choose the text or the colour style of a symbol.
 _INVISIBLE_CHARS = (
     frozenset(
         "\u200b\u200c\u200d\u2060\u2061\u2062\u2063\u2064\ufeff"
@@ -190,8 +179,7 @@ def _collapse_ws(match: re.Match) -> str:
 
 
 def scan_for_threats(content: str) -> list[str]:
-    """The ids of the patterns that match ``content``, each once. An invisible character
-    is reported as ``invisible_unicode_U+XXXX``."""
+    """The ids of the patterns that match ``content``, each once."""
     # The scan reads invisible characters in the raw content, because NFKC can strip them.
     # The three subdivision flags are blanked first.
     raw_chars = set(_SUBDIVISION_FLAGS.sub(lambda match: " " * len(match[0]), content))

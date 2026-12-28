@@ -65,7 +65,10 @@ def upgrade() -> None:
     op.add_column(
         "chat_messages",
         sa.Column(
-            "lessons", postgresql.JSONB(), server_default=sa.text("'[]'::jsonb"), nullable=False
+            "lessons_used",
+            postgresql.JSONB(),
+            server_default=sa.text("'[]'::jsonb"),
+            nullable=False,
         ),
     )
     op.add_column(
@@ -102,6 +105,6 @@ def downgrade() -> None:
     op.drop_column("chat_conversations", "reviewed_message_id")
     op.drop_index("chat_messages_lesson_idx", table_name="chat_messages")
     op.drop_column("chat_messages", "lesson_id")
-    op.drop_column("chat_messages", "lessons")
+    op.drop_column("chat_messages", "lessons_used")
     op.drop_index("agent_lessons_agent_idx", table_name="agent_lessons")
     op.drop_table("agent_lessons")

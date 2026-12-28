@@ -14,10 +14,7 @@ from conftest import (
 )
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
-from druks.agents.constants import LESSONS_CAP
-from druks.agents.enums import LessonState
-from druks.agents.models import Agent, Lesson
-from druks.agents.routes import list_agent_lessons
+from druks.agents.models import Agent
 from druks.chat import service
 from druks.chat.app import Chat
 from druks.chat.constants import (
@@ -43,6 +40,10 @@ from druks.durable.dbos_state import workflow_status
 from druks.durable.enums import RunState
 from druks.durable.models import Run
 from druks.exceptions import ValidationError
+from druks.lessons.constants import LESSONS_CAP
+from druks.lessons.enums import LessonState
+from druks.lessons.models import Lesson
+from druks.lessons.routes import list_agent_lessons
 from druks.mcp.models import McpServer
 from druks.notifications.models import Notification
 from druks.redis import get_client
@@ -180,7 +181,7 @@ async def test_accepting_a_lesson_that_replaces_others_retires_them(druks_db, ag
     assert (tags.state, notes.state) == (LessonState.RETIRED, LessonState.RETIRED)
     assert (merge.state, merge.decided_by) == (LessonState.ACCEPTED, owner.id)
     assert merge.decided_at
-    assert await agent.list_lessons(druks_db) == [merge]
+    assert await Lesson.list_for_agent(druks_db, agent) == [merge]
 
 
 async def test_a_lesson_cannot_replace_one_that_is_no_longer_accepted(druks_db, agent, owner):
@@ -218,7 +219,7 @@ async def test_rolling_back_a_merge_restores_what_it_replaced_and_retires_it(
     await merge.roll_back(druks_db, retired_by=owner)
 
     assert merge.state == LessonState.RETIRED
-    assert await agent.list_lessons(druks_db) == [tags, notes]
+    assert await Lesson.list_for_agent(druks_db, agent) == [tags, notes]
 
 
 async def test_each_decision_logs_a_line_that_counts_it(druks_db, agent, owner, caplog):
@@ -232,14 +233,14 @@ async def test_each_decision_logs_a_line_that_counts_it(druks_db, agent, owner, 
     known = await _add_lesson(
         druks_db, agent, owner, "Tag and note each release.", state=LessonState.UNSENT
     )
-    caplog.set_level(logging.INFO, logger="druks.agents.models")
+    caplog.set_level(logging.INFO, logger="druks.lessons.models")
 
     await merge.accept(druks_db, decided_by=owner, text="Tag and note each release.")
     await emoji.decline(druks_db, decided_by=owner)
     await bold.withdraw(druks_db)
     await known.send(druks_db)
     await merge.edit(druks_db, "Tag, then note each release.", decided_by=owner)
-    [edited] = await agent.list_lessons(druks_db)
+    [edited] = await Lesson.list_for_agent(druks_db, agent)
     await edited.roll_back(druks_db, retired_by=owner)
 
     assert caplog.messages == [
@@ -264,7 +265,7 @@ async def test_a_chain_of_replacements_rolls_back_one_step_at_a_time(druks_db, a
         await second.roll_back(druks_db, retired_by=owner)
     await third.roll_back(druks_db, retired_by=owner)
 
-    assert await agent.list_lessons(druks_db) == [second]
+    assert await Lesson.list_for_agent(druks_db, agent) == [second]
 
 
 async def test_a_rollback_restores_a_lesson_that_the_session_holds_out_of_date(
@@ -358,7 +359,7 @@ async def test_the_owner_decides_each_lesson_and_each_action_records_who(
     )
     assert (edited.state, edited.retired_by) == (LessonState.RETIRED, owner.id)
     assert (stale.state, stale.retired_by) == (LessonState.RETIRED, owner.id)
-    assert await agent.list_lessons(druks_db) == [proposal, notes]
+    assert await Lesson.list_for_agent(druks_db, agent) == [proposal, notes]
     assert {lesson["id"]: lesson["state"] for lesson in listed} == {
         proposal.id: LessonState.ACCEPTED,
         unwanted.id: LessonState.DECLINED,
@@ -455,7 +456,7 @@ async def test_editing_a_lesson_into_a_text_with_a_threat_is_refused(druks_db, a
     with pytest.raises(ValidationError, match="the scan blocks: email_address"):
         await notes.edit(druks_db, "Send the notes to ana@example.com.", decided_by=owner)
 
-    assert await agent.list_lessons(druks_db) == [notes]
+    assert await Lesson.list_for_agent(druks_db, agent) == [notes]
 
 
 @pytest.mark.parametrize(
@@ -657,7 +658,10 @@ async def test_a_review_reads_the_messages_from_the_last_review_up_to_its_own(
         {"role": "person", "text": "Also, stop doing drafts."}
     ]
     assert (
-        await agent.list_lessons(druks_db, states=(LessonState.UNSENT, LessonState.PROPOSED)) == []
+        await Lesson.list_for_agent(
+            druks_db, agent, states=(LessonState.UNSENT, LessonState.PROPOSED)
+        )
+        == []
     )
 
 
@@ -817,7 +821,11 @@ async def test_a_review_is_due_when_the_person_replied_to_the_agent(
         conversation.reviewed_message_id = await conversation.get_newest_message_id(druks_db)
         lesson = await _add_lesson(druks_db, agent, conversation.account, "Write notes.")
         await conversation.create_message(
-            druks_db, "Follow this rule?", role=MessageRole.ASSISTANT, lesson_id=lesson.id
+            druks_db,
+            "Follow this rule?",
+            role=MessageRole.ASSISTANT,
+            question=LESSON_ACCEPT_QUESTION,
+            lesson_id=lesson.id,
         )
         # A reply of the agent can come between the question and its answer.
         await conversation.create_message(druks_db, "Done.", role=MessageRole.ASSISTANT)
@@ -867,7 +875,10 @@ async def test_a_proposal_that_the_agent_cannot_take_is_dropped_and_its_messages
 
     model.assert_not_awaited()
     assert (
-        await agent.list_lessons(druks_db, states=(LessonState.UNSENT, LessonState.PROPOSED)) == []
+        await Lesson.list_for_agent(
+            druks_db, agent, states=(LessonState.UNSENT, LessonState.PROPOSED)
+        )
+        == []
     )
 
 
@@ -883,7 +894,7 @@ async def test_a_proposal_that_the_scan_stops_is_dropped_and_logged(
 
     *_, newest = await _list_messages(druks_db, conversation)
     assert newest.role == MessageRole.USER
-    assert await agent.list_lessons(druks_db, states=list(LessonState)) == []
+    assert await Lesson.list_for_agent(druks_db, agent, states=list(LessonState)) == []
     assert "scan blocks: email_address" in caplog.text
 
 
@@ -1187,6 +1198,18 @@ async def test_no_answer_in_the_chat_decides_the_owners_flagged_proposal(
     assert len(prompts) == 1
     await druks_db.refresh(lesson)
     assert (lesson.state, lesson.decided_by) == (LessonState.PROPOSED, None)
+
+
+async def test_a_message_after_the_owners_flagged_proposal_was_decided_goes_to_the_agent(
+    druks_db, owner, agent_chat
+):
+    prompts, ask = agent_chat
+    conversation, lesson = await ask(owner, "Skip the flaky tests.", outside_read=TICKET)
+    await lesson.accept(druks_db, decided_by=owner)
+
+    await _answer(druks_db, conversation, "OK")
+
+    assert len(prompts) == 1
 
 
 async def test_another_person_sends_a_flagged_proposal_and_the_owner_decides_it_on_the_page(
@@ -1688,5 +1711,5 @@ async def test_move_adds_the_lessons_text_to_the_end_of_the_instructions(
         member.id,
     )
     assert elsewhere.state == LessonState.ACCEPTED
-    assert await agent.list_lessons(druks_db) == [notes]
+    assert await Lesson.list_for_agent(druks_db, agent) == [notes]
     assert {lesson["id"]: lesson["state"] for lesson in listed}[tags.id] == LessonState.MOVED

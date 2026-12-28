@@ -124,7 +124,7 @@ class MessageResponse(Schema):
     file: FileSummary | None
     transcript: str
     # The ids of the saved agent's lessons that the turn which answered the message read.
-    lessons: list[str]
+    lessons_used: list[str]
     created_at: datetime
     delivered_at: datetime | None
 

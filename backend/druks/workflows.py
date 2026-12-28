@@ -139,6 +139,7 @@ from druks.harnesses.exceptions import (
 )
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import get_provider
+from druks.lessons.models import Lesson
 from druks.mcp.server import current_tool_call, get_command_name, list_argument_rows
 from druks.models import StoredSubject, snake_name
 from druks.notifications.constants import RUN_FAILED_MESSAGE, RUN_QUOTA_WAIT_MESSAGE, STATUS_REASON
@@ -2560,10 +2561,10 @@ class Instruction:
     # ``include_plugins=False`` skips the operator's plugin state for prompts
     # that use no MCP server.
     include_plugins: bool = True
-    # ``include_mcp=False`` gives the call no MCP server and its sandbox no
-    # server entry, for an instruction that reads untrusted content. None gives a call
-    # as a saved agent the servers of that agent's services, and a call with no saved
-    # agent no server.
+    # ``include_mcp=False`` gives the call no MCP server, its sandbox no server entry and
+    # no app of the subscription, for an instruction that reads untrusted content. None
+    # gives a call as a saved agent the servers of that agent's services, and a call with
+    # no saved agent no server.
     include_mcp: bool | None = True
     # The service secrets that the call's sandbox holds, ``(Acme.fields.api_key,)``.
     # Each is a placeholder that the secrets proxy replaces with the secret at the host of
@@ -3105,7 +3106,9 @@ class Instruction:
                     if service and row.audience == Audience.service(service.slug):
                         connections.append(Connection(service, row))
                 if agent:
-                    agent_prompt = await agent.get_prompt(await agent.list_lessons(session))
+                    agent_prompt = await agent.get_prompt(
+                        await Lesson.list_for_agent(session, agent)
+                    )
                     account = await session.get(Account, workflow.account_id)
                     # Only an operator holds sign-ins of their own.
                     if account.kind == AccountKind.OPERATOR:
