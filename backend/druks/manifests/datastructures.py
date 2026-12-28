@@ -24,7 +24,8 @@ class BodyEntry:
 
 
 class WatchedCard(Subject):
-    """The card of a service that people do not sign in to, which a watcher polls. Its
+    """The card of a service, which a watcher polls: a service that people do not sign in
+    to, or one whose card holds a key in place of a sign-in client. Its
     id is the slug of the service, because a service with no card yet has no vault row,
     and its run must still start and fail."""
 
