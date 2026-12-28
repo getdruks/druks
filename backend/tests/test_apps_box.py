@@ -684,6 +684,11 @@ async def count_mail(**facts) -> None:
     await Counter.create(count=555)
 
 
+@subscribe("postiz.order_read")
+async def save_order(number: int, **facts) -> None:
+    await Counter.create(count=number)
+
+
 @subscribe("workflow.scheduled", workflow=Echo)
 async def count_start(**facts) -> None:
     await Counter.create(count=777)
@@ -1461,6 +1466,50 @@ WATCH = (
     .read_text()
     .replace("*/5 * * * *", "0 0 1 1 *")
 )
+# The first call of its client says what the poll does next.
+READ_ORDERS = """\
+apiVersion: druks/v1
+kind: Watcher
+name: read-orders
+watches: postiz
+runs: {onSchedule: "0 0 1 1 *"}
+emits: {name: postiz.order_read, fields: [{name: number, type: number}]}
+with: {shop: north}
+run: |
+  import asyncio
+  import os
+  import sys
+  from datetime import datetime
+
+  async def poll(client, position, shop):
+      sys.polls = getattr(sys, "polls", 0) + 1
+      page = await client.read_page(position, shop=shop, at=[sys.polls, os.getpid()])
+      number = 0
+      match page["then"]:
+          case "read":
+              orders = await asyncio.gather(*(client.get_order(id) for id in page["orders"]))
+              return page["cursor"], [{"number": each["number"], "at": 1} for each in orders]
+          case "catch":
+              try:
+                  await client.get_order(0)
+              except Exception as error:
+                  number = len(str(error))
+          case "change":
+              await getattr(client, "get_order" if sys.polls % 2 else "get_item")(1)
+          case "stop early" if sys.polls % 2 != page["at"] % 2:
+              await client.get_order(1)
+          case "give a time":
+              await client.get_order(datetime.now())
+          case "exit":
+              sys.exit()
+          case "wait":
+              await asyncio.sleep(30)
+          case "fail":
+              raise ValueError(f"No order in {shop}.")
+          case name if name != "stop early":
+              await getattr(client, name)(1)
+      return page["cursor"], [{"number": number}]
+"""
 SURVEY = """\
 apiVersion: druks/v1
 kind: Workflow
@@ -1521,6 +1570,7 @@ FILES = BULLETIN | {
     "sort.yaml": SORT,
     "watch.yaml": WATCH,
     "publish-once.yaml": PUBLISH_ONCE,
+    "read-orders.yaml": READ_ORDERS,
     "survey.yaml": SURVEY,
     "test-a-person.yaml": TEST_A_PERSON,
     "diary.yaml": DIARY,

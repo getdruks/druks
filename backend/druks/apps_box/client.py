@@ -79,6 +79,12 @@ class BoxClient:
             raise ValueError(refusal)
         return answer["value"]
 
+    async def poll(self, watcher: str, position: object, answers: list[dict]) -> dict:
+        """The next call of the client that the ``poll`` of the file ``watcher`` makes after
+        ``answers``, or its end. The poll has a limit of its own."""
+        request = {"release": self.release, "position": position, "answers": answers}
+        return await self._post(f"/_druks/watchers/{watcher}/poll", request)
+
     async def list_held_timers(self, app: str) -> dict[str, list[dict]]:
         """The timers of the rows of ``app`` that hold a time ahead, by workflow. This calls
         one time, because the start of web waits for it."""

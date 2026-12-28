@@ -96,6 +96,15 @@ class SettingRequest(RunReference):
     value: JsonValue
 
 
+class PollRequest(BaseModel):
+    """What core sends for the next call of the ``poll`` of a Watcher file. ``answers`` holds
+    the ``result`` or the ``error`` of each call before it, with the ``name`` of its method."""
+
+    release: str
+    position: JsonValue
+    answers: list[dict]
+
+
 class Caller(BaseModel, from_attributes=True):
     """The columns of an ``Account`` that the apps box gets of the caller."""
 

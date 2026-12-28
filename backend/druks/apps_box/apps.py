@@ -23,6 +23,7 @@ from druks.durable import exceptions as durable_exceptions
 from druks.durable.engine import step_session
 from druks.durable.models import Run
 from druks.manifests import steps as file_steps
+from druks.manifests import watchers
 from druks.manifests.constants import MAX_HOPS
 from druks.sandbox.datastructures import Sandbox
 from druks.services import Connection
@@ -122,6 +123,7 @@ def connect_box(api: FastAPI, box: BoxClient, manifest: dict) -> None:
     ``api``. Call it before ``create_mcp_app()``, which reads the routes, and before
     ``Run.list_changed``, which cancels the runs of a workflow that web does not know."""
     declare_apps(box, manifest)
+    watchers.configure_box(box)
     # No app can have the name "workflows".
     documents = {"workflows": manifest["openapi"]}
     for app in manifest["apps"]:

@@ -71,10 +71,12 @@ from druks.files.models import FileRecord
 from druks.harnesses.config import get_config
 from druks.harnesses.exceptions import HarnessTimeoutError
 from druks.harnesses.providers import AnthropicProvider
-from druks.manifests import spec
+from druks.manifests import constants as manifest_constants
+from druks.manifests import spec, watchers
 from druks.manifests.actions import enqueue_timer
 from druks.manifests.constants import MAX_HOPS, TIMER_WORKFLOW
 from druks.manifests.loader import declare_watcher
+from druks.manifests.models import WatcherPosition
 from druks.manifests.workflow_map import list_event_targets
 from druks.mcp.server import create_mcp_app
 from druks.notifications.models import Notification
@@ -120,6 +122,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 from test_apps_box import (  # noqa: F401 — the fixtures of the box
     FILES,
+    READ_ORDERS,
     SECRET,
     WATCH,
     apps_engine,
@@ -199,7 +202,8 @@ async def engine(box, apps_engine, tmp_path_factory, web):
     client = BoxClient(box.url, release="r1", secret=SECRET)
     connect_box(web, client, box.call("GET", "/_druks/manifest").json())
     # Druks declares a watcher only when something takes its event, so the box comes first.
-    declare_watcher(spec.Watcher.model_validate(yaml.safe_load(WATCH)))
+    for file in (WATCH, READ_ORDERS):
+        declare_watcher(spec.Watcher.model_validate(yaml.safe_load(file)))
     create_mcp_app(web)
     # The box can come after the launch.
     register_workflows()
@@ -208,6 +212,7 @@ async def engine(box, apps_engine, tmp_path_factory, web):
     finally:
         shutdown()
         actions.configure_apps_engine(None)
+        watchers.configure_box(None)
         await web_apps_engine.dispose()
         await engine.dispose()
         configure_settings(original_settings)
@@ -3386,3 +3391,145 @@ async def test_the_map_shows_the_python_subscriber_of_an_app_of_the_box(engine):
 
     # The file of the app inbox names its own event, so this list has only the Python code.
     assert targets == {"gmail.email_received": [{"kind": "App", "name": "probe", "label": None}]}
+
+
+class ShopError(Exception): ...
+
+
+class Shop:
+    """The client of a service, in web."""
+
+    token = "secret"
+
+    def __init__(self) -> None:
+        self.page = {"then": "read", "cursor": "c1", "orders": [4401, 4402]}
+        self.calls = []
+
+    async def read_page(self, position, *, shop: str, at: list[int]) -> dict:
+        self.calls.append((position, shop))
+        self.pid = at[1]
+        return self.page | {"at": at[0]}
+
+    async def get_order(self, id: int) -> dict:
+        self.calls.append(id)
+        if not id:
+            raise ShopError("No order has this number.")
+        # JSON makes a list of a tuple.
+        return {"number": id, "lines": (1, 2)}
+
+    async def get_item(self, id: int) -> dict:
+        return await self.get_order(id)
+
+    async def get_time(self, _id: int) -> datetime:
+        return datetime.now(UTC)
+
+    async def refuse(self, _id: int) -> None:
+        raise ShopError("The shop is closed.")
+
+    async def _delete(self, _id: int) -> None:
+        self.calls.append("deleted")
+
+    def count(self, _id: int) -> int:
+        self.calls.append("counted")
+        return 1
+
+
+@pytest.fixture
+async def shop(engine, postiz, monkeypatch):
+    shop = Shop()
+    monkeypatch.setattr(
+        service_registry.get("postiz"), "get_client", AsyncMock(side_effect=lambda: shop)
+    )
+    return shop
+
+
+async def poll_orders(engine) -> Run:
+    known = {run.id for run in await list_runs(engine, "read-orders")}
+    await tick(engine, "read-orders")
+    [run] = [run for run in await list_runs(engine, "read-orders") if run.id not in known]
+    run = await wait_for(engine, run.id, RunState.FINISHED, RunState.FAILED)
+    await wait_for_jobs()
+    return run
+
+
+async def read_position(engine) -> object:
+    async with get_session(engine) as session:
+        return await session.scalar(
+            select(WatcherPosition.position).where(WatcherPosition.name == "read-orders")
+        )
+
+
+def count_orders(apps_engine, number: int) -> int:
+    with apps_engine.connect() as connection:
+        query = text("SELECT count(*) FROM probe_counter WHERE count = :number")
+        return connection.scalar(query, {"number": number})
+
+
+@pytest.mark.parametrize("has_box", [True, False])
+async def test_the_code_of_a_watcher_polls_in_the_box_as_in_web(
+    engine, apps_engine, shop, monkeypatch, has_box
+):
+    if not has_box:
+        monkeypatch.setattr(watchers, "_box", None)
+    before = [count_orders(apps_engine, number) for number in (4401, 4402)]
+    position = await read_position(engine)
+
+    first = await poll_orders(engine)
+    assert (first.state, await read_position(engine)) == (RunState.FINISHED, "c1"), first.failure
+    assert (shop.pid == os.getpid()) == (not has_box)
+    # The box runs the code once more for each call, and web makes each call one time.
+    assert shop.calls == [(position, "north"), 4401, 4402]
+    assert [count_orders(apps_engine, number) for number in (4401, 4402)] == [
+        count + 1 for count in before
+    ]
+
+    shop.calls.clear()
+    shop.page = {"then": "catch", "cursor": "c2"}
+    caught = await poll_orders(engine)
+    assert (caught.state, await read_position(engine)) == (RunState.FINISHED, "c2"), caught.failure
+    assert shop.calls == [("c1", "north"), 0]
+    assert count_orders(apps_engine, len("No order has this number."))
+
+
+@pytest.mark.parametrize(
+    ("then", "failure", "tries"),
+    [
+        ("change", "where it called get_", 1),
+        ("stop early", "ended where it called get_order before", 1),
+        ("give a time", "called get_order with a value that is not JSON", 1),
+        ("get_time", "called get_time, and its answer cannot go to the apps box as JSON", 1),
+        ("_delete", "called _delete, which is no async method of its client", 1),
+        ("token", "called token, which is no async method of its client", 1),
+        ("count", "called count, which is no async method of its client", 1),
+        ("exit", "raised SystemExit", 1),
+        ("wait", "ran longer than 3 seconds", 1),
+        ("fail", "No order in north.", 3),
+        ("refuse", "The shop is closed.", 3),
+    ],
+)
+async def test_a_poll_that_the_box_cannot_end_fails_and_keeps_the_position(
+    engine, shop, monkeypatch, then, failure, tries
+):
+    monkeypatch.setattr(manifest_constants, "TIME_LIMIT", 3)
+    position = await read_position(engine)
+    shop.page = {"then": then, "cursor": "lost"}
+
+    run = await poll_orders(engine)
+
+    assert (run.state, failure in run.failure) == (RunState.FAILED, True), run.failure
+    assert await read_position(engine) == position
+    assert shop.calls.count((position, "north")) == tries
+    assert not {"deleted", "counted"} & set(shop.calls)
+
+
+async def test_a_poll_fails_while_the_box_is_away_and_the_next_one_goes_on(
+    engine, shop, monkeypatch
+):
+    down = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r1", secret=SECRET)
+    with monkeypatch.context() as outage:
+        outage.setattr(watchers, "_box", down)
+        failed = await poll_orders(engine)
+    assert failed.state == RunState.FAILED
+    assert "The watcher 'read-orders' did not run: the apps box does not answer" in failed.failure
+
+    assert (await poll_orders(engine)).state == RunState.FINISHED

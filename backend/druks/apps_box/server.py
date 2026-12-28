@@ -12,13 +12,14 @@ from pydantic import StringConstraints
 from druks.database import configure_session, create_async_engine_from_url
 from druks.durable.engine import configure_engine
 from druks.manifests.steps import list_held_timers, list_timer_starts, read_tick_rows
-from druks.registry import get_app, get_workflow
+from druks.registry import get_app, get_workflow, workflow_registry
 from druks.settings import get_settings
 from druks.workflows import Workflow
 
 from . import requests, schemas
 from .exceptions import CallRefusedError, FilesRefusedError
 from .loader import load_files
+from .polls import poll
 from .runs import take_step
 from .signature import HEALTH_PATH, PROTOCOL, SignatureMiddleware
 
@@ -191,6 +192,14 @@ def create_app(release_name: str) -> SignatureMiddleware:
         except ValueError as error:
             return {"refusal": str(error)}
         return {"value": value}
+
+    @app.post("/_druks/watchers/{name}/poll")
+    async def post_poll(name: str, request: schemas.PollRequest) -> dict:
+        release.check_app(None, request.release)
+        workflow = workflow_registry.get(name)
+        if not workflow or not workflow.watcher:
+            raise CallRefusedError(404, "no_watcher", f"The box has no watcher {name}.")
+        return await poll(workflow.watcher, request)
 
     @app.post("/_druks/runs/{run_id}/step")
     async def post_step(run_id: str, call: schemas.StepCall, request: Request) -> dict:
