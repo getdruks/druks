@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 
 from fastapi import Depends, HTTPException, Request, WebSocket
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from opentelemetry import trace
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import HTTPConnection
 
@@ -121,7 +122,9 @@ async def require_operator(session: AsyncSession, websocket: WebSocket) -> Accou
     identity HTTP uses — druks re-asserts it here rather than trusting the edge,
     as every /api route does."""
     _require_no_bearer(websocket)
-    return await _resolve_operator(session, websocket)
+    account = await _resolve_operator(session, websocket)
+    trace.get_current_span().set_attribute("druks.account_id", account.id)
+    return account
 
 
 async def current_account(
@@ -143,6 +146,7 @@ async def current_account(
     key_scope = None
     if request.state.pat:
         key_scope = request.state.pat.scoped_to
+    trace.get_current_span().set_attribute("druks.account_id", account.id)
     token = current_account_id.set(account.id)
     key_scope_token = current_key_scope.set(key_scope)
     try:
@@ -158,6 +162,7 @@ async def current_session_account(request: Request, session: SessionDep) -> Asyn
     capabilities. Identity re-asserts per request; no session state."""
     _require_no_bearer(request)
     account = await _resolve_operator(session, request)
+    trace.get_current_span().set_attribute("druks.account_id", account.id)
     token = current_account_id.set(account.id)
     try:
         yield account

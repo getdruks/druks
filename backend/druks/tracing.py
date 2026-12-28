@@ -29,6 +29,7 @@ from druks.settings import Settings
 # that Druks names.
 _ATTRIBUTES = frozenset(
     {
+        "druks.account_id",
         "druks.agent",
         "druks.app",
         "druks.cost_usd",
@@ -99,6 +100,9 @@ def instrument_app(app: FastAPI) -> None:
             tracer_provider=_provider,
             excluded_urls="/health$",
             exclude_spans=["receive", "send"],
+            # _PrivacyBoundary turns these headers into the sizes of the bodies.
+            http_capture_headers_server_request=["content-length"],
+            http_capture_headers_server_response=["content-length"],
         )
 
 
@@ -155,8 +159,8 @@ class _Sampler(Sampler):
 
 class _PrivacyBoundary(SpanExporter):
     """Export only what the operator lets leave the process: identifiers, route
-    templates, the facts that Druks names, and the type of each exception. No header,
-    body, query value, URL, or error text leaves."""
+    templates, the facts that Druks names, the sizes of the bodies of a request, and the
+    type of each exception. No header, body, query value, URL, or error text leaves."""
 
     def __init__(self, exporter: SpanExporter) -> None:
         self._exporter = exporter
@@ -170,6 +174,9 @@ class _PrivacyBoundary(SpanExporter):
             # A URL leaves as its host alone, which names the service that a call reached.
             if host := urlsplit(str(span.attributes.get("http.url", ""))).hostname:
                 attributes["server.address"] = host
+            for side in ("request", "response"):
+                if lengths := span.attributes.get(f"http.{side}.header.content_length"):
+                    attributes[f"http.{side}.body.size"] = int(lengths[0])
             redacted.append(
                 sdk_trace.ReadableSpan(
                     name=span.name,
