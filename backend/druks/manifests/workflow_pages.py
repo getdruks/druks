@@ -484,7 +484,17 @@ async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
     that the new answer of its step leaves out is none of them."""
     names = workflow.text_answers
     answers = {}
-    if names:
+    if names and workflow._box_file:
+        # A checkpoint of the apps box holds the operation, with its name in the box.
+        for checkpoint in await DBOS.list_workflow_steps_async(run_id):
+            match checkpoint["output"]:
+                case {
+                    "op": "step",
+                    "name": str(name),
+                    "result": {"answer": dict(answer)} as write,
+                } if name.endswith((".write", ".left_out")):
+                    answers |= dict.fromkeys(write.get("left_out", [])) | answer
+    elif names:
         writes = {
             f"{workflow.kind}.step.{step.name}.{part}"
             for step in workflow.manifest.steps

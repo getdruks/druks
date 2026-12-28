@@ -7,7 +7,8 @@ _OPS_OF_THE_BOX = {"step", "error", "announce", "done", "failed", "mismatch"}
 def get_retry_position(answers: list[dict | None], failed_operations: set[int]) -> int:
     """The position that a retry of a run starts from. ``answers`` holds the answer of each
     call of the run, and None for a call with no answer. ``failed_operations`` holds the
-    positions of the operations that core could not do. It is the rule of ``Run.retry``: DBOS
+    positions of the operations that core could not do, and of the steps with an action that
+    core refused. It is the rule of ``Run.retry``: DBOS
     saves the failure of a step in the box as an answer, and not as an error."""
     last = answers[-1]
     if not last:
@@ -46,4 +47,5 @@ def _find_start(answers: list[dict], position: int) -> int:
 
 def _get_identity(answer: dict) -> tuple[str, str]:
     """What a later try of the same operation has too."""
-    return "step" if answer["op"] == "error" else answer["op"], answer["name"]
+    # The end of the body has no name, and can bring an action that core refuses.
+    return "step" if answer["op"] == "error" else answer["op"], answer.get("name", "")

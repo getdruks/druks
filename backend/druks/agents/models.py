@@ -564,8 +564,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             manifest = workflow.manifest
             if manifest and manifest.agent_read:
                 readers[workflow.kind] = workflow
-            elif manifest and manifest.agent in ids_by_slug:
-                workflows_by_agent[ids_by_slug[manifest.agent]].append(workflow)
+            elif (slug := workflow.get_agent_slug()) in ids_by_slug:
+                workflows_by_agent[ids_by_slug[slug]].append(workflow)
         agent_id = event_expression(Run.id, AGENT_EVENT)
         records = await session.execute(
             select(Run.kind, agent_id)
