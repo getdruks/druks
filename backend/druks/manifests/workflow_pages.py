@@ -1,4 +1,5 @@
 import asyncio
+import bisect
 import contextlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -6,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pydantic
 from croniter import CroniterBadDateError, croniter
-from dbos import DBOS
+from dbos import DBOS, StepInfo
 from sqlalchemy import distinct, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +25,7 @@ from druks.settings import get_settings
 from druks.user_settings.models import SettingsOverride
 from druks.workflows import Workflow
 
-from . import actions, events, folder, pages, schemas, spec, workflow_map
+from . import actions, constants, events, folder, pages, schemas, spec, workflow_map
 
 
 async def list_files(account: Account) -> list[dict]:
@@ -499,29 +500,178 @@ async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
     return {name: answers[name] for name in names if answers.get(name)}
 
 
+def read_steps(
+    prefix: str, steps: list[spec.WorkflowStep], checkpoints: list[StepInfo]
+) -> dict[str, dict]:
+    """What ``checkpoints``, the checkpoints of a run in its order, say of each of ``steps``
+    that the run began, by the name of the step. ``prefix`` starts the name of each
+    checkpoint of a step. ``started_at`` is the time of the first checkpoint of the step, in
+    milliseconds. ``end`` is "finished" or "skipped" for a step that ended, and None
+    for a step that the run did not end. ``gave`` holds each value that the step wrote,
+    and ``tries`` what each try of a ``repeat`` step gave. ``runs`` holds the id of each run
+    that a ``uses`` step started, and ``refused`` each start of ``forEach`` that Druks
+    refused. A retry copies the checkpoints with the runs that it uses now, so the ids are
+    those of the run itself.
+
+    After a request for changes, the run does the steps from the named step again. What
+    these steps did before is none of it. A step that ``steps`` does not name has no entry."""
+    by_name = {step.name: step for step in steps}
+    names = list(by_name)
+    began = {}
+    current = None
+    for checkpoint in checkpoints:
+        function_name = checkpoint["function_name"]
+        output = checkpoint["output"]
+        step = by_name.get(current)
+        if function_name == "changes.requested" and step and step.request_changes in names:
+            for name in names[names.index(step.request_changes) :]:
+                began.pop(name, None)
+            current = None
+        elif function_name == "run.running" and step and step.ask:
+            # The run goes on after the answer of the person.
+            began[current]["end"] = "finished"
+        elif function_name.startswith(prefix):
+            name, _, part = function_name.removeprefix(prefix).partition(".")
+            if name in by_name:
+                current = name
+                facts = began.setdefault(
+                    name,
+                    {
+                        "started_at": checkpoint["started_at_epoch_ms"],
+                        "end": None,
+                        "gave": {},
+                        "tries": [],
+                        "runs": [],
+                        "refused": [],
+                    },
+                )
+                # A step with a script has no checkpoint before its end. Each other step
+                # starts with a read, which gives nothing for a step that 'needs', 'when'
+                # or 'actor' skip. An empty list of 'forEach' is a read that ran.
+                # ast-grep-ignore: rule-2
+                if part in ("", "read", "actor") and output is None and not checkpoint["error"]:
+                    facts["end"] = "skipped"
+                elif part == "write" and output:
+                    facts["gave"] |= output["answer"]
+                    if "is_ready" in output:
+                        facts["tries"].append(output["answer"])
+                    # A 'repeat' step goes on until its condition holds.
+                    if output.get("is_ready", True):
+                        facts["end"] = "finished"
+                elif part == "for_each" and output:
+                    # The last pass holds the starts that Druks still refuses.
+                    facts["refused"] = [start for start in output["starts"] if "reason" in start]
+        elif (
+            step
+            and function_name == step.uses
+            and checkpoint["child_workflow_id"]
+            and not began[current]["end"]
+        ):
+            # DBOS names the checkpoint of a start after the workflow that it starts.
+            began[current]["runs"].append(checkpoint["child_workflow_id"])
+    return began
+
+
+def find_step_at(steps: list[spec.WorkflowStep], began: dict[str, dict]) -> str | None:
+    """The name of the step that a run is at, from ``began``, which ``read_steps`` gave: the
+    step that the run began and did not end, or else the first step that it did not begin.
+    None when the run ended each step."""
+    open_names = [step.name for step in steps if not began.get(step.name, {}).get("end")]
+    return next((name for name in open_names if name in began), next(iter(open_names), None))
+
+
 async def list_current_steps(
     manifest: spec.Workflow, runs: list[schemas.WorkflowRun]
 ) -> dict[str, str]:
-    """The step that each running run is at, by the id of the run, when its checkpoints say
-    so. An agent or another workflow answers a step between the checkpoints ``read`` and
-    ``write``, so a ``read`` with no ``write`` after it is the step of the run. A step with
-    a script has no checkpoint before its end, so a run in such a step has no entry."""
+    """The step that each running run is at, by the id of the run. A run that ended each
+    step has no entry."""
     current_steps = {}
     for run in runs:
         if run.state == RunState.RUNNING:
-            checkpoints = await DBOS.list_workflow_steps_async(run.id)
-            # The last place of each checkpoint, because a step runs again after a request
-            # for changes. The read of a step that ``needs`` skip gives nothing.
-            last_places = {
-                checkpoint["function_name"]: place
-                for place, checkpoint in enumerate(checkpoints, 1)
-                if checkpoint["output"] or checkpoint["function_name"].endswith(".write")
-            }
-            for step in manifest.steps:
-                checkpoint = f"{manifest.name}.step.{step.name}"
-                last_read = last_places.get(f"{checkpoint}.read", 0)
-                is_open = last_read > last_places.get(f"{checkpoint}.write", 0)
-                # An ``ask`` step has no write, and its run is parked, not running.
-                if is_open and not step.ask:
-                    current_steps[run.id] = step.name
+            began = read_steps(
+                f"{manifest.name}.step.",
+                manifest.steps,
+                await DBOS.list_workflow_steps_async(run.id),
+            )
+            if name := find_step_at(manifest.steps, began):
+                current_steps[run.id] = name
     return current_steps
+
+
+async def list_steps(
+    session: AsyncSession, workflow: type[Workflow], run: Run, account: Account
+) -> list[schemas.RunStep]:
+    """The steps of ``run``, a run of ``workflow``, a workflow of a manifest file, in the
+    order of the file. The checkpoints of the run say what each step did, as ``read_steps``
+    reads them. Each step that the run ended is finished or skipped. The step that the run
+    is at takes its state from the state of the run. Each other step is not reached. The
+    step where a run failed holds the failure of the run.
+
+    ``run`` holds its agent calls. A call goes to the step whose checkpoint started last
+    before the call. The time of a call has no part of a second, so a call that starts in
+    the second in which the next step starts goes to that step. After a request for changes,
+    a call that a step made before the run does it again is none of its calls. A run that a
+    step started gives its id and its state only when ``account`` can see it. The item of
+    ``forEach`` is a value of ``run``, so it stays."""
+    prefix = f"{workflow.kind}.step."
+    checkpoints = await DBOS.list_workflow_steps_async(run.id)
+    began = read_steps(prefix, workflow.manifest.steps, checkpoints)
+    own = [
+        checkpoint for checkpoint in checkpoints if checkpoint["function_name"].startswith(prefix)
+    ]
+    times = [checkpoint["started_at_epoch_ms"] // 1000 for checkpoint in own]
+    calls = {}
+    for call in run.agent_calls:
+        if place := bisect.bisect_right(times, call.created_at.timestamp()):
+            checkpoint = own[place - 1]
+            name = checkpoint["function_name"].removeprefix(prefix).partition(".")[0]
+            if name in began and checkpoint["started_at_epoch_ms"] >= began[name]["started_at"]:
+                calls.setdefault(name, []).append(call.id)
+    started = [run_id for facts in began.values() for run_id in facts["runs"]]
+    states = {}
+    if started:
+        visible = await session.execute(
+            select(Run.id, Run.state).where(Run.id.in_(started), Run.is_visible_to(account))
+        )
+        states = dict(visible.all())
+    # A run whose DBOS row is deleted has no input.
+    given = await Run.list_inputs(started)
+    step_at = find_step_at(workflow.manifest.steps, began)
+    listed = []
+    for step in workflow.manifest.steps:
+        facts = began.get(step.name)
+        state = "not_reached"
+        if facts and facts["end"]:
+            state = facts["end"]
+        elif step.name == step_at:
+            states_at_step = constants.BEGUN_STEP_STATES if facts else constants.STEP_STATES
+            state = states_at_step.get(run.state, state)
+        shown = {}
+        if facts:
+            item_name = next(iter(step.for_each), None)
+            shown = {
+                "gave": facts["gave"],
+                "tries": facts["tries"],
+                "runs": [
+                    schemas.StartedRun(
+                        item=given.get(run_id, {}).get(item_name),
+                        run=run_id if run_id in states else None,
+                        state=states.get(run_id),
+                    )
+                    for run_id in facts["runs"]
+                ]
+                + [
+                    schemas.StartedRun(item=start["inputs"].get(item_name), reason=start["reason"])
+                    for start in facts["refused"]
+                ],
+            }
+        listed.append(
+            schemas.RunStep(
+                name=step.name,
+                state=state,
+                error=run.failure_message if state == "failed" else None,
+                agent_calls=calls.get(step.name, []),
+                **shown,
+            )
+        )
+    return listed

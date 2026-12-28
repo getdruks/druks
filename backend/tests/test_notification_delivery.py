@@ -3754,8 +3754,8 @@ def test_a_progress_goes_out_as_a_plan_with_a_task_for_each_step_in_the_state_of
                 _task(0, "Lint", "complete"),
                 _task(1, "Test", "error"),
                 _task(2, "Test", "in_progress"),
-                _task(3, "Deploy", "pending"),
-                _task(4, "Announce", "pending"),
+                _task(3, "Deploy", "pending", "waiting"),
+                _task(4, "Announce", "pending", "to do"),
             ],
         }
     ]
@@ -3804,7 +3804,7 @@ def test_a_plan_keeps_its_last_50_tasks_under_a_line_that_says_how_many_it_left_
         {
             "type": "plan",
             "title": "Build",
-            "tasks": [_task(number, f"Step {number}", "pending") for number in range(50)],
+            "tasks": [_task(number, f"Step {number}", "pending", "to do") for number in range(50)],
         },
         _open_in_druks(page),
     ]
@@ -3817,7 +3817,9 @@ def test_a_plan_keeps_its_last_50_tasks_under_a_line_that_says_how_many_it_left_
         {
             "type": "plan",
             "title": "Build",
-            "tasks": [_task(number, f"Step {number}", "pending") for number in range(3, 53)],
+            "tasks": [
+                _task(number, f"Step {number}", "pending", "to do") for number in range(3, 53)
+            ],
         },
         _open_in_druks(page),
     ]

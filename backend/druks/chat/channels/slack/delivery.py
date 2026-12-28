@@ -65,7 +65,8 @@ FIELD_ELEMENTS = {
     "checkbox": "checkboxes",
 }
 
-# The state of a task of Slack for the tone of a status. A step of another tone is pending.
+# The state of a task of Slack for the tone of a status. A step of another tone is pending,
+# and the words of its status are the details of its task.
 TASK_STATES = {
     "active": "in_progress",
     "success": "complete",
@@ -452,8 +453,10 @@ def get_parts(
     message draws the first two charts that Slack can draw.
 
     A progress with steps becomes a plan under its label, with a task for each step. The tone
-    of the status of a step gives the state of its task. A timeline becomes a plan under its
-    title, with a task for each item, oldest first. A timeline with no title gets one. The
+    of the status of a step gives the state of its task. The words of the status are the
+    details of a pending task, which tell a skipped step from one that waits to start. A
+    timeline becomes a plan under its title, with a task for each item, oldest first. A
+    timeline with no title gets one. The
     description and the time of an item are the details of its task. The task is complete
     unless the tone of the status of the item gives another state. A plan holds the last 50
     tasks. When there are more, a line above it says how many Druks did not send, with the
@@ -682,18 +685,17 @@ def get_parts(
             parent == "message" and room["plans"] and steps
         ):
             room["plans"] -= 1
-            parts = get_plan(
-                label,
-                [
-                    {
-                        "task_id": str(number),
-                        "title": step.label,
-                        "status": TASK_STATES.get(step.status.tone, "pending"),
-                    }
-                    for number, step in enumerate(steps)
-                ],
-                deep_link,
-            )
+            tasks = []
+            for number, step in enumerate(steps):
+                task = {
+                    "task_id": str(number),
+                    "title": step.label,
+                    "status": TASK_STATES.get(step.status.tone, "pending"),
+                }
+                if step.status.tone not in TASK_STATES and step.status.label:
+                    task["details"] = get_rich_text([{"type": "text", "text": step.status.label}])
+                tasks.append(task)
+            parts = get_plan(label, tasks, deep_link)
         case ui.Timeline(title=title, items=items) if (
             parent == "message" and room["plans"] and items
         ):

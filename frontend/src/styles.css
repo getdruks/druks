@@ -1210,6 +1210,17 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 .subject-run { border: 1px solid var(--druks-color-border-subtle); border-radius: 6px; padding: 12px 14px; margin-bottom: 12px; }
 .subject-run-head { display: flex; align-items: center; gap: 10px; font-size: 12.5px; margin-bottom: 8px; }
 .subject-run-more { margin: 6px 0; }
+.run-steps { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; font-size: 13px; overflow-wrap: anywhere; }
+.run-steps > li { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 10px; }
+.run-steps .wf-state { margin-top: 2px; }
+.run-steps > li > div > :is(dl, ul) { margin: 4px 0 0; padding: 0; list-style: none; }
+.run-steps > li > div > dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; }
+.run-steps > li > div > dl > dt { color: var(--druks-color-text-tertiary); }
+.run-steps > li > div > dl > dd { margin: 0; }
+.run-steps > li > div > ul > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.run-steps .subject-run-more { display: flex; width: fit-content; margin: 2px 0 0; padding-inline: 0; }
+.run-steps .ins-fail { margin: 6px 0 0; }
+.run-steps .ins-fail-body { white-space: pre-line; }
 
 :root {
   --dui-radius-control: 6px;

@@ -534,6 +534,7 @@ steps:
   - name: summarize
     outputs:
       - {name: report, value: "{{ workflow.repo }} passed."}
+  - {name: warn, when: "{{ workflow.repo == 'late' }}", fail: "The check came late."}
 """
 MAIL_APP_FILE = """
 apiVersion: druks/v1
@@ -2011,6 +2012,14 @@ def admin_api() -> FastAPI:
     return api
 
 
+async def list_shown_steps(run_id):
+    """The steps that the page of the run ``run_id`` shows to an admin."""
+    api = admin_api()
+    api.include_router(runs_api.router)
+    async with asgi_client(api) as client:
+        return (await client.get(f"/api/runs/{run_id}")).json()["steps"]
+
+
 async def add_row(engine, model, **values):
     table = model.__table__
     async with get_session(engine) as session:
@@ -2450,6 +2459,19 @@ async def test_a_step_with_an_empty_need_is_skipped_and_the_step_below_runs(runt
     assert await list_feed_lines(runtime, "step.skipped", peer) == ["publish"]
     # The one box is the box of ``close``, and ``publish`` gave the run no answer.
     assert box.script.await_count == 1
+
+
+async def test_the_page_of_a_run_shows_each_step_with_its_state_and_what_it_gave(runtime, box):
+    box.script = AsyncMock(return_value=subprocess.CompletedProcess([], 1, "", "No paper."))
+
+    _peer, run = await start_pricing(runtime, "getdruks/shown", amount=5, currency="eur")
+
+    total, publish, close = await list_shown_steps(run.id)
+    assert (total["name"], total["state"], total["error"]) == ("total", "finished", None)
+    assert total["gave"] == {"price": "5 EUR", "stars": 5, "code": "5"}
+    assert (publish["name"], publish["state"], publish["gave"]) == ("publish", "skipped", {})
+    assert (close["name"], close["state"], close["gave"]) == ("close", "failed", {})
+    assert close["error"] == run.failure
 
 
 async def wait_for_phase(run_id, phase):
@@ -4740,12 +4762,20 @@ async def test_for_each_starts_all_runs_before_it_waits_and_keeps_the_order(runt
 @pytest.mark.parametrize("reviewers", [["design", "security"], []])
 async def test_for_each_saves_a_many_field_and_can_return_its_input(runtime, box, reviewers):
     answering_scripts(box, assess={"findings": "OK"})
+    reviews = await list_run_ids(runtime, "review-a-team")
     team, run_id = await start_reviews(runtime, f"saved-{len(reviewers)}", reviewers)
 
     assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
     assert len(list_stdins(box, "assess")) == len(reviewers)
     [report] = list_stdins(box, "report")
     assert report["workflow"]["reviewer"] == reviewers
+    # The page of the run shows each run that the step started, with its item.
+    review, _report, _approve = await list_shown_steps(run_id)
+    assert [(started["item"], started["state"]) for started in review["runs"]] == [
+        (reviewer, "finished") for reviewer in reviewers
+    ]
+    started = {started["run"] for started in review["runs"]}
+    assert started == await list_run_ids(runtime, "review-a-team") - reviews
     assert await list_rows(runtime.engine, type(team), "findings", id=team.id) == [
         (["OK"] * len(reviewers),)
     ]
@@ -4772,6 +4802,11 @@ async def retry_reviews(runtime, box, run_id):
         retry_id = await (await session.get(Run, run_id)).retry()
     retry = await wait_for_the_end(runtime.engine, retry_id)
     assert (retry.state, retry.failure) == (RunState.FINISHED, None)
+    # The page of the retry shows the new run of each review that failed, not the old one.
+    [review] = [step for step in await list_shown_steps(retry_id) if step["name"] == "review"]
+    assert [(started["item"], started["state"]) for started in review["runs"]] == [
+        (reviewer, "finished") for reviewer in ("design", "security", "behavior")
+    ]
     return sorted(read["workflow"]["reviewer"] for read in list_stdins(box, "assess"))
 
 
@@ -5071,6 +5106,16 @@ async def test_without_a_slack_sign_in_the_agent_reports_on_the_web_and_updates_
         await session.refresh(conversation, ["messages"])
         first, report, answer = conversation.messages
         assert first.role == MessageRole.ASSISTANT and run.get_link() in first.body
+        # The run has no key, so the message names its input.
+        assert "- **Repo**: docs" in first.body
+        [status] = await session.scalars(
+            select(Notification).where(
+                Notification.run_id == run.id, Notification.reason == "run.status"
+            )
+        )
+        assert (await status.draw(run)).to_markdown() == (
+            "Steps\n\n- Check: skipped\n- Summarize: finished\n- Warn: skipped\n\n> Finished."
+        )
         # Slack has no thread: the first message has no Slack id.
         assert not first.source_id
         assert report.is_internal and '"report":"docs passed."' in report.body
@@ -5100,8 +5145,10 @@ async def test_without_a_slack_sign_in_the_agent_reports_on_the_web_and_updates_
     assert failed.conversation_id and failed.conversation_id != conversation.id
     assert "The check failed." in turns[-1][1]
     async with get_session(runtime.engine) as session:
-        [failure] = await session.scalars(
-            select(Notification).where(Notification.run_id == failed.id)
+        _status, failure = await session.scalars(
+            select(Notification)
+            .where(Notification.run_id == failed.id)
+            .order_by(Notification.reason.desc())
         )
         assert (failure.reason, failure.account_id) == ("run.failed", scout.owner_id)
 

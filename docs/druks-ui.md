@@ -837,7 +837,9 @@ gives the state of its task:
 | `danger` | In error |
 | `neutral`, `warning` | Pending |
 
-A task does not show the words or the link of its status. After a person
+The details of a pending task are the words of its status, which tell a step
+that Druks skipped from a step that waits to start. No other task shows the
+words of its status, and no task shows the link. After a person
 cancels a workflow, the step of its [status](#status-in-slack) that was in
 progress has the tone `warning`. In a plan, its task is pending. In a card,
 its tag is yellow and the header shows "Cancelled". A `Progress` with no

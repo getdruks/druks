@@ -4,6 +4,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
 from sqlalchemy.orm import selectinload
 
 from druks.accounts.context import current_account_id, current_conversation_id
+from druks.accounts.dependencies import current_account
+from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.exceptions import (
     ConversationDeleted,
@@ -27,7 +29,7 @@ from druks.durable.models import Artifact, Run
 from druks.durable.reads import get_run_response
 from druks.events.feed import FeedItem
 from druks.events.models import Event
-from druks.manifests.workflow_pages import list_texts
+from druks.manifests.workflow_pages import list_steps, list_texts
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
 from druks.sandbox.models import IssuedSandboxSecret
@@ -42,18 +44,25 @@ router = APIRouter(prefix="/api/runs", tags=["runs"])
     dependencies=[Depends(require_run_access)],
 )
 async def get_run(
-    session: SessionDep, run_id: Annotated[str, Path(alias="run")]
+    session: SessionDep,
+    run_id: Annotated[str, Path(alias="run")],
+    account: Annotated[Account, Depends(current_account)],
 ) -> RunDetailResponse:
     run = await session.get(Run, run_id, options=[selectinload(Run.agent_calls)])
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
     workflow = run.workflow
+    # Only the workflow of a manifest file names its steps and the types of their answers.
+    texts, steps = {}, []
+    if workflow and workflow.manifest:
+        texts = await list_texts(workflow, run.id)
+        steps = await list_steps(session, workflow, run, account)
     return RunDetailResponse(
         subject=await run.get_subject(),
         run=await get_run_response(run),
         documents=await Artifact.list_for_run(session, run.id),
-        # Only the workflow of a manifest file names the types of its steps' answers.
-        texts=await list_texts(workflow, run.id) if workflow and workflow.manifest else {},
+        texts=texts,
+        steps=steps,
     )
 
 
