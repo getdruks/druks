@@ -876,7 +876,8 @@ class Converse(Probe):
 
 
 class Ask(Probe):
-    async def run_multistep(self, seconds: float = 60, is_patient: bool = False) -> str:
+    # Longer than the tests: a question that a test leaves open must not end during another.
+    async def run_multistep(self, seconds: float = 3600, is_patient: bool = False) -> str:
         try:
             return (await Password.wait(ttl_seconds=seconds)).word
         except GateTimeout:
@@ -907,7 +908,7 @@ class Tell(Workflow):
             case "cancel":
                 await Ask.cancel(counter, failure="enough")
             case "replace":
-                return await Ask.replace(subject=counter, seconds=50)
+                return await Ask.replace(subject=counter, seconds=3600)
             case "improve":
                 return await ImproveInstructions.start(subject=None, instructions="Be kind.")
 
