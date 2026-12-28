@@ -55,6 +55,12 @@ as a recovery step. Redis holds transient coordination, but losing it can drop
 in-flight webhook claims, OAuth state/cache entries, and provisioning-gate
 state.
 
+When the log of Postgres says `could not open file "/etc/postgresql/pg_hba.conf"`
+or `could not load /etc/postgresql/pg_hba.conf`, the file with its
+[access rules](deployment.md#databases-and-access-to-postgres) is missing, or
+Postgres cannot read it. Run the installer again. It writes the file and its
+permissions.
+
 ### A migration is missing
 
 The web service never migrates on boot. Apply both the Druks and the Drukbox
@@ -75,6 +81,10 @@ database is behind the image or has no migrations. Run `druks init-db` as shown
 above. When the database has a revision that the image does not know, the check
 passes and names the revision. A [rollback](deployment.md#rollback) to an older
 image leaves the database in this state.
+
+The `apps_box:migrations` check covers the database for the apps box. `no apps
+database` is not a failure: no app uses this database yet. See
+[A Postgres that Compose does not run](deployment.md#a-postgres-that-compose-does-not-run).
 
 ### The tables of an App file do not match the file
 

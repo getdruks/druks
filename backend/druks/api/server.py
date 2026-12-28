@@ -24,6 +24,7 @@ from druks.api.subjects import router as subjects_router
 from druks.api.transcripts import router as transcripts_router
 from druks.apps.loader import load, load_installed_apps
 from druks.apps.routes import router as apps_router
+from druks.apps_box.database import set_login_password
 from druks.browser.recording_routes import router as browser_recordings_router
 from druks.browser.routes import agent_browser_router
 from druks.browser.routes import router as browser_profiles_router
@@ -115,6 +116,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await connection.run_sync(check_file_tables)
         async with session_scope(app.state.engine) as session:
             await Agent.load_files(session)
+        async with app.state.engine.begin() as connection:
+            await connection.run_sync(set_login_password, settings)
         # DBOS runs embedded here. This process serves HTTP and also executes
         # durable workflows. Tests pre-populate app.state.engine and never reach
         # here. They drive DBOS through their own fixtures.
