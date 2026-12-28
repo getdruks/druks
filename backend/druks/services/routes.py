@@ -257,7 +257,7 @@ async def oauth_callback(
         return render_page(
             "service_oauth_callback.html",
             status_code=400,
-            slug=pending["provider"],
+            service=service_registry.get(pending["provider"]),
             reason=reason,
         )
     if not state or not code:
@@ -276,7 +276,7 @@ async def oauth_callback(
         return render_page(
             "service_oauth_callback.html",
             status_code=400,
-            slug=failure.provider,
+            service=service_registry.get(failure.provider),
             reason=failure.reason,
         )
 
@@ -351,7 +351,11 @@ async def _complete_consent(
 def _finish_consent(pending: dict) -> Response:
     if pending["next"]:
         return RedirectResponse(pending["next"])
-    return render_page("service_oauth_callback.html", slug=pending["provider"], reason=None)
+    return render_page(
+        "service_oauth_callback.html",
+        service=service_registry.get(pending["provider"]),
+        reason=None,
+    )
 
 
 @oauth_router.get(
