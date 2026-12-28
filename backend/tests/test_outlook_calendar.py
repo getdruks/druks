@@ -86,8 +86,9 @@ async def test_each_call_sends_graph_its_json_with_the_token_of_the_sign_in(
     assert json.loads(microsoft.requests[4].content) == change
 
 
-def test_the_editor_gives_the_inputs_of_a_list_and_a_yes_or_no_their_types(outlook_calendar):
-    event = list_events(check_manifests([]))["outlook_calendar.event_created"]
+async def test_the_editor_gives_the_inputs_of_a_list_and_a_yes_or_no_their_types(outlook_calendar):
+    events = await list_events(check_manifests([]))
+    event = events["outlook_calendar.event_created"]
 
     inputs = {entry.name: (entry.type, entry.many) for entry in event.inputs}
     assert inputs["attendees"] == ("text", True)

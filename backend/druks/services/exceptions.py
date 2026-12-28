@@ -1,4 +1,9 @@
+from typing import TYPE_CHECKING
+
 from druks.exceptions import DruksError
+
+if TYPE_CHECKING:
+    from .base import Service
 
 
 class ServiceNotConnectedError(DruksError):
@@ -10,6 +15,30 @@ class ServiceNotConnectedError(DruksError):
         self.service = service
         super().__init__(
             message or f"{service} is not connected. Connect it in Settings → Connections."
+        )
+
+
+class NoSignInError(ServiceNotConnectedError):
+    """The card of a service that takes a key or a sign-in client holds the key, or nothing.
+    Nothing can thus act as a person there."""
+
+    def __init__(self, service: "type[Service]") -> None:
+        super().__init__(
+            service.slug,
+            f"Nobody signs in to {service.title} on this Druks. "
+            "Its connection holds no sign-in client.",
+        )
+
+
+class NoApiKeyError(ServiceNotConnectedError):
+    """The card of a service that takes a key or a sign-in client holds the client. A call
+    with no sign-in has thus nothing to act with there."""
+
+    def __init__(self, service: "type[Service]") -> None:
+        super().__init__(
+            service.slug,
+            f"{service.title} holds no API key on this Druks. "
+            "Give the step 'access' and say who it acts as.",
         )
 
 

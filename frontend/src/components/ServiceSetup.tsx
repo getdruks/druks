@@ -27,12 +27,16 @@ export function Guide({ service }: { service: ListedService }) {
 export function Credentials({ service, target, save, setupMethod, startMethod, onMethodChange, ...form }: DialogProps & {
   service: ListedService; target?: ChangeTarget; save: Save; setupMethod?: string; startMethod?: string; onMethodChange?: (method: string) => void
 }) {
-  const { facts, title, sharedMethods, methods, peopleCount, savedSecrets } = service
+  const { facts, title, sharedMethods, methods, peopleCount, savedSecrets, hasKeyOrSignIn } = service
   const [changeMethod, setChangeMethod] = useState(startMethod ?? serviceMethod(service))
   const method = setupMethod ?? changeMethod
   const [values, setValues] = useState<Values>({})
   const onlyKey = method === 'api_key' || service.company === 'Key' && !sharedMethods.length
-  const other = sharedMethods.find(other => other !== method)
+  const choices = hasKeyOrSignIn ? ['api_key', 'sign_in'] : sharedMethods
+  const other = choices.find(other => other !== method)
+  let otherLabel = 'Use an app instead'
+  if (hasKeyOrSignIn) otherLabel = 'Let each person sign in instead'
+  if (other === 'api_key') otherLabel = 'Use an API key instead'
   const owned = Object.values(methods).flat()
   const secrets = service.fields.filter(field => field.type === 'secret')
   // The key is a secret of the chosen method.
@@ -44,6 +48,14 @@ export function Credentials({ service, target, save, setupMethod, startMethod, o
   const newClient = values.client_id !== undefined && values.client_id.trim() !== facts.client_id
   const changed = fields.some(field => field.type !== 'secret' && values[field.name] !== undefined && values[field.name]?.trim() !== String(facts[field.name] ?? ''))
   const empty = !Object.values(values).some(value => value.trim())
+  let warning: string | undefined
+  if (service.connectedMethod && service.connectedMethod !== method) {
+    if (onlyKey) {
+      warning = hasKeyOrSignIn ? 'Each person who signed in is signed out.' : 'When you save the key, the company’s account signs out.'
+    } else {
+      warning = hasKeyOrSignIn ? 'When you save the sign-in client, Druks deletes the key.' : 'When you approve the app, Druks deletes the key.'
+    }
+  }
   const disabled = (empty && service.connectedMethod === method) || Boolean(newClient && !values.client_secret?.trim()) || fields.some(field =>
     (field.isRequired || methods[method]?.includes(field.name)) &&
     !(values[field.name] ?? String(facts[field.name] ?? '')).trim() && !savedSecrets.includes(field.name))
@@ -72,14 +84,12 @@ export function Credentials({ service, target, save, setupMethod, startMethod, o
       </Field>
     })}
     {other && (!target || target === 'change') && <LinkButton disabled={form.busy} onClick={() => { (onMethodChange ?? setChangeMethod)(other); setValues({}) }}>
-      {other === 'api_key' ? 'Use an API key instead' : 'Use an app instead'}
+      {otherLabel}
     </LinkButton>}
-    {service.connectedMethod && service.connectedMethod !== method && <p>{onlyKey
-      ? 'When you save the key, the company’s account signs out.'
-      : 'When you approve the app, Druks deletes the key.'}</p>}
+    {warning && <p>{warning}</p>}
     {changed && (peopleCount > 0 || service.grant && !service.grant.revokedAt) && <div className="connection-warning service-caution">
       <TriangleAlert size={18} aria-hidden="true" />
-      <span>{peopleCount > 0 && <><strong>This signs out {peopleCount === 1 ? '1 person' : `${peopleCount} people`}.</strong> Each one must connect again. </>}
+      <span>{peopleCount > 0 && <><strong>This signs out {peopleCount === 1 ? '1 person' : `${peopleCount} people`}.</strong> {hasKeyOrSignIn ? 'Each person must sign in again.' : 'Each one must connect again.'} </>}
         {!peopleCount && <strong>This signs out {title}. </strong>}
         {service.grant && !service.grant.revokedAt && `You then approve it again at ${title}.`}</span>
     </div>}

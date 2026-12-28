@@ -8,7 +8,7 @@ import { api } from '../api/client'
 import type { Connection, Service } from '../api/types'
 import {
   accountName, accountUsers, connectionDate, connectionIdentity, connectionsPath, declarerLabel, servicePath,
-  serviceState, stops, toggleApp, type ListedService, type Problem,
+  serviceState, serviceSteps, stops, toggleApp, type ListedService, type Problem,
 } from '../lib/connections'
 import { refreshInbox } from '../lib/inbox'
 import { useTimezone } from '../lib/preferences'
@@ -116,9 +116,10 @@ export function ConnectionsPane({ isAdmin, headingRef }: { isAdmin: boolean; hea
         setDialog(null)
         const result = client.getQueryData<Service[]>(['services'])?.find(row => row.slug === slug)
         const approve = result?.installUrl && method !== 'api_key' && (result.connectedMethod === 'api_key' || serviceState(result, isAdmin, timezone).needsApproval)
+        const personal = serviceSteps(service, method).includes('personal')
         let destination: string | undefined
-        if (approve && !setup) destination = `${servicePath(slug)}&view=connect`
-        if (setup && !approve && !service.peopleOnly) destination = servicePath(slug)
+        if (!setup && (approve || (personal && service.connectedMethod === 'api_key'))) destination = `${servicePath(slug)}&view=connect`
+        if (setup && !approve && !personal) destination = servicePath(slug)
         if (destination) navigate(destination, { replace: true })
         const text = setup && destination ? `**${service.title}** is connected.` : 'Saved.'
         showMessage({ role: 'status', text }, destination)
@@ -291,6 +292,7 @@ function Logo({ service }: Row) {
 
 function SetupSummary({ service }: Row) {
   if (service.managed) return <p>{service.managedBy || 'An admin'} set up the app. One step is left.</p>
+  if (service.hasKeyOrSignIn && !service.isSetUp) return <p>Use one API key for everyone, or let each person sign in.</p>
   if (service.company === 'Key' && service.sharedMethods.length < 2) return <p>One key for everyone. You do this once.</p>
   return <p>You do this once for everyone.{service.isOauth && ' Then each person connects their own account.'}</p>
 }

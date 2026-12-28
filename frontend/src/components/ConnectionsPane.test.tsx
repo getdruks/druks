@@ -13,6 +13,12 @@ import { Page } from './Page'
 const detail = '?service=acme'
 const setup = detail + '&view=connect'
 const account = { ...personal, connections: [sam] }
+const choice = {
+  methods: { ...acme.methods, ...personal.methods },
+  fields: [...acme.fields, ...personal.fields].map(field => ({ ...field, isRequired: false })),
+}
+const sharedKey = { ...acme, ...choice, connected: true, isSetUp: true, connectedMethod: 'api_key', savedSecrets: ['api_key'] }
+const signIn = { ...personal, ...choice, connectedMethod: 'sign_in' }
 const app = {
   ...acme, hasInstall: true, returnsCredentials: true, sharedMethods: ['jwt'], methods: { jwt: ['private_key'] },
   createUrl: '/create', fields: [
@@ -246,6 +252,51 @@ it('switches between a key and the app without sending hidden fields', async () 
   type('API key', 'secret')
   fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
   await waitFor(() => expect(save).toHaveBeenCalledWith('acme', { api_key: 'secret' }))
+})
+
+it('continues setup with a personal sign-in when the admin chooses a client', async () => {
+  const save = vi.spyOn(api, 'connectService').mockResolvedValue(signIn)
+  const open = tab()
+  show({ ...acme, ...choice }, setup)
+  await screen.findByLabelText('API key')
+  type('API key', 'discard')
+  fireEvent.click(screen.getByText('Let each person sign in instead'))
+  expect(screen.getByText('Create the app at Acme')).toBeTruthy()
+  expect(screen.queryByLabelText('API key')).toBeNull()
+  type('Client ID', 'old')
+  expect(screen.getByText('Save')).toHaveProperty('disabled', true)
+  type('Client secret', 'secret')
+  vi.mocked(api.services).mockResolvedValue([signIn])
+  fireEvent.click(screen.getByText('Save'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Connect' }))
+  expect(save).toHaveBeenCalledWith('acme', { client_id: 'old', client_secret: 'secret' })
+  expect(window.location.search).toBe(setup)
+  expect(open).toHaveBeenCalledWith('/api/oauth/acme/connect', '_blank')
+})
+
+it('warns that saving the sign-in client deletes the key without an approval step', async () => {
+  show(sharedKey)
+  fireEvent.click(await screen.findByText('Change'))
+  fireEvent.click(screen.getByText('Let each person sign in instead'))
+  expect(screen.getByText('When you save the sign-in client, Druks deletes the key.')).toBeTruthy()
+  expect(screen.getByLabelText('Client secret')).toBeTruthy()
+})
+
+it('warns before replacing the client and shows the shared key after everyone signs out', async () => {
+  const save = vi.spyOn(api, 'connectService').mockResolvedValue(sharedKey)
+  show({ ...signIn, peopleCount: 1, connections: [sam] })
+  fireEvent.click(await screen.findByText('Change'))
+  fireEvent.click(screen.getByText('Use an API key instead'))
+  expect(screen.getByText('Each person who signed in is signed out.')).toBeTruthy()
+  expect(screen.queryByLabelText('Client ID')).toBeNull()
+  type('API key', 'key')
+  const signedOut = { ...sam, revokedAt: sam.connectedAt, revokedReason: 'client_replaced' }
+  vi.mocked(api.services).mockResolvedValue([{ ...sharedKey, connections: [signedOut] }])
+  fireEvent.click(screen.getByText('Save'))
+  await screen.findByText('Key')
+  expect(save).toHaveBeenCalledWith('acme', { api_key: 'key' })
+  expect(screen.queryByText('Your account')).toBeNull()
+  expect(screen.queryByText(/Signed out/)).toBeNull()
 })
 
 it('moves to approval when the provider sends back the app', async () => {

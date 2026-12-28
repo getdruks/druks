@@ -72,6 +72,12 @@ async def list_service_responses(
         grant = await VaultSecret.get_last_connection(session, audience, None)
         auth = service.Authentication
         client = auth.get_client()
+        connected_method = auth.get_connected_method(row, grant) if row else None
+        shared_methods = [name for name, _ in auth.get_shared_methods()]
+        if connected_method == "sign_in":
+            # The card holds the sign-in client in place of its key, so the page draws the
+            # service as one that people only sign in to.
+            shared_methods = []
         managed = service.is_configured()
         declarations = service.declarations()
         response = {
@@ -89,15 +95,15 @@ async def list_service_responses(
             "webhook_secret_stored_in": service.webhook_secret_stored_in,
             "connected_at": row.updated_at if row else None,
             "fields": service.connect_fields(),
-            "shared_methods": [name for name, _ in auth.get_shared_methods()],
-            "connected_method": auth.get_connected_method(row, grant) if row else None,
+            "shared_methods": shared_methods,
+            "connected_method": connected_method,
             "methods": {name: list(method.fields) for name, method in auth.get_methods()},
             "create_url": service.get_create_url() or None,
             "returns_credentials": bool(service.manifest),
             "has_install": auth.has_install(),
             "install_url": auth.get_install_url(row) or None,
             "callback_url": service.get_callback_url(),
-            "is_oauth": auth.has_sign_in(),
+            "is_oauth": await service.signs_people_in(),
             "scopes": service.scopes(),
             "scope_apps": {
                 scope: sorted({one.owner.name for one in declarations if scope in one.scopes})

@@ -153,7 +153,10 @@ class Authentication:
     @classmethod
     def get_connected_method(cls, row: VaultSecret, grant: VaultSecret | None) -> str | None:
         """The name of the method that the card ``row`` is connected with now: a pasted method
-        whose secrets are on the card, or ``oauth`` with a live ``grant``."""
+        whose secrets are on the card, or ``oauth`` with a live ``grant``. A card that takes a
+        key or a sign-in client is connected with ``sign_in`` while it holds the client."""
+        if cls.has_key_or_sign_in() and row.identity.get("client_id"):
+            return "sign_in"
         for name, method in cls.get_shared_methods():
             if name == "oauth":
                 if grant and grant.is_live:
@@ -202,6 +205,11 @@ class Authentication:
         tells them apart."""
         client = cls.get_client()
         return bool(client and client.identity_key)
+
+    @classmethod
+    def has_key_or_sign_in(cls) -> bool:
+        """Whether the card takes either an API key or a sign-in client."""
+        return bool(cls.api_key and cls.sign_in)
 
     @classmethod
     def get_authority(cls) -> str:

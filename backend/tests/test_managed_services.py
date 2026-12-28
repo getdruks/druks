@@ -1,16 +1,21 @@
 import json
 import logging
 import traceback
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from conftest import bind_ambient_session, connect_service, snapshot_webhooks
 from druks.accounts.models import Account
 from druks.chat.channels.whatsapp.services import Waha
+from druks.manifests.events import list_events
+from druks.manifests.spec import Watcher
+from druks.mcp.models import McpServer
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
 from druks.services.exceptions import ServiceConnectError, ServiceManagedError
+from druks.services.sign_ins import list_sign_ins
 from druks.settings import Settings, configure_settings
 from druks.testing import asgi_client, configure_app_for_test
 from druks.webhooks import Webhook
@@ -54,6 +59,24 @@ def acme(declared_services):
 
 
 @pytest.fixture
+def ledger(declared_services):
+    class Ledger(Service):
+        host = "api.ledger.test"
+        mcp_host = "mcp.ledger.test"
+
+        class Authentication(auth.Authentication):
+            api_key = auth.ApiKey()
+            sign_in = auth.SignIn(
+                authorization_endpoint="https://ledger.test/authorize",
+                token_endpoint="https://ledger.test/token",
+                identity_endpoint="https://ledger.test/me",
+                identity_key="sub",
+            )
+
+    return Ledger
+
+
+@pytest.fixture
 def configuration(tmp_path, monkeypatch):
     path = tmp_path / "druks.toml"
     path.write_text("")
@@ -67,6 +90,158 @@ def secrets(tmp_path, monkeypatch):
     path.mkdir()
     monkeypatch.setenv("DRUKS_SECRETS_DIR", str(path))
     return path
+
+
+async def test_the_card_offers_sign_ins_only_while_it_holds_a_client(ledger, druks_db):
+    bind_ambient_session(druks_db)
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    assert not await ledger.signs_people_in()
+    await ledger.connect({"api_key": "key"})
+    assert await ledger.has_login()
+    assert not await ledger.signs_people_in()
+    assert not await list_sign_ins(druks_db, owner, [ledger.slug])
+
+    await ledger.connect({"client_id": "id", "client_secret": "secret"})
+    assert await ledger.signs_people_in()
+    assert not await ledger.has_login()
+    [sign_in] = await list_sign_ins(druks_db, owner, [ledger.slug])
+    assert not sign_in["connected"]
+
+    await ledger.disconnect(druks_db)
+    assert not await ledger.signs_people_in()
+
+
+@pytest.mark.parametrize(
+    "paste", [{}, {"api_key": "key", "client_id": "id", "client_secret": "secret"}]
+)
+async def test_the_card_refuses_both_methods_and_neither(ledger, paste):
+    with pytest.raises(ServiceConnectError, match="API key or a sign-in client"):
+        await ledger.connect(paste)
+
+
+async def test_a_pasted_client_replaces_the_key_on_the_connections_page(ledger, druks_client):
+    key = (await druks_client.post("/api/services/ledger", json={"api_key": "key"})).json()
+    assert key["connectedMethod"] == "api_key"
+    assert key["sharedMethods"] == ["api_key"]
+    assert not key["isOauth"]
+
+    response = await druks_client.post(
+        "/api/services/ledger", json={"client_id": "id", "client_secret": "secret"}
+    )
+    client = response.json()
+    assert client["connected"] and client["isOauth"]
+    assert client["connectedMethod"] == "sign_in"
+    assert not client["sharedMethods"]
+    assert client["savedSecrets"] == ["client_secret"]
+
+
+async def test_a_pasted_key_replaces_the_client_and_signs_each_person_out(ledger, druks_db):
+    bind_ambient_session(druks_db)
+    await ledger.connect({"client_id": "id", "client_secret": "secret"})
+    sign_ins = []
+    for username in ("ana@example.com", "bo@example.com"):
+        owner = await Account.get_or_create(druks_db, username)
+        sign_in = await VaultSecret.connect(
+            druks_db,
+            Audience.service(ledger.slug),
+            account_id=owner.id,
+            refresh_token="token",
+            scopes=[],
+        )
+        sign_ins.append(sign_in)
+
+    card = await ledger.connect({"api_key": "key"})
+    assert not card.identity
+    assert card.secrets == {"api_key": "key"}
+    for sign_in in sign_ins:
+        assert not sign_in.is_live
+        assert sign_in.revoked_reason == "client_replaced"
+
+
+async def test_the_daily_check_verifies_only_the_key(ledger, monkeypatch):
+    card = await ledger.connect({"client_id": "id", "client_secret": "secret"})
+    verify = AsyncMock(return_value={})
+    monkeypatch.setattr(ledger, "verify", classmethod(verify))
+    await ledger.check_access(card)
+    verify.assert_not_awaited()
+    card = await ledger.connect({"api_key": "key"})
+    verify.reset_mock()
+    await ledger.check_access(card)
+    verify.assert_awaited_once()
+
+
+async def test_mcp_uses_personal_sign_ins_only_with_a_client(ledger, druks_db):
+    bind_ambient_session(druks_db)
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    await McpServer.create(druks_db, name="ledger", url="https://mcp.ledger.test", is_oauth=True)
+    await ledger.connect({"api_key": "key"})
+    assert not (await McpServer.get_access(druks_db, "ledger", owner.id)).uses_service_sign_in
+    await ledger.connect({"client_id": "id", "client_secret": "secret"})
+    assert (await McpServer.get_access(druks_db, "ledger", owner.id)).uses_service_sign_in
+
+
+async def test_the_editor_offers_a_sign_in_for_an_event_only_with_a_client(ledger):
+    watcher = Watcher.model_validate(
+        {
+            "apiVersion": "druks/v1",
+            "kind": "Watcher",
+            "name": "new-entries",
+            "watches": ledger.slug,
+            "runs": {"onSchedule": "0 * * * *"},
+            "emits": {"name": "ledger.new_entry"},
+            "call": "ledger.list_entries",
+        }
+    )
+    files = {"new-entries.yaml": watcher}
+    await ledger.connect({"api_key": "key"})
+    assert not (await list_events(files))["ledger.new_entry"].sign_in
+    await ledger.connect({"client_id": "id", "client_secret": "secret"})
+    assert (await list_events(files))["ledger.new_entry"].sign_in.slug == ledger.slug
+
+
+async def test_sync_discards_the_facts_of_the_other_method(
+    ledger, configuration, secrets, druks_db
+):
+    bind_ambient_session(druks_db)
+    await connect_service(ledger.slug, identity={"workspace": "team"}, secrets={"api_key": "key"})
+    configuration.write_text('[services.ledger]\nclient_id = "client"')
+    secret = secrets / "services.ledger.client_secret"
+    secret.write_text("client-secret")
+    configure_settings(Settings())
+    await Service.sync_configuration(druks_db)
+    card = await ledger.get()
+    assert card.identity == {"client_id": "client"}
+    assert card.secrets == {"client_secret": "client-secret"}
+
+    configuration.write_text("[services.ledger]\n")
+    secret.unlink()
+    (secrets / "services.ledger.api_key").write_text("new-key")
+    configure_settings(Settings())
+    await Service.sync_configuration(druks_db)
+    card = await ledger.get()
+    assert not card.identity
+    assert card.secrets == {"api_key": "new-key"}
+
+
+async def test_sync_requires_the_client_secret_only_without_a_manager(
+    ledger, configuration, secrets, druks_db
+):
+    bind_ambient_session(druks_db)
+    entry = '[services.ledger]\nclient_id = "client"\nurl = "https://manager.test/ledger"'
+    configuration.write_text(entry)
+    configure_settings(Settings())
+    with pytest.raises(ServiceConnectError, match="client secret"):
+        await Service.sync_configuration(druks_db)
+
+    configuration.write_text(MANAGER + entry)
+    (secrets / "manager.token").write_text("manager-secret")
+    settings = Settings()
+    settings.manager.services = [ledger.slug]
+    configure_settings(settings)
+    await Service.sync_configuration(druks_db)
+    assert await ledger.signs_people_in()
+    client = await ledger.get_oauth_client()
+    assert client.token_endpoint == "https://manager.test/ledger/oauth/token"
 
 
 def test_service_entry_takes_its_secrets_from_files(configuration, secrets):

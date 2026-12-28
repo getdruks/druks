@@ -72,7 +72,7 @@ async def list_mcp_server_directory() -> list[dict]:
     entries = []
     for name, entry in directory.items():
         service = get_host_service(entry["url"])
-        uses_service_sign_in = bool(service and service.Authentication.has_sign_in())
+        uses_service_sign_in = bool(service and await service.signs_people_in())
         entries.append({"name": name, **entry, "uses_service_sign_in": uses_service_sign_in})
     return entries
 
