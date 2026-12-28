@@ -32,6 +32,7 @@ from druks.settings import ensure_data_dirs, get_settings
 from druks.signals import subscribe
 from druks.testing import asgi_client, seed_run
 from druks.webhooks import WebhookEvent
+from druks.workflows import register_workflows
 from fastapi import FastAPI
 from sqlalchemy import update
 
@@ -469,6 +470,7 @@ async def test_only_admins_pause_and_resume_a_watcher_and_see_who_paused_it(
     monkeypatch.setattr(engine, "_workflow_schedules", [])
     monkeypatch.setattr(engine, "_task_schedules", [])
     loader.load_installed_apps()
+    register_workflows()
     kind = "mailgun-watch-bounces"
     await seed_tick(
         druks_db,
