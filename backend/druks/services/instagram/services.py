@@ -29,7 +29,8 @@ class Instagram(MetaOauth):
             MetaOauth.Authentication.oauth,
             install_params={
                 "scope": "instagram_basic,instagram_manage_comments,instagram_manage_messages,"
-                "pages_show_list,pages_read_engagement,pages_manage_metadata"
+                "instagram_content_publish,instagram_manage_insights,pages_show_list,"
+                "business_management,pages_read_engagement,pages_manage_metadata"
             },
         )
         page_fields = ("instagram_business_account",)
