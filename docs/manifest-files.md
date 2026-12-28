@@ -1,15 +1,16 @@
 ---
 title: "Manifest files"
-description: "Declare an app, a workflow, a step, a service, or a watcher as one YAML file. Check the file, then install it."
+description: "Declare an agent in Markdown or an app, workflow, step, service or watcher in YAML. Check the file, then install it."
 sidebarTitle: "Manifest files"
 icon: "file-code"
 ---
 
 ## Check a manifest file
 
-A manifest is one YAML file that declares an App, a Workflow, a Step, a Service
-or a Watcher. `druks check manifest` checks the shape of each file that it
-gets, then the names in the files, and then the scripts. It needs no database
+An [Agent file](#an-agent-file) is a Markdown file. An App, Workflow, Step,
+Service or Watcher file is a YAML file. `druks check manifest` checks the shape
+of each file you give it. For YAML files it then checks the names and scripts.
+It needs no database
 and no configured install. Only `--step`, which runs one step, needs one. See
 [Try one step](#try-one-step).
 
@@ -46,8 +47,8 @@ site-builder.yaml: records.0.fields.1.name: A field cannot take the name 'status
 
 First the check decides what one file can decide by itself:
 
-- `apiVersion` is `druks/v1`, and `kind` is `App`, `Workflow`, `Step`,
-  `Service` or `Watcher`.
+- `apiVersion` is `druks/v1`. In a Markdown file, `kind` is `Agent`.
+  In a YAML file, it is `App`, `Workflow`, `Step`, `Service` or `Watcher`.
 - A file is UTF-8 text. Keys are camelCase. The check refuses a key that the
   format does not have, and a key that one part of the file has twice.
 - The check converts no value. It refuses `key: "yes"`, because `key` takes
@@ -650,7 +651,7 @@ of a changed workflow and of a removed workflow, as the fingerprint above
 decides. A change that changes no key, such as a comment, changes no
 fingerprint.
 
-A file that someone copied to the folder by hand can have the wrong shape.
+A YAML file that someone copied to the folder by hand can have the wrong shape.
 In the Inbox, **Updates** lists the problems of each file that is not valid.
 Select **Open the file** to edit it.
 
@@ -1678,15 +1679,15 @@ the column. Change the rows, or put the file back.
 A record cannot take the name of a subject of an installed Python app. Druks
 then does not start, and the error names the file and the record.
 
-Druks first runs the check of `druks check manifest` on the folder, as one
-installation and without the lint. When the check refuses a file, Druks does not
+Druks first runs the check of `druks check manifest` on the YAML files of the folder,
+as one installation and without the lint. When the check refuses a YAML file, Druks does not
 start, and the error holds every refusal with its file. Correct the file or
 remove it.
 
 An App file cannot take the name of an installed Python app. To turn an App
 file off, set `[apps.<name>] enabled = false` in `druks.toml`. See
 [Disabled apps and services](configuration.md#disabled-apps-and-services).
-Druks reads the folder only when it starts. After you change a file, run
+Druks loads an App file when it starts. After you change an App file, run
 `druks init-db` and restart Druks. When the tables do not match a file, Druks
 does not start. See
 [The tables of an App file do not match the file](troubleshooting.md#the-tables-of-an-app-file-do-not-match-the-file).
@@ -2943,6 +2944,83 @@ The next try reads the outputs of the last try in `workflow` and gets a new `now
 Set `every` to at least 1 second. Set `times` to at least 2 tries, including
 the first. If `until` is still false after the last try, the run fails.
 If the call or the script fails, the run fails at once.
+
+### An Agent file
+
+Put a Markdown file such as `release-manager.md` in
+`<DRUKS_DATA_DIR>/manifests/`. The file name can differ from the slug.
+
+```markdown
+---
+apiVersion: druks/v1
+kind: Agent
+name: release-manager
+label: Release manager
+description: Ships our releases and answers questions about them.
+skills: [release-notes]
+services: [github]
+parent: release-lead
+---
+
+You ship the releases of this team.
+
+Before you tag a release, check that CI is green on the default branch.
+```
+
+The first line and the next line that holds only `---` enclose the YAML keys.
+Everything below them is the instructions, including any later line of three
+hyphens. Druks ignores other Markdown files in the folder.
+
+| Key | What to give |
+| --- | --- |
+| `apiVersion` | `druks/v1`. Required. |
+| `kind` | `Agent`. Required. |
+| `name` | The slug that a [workflow](#a-workflow-that-a-saved-agent-does) uses. Give lowercase letters and digits with single hyphens between words. Required. |
+| `label` | The name that people see. Required. Change this to rename the agent. Its slug stays the same. |
+| `description` | What the agent does. Required. |
+| `skills` | A list of enabled skills. Omit it for no skills. |
+| `services` | A list of services and servers that the owner can select. Omit it for none. |
+| `parent` | The slug of another agent to show this agent under. Omit it for no parent. |
+
+Run `druks check manifest release-manager.md` to check the shape. Give each
+Agent file by path. `--installation` adds only YAML files. The check refuses
+extra keys, a parent that is the agent itself, and two given files with the
+same slug. It does not look up agents, skills or services, and an Agent file
+turns on no service.
+
+Restart Druks to load a file that you add or change on the server. A new
+agent is for **Everyone**. It gets the default account as its owner and the
+installation's default harness and model. On a new installation, Druks loads
+the files when it creates the first account.
+
+If a public agent has the slug, Druks changes only its name, description,
+instructions, skills, services and parent. It keeps its id, owner, harness,
+model, channel, number, picture, chats, schedules and costs. Druks sets the
+parents after it loads all the agents. If it cannot find a parent, it saves
+the agent without one. The [Agents page](chat.md#save-or-delete-an-agent)
+decides when to show it under its parent.
+
+Druks refuses a file with the wrong shape, the slug of a private agent, a
+`label` that another agent has, a disabled skill or a service the owner cannot
+select. If two files give the same slug, Druks refuses both. A new agent
+also needs a default harness and model that can run Chat. Druks still starts.
+Each refused agent keeps its last settings and its file. So does an agent
+whose file Druks can no longer read as an Agent file. An admin sees the
+reasons and any missing parents in **Inbox → Updates**. That list also holds
+each valid file that Druks has not loaded, until the next start.
+
+When the owner or an admin saves the agent on the page, Druks writes the
+file and the change takes effect at once. Druks writes the keys again, so a
+comment in the keys does not stay. A `parent` that no agent has stays in the
+file. Moving a lesson to the instructions also writes the file. If someone
+changed or removed the file on the server, restart Druks before you save
+again. If **Inbox → Updates** lists the file, correct the file first.
+
+**Delete** on the page removes the file and marks the agent as deleted.
+Druks keeps its last text. If you remove only the file on the server or
+change its `name`, the original agent stays on the page after the next start.
+You can then edit it like an agent you made on the page. Druks creates no
+file for an agent you make on the page.
 
 ### A workflow that a saved agent does
 

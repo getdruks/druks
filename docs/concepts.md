@@ -161,7 +161,8 @@ the default account, because its prompt holds the chat.
 
 Admins also see files that are not valid, local watchers whose events nothing
 takes, and skill collections that did not sync. Open the file to correct it
-or **Open Skills** to sync the collection. A failed sync stays in the list
+or **Open Skills** to sync the collection. Correct an
+[Agent file](manifest-files.md#an-agent-file) on the server. A failed sync stays in the list
 until a sync succeeds, even when Druks sends no new notice.
 
 **Done** lists the workflow questions that waited for you and your

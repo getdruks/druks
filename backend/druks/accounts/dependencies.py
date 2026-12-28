@@ -98,13 +98,16 @@ async def _resolve_operator(session: AsyncSession, connection: HTTPConnection) -
 async def _enroll_operator(session: AsyncSession, username: str) -> Account:
     """The operator's account. A new operator starts on Set up Druks, which the
     transaction that creates the account also creates."""
-    # The chat package imports current_account from this module, so this import cannot be
-    # at the top.
+    # The chat package imports current_account from this module, and the agents package
+    # imports the chat package, so these imports cannot be at the top.
+    from druks.agents.models import Agent  # noqa: PLC0415
     from druks.chat.models import Conversation  # noqa: PLC0415
 
     account, is_created = await Account.enroll(session, username)
     if is_created:
         await Conversation.create_onboarding(session, account_id=account.id)
+        if account.is_default:
+            await Agent.load_files(session)
     return account
 
 

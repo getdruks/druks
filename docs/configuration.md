@@ -270,7 +270,8 @@ Druks does not start when:
 - `[apps.<name>]` holds a key other than `enabled`.
 - `enabled` is not a boolean, in either table.
 - `[services.<slug>]` sets `enabled = false` and holds a card field.
-- The check refuses a manifest file in `<DRUKS_DATA_DIR>/manifests/`.
+- The check refuses a YAML manifest file in `<DRUKS_DATA_DIR>/manifests/`. A
+  refused [Agent file](manifest-files.md#an-agent-file) does not stop the start.
 
 Generate migrations with every app enabled. With an app disabled,
 `makemigrations` proposes to drop its tables.

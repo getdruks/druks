@@ -36,6 +36,47 @@ from .exceptions import ManifestError
 from .python_types import IS_UNCHANGED, value_type
 
 
+def parse_agent(text: str) -> spec.Agent:
+    """The agent that the text of an Agent file declares. The keys are above the second
+    line of three hyphens, and the instructions are all the text below it."""
+    frontmatter, end, instructions = (text + "\n").partition("\n---\n")
+    if text.startswith("---\n") and end:
+        try:
+            fields = yaml.load(frontmatter, Loader=UniqueKeyLoader)
+            match fields:
+                case {"instructions": _}:
+                    raise ManifestError(
+                        "Write the instructions below the second line of three hyphens."
+                    )
+                case dict():
+                    fields["instructions"] = instructions.removeprefix("\n").rstrip("\n")
+            return spec.Agent.model_validate(fields)
+        except pydantic.ValidationError as error:
+            refusals = list_shape_refusals(error, starts_with_kind=False)
+            raise ManifestError("\n".join(refusals)) from error
+        except RecursionError as error:
+            raise ManifestError("The file has too many levels.") from error
+        # YAML raises a plain ValueError for a date that does not exist, such as 2026-13-01.
+        except (yaml.YAMLError, ValueError) as error:
+            raise ManifestError(" ".join(str(error).split())) from error
+    raise ManifestError("Start and end the keys of the Agent file with a line of three hyphens.")
+
+
+def list_agents_of_two_files(manifests: dict[str, spec.Agent]) -> dict[str, str]:
+    """The refusal of each Agent file whose agent another file names too, by file."""
+    files_by_slug: dict[str, list[str]] = {}
+    for file, manifest in manifests.items():
+        files_by_slug.setdefault(manifest.name, []).append(file)
+    return {
+        file: (
+            f"More than one file names the agent '{slug}': {', '.join(files)}. Keep only one file."
+        )
+        for slug, files in files_by_slug.items()
+        if len(files) > 1
+        for file in files
+    }
+
+
 class UniqueKeyLoader(yaml.SafeLoader):
     """YAML keeps the last of two equal keys of one mapping and says nothing, so the
     author loses the first one. This loader refuses the second key."""
@@ -3402,13 +3443,20 @@ def read_service_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, sp
     return watchers
 
 
-def list_shape_refusals(error: pydantic.ValidationError) -> list[str]:
-    """Each refusal of a file with the wrong shape: the key, then the reason."""
+def list_shape_refusals(
+    error: pydantic.ValidationError, *, starts_with_kind: bool = True
+) -> list[str]:
+    """Each refusal of a file with the wrong shape: the key, then the reason. Druks reads
+    an Agent file as one kind, so the places of its refusals do not start with the kind:
+    ``starts_with_kind`` is false."""
     refusals = []
     for refusal in error.errors():
         # The first place of a refusal inside a file is its kind, which is not a key
         # of the file.
-        key = ".".join(str(place) for place in refusal["loc"][1:])
+        places = refusal["loc"]
+        if starts_with_kind:
+            places = places[1:]
+        key = ".".join(str(place) for place in places)
         reason = refusal["msg"]
         if refusal["type"] == "extra_forbidden":
             reason = (
@@ -3437,11 +3485,17 @@ def check_manifests(
         given = {path.name for path in paths}
         installed = [path for path in sorted(installation.glob("*.yaml")) if path.name not in given]
     manifests = {}
+    agents = {}
     for path in [*installed, *paths]:
         try:
+            if path.suffix == ".md":
+                agents[path] = parse_agent(path.read_text(encoding="utf-8"))
+                continue
             manifests[path] = spec.MANIFEST.validate_python(
                 yaml.load(path.read_text(), Loader=UniqueKeyLoader)
             )
+        except ManifestError as error:
+            refusals.extend(f"{path}: {line}" for line in str(error).splitlines())
         except OSError as error:
             refusals.append(f"{path}: {error.strerror}")
         except UnicodeDecodeError:
@@ -3455,6 +3509,10 @@ def check_manifests(
             refusals.append(f"{path}: {' '.join(str(error).split())}")
         except pydantic.ValidationError as error:
             refusals.extend(f"{path}: {refusal}" for refusal in list_shape_refusals(error))
+    agents_by_file = {str(path): agent for path, agent in agents.items()}
+    refusals.extend(
+        f"{file}: {refusal}" for file, refusal in list_agents_of_two_files(agents_by_file).items()
+    )
     if not refusals:
         refusals = register_named_services(manifests)
     if not refusals:
@@ -3462,4 +3520,4 @@ def check_manifests(
         refusals = Installation(manifests, lint=lint).list_refusals()
     if refusals:
         raise ManifestError("\n".join(refusals))
-    return manifests
+    return manifests | agents

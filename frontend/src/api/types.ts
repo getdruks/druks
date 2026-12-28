@@ -1186,11 +1186,15 @@ export interface AgentUsage {
   channelName: string | null
 }
 
-export interface Agent extends Omit<AgentInput, 'picture'> {
+export interface AgentDraft extends Omit<AgentInput, 'picture'> {
+  picture: FileSummary | null
+}
+
+export interface Agent extends AgentDraft {
   id: string
   // The name of the agent in the file of a workflow. A rename keeps it.
   slug: string
-  picture: FileSummary | null
+  fileName: string | null
 }
 
 export interface AgentListEntry extends Agent {

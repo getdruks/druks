@@ -53,6 +53,10 @@ function updateText(item: InboxUpdate, timezone: string) {
       return { title, source, action: `Does not run. ${body}`, heading: 'The watcher does not run', body }
     }
     const problems = count === 1 ? '1 problem' : `${count} problems`
+    // Druks also lists an Agent file that is valid, such as one whose parent no agent has.
+    if (item.kind === 'Agent') {
+      return { title, source, action: `${item.file} has ${problems}.`, heading: 'Problems in the Agent file', body: item.file }
+    }
     return { title, source, action: `Not valid. ${item.file} has ${problems}.`, heading: 'The file is not valid', body: item.file }
   }
   if ('collection' in item) {
@@ -364,16 +368,24 @@ function ChatDetail({ item }: { item: ItemWith<'conversation'> }) {
   )
 }
 
+const FILE_LISTS: Record<string, { href: string; name: string }> = {
+  Agent: { href: '/agents', name: 'Agents' },
+  Watcher: { href: '/watchers', name: 'Watchers' },
+}
+
 function FileDetail({ item }: { item: ItemWith<'file'> }) {
+  // No page opens an Agent file. An admin corrects it on the server.
+  const isAgent = item.kind === 'Agent'
+  const list = FILE_LISTS[item.kind ?? ''] ?? { href: '/workflows', name: 'Workflows' }
   return (
     <>
       <div className="ib-top">
         <nav className="nv-path" aria-label="Breadcrumb">
-          {item.kind === 'Watcher' ? <Link href="/watchers">Watchers</Link> : <Link href="/workflows">Workflows</Link>}
+          <Link href={list.href}>{list.name}</Link>
           <span aria-hidden="true">/</span>
-          <Link href={editPath(item.file)}>{item.file}</Link>
+          {isAgent ? <span>{item.file}</span> : <Link href={editPath(item.file)}>{item.file}</Link>}
         </nav>
-        <Link className="druks-button druks-button--compact" href={editPath(item.file)}>Open the file</Link>
+        {!isAgent && <Link className="druks-button druks-button--compact" href={editPath(item.file)}>Open the file</Link>}
       </div>
       <UpdateCard item={item} />
     </>

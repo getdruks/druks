@@ -61,6 +61,7 @@ class AgentResponse(Schema):
     id: str
     name: str
     slug: str
+    file_name: str | None
     description: str
     instructions: str
     skills: list[str]

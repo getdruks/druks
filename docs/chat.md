@@ -279,7 +279,7 @@ An agent can answer a conversation instead of the Bot. Select **New agent** on
 the **Agents** page. New agent and Edit use the same editor. Give it a name,
 a picture, a description, markdown instructions, skills, and services. The agent reads its
 name and its description before its instructions, in every chat and every task.
-Druks makes the slug of the agent from its name when you create it: `Release manager`
+When you create an agent on the page, Druks makes its slug from its name. `Release manager`
 gets `release-manager`. The file of a workflow names the agent by its slug, as
 [A workflow that a saved agent does](manifest-files.md#a-workflow-that-a-saved-agent-does)
 says. A rename keeps the slug. Druks refuses a name whose slug another agent has.
@@ -288,6 +288,10 @@ reaches no other. A new agent lists none. Each row shows your own sign-in at tha
 service.
 Choose **Only you** for a private agent or **Everyone** for a public agent, above the
 model.
+For an agent from an [Agent file](manifest-files.md#an-agent-file), the form keeps
+**Everyone** selected and disables **Only you**. **Save changes** also writes the
+file on the server. **Try it** uses a separate draft and leaves the file alone.
+
 The model picker groups models by the harness that runs them. When some model can run,
 the picker leaves out the models that cannot, and the editor says why under the picker.
 The editor names who pays, including when an admin edits another owner's agent.

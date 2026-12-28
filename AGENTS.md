@@ -12,7 +12,7 @@ Start with `README.md`, then read only the material relevant to the task:
 
 - Workflow lifecycle, state, replay, or recovery: `docs/concepts.md`
 - App contracts or the public author surface: `docs/writing-an-app.md`
-- App, Workflow, Step, Service, or Watcher files: `docs/manifest-files.md`
+- Agent, App, Workflow, Step, Service, or Watcher files: `docs/manifest-files.md`
 - App pages, blocks, values, fields, actions, and liveness: `docs/druks-ui.md`
 - Configuration or environment variables: `docs/configuration.md`
 - A service of Druks, its setup, and what its sign-in permits: `docs/services.md`
@@ -122,8 +122,9 @@ For app-surface changes, inspect the proof app at
   Pydantic v2, and bundled apps.
 - **Migrations:** `backend/druks/migrations/` contains platform Alembic migrations.
 - **Manifest files:** `backend/druks/manifests/` contains the check, the loader, and
-  the runtime of App, Workflow, Step, Service, and Watcher files. An installation
-  keeps its files in `<DRUKS_DATA_DIR>/manifests/`.
+  the runtime of App, Workflow, Step, Service, and Watcher files, and the check of
+  Agent files. `Agent.load_files` in `backend/druks/agents/` loads an Agent file. An
+  installation keeps its files in `<DRUKS_DATA_DIR>/manifests/`.
 - **Services:** `backend/druks/services/` contains the base that every service
   shares and one package for each service of Druks, such as
   `backend/druks/services/github/`. A package holds the card of the service in
