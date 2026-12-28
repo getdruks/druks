@@ -325,11 +325,14 @@ def list_subscribers(app: type[App], topic: str) -> list[Callable]:
 def describe_subscriptions(owner: type[App] | type[Workflow]) -> list[dict]:
     """The events that ``owner``, an app or the workflow of a Workflow file, takes: those of
     its file, and each Python subscriber with its filters."""
-    taken = [{"topic": topic, "filters": {}} for topic in sorted(steps.list_file_events(owner))]
+    taken = [
+        {"topic": topic, "filters": {}, "is_python": False}
+        for topic in sorted(steps.list_file_events(owner))
+    ]
     # A Workflow file has no Python.
     if issubclass(owner, App):
         taken += [
-            {"topic": topic, "filters": calls.to_json_value(receiver.filters)}
+            {"topic": topic, "filters": calls.to_json_value(receiver.filters), "is_python": True}
             for topic in sorted(default_namespace)
             for receiver in list_subscribers(owner, topic)
         ]

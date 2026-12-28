@@ -2807,6 +2807,24 @@ def list_file_events(owner: type[App] | type[Workflow]) -> set[str]:
     return set().union(*named)
 
 
+def list_sign_in_events(owner: type[App] | type[Workflow]) -> set[str]:
+    """The events for which a watcher polls a sign-in that lists ``owner``, an app or the
+    workflow of a Workflow file: those that a record of the app saves, and those that start
+    a workflow on a sign-in."""
+    if not owner.manifest:
+        # The file of an owner in the apps box is only there. For Python code, this is empty.
+        return set(owner._box_sign_in_events)
+    if owner.manifest.kind == "Workflow":
+        return set(owner.manifest.runs.on_event) if owner.subject is Connection else set()
+    taken = [
+        workflow.manifest.runs.on_event
+        for workflow in owner.workflows.all()
+        if workflow.manifest and workflow.subject is Connection
+    ]
+    taken += [record.saves.on_event for record in owner.manifest.records if record.saves]
+    return set().union(*taken)
+
+
 async def read_sign_in(id: str, apps: list[type[App]]) -> EventSignIn | None:
     """The sign-in ``id`` for an event that ``apps`` can take. None when it is gone."""
     if connection := await Connection.get_or_none(id):

@@ -17,7 +17,7 @@ from druks.inbox.routes import router as inbox_router
 from druks.webhooks import router as webhooks_router
 from fastapi import Depends, FastAPI
 
-APPS = ("bulletin", "diary", "errands", "probe")
+APPS = ("bulletin", "diary", "errands", "inbox", "probe")
 
 
 def make_api() -> FastAPI:

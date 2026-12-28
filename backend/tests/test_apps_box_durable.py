@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, create_autospec
 
 import psycopg
 import pytest
+import yaml
 from blinker import default_namespace, signal
 from conftest import (
     IDENTITY_HEADER,
@@ -69,8 +70,11 @@ from druks.files.models import FileRecord
 from druks.harnesses.config import get_config
 from druks.harnesses.exceptions import HarnessTimeoutError
 from druks.harnesses.providers import AnthropicProvider
+from druks.manifests import spec
 from druks.manifests.actions import enqueue_timer
 from druks.manifests.constants import MAX_HOPS, TIMER_WORKFLOW
+from druks.manifests.loader import declare_watcher
+from druks.manifests.workflow_map import list_event_targets
 from druks.mcp.server import create_mcp_app
 from druks.notifications.models import Notification
 from druks.notifications.services import validate_in_app_answer
@@ -89,6 +93,7 @@ from druks.schedules.service import list_answer_names
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus
 from druks.secrets.models import VaultSecret
+from druks.services import Connection
 from druks.services.cal_com.webhooks import BookingCreated
 from druks.services.cloudflare import Cloudflare
 from druks.services.github import Github
@@ -115,6 +120,7 @@ from sqlalchemy.orm import Session
 from test_apps_box import (  # noqa: F401 — the fixtures of the box
     FILES,
     SECRET,
+    WATCH,
     apps_engine,
     box,
     counter,
@@ -191,6 +197,8 @@ async def engine(box, apps_engine, tmp_path_factory, web):
     app_registry._items.pop("field_notes", None)
     client = BoxClient(box.url, release="r1", secret=SECRET)
     connect_box(web, client, box.call("GET", "/_druks/manifest").json())
+    # Druks declares a watcher only when something takes its event, so the box comes first.
+    declare_watcher(spec.Watcher.model_validate(yaml.safe_load(WATCH)))
     create_mcp_app(web)
     # The box can come after the launch.
     register_workflows()
@@ -3176,3 +3184,149 @@ async def test_an_event_that_a_body_publishes_is_sent_one_time_in_a_replay(engin
     await wait_for_jobs()
 
     assert counter.read() == 3
+
+
+async def poll_gmail(engine) -> list[Run]:
+    """Fire one tick of the watcher of Gmail, and give the runs that it started."""
+    kind = "gmail-new-emails"
+    known = {run.id for run in await list_runs(engine, kind)}
+    await tick(engine, kind)
+    runs = [run for run in await list_runs(engine, kind) if run.id not in known]
+    return [await wait_for(engine, run.id, RunState.FINISHED, RunState.FAILED) for run in runs]
+
+
+@pytest.fixture
+async def mailbox(monkeypatch, engine):
+    """What each poll of Gmail gives, and a second person who allows no app."""
+    client = import_module("druks.services.gmail.client").GmailClient
+    mail = {
+        "message_id": "mail-1",
+        "thread_id": "thread-1",
+        "sender": "bo@example.com",
+        "subject": "Tides",
+        "snippet": "Hi",
+    }
+    poll = AsyncMock(return_value=("position-1", [mail]))
+    monkeypatch.setattr(client, "list_new_messages", poll)
+    async with session_scope(engine) as session:
+        bo = await Account.get_or_create(session, "bo@example.com")
+        sign_in = await VaultSecret.connect(
+            session,
+            Audience.service("gmail"),
+            account_id=bo.id,
+            refresh_token="refresh",
+            scopes=get_gmail_scopes("gmail.read"),
+            identity={"email": "bo@example.com"},
+        )
+    yield SimpleNamespace(mail=mail, poll=poll)
+    async with session_scope(engine) as session:
+        await (await session.get(VaultSecret, sign_in.id)).revoke("user")
+
+
+async def list_sign_in_runs(engine, kind: str, sign_in: str) -> list[str]:
+    async with get_session(engine) as session:
+        runs = await Run.list_for_subject(
+            session, subject_type=Connection.subject_type, subject_id=sign_in, kind=kind
+        )
+    return [run.id for run in runs]
+
+
+def read_mails(apps_engine, message_id: str) -> list[tuple]:
+    with apps_engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT subject, host, log FROM inbox_mail WHERE message_id = :id"),
+            {"id": message_id},
+        )
+        return [tuple(row) for row in rows]
+
+
+def count_mails(apps_engine) -> int:
+    """The calls of the Python subscriber of the mails."""
+    with apps_engine.connect() as connection:
+        return connection.scalar(text("SELECT count(*) FROM probe_counter WHERE count = 555"))
+
+
+async def test_a_watcher_polls_only_a_sign_in_that_lists_an_app_of_the_box(
+    engine, apps_engine, ana, mailbox, list_actions
+):
+    async with get_session(engine) as session:
+        ana_id = (await session.get(VaultSecret, ana.sign_in)).account_id
+    with apps_engine.begin() as connection:
+        connection.execute(text("INSERT INTO accounts VALUES (:id)"), {"id": ana_id})
+    assert await poll_gmail(engine) == []
+
+    # An app that does not take the event gets the watcher no work.
+    await ana.allow("errands")
+    assert await poll_gmail(engine) == []
+    mailbox.poll.assert_not_awaited()
+    counted = count_mails(apps_engine)
+
+    await ana.allow("inbox")
+    [polled] = await poll_gmail(engine)
+    await wait_for_jobs()
+    await wait_until(lambda: not list_actions())
+    assert (polled.state, polled.account_id) == (RunState.FINISHED, ana_id), polled.failure
+    assert await list_sign_in_runs(engine, "gmail-new-emails", ana.sign_in) == [polled.id]
+    [run] = await list_runs(engine, "inbox.greet")
+    run = await wait_for(engine, run.id, RunState.FINISHED, RunState.FAILED)
+    assert (run.state, run.account_id) == (RunState.FINISHED, ana_id), run.failure
+    assert run.started_by == "watcher"
+    assert read_mails(apps_engine, "mail-1") == [("Tides", ana_id, "greeted")]
+    # The sign-in does not list the Workflow file.
+    assert await list_sign_in_runs(engine, "sort-box-mail", f"{ana.sign_in}/mail-1") == []
+    assert count_mails(apps_engine) == counted + 1
+
+
+async def test_a_workflow_of_the_box_runs_on_a_sign_in(engine, apps_engine, ana, mailbox):
+    mailbox.mail["message_id"] = "mail-2"
+
+    await ana.allow("sort-box-mail")
+    [polled] = await poll_gmail(engine)
+    await wait_for_jobs()
+
+    assert polled.state == RunState.FINISHED, polled.failure
+    [run] = await list_runs(engine, "sort-box-mail")
+    run = await wait_for(engine, run.id, RunState.FINISHED, RunState.FAILED)
+    assert run.state == RunState.FINISHED, run.failure
+    assert run.account_id == polled.account_id
+    item = f"{ana.sign_in}/mail-2"
+    assert await list_sign_in_runs(engine, "sort-box-mail", item) == [run.id]
+    assert run.subject_key == "Tides"
+    assert await get_output(run) == {"note": "From bo@example.com"}
+    # The app is not on the sign-in, so it saves no mail.
+    assert read_mails(apps_engine, "mail-2") == []
+
+
+async def test_a_sign_in_that_its_person_takes_back_after_the_event_saves_nothing(
+    engine, apps_engine, ana, mailbox, monkeypatch
+):
+    mailbox.mail["message_id"] = "mail-3"
+    await ana.allow("inbox", "sort-box-mail")
+    is_held = asyncio.Event()
+    monkeypatch.setattr(events, "_ask", hold_until(is_held, events._ask))
+    before = len(await list_runs(engine, "sort-box-mail"))
+
+    await poll_gmail(engine)
+    await ana.allow()
+    is_held.set()
+    await wait_for_jobs()
+
+    assert read_mails(apps_engine, "mail-3") == []
+    assert len(await list_runs(engine, "sort-box-mail")) == before
+
+
+def hold_until(event: asyncio.Event, answer):
+    async def hold(*args):
+        await event.wait()
+        return await answer(*args)
+
+    return hold
+
+
+async def test_the_map_shows_the_python_subscriber_of_an_app_of_the_box(engine):
+    watcher = spec.Watcher.model_validate(yaml.safe_load(WATCH))
+
+    targets = list_event_targets({watcher.name: watcher})
+
+    # The file of the app inbox names its own event, so this list has only the Python code.
+    assert targets == {"gmail.email_received": [{"kind": "App", "name": "probe", "label": None}]}

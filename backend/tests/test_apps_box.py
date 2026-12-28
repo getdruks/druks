@@ -409,7 +409,7 @@ load_files(json.load(sys.stdin))
 tables = [
     table
     for name, table in Base.metadata.tables.items()
-    if name.startswith(("bulletin_", "probe_", "diary_", "errands_"))
+    if name.startswith(("bulletin_", "probe_", "diary_", "errands_", "inbox_"))
 ]
 Base.metadata.create_all(
     create_engine_from_url(settings.database_url.get_secret_value()), tables=tables
@@ -661,6 +661,11 @@ async def book(booking_uid: str, starts_at: datetime, **facts) -> None:
     await Counter.create(count=starts_at.year)
     if booking_uid == "uid-fails":
         raise RuntimeError("no luck")
+
+
+@subscribe("gmail.email_received", sender="bo@example.com")
+async def count_mail(**facts) -> None:
+    await Counter.create(count=555)
 
 
 @subscribe("workflow.scheduled", workflow=Echo)
@@ -1393,6 +1398,44 @@ instructions:
     prompt: "Advise {{ workflow.host }}."
     outputs: [{name: advice, type: text}]
 """
+INBOX = """\
+apiVersion: druks/v1
+kind: App
+name: inbox
+records:
+  - name: Mail
+    fields:
+      - {name: message_id, type: text, key: true}
+      - {name: subject, type: text}
+      - {name: host, type: user}
+      - {name: log, type: text}
+    saves: {onEvent: {gmail.email_received: {}}}
+workflows:
+  - name: greet
+    record: Mail
+    runs: {onRecordAdd: true}
+    steps:
+      - {name: greet, outputs: [{name: log, value: greeted}]}
+"""
+SORT = """\
+apiVersion: druks/v1
+kind: Workflow
+name: sort-box-mail
+runs: {onEvent: {gmail.email_received: {}}}
+inputs:
+  - {name: account, type: gmail}
+  - {name: sender, type: text}
+steps:
+  - name: sort
+    outputs: [{name: note, type: text, value: "From {{ workflow.sender }}"}]
+outputs: [{name: note}]
+"""
+# The watcher of Gmail that Druks ships, with a cron that never comes in a test.
+WATCH = (
+    (TESTS.parent / "druks/services/gmail/watchers" / "gmail-new-emails.yaml")
+    .read_text()
+    .replace("*/5 * * * *", "0 0 1 1 *")
+)
 SURVEY = """\
 apiVersion: druks/v1
 kind: Workflow
@@ -1449,6 +1492,9 @@ outputs: [{name: grade}]
 FILES = BULLETIN | {
     "ask-for-a-test.yaml": ASK_FOR_A_TEST,
     "errands.yaml": ERRANDS,
+    "inbox.yaml": INBOX,
+    "sort.yaml": SORT,
+    "watch.yaml": WATCH,
     "publish-once.yaml": PUBLISH_ONCE,
     "survey.yaml": SURVEY,
     "test-a-person.yaml": TEST_A_PERSON,
@@ -1491,6 +1537,9 @@ def box(tmp_path_factory, apps_engine) -> Iterator[Box]:
     write_probe(folder / "site")
     write_app(folder / "site", "broken_import", workflows=BROKEN_WORKFLOWS)
     database_url = apps_engine.url.render_as_string(hide_password=False)
+    with apps_engine.begin() as connection:
+        # A ``user`` field needs the table. Nothing puts the accounts of core here yet.
+        connection.execute(text("CREATE TABLE accounts (id VARCHAR PRIMARY KEY, username VARCHAR)"))
     subprocess.run(
         [sys.executable, "-c", MAKE_TABLES],
         env=get_environment(folder, database_url),

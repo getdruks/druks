@@ -57,20 +57,16 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
         its id, how it shows itself and its account. The watcher polls a live sign-in
         that lists a Workflow file that takes the event, or an app with a workflow or a
         record that takes it. It starts nothing: ``dispatch`` starts each run in its body."""
+        name = manifest.emits.name
         takers = {
             app.name
             for app in registry.app_registry.all()
-            if app.manifest
-            and any(
-                record.saves and manifest.emits.name in record.saves.on_event
-                for record in app.manifest.records
-            )
+            if name in steps.list_sign_in_events(app)
+        } | {
+            workflow.kind
+            for workflow in registry.workflow_registry.all()
+            if name in steps.list_sign_in_events(workflow)
         }
-        for listener in registry.iter_workflows():
-            workflow = listener.manifest
-            is_taker = workflow and manifest.emits.name in workflow.runs.on_event
-            if is_taker and listener.subject is Connection:
-                takers.add(listener.app or listener.kind)
         async with step_session() as session:
             rows = await VaultSecret.list_connections(session, Audience.service(service.slug))
         return [

@@ -25,6 +25,7 @@ from druks.durable.models import Run
 from druks.manifests import steps as file_steps
 from druks.manifests.constants import MAX_HOPS
 from druks.sandbox.datastructures import Sandbox
+from druks.services import Connection
 from druks.user_settings.models import SettingsOverride
 
 from . import instructions, pages, steps
@@ -64,6 +65,10 @@ def declare_apps(box: BoxClient, manifest: dict) -> None:
                 "icon": app["icon"],
                 "description": app["description"],
                 "has_app_file": app["has_app_file"],
+                "_box_sign_in_events": app["sign_in_events"],
+                "_box_subscriber_events": [
+                    taken["topic"] for taken in app["subscriptions"] if taken["is_python"]
+                ],
                 "get_routers": classmethod(partial(_get_routers, app)),
                 "on_startup": classmethod(_set_held_timers),
                 **pages.declare_pages(app),
@@ -90,6 +95,7 @@ def declare_apps(box: BoxClient, manifest: dict) -> None:
         owner = {
             "app": None,
             "name": workflow["kind"],
+            "_box_sign_in_events": workflow["sign_in_events"],
             **instructions.declare_services(workflow["services"]),
         }
         declare_workflow(box, workflow, owner)
@@ -152,6 +158,7 @@ def declare_workflow(box: BoxClient, workflow: dict, owner: dict) -> None:
             "_release": "" if workflow["fingerprint"] else box.release,
             "_max_depth": MAX_HOPS if workflow["fingerprint"] else 0,
             "_checked_inputs": workflow["checked_inputs"],
+            **({"subject": Connection} if workflow["is_on_sign_in"] else {}),
             "_box_row": workflow["row"],
             "_box_file": workflow["file"],
             "text_answers": workflow["text_answers"],

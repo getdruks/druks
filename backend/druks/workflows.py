@@ -1486,6 +1486,9 @@ class Workflow:
     # ``label``, its ``description``, the slug of its saved ``agent``, and its
     # ``text_outputs``. None for a workflow of Python code.
     _box_file: ClassVar[dict | None] = None
+    # For the workflow of a Workflow file in the apps box: the events for which a watcher polls
+    # a sign-in that lists the file.
+    _box_sign_in_events: ClassVar[Sequence[str]] = ()
     # The names of the text answers of the steps of a workflow of a file.
     text_answers: ClassVar[list[str]] = []
 
