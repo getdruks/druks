@@ -2564,6 +2564,7 @@ async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[d
     with the id of its run as ``run``, or with why it did not start as ``reason``: what
     it held, why Druks refused the account, or that the chain of runs is too long.
     ``is_called`` marks the starts of a ``uses`` step, which takes the outputs of each run.
+    A start of the apps box holds the ``run_id`` of its run.
 
     Call it in a workflow body, or in the session of a delivery, and never in a
     ``@step``. In a body, DBOS records each start as a child of the run, so a replay
@@ -2587,6 +2588,7 @@ async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[d
                 account_id=entry["account"],
                 actor=entry.get("actor"),
                 is_called=is_called,
+                new_run_id=entry.get("run_id"),
             )
         except (PermissionDenied, FatalError) as error:
             entries.append(entry | {"reason": str(error)})

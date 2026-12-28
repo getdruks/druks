@@ -28,7 +28,6 @@ from druks.signals import is_following_event, matches
 from .actions import do_actions, event_number, notify_failure
 from .calls import to_json_value
 from .constants import EVENT_FAILED_REASON, EVENT_WORKFLOW, GIVE_UP_AFTER
-from .steps import check_start_input, find_workflow
 
 logger = logging.getLogger(__name__)
 
@@ -165,8 +164,6 @@ async def send_event(app: str | None, workflow: str | None, event: dict) -> None
         )
         return
     await do_actions(answer["actions"])
-    starts = [await _check_start(start) for start in answer["starts"]]
-    await file_steps.start_from_trigger(starts, f"The event {topic}")
 
 
 async def _ask(app: str | None, workflow: str | None, event: dict) -> dict:
@@ -187,14 +184,3 @@ async def _ask(app: str | None, workflow: str | None, event: dict) -> dict:
             "sign_in": asdict(sign_in) if sign_in else None,
         }
     )
-
-
-async def _check_start(start: dict) -> dict:
-    """``start`` with a ``reason`` when it names a user or a file that its workflow cannot
-    take, which only core knows."""
-    if "reason" not in start:
-        try:
-            await check_start_input(find_workflow(start["workflow"]), start["inputs"])
-        except FatalError as error:
-            return start | {"reason": str(error)}
-    return start

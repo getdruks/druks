@@ -100,7 +100,13 @@ from druks.teams.models import Team
 from druks.testing import asgi_client, init_db, worker_name
 from druks.user_settings.models import SettingsOverride
 from druks.webhooks.deliveries import release_delivery
-from druks.workflows import Cause, current_cause, register_workflows
+from druks.workflows import (
+    Cause,
+    Workflow,
+    current_cause,
+    current_workflow,
+    register_workflows,
+)
 from druks.workspaces import RepoWorkspace
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import NullPool, create_engine, delete, select, text
@@ -3008,6 +3014,99 @@ async def test_subscribers_that_announce_to_each_other_stop_at_the_limit(
     await wait_for_jobs()
 
     assert counter.read() == MAX_HOPS
+
+
+@pytest.mark.parametrize("is_queued", [False, True])
+async def test_a_start_of_a_file_that_fails_gives_one_run_after_the_next_try(
+    engine, apps_engine, monkeypatch, list_actions, is_queued
+):
+    owner, name = (Run, "create_row") if is_queued else (Workflow, "_get_run_account")
+    call = getattr(owner, name).__func__
+    is_away = True
+
+    async def fail(cls, *args, **kwargs):
+        # The run itself makes its row too, and must not fail.
+        if is_away and current_workflow.get(None) is None:
+            raise ConnectionError("The database is away.")
+        return await call(cls, *args, **kwargs)
+
+    monkeypatch.setattr(owner, name, classmethod(fail))
+    monkeypatch.setattr(actions, "_WAIT_FOR_CALLER", timedelta(0))
+    uid = f"uid-away-{is_queued}"
+    thanks = len(await list_runs(engine, "thank-the-organizer"))
+
+    async with session_scope(engine):
+        booking = BOOKING | {"organizer_email": "ada@example.com"}
+        await publish("cal_com.booking_created", booking_uid=uid, **booking)
+    await wait_for_jobs()
+    assert len(list_actions()) == 2
+    is_away = False
+    await enqueue_remaining(engine)
+    await wait_until(lambda: not list_actions())
+
+    [(meeting_id, *_)] = read_meetings(apps_engine, uid)
+    [run] = await list_meeting_runs(engine, meeting_id)
+    ended = await wait_for(engine, run.id, RunState.FINISHED, RunState.FAILED)
+    assert ended.state == RunState.FINISHED, ended.failure
+    assert len(await list_runs(engine, "thank-the-organizer")) == thanks + 1
+    subject = {"type": "meeting", "id": meeting_id}
+    assert len(await list_lines(engine, "workflow.scheduled", subject)) == 1
+
+
+async def test_a_start_of_a_file_that_fails_for_a_day_tells_the_account(
+    engine, apps_engine, account_id, monkeypatch, list_actions
+):
+    fail = AsyncMock(side_effect=ConnectionError("The database is away."))
+    monkeypatch.setattr(Workflow, "_get_run_account", fail)
+    monkeypatch.setattr(actions, "GIVE_UP_AFTER", timedelta(0))
+
+    async with session_scope(engine):
+        await publish("cal_com.booking_created", booking_uid="uid-day", **BOOKING)
+    await wait_for_jobs()
+
+    assert len(read_meetings(apps_engine, "uid-day")) == 1
+    async with get_session(engine) as session:
+        bodies = await session.scalars(
+            select(Notification.body).where(
+                Notification.account_id == account_id,
+                Notification.reason == "apps_box.action_failed",
+            )
+        )
+    assert (
+        "Druks tried for a day and could not start diary.prepare for the app diary: "
+        "The database is away."
+    ) in bodies.all()
+
+
+async def test_an_event_starts_a_run_as_each_actor_and_says_who_has_no_account(
+    engine, apps_engine, monkeypatch, list_actions
+):
+    async with session_scope(engine) as session:
+        guest = await Account.get_or_create(session, "event-guest@example.com")
+        guest_id = guest.id
+    owners = {"guest": guest_id, "stranger": None}
+
+    async def get_owner_id(session, *, authority, subject):
+        return owners[subject]
+
+    monkeypatch.setattr(VaultSecret, "get_owner_id", get_owner_id)
+    token = current_delivery.set(Delivery("github", "key-2", None))
+    try:
+        async with session_scope(engine):
+            booking = BOOKING | {"event_type_id": 2, "attendee_emails": list(owners)}
+            await publish("cal_com.booking_created", booking_uid="uid-actors", **booking)
+    finally:
+        current_delivery.reset(token)
+    await wait_for_jobs()
+
+    [(meeting_id, *_)] = read_meetings(apps_engine, "uid-actors")
+    async with get_session(engine) as session:
+        [run] = await Run.list_for_subject(
+            session, subject_type="meeting", subject_id=str(meeting_id), kind="diary.remind"
+        )
+    assert run.account_id == guest_id
+    [line] = await list_lines(engine, "workflow.not_started", {"type": "meeting", "id": meeting_id})
+    assert "No account has a sign-in to GitHub with the id stranger" in line.payload["summary"]
 
 
 async def test_a_late_event_cancels_only_a_run_from_before_it(

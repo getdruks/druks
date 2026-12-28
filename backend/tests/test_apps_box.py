@@ -1162,6 +1162,15 @@ workflows:
     runs: {onRecordAdd: true}
     steps:
       - {name: prepare, outputs: [{name: log, value: prepared}]}
+  - name: remind
+    record: Meeting
+    runs:
+      onEvent:
+        cal_com.booking_created:
+          when: "{{ event.event_type_id == 2 }}"
+          actor: "{{ event.attendee_emails }}"
+    steps:
+      - {name: remind, outputs: [{name: note, type: text, value: reminded}]}
   - name: describe
     record: Place
     inputs:

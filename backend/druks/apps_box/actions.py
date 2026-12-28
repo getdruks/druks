@@ -19,6 +19,7 @@ from druks.durable.engine import enqueue_in_transaction, step_session
 from druks.durable.exceptions import FatalError, WorkflowError
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
+from druks.manifests import steps as file_steps
 from druks.manifests.actions import enqueue_timer
 from druks.notifications.outbox import notify_account
 from druks.signals import is_following_event, publish
@@ -157,6 +158,15 @@ async def _do_action(action: dict) -> str | None:
                 account_id=fields["account_id"],
                 new_run_id=fields["run_id"],
             )
+        # A start that an event listed from a file.
+        case "start_listed":
+            start = fields["start"]
+            if "reason" not in start:
+                try:
+                    await check_start_input(find_workflow(name), start["inputs"])
+                except FatalError as error:
+                    start = start | {"reason": str(error)}
+            await file_steps.start_from_trigger([start], fields["trigger"])
         case "cancel":
             await DBOS.run_step_async(
                 StepOptions(name="cancel", **_RETRIES),
@@ -307,6 +317,7 @@ def describe_action(action: dict) -> str:
     name, fields = action["name"], action["fields"]
     text = {
         "start": f"start {name}",
+        "start_listed": f"start {name}",
         "cancel": f"cancel the runs of {name}",
         "answer": f"answer {fields.get('kind')} on {name}",
         "answer_gate": f"answer the question {name} of {fields.get('kind')}",

@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute, iter_route_contexts
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Message
+from uuid_utils.compat import uuid7
 
 from druks import registry
 from druks.accounts.context import current_account_id
@@ -249,38 +250,39 @@ def _get_reason(error: Exception) -> str:
 
 
 async def run_event(request: schemas.EventRequest) -> dict:
-    """What an event starts in the files of its owner, with the actions of its Python
-    subscribers. All of it is one transaction with the receipt, so a repeat gets the same
-    answer, with the actions that remain."""
+    """The actions of an event: what it starts in the files of its owner, and what its Python
+    subscribers do. All of it is one transaction with the receipt, so a repeat gets the
+    actions that remain."""
     call = calls.EventCall(request)
     calls.current_route_call.set(call)
     current_account_id.set(request.account_id)
     try:
         async with step_session() as session:
-            receipt = await session.get(Receipt, (request.id, 0))
-            if not receipt:
-                receipt = Receipt(
-                    run_id=request.id,
-                    position=0,
-                    name="event",
-                    result=calls.to_json_value(await _take_event(session, request)),
-                    expires_at=datetime.now(UTC) + EVENT_SEEN,
-                )
+            if not await session.get(Receipt, (request.id, 0)):
+                await _take_event(session, call)
                 # Of two calls for one event that run together, the second fails here, and
                 # core asks again.
-                session.add(receipt)
-            starts = receipt.result
+                session.add(
+                    Receipt(
+                        run_id=request.id,
+                        position=0,
+                        name="event",
+                        result=None,
+                        expires_at=datetime.now(UTC) + EVENT_SEEN,
+                    )
+                )
     except Exception as error:
         logger.exception("The event %s failed.", request.topic)
         raise CallRefusedError(
             422, "event_failed", f"The event {request.topic} failed: {_get_reason(error)}"
         ) from error
-    return {"starts": starts, "actions": await _list_actions(call)}
+    return {"actions": await _list_actions(call)}
 
 
-async def _take_event(session: AsyncSession, request: schemas.EventRequest) -> list[dict]:
+async def _take_event(session: AsyncSession, call: calls.EventCall) -> None:
     """Give the event to the files of its owner, and then to the Python subscribers of the
-    app. Return the starts that the files list."""
+    app. Each start that the files list is an action."""
+    request = call.request
     topic, facts = request.topic, request.facts
     model = registry.event_registry.get(topic)
     if model and issubclass(model, WebhookEvent):
@@ -296,7 +298,15 @@ async def _take_event(session: AsyncSession, request: schemas.EventRequest) -> l
     if request.app:
         for receiver in list_subscribers(owner, topic):
             await receiver(topic, **facts)
-    return starts
+    for start in starts:
+        # Each try of core has the same id, so it starts one run.
+        await call.save_action(
+            session,
+            "start_listed",
+            start["workflow"],
+            start=start | {"run_id": str(uuid7())},
+            trigger=f"The event {topic}",
+        )
 
 
 def list_subscribers(app: type[App], topic: str) -> list[Callable]:
