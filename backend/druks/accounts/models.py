@@ -107,6 +107,7 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
         # The teams module imports this one, so this import cannot be at the top.
         from druks.teams.models import Team  # noqa: PLC0415
 
+        _check_accounts_are_here("can_use_app()")
         if self.is_admin or self.kind != AccountKind.OPERATOR:
             return True
         if not await Team.exists_for_app(self.session, app):
@@ -151,27 +152,15 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
 
     @classmethod
     async def get_current(cls, session: AsyncSession) -> "Account | None":
-        """The account of the request or workflow. A system call can have no account. In a
-        route of the apps box it has only the columns that core sent."""
-        # The apps box imports the workflows, which import this module.
-        from druks.apps_box.calls import current_route_call  # noqa: PLC0415
-        from druks.apps_box.exceptions import NotInAppsBoxError  # noqa: PLC0415
-        from druks.apps_box.replay import current_replay  # noqa: PLC0415
-
-        if current_replay.get():
-            raise NotInAppsBoxError(
-                "A step in the apps box has no accounts and no runs, so Account.get_current(), "
-                "get_status() and get_statuses() do not work there."
-            )
-        if route_call := current_route_call.get():
-            caller = route_call.request.account
-            return cls(**caller.model_dump()) if caller else None
+        """The account of the request or workflow. A system call can have no account. In the
+        apps box it has only the columns that core sent."""
         if account_id := current_account_id.get():
             return await session.get(cls, account_id)
 
     @classmethod
     async def get_default(cls, session: AsyncSession) -> "Account | None":
         """The unattended account, or None before account setup."""
+        _check_accounts_are_here("Account.get_default()")
         return await session.scalar(select(cls).where(cls.is_default))
 
     @classmethod
@@ -203,6 +192,7 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
     @classmethod
     async def lookup(cls, authority: str, subject: str) -> "Account | None":
         """The account that signed in as this provider user, for app code."""
+        _check_accounts_are_here("Account.lookup()")
         owner_id = await VaultSecret.get_owner_id(db_session(), authority, subject)
         return await db_session().get(cls, owner_id) if owner_id else None
 
@@ -268,6 +258,7 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
     @classmethod
     async def list_operators(cls, session: AsyncSession) -> list["Account"]:
         """The accounts that sign in. Bot and bot admin accounts never do."""
+        _check_accounts_are_here("Account.list_operators()")
         statement = (
             select(cls).where(cls.kind == AccountKind.OPERATOR).order_by(cls.created_at, cls.id)
         )
@@ -276,8 +267,16 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
     @classmethod
     async def list_admins(cls, session: AsyncSession) -> list["Account"]:
         """The admins of the installation."""
+        _check_accounts_are_here("Account.list_admins()")
         statement = select(cls).where(cls.role == Role.ADMIN).order_by(cls.created_at, cls.id)
         return list(await session.scalars(statement))
+
+
+def _check_accounts_are_here(read: str) -> None:
+    # The apps box imports the workflows, which import this module.
+    from druks.apps_box.replay import check_accounts_are_here  # noqa: PLC0415
+
+    check_accounts_are_here(read)
 
 
 def _hash_token(token: str) -> bytes:

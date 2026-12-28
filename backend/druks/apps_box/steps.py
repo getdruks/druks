@@ -84,7 +84,8 @@ def find_workflow(kind: str) -> type[Workflow]:
 async def check_start_input(workflow: type[Workflow], input_: dict) -> None:
     """Refuse a start that names a user or a file that ``workflow`` cannot take. The box
     checked the rest of ``input_``."""
-    if any(input_.get(name) for name in workflow._checked_inputs):
+    types = workflow._checked_inputs
+    if any(input_.get(name) for name, type_ in types.items() if type_ in ("user", "file")):
         await DBOS.run_step_async(
             StepOptions(name=f"{workflow.kind}.check_input", **CHECK_RETRIES),
             check_input,

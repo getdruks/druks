@@ -226,6 +226,27 @@ def check_runs_are_here() -> None:
         )
 
 
+def check_accounts_are_here(read: str) -> None:
+    """Refuse ``read`` in the apps box, because it needs each account or each sign-in of
+    core. The box has copies of those that core named, so its answer could be wrong."""
+    if get_box_call():
+        raise exceptions.NotInAppsBoxError(
+            f"The apps box has only the accounts and the sign-ins that a request names, so {read} "
+            "does not work there. Account.get_current() works, and so does a read of the user or "
+            "the sign-in that a row holds."
+        )
+
+
+def check_contents_are_here() -> None:
+    """Refuse to store, read or delete a file in the apps box. Only core has the contents."""
+    if get_box_call():
+        raise exceptions.NotInAppsBoxError(
+            "The apps box has no content of a file, so File.save(), File.delete() and a read of "
+            "a stored file do not work there. Let an instruction give the file as its output, "
+            "and pass a stored file to an instruction."
+        )
+
+
 def name_call(record: logging.LogRecord) -> bool:
     """A log filter that drops nothing: a line that the box writes during a call starts with
     the run and the position that core asked for, or with the route or the event."""

@@ -1162,7 +1162,7 @@ def declare_step(
                 "workflow": facts | checked.model_dump(mode="json"),
                 "now": given["now"],
             }
-        # The apps box has no sign-ins. Core checks them when it does the operation.
+        # The apps box has only copies. Core checks the sign-ins when it does the operation.
         if not current_replay.get():
             # A sign-in can change while a run waits, so each step reads it again before
             # it uses it.
@@ -3477,7 +3477,7 @@ async def list_timer_starts(
 
 async def name_accounts(starts: list[dict]) -> list[dict]:
     """``starts`` of a timer, each with the default account when it has none. The apps box
-    has no accounts, so core does this after the box lists them."""
+    does not know the default account, so core does this after the box lists them."""
     async with step_session() as session:
         for start in starts:
             start["account"] = (await Account.get_for_run(session, start["account"])).id

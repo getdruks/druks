@@ -33,6 +33,7 @@ from . import instructions, pages, steps
 from .actions import do_actions
 from .calls import to_json_value
 from .client import BoxClient
+from .copies import read_run_copies
 from .errors import dump_error, load_error
 from .events import connect_events
 from .exceptions import BoxDownError
@@ -252,8 +253,7 @@ async def run_in_box(self: workflows.Workflow, /, **_input) -> object:
         answer = await DBOS.run_step_async(
             StepOptions(name=f"{self.kind}.{len(history)}", preemptible=True),
             take_step,
-            self.box,
-            self.workflow_id,
+            self,
             call | {"history": history},
         )
         results = await do_actions(answer.pop("actions", []))
@@ -424,12 +424,12 @@ async def do_operation(run: workflows.Workflow, operation: dict, call: dict) -> 
             )
 
 
-async def take_step(box: BoxClient, run_id: str, call: dict) -> dict:
-    """The next answer of the box, after the tries that its step has. The waits between
+async def take_step(run: workflows.Workflow, call: dict) -> dict:
+    """The next answer of the box to ``run``, after the tries that its step has. The waits between
     them are those of a step in web."""
     tries = 0
     while True:
-        answer = await box.take_step(run_id, call)
+        answer = await run.box.take_step(run.workflow_id, call, partial(read_run_copies, run, call))
         if answer["op"] != "error" or not answer["retryable"] or tries == answer["retries"]:
             return answer
         await asyncio.sleep(2**tries)
