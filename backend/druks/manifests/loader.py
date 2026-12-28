@@ -236,8 +236,8 @@ def declare_watcher(manifest: spec.Watcher) -> None:
     when something takes its event: a ``saves``, an ``onEvent`` or a Python subscriber.
     Else log one line and register only the event. Like the workflow of a Workflow file, it
     belongs to no app, and its kind is the name of the file. Its cron is its ``every``, and
-    its tick is its ``dispatch``. The subject of a run is the sign-in that it polls, or the
-    card of a service that people do not sign in to. The class keeps the file as
+    its tick is its ``dispatch``. Only a watcher that always polls sign-ins declares
+    ``Connection``. Each run names the subject it polls. The class keeps the file as
     ``watcher``: ``steps.start_on_event`` reads the ``manifest`` of each workflow."""
     name = manifest.emits.name
     # A call or a poll gives each field any value that becomes JSON, so the fields have no
@@ -257,7 +257,8 @@ def declare_watcher(manifest: spec.Watcher) -> None:
     service = next(
         each for each in registry.service_registry.declared() if each.slug == manifest.watches
     )
-    is_sign_in = service.Authentication.has_sign_in()
+    authentication = service.Authentication
+    polls_only_sign_ins = authentication.has_sign_in() and not authentication.has_key_or_sign_in()
     type(
         manifest.name,
         (Workflow,),
@@ -265,7 +266,7 @@ def declare_watcher(manifest: spec.Watcher) -> None:
             **watchers.declare_body(manifest, service),
             "app": None,
             "kind": manifest.name,
-            "subject": Connection if is_sign_in else WatchedCard,
+            "subject": Connection if polls_only_sign_ins else WatchedCard,
             "watcher": manifest,
             "every": manifest.runs.on_schedule,
             "_tells_a_failure_once": True,

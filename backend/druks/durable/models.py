@@ -963,8 +963,7 @@ class Run(Base):
         of its agent, or a task of a private agent or of a draft. Another workflow that a
         private agent starts can concern more people, such as an approver, so the agent
         hides none of its runs."""
-        # The agent and chat modules import the durable package. These imports cannot be at
-        # the top.
+        # Agents, chat and services import the durable package.
         from druks.agents.enums import AgentKind  # noqa: PLC0415
         from druks.agents.models import Agent  # noqa: PLC0415
         from druks.chat.models import Conversation  # noqa: PLC0415
@@ -974,6 +973,7 @@ class Run(Base):
             ProposeLesson,
             RunTask,
         )
+        from druks.services import Connection  # noqa: PLC0415
 
         personal_kinds = [
             *cls._list_owned_kinds(),
@@ -981,6 +981,10 @@ class Run(Base):
             ImproveInstructions.kind,
             ProposeLesson.kind,
         ]
+        # A watcher can poll a card and the sign-in of a person under the same kind. Only
+        # that person sees the poll of the sign-in.
+        watcher_kinds = [workflow.kind for workflow in iter_workflows() if workflow.watcher]
+        subject_type = subject_attribute_expression(cls.id, "subject_type")
 
         is_from_private_agent = (
             select(Conversation.id)
@@ -996,6 +1000,10 @@ class Run(Base):
             cls.account_id == (account.id if account else None),
             sqlalchemy.and_(
                 cls.kind.not_in(personal_kinds),
+                sqlalchemy.or_(
+                    cls.kind.not_in(watcher_kinds),
+                    subject_type.is_distinct_from(Connection.subject_type),
+                ),
                 sqlalchemy.or_(cls.kind != RunTask.kind, sqlalchemy.not_(is_from_private_agent)),
             ),
         )

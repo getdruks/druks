@@ -1,21 +1,27 @@
+from unittest.mock import call, patch
+
 import pytest
 from conftest import bind_ambient_session
+from druks import signals
 from druks.accounts.models import Account
 from druks.apps.loader import load_installed_apps
-from druks.durable import FatalError
+from druks.durable import FatalError, Run
 from druks.manifests.actions import check_sign_ins
 from druks.manifests.check import check_manifests
-from druks.manifests.exceptions import ManifestError
+from druks.manifests.datastructures import WatchedCard
+from druks.manifests.exceptions import ManifestError, WatcherNotConnectedError
+from druks.manifests.models import WatcherPosition
 from druks.manifests.steps import take_event
 from druks.manifests.tables import change_file_tables
 from druks.registry import get_workflow
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
-from druks.services.exceptions import NoApiKeyError, NoSignInError
+from druks.services.exceptions import NoApiKeyError, NoSignInError, ServiceNotConnectedError
 from druks.testing import seed_run
 from druks.workflows import _bind_instance
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 WATCHER = """
 apiVersion: druks/v1
@@ -115,22 +121,44 @@ def entries(manifests, ledger):
     return ledger
 
 
-@pytest.fixture
-async def sign_in(ledger, druks_db):
-    bind_ambient_session(druks_db)
-    await ledger.connect({"client_id": "id", "client_secret": "secret"})
-    owner = await Account.get_or_create(druks_db, "ana@example.com")
+async def add_sign_in(session: AsyncSession, username: str, apps: list[str]) -> VaultSecret:
+    owner = await Account.get_or_create(session, username)
     row = await VaultSecret.connect(
-        druks_db,
-        Audience.service(ledger.slug),
+        session,
+        Audience.service("ledger"),
         account_id=owner.id,
         refresh_token="token",
         scopes=[],
     )
-    row.apps = ["personal-entries", "bookkeeping"]
-    await druks_db.flush()
-    await druks_db.refresh(row, ["account"])
+    row.apps = apps
+    await session.flush()
+    await session.refresh(row, ["account"])
     return row
+
+
+@pytest.fixture
+async def sign_in(ledger, druks_db):
+    bind_ambient_session(druks_db)
+    await ledger.connect({"client_id": "id", "client_secret": "secret"})
+    return await add_sign_in(druks_db, "ana@example.com", ["personal-entries", "bookkeeping"])
+
+
+async def tick(session: AsyncSession) -> list[Run]:
+    watcher = get_workflow("new-entries")
+    polls = select(Run).where(Run.kind == watcher.kind).order_by(Run.id)
+    previous = set(await session.scalars(polls))
+    await watcher.dispatch()
+    return [run for run in await session.scalars(polls) if run not in previous]
+
+
+async def poll(run: Run):
+    instance, _ = _bind_instance(run.workflow, await run.get_subject(), {}, account=run.account)
+    instance._workflow_id = run.id
+    with patch.object(signals, "publish") as publish:
+        await instance.run_multistep()
+
+    [event] = publish.await_args_list
+    return event
 
 
 async def require_connection(cls, connection) -> "LedgerClient":
@@ -144,6 +172,84 @@ def test_the_client_must_also_take_no_sign_in(manifests, ledger, monkeypatch):
         check_manifests([], installation=manifests)
 
     assert "get_client(connection=None)" in str(refused.value)
+
+
+async def test_the_next_tick_polls_the_card_in_place_of_each_allowed_sign_in(
+    entries, sign_in, druks_db, direct_steps
+):
+    bind_ambient_session(druks_db)
+    second = await add_sign_in(druks_db, "bo@example.com", ["personal-entries"])
+    await add_sign_in(druks_db, "dee@example.com", [])
+
+    first_run, second_run = await tick(druks_db)
+    for run, row in ((first_run, sign_in), (second_run, second)):
+        assert run.account_id == row.account_id
+        assert await poll(run) == call("ledger.entry_added", entry_id=row.id, sign_in=row.id)
+
+    card = await entries.connect({"api_key": "team"})
+    [shared] = await tick(druks_db)
+    assert shared.account_id == (await Account.get_default(druks_db)).id
+    assert await shared.get_subject() == WatchedCard(id=entries.slug).identity
+    assert await poll(shared) == call("ledger.entry_added", entry_id="team")
+    positions = await druks_db.scalars(select(WatcherPosition.secret_id))
+    assert set(positions) == {sign_in.id, second.id, card.id}
+
+
+async def test_only_the_owner_can_list_or_open_a_sign_in_poll_after_a_switch_to_the_key(
+    entries, sign_in, druks_db, direct_steps, druks_client
+):
+    bind_ambient_session(druks_db)
+    [personal] = await tick(druks_db)
+    await entries.connect({"api_key": "team"})
+    [shared] = await tick(druks_db)
+    other = await Account.get_or_create(druks_db, "op@example.com")
+    plain = await seed_run(druks_db, kind="shared-entries", account_id=sign_in.account_id)
+    kinds = [personal.kind, plain.kind]
+
+    owned = await Run.list_latest_for_workflows(druks_db, kinds, sign_in.account, limit=2)
+    visible = await Run.list_latest_for_workflows(druks_db, kinds, other, limit=2)
+    assert owned[personal.kind] == [shared, personal]
+    assert visible == {shared.kind: [shared], plain.kind: [plain]}
+    assert (await druks_client.get(f"/api/runs/{personal.id}")).status_code == 404
+    assert (await druks_client.get(f"/api/runs/{shared.id}")).status_code == 200
+
+
+async def test_a_pending_sign_in_poll_stops_when_the_key_replaces_the_client(
+    entries, sign_in, druks_db, direct_steps
+):
+    bind_ambient_session(druks_db)
+    [run] = await tick(druks_db)
+    await entries.connect({"api_key": "team"})
+
+    with pytest.raises(WatcherNotConnectedError) as stopped:
+        await poll(run)
+
+    assert str(stopped.value).endswith(str(NoSignInError(entries)))
+
+
+@pytest.mark.parametrize(
+    ("first_card", "second_card", "error"),
+    [
+        ({"api_key": "team"}, {"client_id": "id", "client_secret": "secret"}, NoApiKeyError),
+        (None, None, ServiceNotConnectedError),
+    ],
+    ids=["the client replaces the key", "no card"],
+)
+async def test_a_card_poll_stops_when_the_card_holds_no_key(
+    entries, druks_db, direct_steps, first_card, second_card, error
+):
+    bind_ambient_session(druks_db)
+    await Account.get_or_create(druks_db, "ana@example.com")
+    if first_card:
+        await entries.connect(first_card)
+    [run] = await tick(druks_db)
+    if second_card:
+        await entries.connect(second_card)
+
+    with pytest.raises(WatcherNotConnectedError) as stopped:
+        await poll(run)
+
+    assert type(stopped.value.__cause__) is error
 
 
 @pytest.mark.parametrize(
@@ -328,4 +434,4 @@ class LedgerClient:
         return {"reader": self.reader}
 
     async def list_entries(self, position):
-        return position, []
+        return position, [{"entry_id": self.reader}]

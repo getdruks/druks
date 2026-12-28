@@ -25,11 +25,7 @@ from druks.exceptions import PermissionDenied
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service
-from druks.services.exceptions import (
-    OauthRefreshError,
-    ServiceDisabledError,
-    ServiceNotConnectedError,
-)
+from druks.services import exceptions as service_errors
 from druks.workflows import Workflow, step
 
 from . import constants, spec, steps
@@ -49,14 +45,18 @@ def is_taken(name: str) -> bool:
 def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Callable]:
     """The ``dispatch``, the body and the ``@step`` methods of the ``Workflow`` class of
     the Watcher file ``manifest``, which polls ``service``."""
-    is_sign_in = service.Authentication.has_sign_in()
+    card = WatchedCard(id=service.slug)
+    card_start = {"subject": card.identity, "subject_key": card.key, "account_id": None}
     failure = f"The watcher '{manifest.name}'"
 
     async def tick(self: Workflow) -> list[dict]:
-        """The sign-ins that the watcher polls, in the order of their creation, each with
-        its id, how it shows itself and its account. The watcher polls a live sign-in
-        that lists a Workflow file that takes the event, or an app with a workflow or a
-        record that takes it. It starts nothing: ``dispatch`` starts each run in its body."""
+        """Poll the card once or each live sign-in that allows a file or app that takes
+        the event. A replay uses the same subjects even if the card changes."""
+        async with step_session() as session:
+            if not await service.signs_people_in():
+                return [card_start]
+            rows = await VaultSecret.list_connections(session, Audience.service(service.slug))
+
         takers = {
             app.name
             for app in registry.app_registry.all()
@@ -71,32 +71,33 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             is_taker = workflow and manifest.emits.name in workflow.runs.on_event
             if is_taker and listener.subject is Connection:
                 takers.add(listener.app or listener.kind)
-        async with step_session() as session:
-            rows = await VaultSecret.list_connections(session, Audience.service(service.slug))
-        return [
-            {"id": row.id, "key": str(Connection(service, row)), "account": row.account_id}
-            for row in rows
+        starts = []
+        for row in rows:
             # The grant of the service itself belongs to nobody.
-            if row.account_id and takers & set(row.apps)
-        ]
+            if row.account_id and takers.intersection(row.apps):
+                sign_in = Connection(service, row)
+                starts.append(
+                    {
+                        "subject": sign_in.identity,
+                        "subject_key": sign_in.key,
+                        "account_id": sign_in.account_id,
+                    }
+                )
+        return starts
 
     async def dispatch(cls: type[Workflow]) -> None:
         """Start one run for each sign-in that the watcher polls, as its owner, or one run
         on the card as the default account. DBOS records each start as a child of the
         tick, so a replay of the tick starts nothing again."""
-        polled = [{"id": service.slug, "key": service.slug, "account": None}]
-        if is_sign_in:
+        if cls.subject is Connection or service.Authentication.has_key_or_sign_in():
             # A tick has no run, so the step runs on a bare instance, which holds nothing.
-            polled = await getattr(cls(), "watcher.tick")()
-        for subject in polled:
+            starts = await getattr(cls(), "watcher.tick")()
+        else:
+            starts = [card_start]
+        for start in starts:
             # One refused account does not stop the other starts.
             try:
-                await cls._start(
-                    {},
-                    subject={"type": cls.subject.subject_type, "id": subject["id"]},
-                    subject_key=subject["key"],
-                    account_id=subject["account"],
-                )
+                await cls._start({}, **start)
             except PermissionDenied as error:
                 logger.info("The tick of %s did not start a run: %s", cls.kind, error)
 
@@ -104,14 +105,17 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
         """The subject of the run. ``FatalError`` when druks.toml turns its service off,
         or when its sign-in is deleted."""
         if not registry.service_registry.get(manifest.watches):
-            raise FatalError(f"{failure} did not run: {ServiceDisabledError(manifest.watches)}")
-        subject = await self.subject
-        if not subject:
+            raise FatalError(
+                f"{failure} did not run: {service_errors.ServiceDisabledError(manifest.watches)}"
+            )
+        if self._subject["type"] == Connection.subject_type:
+            if sign_in := await Connection.get_or_none(self._subject["id"]):
+                return sign_in
             raise FatalError(
                 f"{failure} did not run: its sign-in is deleted. "
                 f"Sign in to {manifest.watches} again."
             )
-        return subject
+        return WatchedCard(id=self._subject["id"])
 
     async def read(self: Workflow) -> dict:
         """The vault row of the run, its position, and the run that wrote it. No row of
@@ -119,8 +123,11 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
         async with step_session() as session:
             subject = await get_subject(self)
             try:
-                secret_id = subject.id if is_sign_in else (await subject.service.get()).id
-            except ServiceNotConnectedError as error:
+                if subject.subject_type == Connection.subject_type:
+                    secret_id = subject.id
+                else:
+                    secret_id = (await subject.service.get()).id
+            except service_errors.ServiceNotConnectedError as error:
                 raise WatcherNotConnectedError(f"{failure} did not run: {error}") from error
             saved = await session.get(WatcherPosition, (manifest.name, secret_id))
         return {
@@ -138,13 +145,15 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
         try:
             async with step_session():
                 subject = await get_subject(self)
-                if is_sign_in:
+                if subject.subject_type == Connection.subject_type:
+                    if not await service.signs_people_in():
+                        raise service_errors.NoSignInError(service)
                     client = await service.get_client(subject)
                 else:
                     client = await service.get_client()
-        except ServiceNotConnectedError as error:
+        except service_errors.ServiceNotConnectedError as error:
             raise WatcherNotConnectedError(f"{failure} did not run: {error}") from error
-        except OauthRefreshError as error:
+        except service_errors.OauthRefreshError as error:
             raise FatalError(f"{failure} did not run: {error}") from error
         if manifest.run:
             # Each attempt runs the code in a new namespace, so no global of one poll stays
@@ -227,7 +236,9 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
                 read["secret_id"],
             )
             return 0
-        sign_in = {"sign_in": read["secret_id"]} if is_sign_in else {}
+        sign_in = {}
+        if self._subject["type"] == Connection.subject_type:
+            sign_in["sign_in"] = read["secret_id"]
         for item in answer["events"]:
             # A subscriber reads the session of the publish, as in a delivery.
             async with step_session():
