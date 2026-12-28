@@ -12,7 +12,7 @@ from .client import SLACK_AUTHORITY, SLACK_BOT_SCOPES, SlackClient
 
 class Slack(Service):
     description = "Answers people in Slack."
-    docs = "https://docs.druks.ai/configuration#slack"
+    docs = "https://docs.druks.ai/services/slack#connect-slack"
     required = False
     # Each method of the Web API is at this host.
     host = "slack.com"

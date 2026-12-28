@@ -1,19 +1,13 @@
 from druks.testing import run_workflow
+from druks_{{ name }}.pages import overview
 from druks_{{ name }}.workflows import Echo
 
-# druks ships its fixtures as a pytest plugin, so installing it is the whole wiring:
-# ``druks_db`` for a rolled-back database session, ``druks_client`` for the API, and
-# ``run_workflow`` to run a workflow body without a durable engine. Nothing to import
-# into a conftest.
 
-
-async def test_echo_returns_its_message():
+async def test_echo_returns_its_message(druks_db):
     assert await run_workflow(Echo, message="hello") == "hello"
 
 
 async def test_the_landing_page_renders():
-    from druks_{{ name }}.pages import overview
-
     page = await overview.function()
 
     assert page.title == "{{ Name }}"

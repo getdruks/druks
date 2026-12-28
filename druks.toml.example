@@ -1,6 +1,6 @@
 # Host-run development configuration. Copy to `druks.toml`.
-# Reference: docs/configuration.md. This file holds no secret: a host-run server
-# takes each secret from `.env` (docs/development.md).
+# Reference: docs/operate/toml.md. This file holds no secret: a host-run server
+# takes each secret from `.env` (contributing/development.md).
 
 # Schedule timezone and initial timezone for new accounts.
 timezone = "UTC"

@@ -9,8 +9,8 @@ class GithubReviewer(GithubApp):
     required = False
 
     description = "Approves pull requests and requests changes."
-    docs = "https://docs.druks.ai/configuration#review-identity-optional"
-    # docs/configuration.md lists these permissions — keep the two in step.
+    docs = "https://docs.druks.ai/services/github-reviewer#connect-a-reviewer"
+    # docs/services/github-reviewer.md lists these permissions — keep the two in step.
     manifest = {
         "name": "druks-reviewer",
         "description": "Druks reviewer — approves pull requests and requests changes.",

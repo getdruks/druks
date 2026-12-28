@@ -531,7 +531,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               <input type="radio" name="access" value="everyone" checked={!draft.isPrivate} onChange={() => change({ isPrivate: false })} />
               <Users aria-hidden="true" />
               <span className="druks-choice-card__title">Everyone</span>
-              <span className="druks-choice-card__text">Everyone can find it and chat with it, in Druks and in Slack. It runs on the shared API key.</span>
+              <span className="druks-choice-card__text">Everyone can read the instructions and chat with this agent.</span>
             </label>
           </fieldset>
           {privateAccessHelp && <p className="druks-field-help" id="agent-access-help">{privateAccessHelp}</p>}
@@ -628,7 +628,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
           <span className="druks-field-help">An admin adds more skills in Settings → Skills.</span>
         </section>
         <section className="druks-panel agents-section" aria-labelledby="s-services">
-          <div className="druks-section-header agents-section-head"><div><h2 id="s-services">Services <span className="agents-count">· {draft.services.length} of {services.length}</span></h2><p>The agent reaches these services, and no other, with the sign-in of the person it works for.</p></div><Button size="compact" onClick={() => setServicesOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add services</Button></div>
+          <div className="druks-section-header agents-section-head"><div><h2 id="s-services">Services <span className="agents-count">· {draft.services.length} of {services.length}</span></h2><p>The agent can use only the services you select.</p></div><Button size="compact" onClick={() => setServicesOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add services</Button></div>
           {draft.services.length ? (
             <ul className="agents-skill-list">
               {draft.services.map((name) => {
@@ -648,7 +648,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               })}
             </ul>
           ) : <p className="agents-skill-empty">{agent ? 'No services yet. The agent reaches none.' : 'No services yet. Add some, or let Druks pick them from your description.'}</p>}
-          <span className="druks-field-help">Each person connects a service of their own in Settings → Connections, or in Settings → MCP.</span>
+          <span className="druks-field-help">Personal connections use your sign-in. Shared MCP servers use the account or key set by an admin.</span>
         </section>
         </>}
         {tabName === 'channels' && (

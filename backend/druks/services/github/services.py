@@ -408,7 +408,7 @@ class Github(GithubApp):
 
     title = "GitHub"
     description = "Reads your repositories, and opens pull requests."
-    docs = "https://docs.druks.ai/configuration#github"
+    docs = "https://docs.druks.ai/services/github#install-the-github-app"
     mcp_host = "api.githubcopilot.com"
 
     class Settings(GithubApp.Settings):
@@ -447,7 +447,7 @@ class Github(GithubApp):
             }
 
     # What the created App is: the single operator identity documented in
-    # docs/configuration.md — keep the two in step.
+    # docs/services/github-permissions.md — keep the two in step.
     manifest = {
         "name": "druks",
         "description": (

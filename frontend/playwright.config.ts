@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test'
 
 // The suite drives a stack that scripts/install.sh made, with only the model faked. See
-// docs/development.md.
+// contributing/end-to-end.md.
 export default defineConfig({
   testDir: 'e2e',
   forbidOnly: true,

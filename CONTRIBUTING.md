@@ -6,16 +6,18 @@ app surface and deployment model can change.
 ## Before opening a pull request
 
 1. Search the existing issues. Open an issue for a behavior change or substantial work.
-2. Read [the development guide](docs/development.md).
+2. Read [the development guide](contributing/development.md).
 3. Read the applicable concept, operator, or app-author guide.
 4. Keep platform behavior separate from app-specific policy.
 5. Add focused tests for a behavior change.
-6. If a contract changes, update the canonical public guide.
+6. For a reader-visible change, update [the owning guide](contributing/documentation.md).
+
+[Release process](contributing/releasing.md)
 
 ## Verification
 
 Run the repository checks that cover your change. The complete commands are in
-[the development guide](docs/development.md#verification). In the pull request,
+[the verification guide](contributing/checks.md). In the pull request,
 list each command that you ran. Explain each command that you did not run.
 
 ## Pull requests
@@ -25,7 +27,7 @@ list each command that you ran. Explain each command that you did not run.
   security boundaries, and deployment changes.
 - Do not commit credentials, local configuration, exports, research, generated
   build output, or files under `tmp/`.
-- Sign the [Contributor License Agreement](CLA.md) once: in your first pull
+- Sign the [Contributor License Agreement](CLA.md) once. In your first pull
   request, add your GitHub login as a line to `.github/cla-signers.txt`.
 - Your contribution uses the repository's [Functional Source License](LICENSE).
 

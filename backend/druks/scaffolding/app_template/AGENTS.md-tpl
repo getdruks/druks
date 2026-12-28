@@ -6,13 +6,12 @@ webhooks, and the dashboard.
 
 ## Read map
 
-- App contracts and the full author surface:
-  https://github.com/getdruks/druks/blob/main/docs/writing-an-app.md.
-- Pages, blocks, values, fields, actions, and liveness:
-  https://github.com/getdruks/druks/blob/main/docs/druks-ui.md.
+- [Build an app](https://docs.druks.ai/writing-an-app)
+- [Write a workflow](https://docs.druks.ai/build/python/workflows)
+- [Public imports](https://docs.druks.ai/build/python/imports)
+- [App pages](https://docs.druks.ai/druks-ui)
 - A worked app to read alongside it:
   https://github.com/getdruks/druks/tree/main/backend/tests/druks-field_notes.
-- Each stub module under `druks_{{ name }}/` documents its own role in comments.
 
 ## Contracts
 
@@ -20,30 +19,28 @@ webhooks, and the dashboard.
   `[project.entry-points."druks.apps"]` key must equal `{{ name }}`. Boot fails
   loudly on a mismatched key, a duplicate name, an import error, or an unprefixed
   table.
-- Druks discovers leaf modules named `workflows`, `routes`, `pages`,
-  `subscribers`, `hooks`, and `webhooks`. A capability placed in `workflow.py` is never
-  discovered. Any other module name is inert until a discovered module imports it.
-- Screens are Python. `pages.py` declares them and the dashboard renders them;
-  this app writes no JavaScript. An app that needs full control of its interface
-  ships an ESM frontend instead, which the author guide describes.
+- Put workflows in `workflows.py`. Check [which modules Druks discovers](https://docs.druks.ai/build/python/package)
+  before adding a new file.
+- Define pages in `pages.py` for the dashboard to render. For a custom
+  interface, see [frontend modules](https://docs.druks.ai/build/ui/frontend).
 - A page function is a pure read. Druks reruns it on load, on an event, on a
   reconnect, and on a retry, so it must never write, start work, publish an
   event, answer a gate, or depend on process state.
-- Import the concern namespaces — `druks.apps`, `druks.workflows`,
-  `druks.chat`, `druks.db`, `druks.schemas`, `druks.signals`, `druks.events`,
-  `druks.prompts`, `druks.ui`, `druks.webhooks`, `druks.testing` — never
-  `druks.durable` or an internal module. The root `druks` package exports only its version.
+- Use only the namespaces in Public imports. The root package exports its version.
 - Domain policy lives here. Generic agent, harness, workspace, sandbox, event, gate,
   webhook, and settings plumbing belongs to Druks. When this app needs
   something the author surface lacks, widen the primitive that already owns the
   concern rather than reaching past it.
 
+## Documentation
+
+Keep one answer for each user task. Update it in place. Check each label,
+permission and next step from the reader’s starting point. Link to the Druks
+guides for platform behavior. Keep app policy and examples here. Put manual
+test results in the pull request.
+
 ## Verify
 
-```bash
-uv run druks check app {{ name }}
-uv run pytest
-```
-
-Installing Druks registers its pytest plugin, so `druks_db`, `druks_client`, and
-`druks_redis` are available without a `conftest.py`.
+Run `uv run druks check app {{ name }}` to check the app without a database.
+Prepare the [test database](https://docs.druks.ai/build/python/test) before
+you run `uv run pytest`. Use `druks_db` for tests that call `run_workflow`.

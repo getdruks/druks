@@ -12,7 +12,7 @@ class FacebookPages(MetaOauth):
     token of each Page, and no token of the person."""
 
     description = "Publishes posts and answers comments and messages on your Facebook Pages."
-    docs = "https://docs.druks.ai/services/meta#connect-the-pages"
+    docs = "https://docs.druks.ai/services/facebook-pages#connect-the-pages"
     required = False
 
     class Settings(BaseModel):

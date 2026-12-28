@@ -19,7 +19,7 @@ _VERIFY_TIMEOUT = 10.0
 
 class Jira(Atlassian):
     description = "Reads and updates your Jira Cloud tickets."
-    docs = "https://docs.druks.ai/configuration#ticketing-integrations"
+    docs = "https://docs.druks.ai/services/jira#connect-jira"
     required = False
     mcp_host = "mcp.atlassian.com"
 

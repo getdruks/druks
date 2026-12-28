@@ -191,8 +191,9 @@ def main() -> None:
             target = create_app(args.name, Path.cwd())
         except ValueError as error:
             raise SystemExit(f"druks create: {error}") from error
+        app_name = args.name.replace("-", "_")
         print(f"Created {target}")
-        print(f"Next: cd {target.name} && uv sync && uv run pytest")
+        print(f"Next: cd {target.name} && uv sync && uv run druks check app {app_name}")
         return
 
     # An app's CI checks it with no configured install.

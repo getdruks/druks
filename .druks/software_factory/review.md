@@ -48,11 +48,12 @@ and in scope for review even on lines the diff leaves alone.
     answers in `contracts.py`, other dataclasses in `datastructures.py`, constants
     that more than one module reads in `constants.py`, errors in `exceptions.py`;
     none of them lives in a module of behaviour
-19. a service's docs go on the page of its provider in `docs/services/`, plus one
-    row in `docs/services.md`: `configuration.md`, `manifest-files.md` and
-    `writing-an-app.md` get no section, list entry or example for one service;
-    link to the provider's API reference, never describe that API again; a
-    manual check goes in the PR body, not in the docs
+19. apply the documentation rules in `AGENTS.md`. Read the whole page and
+    search for the same rule elsewhere. Reject a second task, a repeated
+    explanation, a provider example in a shared guide or a claim without
+    evidence. Keep warnings before the action that needs them. Follow the
+    reader's path from the sidebar through the result. Flag any label or
+    next step that silently changes the reader, permissions or setup.
 20. when a provider has more than one service, what they share (the sign-in, the
     request, the error body, the errors) lives in the provider's package
     (`services/google/`), not in the package of the service that needed it first
@@ -84,8 +85,7 @@ files for the tells:
 - a query (`.get(` / `.all(` / `session`) inside a `schemas.py`/DTO method
 - `class X(BaseModel)` / `@dataclass` outside `schemas.py`, `contracts.py`,
   `datastructures.py` and `models.py`
-- a new heading, list entry or example for one service in `docs/configuration.md`,
-  `docs/manifest-files.md` or `docs/writing-an-app.md`
+- a second explanation of the same behavior or an unrelated section on a task page
 
 # Names
 

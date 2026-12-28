@@ -2,29 +2,30 @@
 
 Druks runs durable agent apps on DBOS and Postgres. It owns workflow execution,
 persisted state, events, gates, webhooks, sandbox access, and the shared
-dashboard. Apps are standalone Python packages. They register through the
-`druks.apps` entry point. `software_factory` is the bundled reference app for
+dashboard. Apps can be YAML files or Python packages. Python packages register
+through the `druks.apps` entry point. `software_factory` is the bundled reference app for
 coding work through GitHub pull requests.
 
 ## Read map
 
-Start with `README.md`, then read only the material relevant to the task:
+Start with `README.md`. Use `docs/docs.json` to find the page for a task.
 
-- Workflow lifecycle, state, replay, or recovery: `docs/concepts.md`
-- App contracts or the public author surface: `docs/writing-an-app.md`
-- Agent, App, Workflow, Step, Service, or Watcher files: `docs/manifest-files.md`
-- App pages, blocks, values, fields, actions, and liveness: `docs/druks-ui.md`
-- Configuration or environment variables: `docs/configuration.md`
-- A service of Druks, its setup, and what its sign-in permits: `docs/services.md`
-  and the page of its provider in `docs/services/`
-- Local install and operations: `docs/full-local.md`
-- Remote deployment: `docs/deployment.md`
-- Failure diagnosis: `docs/troubleshooting.md`
-- Backend contribution, migrations, or verification: `docs/development.md`
-- Migration head: `alembic heads`, not a scan of `backend/migrations/versions/`
-- Shared SPA work: `frontend/README.md`
-- Documentation navigation and audience ownership: `docs/index.md`
-- The checklist and craft gate every change is held to: `.druks/software_factory/review.md`.
+- Product overview, first run and local installation — `docs/start/`
+- Daily work and Software Factory policy — `docs/use/`
+- Service cards — `docs/services.md` and `docs/services/<provider>.md`
+- Provider events, workflow examples and Python methods — `docs/events/`,
+  `docs/recipes/` and `docs/clients/`. For MCP, start at `docs/connect-your-agent.md`.
+- Workflow lifecycle and replay — `docs/build/recovery.md`
+- Manifest files — `docs/manifest-files.md`, `docs/build/agent-file.md` and `docs/build/yaml/`
+- Python contracts — `docs/build/python/imports.md` and `docs/build/python/`
+- App pages — `docs/druks-ui.md` and `docs/build/ui/`
+- Channel output — `docs/build/channels/`
+- Settings and deployment — `docs/configuration.md` and `docs/operate/`
+- Failure diagnosis — `docs/fix/`
+- Backend setup and checks — `contributing/development.md` and `contributing/checks.md`
+- Migration head — `alembic heads`
+- Shared SPA — `frontend/README.md`
+- Review checklist — `.druks/software_factory/review.md`
 
 For app-surface changes, inspect the proof app at
 `backend/tests/druks-field_notes/` and its tests as well as the author guide.
@@ -37,7 +38,7 @@ For app-surface changes, inspect the proof app at
   during replay. An interrupted operation can run again. Do not imply
   arbitrary-line resume or exactly-once external side effects.
 - Derive `Run.state` from DBOS workflow status. Do not add a second writable state mirror.
-- Import the public concern namespaces documented in `docs/writing-an-app.md`.
+- Import the public concern namespaces in `docs/build/python/imports.md`.
   Do not import Druks internals.
 - Keep backend app discovery in runtime packaging. Keep shared-dashboard app UI
   registration in the frontend build. Keep standalone `dist/` delivery separate.
@@ -55,12 +56,12 @@ For app-surface changes, inspect the proof app at
 - When the platform already has the object, use it. Do not wrap it in a new class
   or copy it into an app. A sign-in is a `Connection`: a run can be about it, and
   no app keeps a record of it.
-- Do not import an app from an author-surface module. Import only
+- Platform modules that implement the author API must stay independent of
+  app packages. Within those modules, limit Druks imports to
   `druks.accounts`, `druks.workflows`, `druks.workspaces`, `druks.events`,
   `druks.signals`, `druks.db`, `druks.schemas`, `druks.prompts`, `druks.durable`,
-  `druks.apps`, `druks.ui`, and `druks.webhooks`. A reference to `druks.build` or another app in these modules
-  inverts the platform. The builtin apps `core`, `chat`, and `skills` are platform
-  code, so these modules can import them.
+  `druks.apps`, `druks.ui`, `druks.webhooks` and the built-in platform apps
+  `core`, `chat` and `skills`. For imports in an app, use the public imports guide.
 - Internal code takes `session: AsyncSession` as a required parameter. Only
   author code and the seams that bind the registry read `druks.db.db_session()`;
   ruff's banned-api names the seams in `pyproject.toml`.
@@ -114,17 +115,17 @@ For app-surface changes, inspect the proof app at
 - Druks UI shows data and acts on an app's own records. Do not rebuild the
   screens or the settings of a connected service in app pages or app settings.
   The app's Bot changes the service through its API. See "What pages are for"
-  in `docs/writing-an-app.md`.
+  in `docs/druks-ui.md`.
 
 ## Layout
 
 - **Backend:** `backend/druks/` contains FastAPI, DBOS, SQLAlchemy 2.0,
   Pydantic v2, and bundled apps.
 - **Migrations:** `backend/druks/migrations/` contains platform Alembic migrations.
-- **Manifest files:** `backend/druks/manifests/` contains the check, the loader, and
-  the runtime of App, Workflow, Step, Service, and Watcher files, and the check of
-  Agent files. `Agent.load_files` in `backend/druks/agents/` loads an Agent file. An
-  installation keeps its files in `<DRUKS_DATA_DIR>/manifests/`.
+- **Manifest files:** `backend/druks/manifests/` checks all six kinds and loads
+  App, Workflow, Step, Service and Watcher files. `Agent.load_files` in
+  `backend/druks/agents/` loads Agent files. Files live in
+  `<DRUKS_DATA_DIR>/manifests/`.
 - **Services:** `backend/druks/services/` contains the base that every service
   shares and one package for each service of Druks, such as
   `backend/druks/services/github/`. A package holds the card of the service in
@@ -146,68 +147,19 @@ For app-surface changes, inspect the proof app at
   carries phone calls, with its own `pyproject.toml` and lock. Its image builds
   from `deploy/calls/` and has its own release workflow.
 - **Deployment:** `deploy/` contains Compose files, Caddy configuration, and
-  sandbox image inputs. The public runbook is `docs/deployment.md`.
-- **Documentation:** `docs/` contains the public and contributor guides.
+  sandbox image inputs. The public runbook is `docs/operate/deploy.md`.
+- **Documentation:** `docs/` contains the public site. Contributor guides live in `contributing/`.
 - **CI:** `.github/workflows/` contains PR checks and the release-image build.
 
 ## Verification
 
-Backend tests need Postgres on `localhost:5432` with user and password `druks`, and
-the `druks_test` database. `DRUKS_TEST_DATABASE_URL` overrides it —
-`DRUKS_DATABASE_URL` is the runtime's and the suite never reads it. DBOS
-integration tests also read `DRUKS_TEST_PG`. Start the development database
-with:
+Run the applicable gates in `contributing/checks.md`. Start the development
+services as described in `contributing/development.md`. For a public API
+change, install and exercise the Field Notes proof app. For Chat end-to-end
+tests, use `contributing/end-to-end.md`. The pull request workflows in
+`.github/workflows/` define the CI checks.
 
-```bash
-docker compose -f deploy/compose.dev.yaml up -d
-```
-
-Run the backend gates:
-
-```bash
-uv run ruff check backend druks-calls
-uv run ruff format --check backend druks-calls
-uv pip install -e backend/tests/druks-field_notes
-uv run pytest backend/ -n auto --maxprocesses=8 --dist worksteal
-```
-
-The suite collects the proof app, so `pytest backend/` fails at collection
-until that editable install has run. `-n auto --maxprocesses=8` runs one pytest-xdist worker per
-CPU, up to eight, and each worker gets its own database and Redis index (see
-`docs/development.md`). Leave `-n` off to debug one test.
-
-Before you push, run `druks-house-rules check --base origin/main`. Druks runs
-the same check on every pull request and posts it as the `druks-house-rules`
-check. Install the command with
-`uv tool install git+https://github.com/getdruks/druks-house-rules@v0.2.0`.
-
-If the public app surface changed, also install and exercise the proof
-app as described in `docs/development.md`.
-
-Run the frontend gates:
-
-```bash
-npm --prefix frontend run lint
-npm --prefix frontend test
-npm --prefix frontend run build
-```
-
-Run the end-to-end lane against the stack that
-`frontend/e2e/install-stack.sh` installs. `docs/development.md` describes a
-local run:
-
-```bash
-npm --prefix frontend run test:e2e
-```
-
-Run the calls server's tests from `druks-calls/`:
-
-```bash
-uv run --locked pytest
-```
-
-The PR workflows in `.github/workflows/on-pull-request-*.yml` are the source of
-truth for CI, including the proof-app install phase.
+Before pushing, run `druks-house-rules check --base origin/main`.
 
 ## Commits
 
@@ -222,20 +174,28 @@ Do not add a second commit to squash later.
 
 ## Documentation discipline
 
-- Put product behavior, setup, operations, troubleshooting, and app author
-  contracts in the appropriate public guide. Keep this file limited to task
-  routing, architectural boundaries, and contributor rules.
-- Link to one canonical explanation instead of copying it into multiple pages.
-- Document a service on the page of its provider in `docs/services/`, and give
-  it one row in `docs/services.md`. `configuration.md`, `manifest-files.md`, and
-  `writing-an-app.md` explain each mechanism once and link to the service pages.
-  Do not add a section, a list entry, or an example to them for one service.
-  Link to the reference of the provider's API. Do not describe that API again.
-  A manual check of a change goes in the pull request, not in the docs.
-- Make sure that behavioral claims match current source and focused tests. Distinguish
-  framework capabilities from `software_factory` behavior and guarantees from policy.
-- If contributor routing, repository structure, commands, or an architectural
-  invariant changes, update this file.
+1. Name the reader and the question that changed. If no reader action or
+   contract changed, leave the public guides alone.
+2. Read the owning page in full. Search the site for the same fact and its
+   previous name. Rewrite the answer in place. Remove other explanations.
+3. Give each page one job. A chooser links to answers. A procedure ends at
+   an observable result. A reference describes one object. A diagnosis starts
+   with a symptom. Move a second task to its owner. Never append a change log.
+4. Keep one working example. Put a warning before a risky step. Delete any
+   sentence that repeats a heading, example, table or adjacent sentence.
+5. Give a service one row in `docs/services.md`. List its slug and sandbox
+   host in `docs/connect/hosts.md`. Keep setup and grants on the provider
+   page. Link related recipes, events and client methods there. Keep provider
+   details out of shared guides. Link upstream for vendor API payloads.
+6. Verify claims against current code and tests. Distinguish platform behavior,
+   included apps and examples a reader can build. Keep manual test reports
+   in the pull request.
+7. Read each phrase in context, from sidebar to result. Group choices that
+   answer the same question. Name who can act and what they already need.
+   Check link text against the destination. Follow the next link as that
+   reader and remove any implied step that belongs to a different path.
+8. Update navigation, product links and this read map when their targets move.
+   Run the checks in `contributing/documentation.md`.
 
 ## Style
 

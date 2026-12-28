@@ -5,7 +5,7 @@ from druks.services import Service, auth
 
 class Zoom(Service):
     description = "Reads the recordings of Zoom meetings. Each person signs in to their own Zoom."
-    docs = "https://docs.druks.ai/configuration#zoom"
+    docs = "https://docs.druks.ai/services/zoom#connect-zoom"
     host = "api.zoom.us"
     required = False
 
