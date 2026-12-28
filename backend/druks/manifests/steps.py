@@ -102,6 +102,7 @@ from druks.services.github.exceptions import (
     GitHubUnavailableError,
     RepositoryNotFoundError,
 )
+from druks.signals import publish
 from druks.webhooks import WebhookEvent
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
@@ -782,13 +783,17 @@ def declare_steps(
             )
             attributes["dispatch"] = classmethod(run_tick)
         else:
-            # A timer starts its run once, so a failure that passes gets more attempts.
-            attributes["schedule.time"] = step(
-                lambda self, row_id, time, account_id: list_timer_starts(
+
+            async def read_time(
+                self: Workflow, row_id: int, time: datetime, account_id: str | None
+            ) -> list[dict]:
+                starts = await list_timer_starts(
                     self, workflow, row_id=row_id, time=time, account_id=account_id
-                ),
-                retries=4,
-            )
+                )
+                return await name_accounts(starts)
+
+            # A timer starts its run once, so a failure that passes gets more attempts.
+            attributes["schedule.time"] = step(read_time, retries=4)
     return attributes
 
 
@@ -2654,7 +2659,8 @@ def get_listed_start(
     sign-in, or on no row, as plain JSON: a step returns it, and ``start_listed`` starts
     it. It holds the id and the key of the row, so the start reads no row.
     ``account_id`` is the account of the run, or None for the account of the caller.
-    ``label`` is how a feed line names the start."""
+    ``owner`` is the only account that sees the row, if it has one. ``label`` is how a
+    feed line names the start."""
     name = listener.manifest.name
     return {
         "workflow": listener.kind,
@@ -2662,6 +2668,7 @@ def get_listed_start(
         "key": row.key if row else None,
         "inputs": inputs,
         "account": account_id,
+        "owner": row.owner_id if row else None,
         "label": f"{name} on row {row.id}" if row else name,
     }
 
@@ -2699,7 +2706,7 @@ async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[d
         listener = registry.get_workflow(entry["workflow"])
         subject = None
         if entry["row"]:
-            subject = {"type": listener.subject.subject_type, "id": entry["row"]}
+            subject = {"type": listener._get_row_type(), "id": entry["row"]}
         try:
             run_id = await listener._start(
                 entry["inputs"],
@@ -2740,10 +2747,24 @@ async def start_from_trigger(listed: list[dict], trigger: str) -> list[dict]:
     async def announce(session: AsyncSession) -> None:
         for entry in refused:
             line = f"{entry['label']}: {entry['reason']}"
-            subject = registry.get_workflow(entry["workflow"]).subject
-            if entry["row"] and subject is not Connection:
+            workflow = registry.get_workflow(entry["workflow"])
+            if workflow._box_row:
+                # The row is in the apps database, and the start holds its key.
+                topic, facts = "workflow.not_started", {"summary": line}
+                subject = {"type": workflow._get_row_type(), "id": entry["row"]}
+                await Event.emit(
+                    session,
+                    type=topic,
+                    subject=subject,
+                    key=entry["key"],
+                    facts=facts,
+                    app=workflow.app,
+                    row_owner=entry["owner"],
+                )
+                await publish(topic, subject=subject, **facts)
+            elif entry["row"] and workflow.subject is not Connection:
                 # A row that is gone has no feed.
-                if row := await session.get(subject, entry["row"]):
+                if row := await session.get(workflow.subject, entry["row"]):
                     await Event.announce(session, row, "workflow.not_started", {"summary": line})
             else:
                 logger.info("%s did not start %s", trigger, line)
@@ -2970,7 +2991,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     connection = await Connection.get_or_none(sign_in) if sign_in else None
     listed = []
     for app in registry.app_registry.all():
-        if not app.has_app_file:
+        if not app.manifest:
             continue
         # A person lets an app save the items of a live sign-in of theirs in Settings, while
         # the person can use the app.
@@ -3423,8 +3444,9 @@ async def list_timer_starts(
     starts the run in its body.
 
     A timer with no account, which ``set_held_timers`` sets, starts as the owner of the
-    row when the row belongs to one account, else as the default account, as a tick does.
-    A row with an empty need holds that as the ``reason`` of its start."""
+    row when the row belongs to one account, else as the default account, which
+    ``name_accounts`` gives. A row with an empty need holds that as the ``reason`` of its
+    start."""
     cls = type(self)
     async with step_session() as session:
         table = cls.subject.__table__
@@ -3434,10 +3456,18 @@ async def list_timer_starts(
         # A removed row holds no time. Python compares two times by their instant.
         if held == time:
             row = await session.get(cls.subject, row_id)
-            account = await Account.get_for_run(session, account_id or row.owner_id)
-            start = get_listed_start(cls, row, inputs={}, account_id=account.id)
+            start = get_listed_start(cls, row, inputs={}, account_id=account_id or row.owner_id)
             return [await check_listed(session, start, row)]
     return []
+
+
+async def name_accounts(starts: list[dict]) -> list[dict]:
+    """``starts`` of a timer, each with the default account when it has none. The apps box
+    has no accounts, so core does this after the box lists them."""
+    async with step_session() as session:
+        for start in starts:
+            start["account"] = (await Account.get_for_run(session, start["account"])).id
+    return starts
 
 
 @DBOS.workflow(name=constants.TIMER_WORKFLOW)
@@ -3457,45 +3487,46 @@ async def run_timer(kind: str, row_id: int, time: str, account_id: str | None) -
 
 
 async def set_held_timers(app: type[App]) -> None:
-    """The ``on_startup`` of an App file. Set the timer of each row that holds a time
-    ahead in the ``time`` field that the ``onSchedule`` of a workflow names, as
-    ``actions.set_timers`` does for a write. A row that has its timer keeps it, with the
-    account of its write. A timer set here has no account, as the row does not record who
-    wrote the time, so ``list_timer_starts`` lists its run as the owner of the row, else as
-    the default account. So a row that held its time before the file named the field
-    gets its run, and so does each row after DBOS lost its timers."""
-    manifest = app.manifest
-    module = sys.modules[f"{app.package}.manifest"]
-    records = {record.name: record for record in manifest.records}
+    """The ``on_startup`` of an App file: set the timers that ``list_held_timers`` lists."""
+    await enqueue_held_timers(await list_held_timers(app))
+
+
+async def list_held_timers(app: type[App]) -> dict[str, list[dict]]:
+    """A timer for each row of ``app`` that holds a time ahead in the ``time`` field that
+    the ``onSchedule`` of a workflow names, by the kind of the workflow. Each one is the
+    ``row_id`` and the ``time`` that ``actions.enqueue_timer`` takes."""
     now = datetime.now(UTC)
+    timers = {}
     async with step_session() as session:
-        for workflow in manifest.workflows:
-            schedule = workflow.runs.on_schedule
-            if workflow.record and schedule and not is_cron(schedule):
-                table = getattr(module, workflow.record).__table__
-                held = (
-                    await session.execute(
-                        select(table.c.id, table.c[schedule]).where(table.c[schedule] > now)
-                    )
-                ).all()
-                for row_id, time in held:
-                    await actions.set_timers(
-                        session,
-                        module,
-                        [workflow],
-                        records[workflow.record],
-                        row_id=row_id,
-                        values={schedule: time},
-                    )
-                logger.info(
-                    "%s.%s: %d rows hold a time ahead in %s, and each has its timer. A timer "
-                    "that Druks set at its start runs as the owner of the row, else as the "
-                    "default account.",
-                    app.name,
-                    workflow.name,
-                    len(held),
-                    schedule,
-                )
+        for workflow in app.workflows.all():
+            if hasattr(workflow, "schedule.time"):
+                table = workflow.subject.__table__
+                held = table.c[workflow.manifest.runs.on_schedule]
+                rows = await session.execute(select(table.c.id, held).where(held > now))
+                timers[workflow.kind] = [
+                    {"row_id": row_id, "time": time.astimezone(UTC).isoformat()}
+                    for row_id, time in rows
+                ]
+    return timers
+
+
+async def enqueue_held_timers(timers: dict[str, list[dict]]) -> None:
+    """Set ``timers``, which ``list_held_timers`` gives, as ``actions.set_timers`` does for
+    a write. A row that has its timer keeps it, with the account of its write. A timer set
+    here has no account, as the row does not record who wrote the time, so
+    ``list_timer_starts`` lists its run as the owner of the row, else as the default
+    account. So a row that held its time before the file named the field gets its run,
+    and so does each row after DBOS lost its timers."""
+    async with step_session() as session:
+        for kind, held in timers.items():
+            for timer in held:
+                await actions.enqueue_timer(session, kind, account_id=None, **timer)
+            logger.info(
+                "%s: %d rows hold a time ahead, and each has its timer. A timer that Druks set "
+                "at its start runs as the owner of the row, else as the default account.",
+                kind,
+                len(held),
+            )
 
 
 async def write_fields(

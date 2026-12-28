@@ -1,0 +1,114 @@
+"""What core asked the apps box for: the next step of a run, or a route of an app."""
+
+from contextvars import ContextVar
+
+from pydantic import RootModel
+from pydantic_core import to_jsonable_python
+from sqlalchemy.ext.asyncio import AsyncSession
+from uuid_utils.compat import uuid7
+
+from druks.durable.exceptions import WorkflowError
+
+from .exceptions import StartUnconfirmedError
+from .models import Action
+from .schemas import PageNeeds, RouteRequest, WebhookRequest
+
+
+class BoxCall:
+    """One call of core. The actions that it saves have its ``id``."""
+
+    # The webhook delivery that core asks about.
+    delivery: dict | None = None
+
+    def __init__(self, id: str, *, account_id: str | None) -> None:
+        self.id = id
+        self.account_id = account_id
+
+    def get_app(self) -> str | None:
+        """The name of the app that core called. None for a Workflow file."""
+        raise NotImplementedError
+
+    async def save_action(
+        self, session: AsyncSession, op: str, name: str, **fields: object
+    ) -> None:
+        """Save the operation ``op``, which core does after the call. It commits with the
+        writes of ``session``, so a box that stops loses both or none."""
+        try:
+            fields = to_json_value(fields)
+        except ValueError as error:
+            raise WorkflowError(
+                f"The apps box cannot save {op} {name} as JSON: {error}. Pass plain values."
+            ) from error
+        session.add(
+            Action(
+                call_id=self.id,
+                app=self.get_app(),
+                account_id=self.account_id,
+                delivery=self.delivery,
+                op=op,
+                name=name,
+                fields=fields,
+            )
+        )
+        await session.flush()
+
+
+class RouteCall(BoxCall):
+    """The request of a person or an agent for one route."""
+
+    def __init__(self, request: RouteRequest) -> None:
+        super().__init__(request.id, account_id=request.account_id)
+        self.request = request
+        # The workflow whose start the person of the chat must confirm first.
+        self.unconfirmed_start = ""
+        # The subjects of the page whose statuses core puts in the answer, by their mark.
+        self.marked_subjects: dict[str, tuple[str, str]] = {}
+
+    def get_app(self) -> str | None:
+        return self.request.app
+
+    async def start(self, session: AsyncSession, kind: str, **fields: object) -> str:
+        """Save the start of a run of ``kind``, and return the id that the run gets."""
+        if self.request.refuses_starts:
+            self.unconfirmed_start = kind
+            raise StartUnconfirmedError(f"The person did not confirm the start of {kind}.")
+        run_id = str(uuid7())
+        await self.save_action(
+            session, "start", kind, run_id=run_id, caller=self.request.caller, **fields
+        )
+        return run_id
+
+    def mark_statuses(
+        self, subjects: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], RootModel[str]]:
+        """A mark for the status of each subject. Core has the runs, and puts the status in
+        the place of the mark."""
+        # Only core and this call know the id, so no text of an app is a mark by accident.
+        self.marked_subjects = {
+            f"status:{self.id}:{index}": subject for index, subject in enumerate(subjects)
+        }
+        return {subject: RootModel[str](mark) for mark, subject in self.marked_subjects.items()}
+
+
+class WebhookCall(RouteCall):
+    """A question of core about a request to a webhook."""
+
+    def __init__(self, request: WebhookRequest) -> None:
+        super().__init__(request)
+        self.delivery = request.delivery.model_dump() if request.delivery else None
+
+
+# The request that the running route answers. It is None in web and in a step.
+current_route_call: ContextVar[RouteCall | None] = ContextVar("current_route_call", default=None)
+
+
+def get_page_needs() -> PageNeeds | None:
+    """What core sent for the page that the apps box makes. None in web."""
+    route_call = current_route_call.get()
+    return route_call.request.needs if route_call else None
+
+
+def to_json_value(value: object) -> object:
+    """``value`` as plain JSON values. JSON has no NaN and no infinity, and they become
+    null."""
+    return to_jsonable_python(value, inf_nan_mode="null")
