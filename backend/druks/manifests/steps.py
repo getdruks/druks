@@ -87,12 +87,8 @@ from druks.sandbox.datastructures import SandboxSecret
 from druks.sandbox.exceptions import CommitNotFoundError, SandboxDownloadError
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from druks.services import exceptions as service_errors
 from druks.services.base import Connection, ServiceField
-from druks.services.exceptions import (
-    OauthRefreshError,
-    ServiceDisabledError,
-    ServiceNotConnectedError,
-)
 from druks.services.github import Github
 from druks.services.github.exceptions import (
     GitHubOwnerUnknownError,
@@ -840,9 +836,9 @@ def declare_step(
 
     A step with ``call`` is two methods too. ``step.<name>`` fills each argument of ``with``
     and checks its type. It then calls the method of the client of the
-    service, with no box. For a service that people sign in to, the client acts with the
-    sign-in that the step gets for its ``access``, as a box gets one. For another service,
-    the client acts with the card. For an object, each output takes the key that ``from``
+    service, with no box. The client acts with the sign-in that the step gets for its
+    ``access``, or with the card when the step has no ``access``.
+    For an object, each output takes the key that ``from``
     names or its own name. A dot in ``from`` can select a key inside an object.
     A file argument gives the client the stored file. When the client gives
     a file, Druks stores it in this checkpoint and each file output takes its id.
@@ -1191,6 +1187,11 @@ def declare_step(
             async with step_session():
                 for slug, sign_in in held.items():
                     handle = getattr(declarer, slug)
+                    if not await handle.service.signs_people_in():
+                        raise FatalError(
+                            f"The step '{workflow_step.name}' of the workflow '{self.kind}' "
+                            f"did not run: {service_errors.NoSignInError(handle.service)}"
+                        )
                     connection = await handle.get(sign_in)
                     failure = (
                         f"The step '{workflow_step.name}' of the workflow '{self.kind}' did "
@@ -1451,7 +1452,9 @@ def declare_step(
             slug, _, method = workflow_step.call.partition(".")
             service = registry.service_registry.get(slug)
             if not service:
-                raise FatalError(f"{failure} did not run: {ServiceDisabledError(slug)}")
+                raise FatalError(
+                    f"{failure} did not run: {service_errors.ServiceDisabledError(slug)}"
+                )
             client_type = inspect.signature(service.get_client, eval_str=True).return_annotation
             signature = inspect.signature(getattr(client_type, method), eval_str=True)
             arguments = {}
@@ -1488,7 +1491,7 @@ def declare_step(
                         arguments[name] = await actions.get_file(
                             session, registry.get_app(self.app), name, file_id
                         )
-                    if service.Authentication.has_sign_in():
+                    if workflow_step.access:
                         # ``shape`` checked the sign-in in this checkpoint.
                         connection = await Connection.get_or_none(get_held(given, acting)[slug])
                         client = await service.get_client(connection)
@@ -1496,7 +1499,10 @@ def declare_step(
                         client = await service.get_client()
             except HTTPException as error:
                 raise FatalError(f"{failure} did not run. {error.detail}") from error
-            except (ServiceNotConnectedError, OauthRefreshError) as error:
+            except (
+                service_errors.ServiceNotConnectedError,
+                service_errors.OauthRefreshError,
+            ) as error:
                 raise FatalError(f"{failure} did not run: {error}") from error
             called = f"{failure} called {workflow_step.call}"
 
@@ -1991,6 +1997,8 @@ async def find_user_sign_ins(
     started_at = (await session.get(Run, run.workflow_id)).created_at
     for slug in sorted({entry.partition(".")[0] for entry in workflow_step.access}):
         service = getattr(app, slug).service
+        if not await service.signs_people_in():
+            raise FatalError(f"{failure}: {service_errors.NoSignInError(service)}")
         connections = [
             Connection(service, row) for row in owned if row.audience == Audience.service(slug)
         ]
@@ -2127,7 +2135,7 @@ async def get_box_secrets(
         slug, _, field = name.partition(".")
         service = registry.service_registry.get(slug)
         if not service:
-            raise ServiceDisabledError(slug)
+            raise service_errors.ServiceDisabledError(slug)
         if field in vars(service.fields):
             secrets.append(getattr(service.fields, field))
         else:
@@ -2135,13 +2143,13 @@ async def get_box_secrets(
             async with step_session():
                 grant = await service.get_grant()
                 if not grant:
-                    raise ServiceNotConnectedError(slug)
+                    raise service_errors.ServiceNotConnectedError(slug)
                 host = await service.get_host()
             secrets.append(SandboxSecret(name=f"{slug}_{field}", secret_id=grant.id, host=host))
     for slug, sign_in in held.items():
         service = registry.service_registry.get(slug)
         if not service:
-            raise ServiceDisabledError(slug)
+            raise service_errors.ServiceDisabledError(slug)
         async with step_session():
             host = await service.get_host()
         secrets.append(
@@ -2594,7 +2602,8 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     Each record with ``saves``, in the order of the records of its file, saves one row
     as ``save_row`` says. The event of a watcher names its sign-in in ``sign_in``. Such an
     event saves a row only for an app that the live sign-in lists and that the person who
-    signed in can use, and the row takes that person. A workflow with a record starts on
+    signed in can use. Only a workflow on a sign-in takes this event directly.
+    For other events, a workflow with a record starts on
     each row whose key ``subject`` gives or, without ``subject``, whose key equals the value
     of the event with the name of the key. Druks reads the rows in the order of the ids,
     so a workflow finds the row that the same event saved. A value that does not fit the
@@ -2637,6 +2646,14 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     for listener in registry.iter_workflows():
         manifest = listener.manifest
         if not manifest or name not in manifest.runs.on_event:
+            continue
+        if sign_in and listener.subject is not Connection:
+            logger.warning(
+                "The event %s carries a sign-in. Druks skipped %s because other people "
+                "can see its runs.",
+                name,
+                listener.kind,
+            )
             continue
         run = manifest.runs.on_event[name]
         rows = [None]
@@ -2785,9 +2802,9 @@ async def save_row(
     field that lists a record, a ``user`` field, a ``file`` field and an approval take
     nothing. A row with the key of the event takes the values that differ. Else Druks
     adds the row, and two deliveries with one new key make one row: the second one
-    updates it. ``connection`` is the sign-in of the event of a watcher on a sign-in. A
-    row that it adds, or a row whose one ``user`` field is empty, takes the person who
-    signed in there. ``given`` is what the templates of the delivery read: ``event`` and
+    updates it. When the event has a sign-in and the record has one ``user`` field,
+    Druks writes the person who signed in if that field is empty.
+    ``given`` is what the templates of the delivery read: ``event`` and
     ``now``.
 
     A new row starts each workflow that runs ``onRecordAdd`` on the record, as
@@ -2879,12 +2896,11 @@ async def save_row(
     except HTTPException as error:
         logger.info("The event %s saved no %s: %s", name, record.name, error.detail)
         return []
-    # The check gives a record that saves the event of a watcher on a sign-in one ``user``
-    # field. It takes the person who signed in when it is empty.
-    user = next((field.name for field in record.fields if field.type == "user"), None)
-    person = connection.row.account if connection and user else None
-    if person:
-        columns[user] = person.id
+    users = [field.name for field in record.fields if field.type == "user"]
+    user = users[0] if connection and len(users) == 1 else None
+
+    if user:
+        columns[user] = connection.account_id
     row_id = await session.scalar(
         pg_insert(table).values(columns).on_conflict_do_nothing().returning(table.c.id)
     )
@@ -2907,7 +2923,7 @@ async def save_row(
             if workflow.record == record.name and workflow.runs.on_record_add
         ]
     row_id = await session.scalar(select(table.c.id).filter_by(**identity))
-    if person and await session.scalar(select(table.c[user]).where(table.c.id == row_id)):
+    if user and await session.scalar(select(table.c[user]).where(table.c.id == row_id)):
         del columns[user]
     updated = await actions.update_columns(
         session, module, manifest.workflows, record, records, row_id=row_id, columns=columns
