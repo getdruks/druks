@@ -452,3 +452,14 @@ def test_json_log_format_takes_over_the_loggers_of_dbos_fastmcp_and_uvicorn(tmp_
         ("uvicorn.error", "Started server process [7]"),
         ("uvicorn.access", '127.0.0.1:5000 - "GET /health HTTP/1.1" 200'),
     ]
+
+
+def test_the_apps_database_is_on_the_server_of_the_core_database(tmp_path):
+    settings = Settings(
+        data_dir=tmp_path, database_url="postgresql+psycopg://me:p%40ss@db:6432/core"
+    )
+
+    assert (
+        settings.apps_database_url.get_secret_value()
+        == "postgresql+psycopg://me:p%40ss@db:6432/druks_apps"
+    )

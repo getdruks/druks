@@ -121,6 +121,7 @@ For app-surface changes, inspect the proof app at
 - **Backend:** `backend/druks/` contains FastAPI, DBOS, SQLAlchemy 2.0,
   Pydantic v2, and bundled apps.
 - **Migrations:** `backend/druks/migrations/` contains platform Alembic migrations.
+  `backend/druks/apps_box/migrations/` contains those of the apps database.
 - **Manifest files:** `backend/druks/manifests/` contains the check, the loader, and
   the runtime of App, Workflow, Step, Service, and Watcher files. An installation
   keeps its files in `<DRUKS_DATA_DIR>/manifests/`.

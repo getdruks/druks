@@ -474,6 +474,7 @@ def test_compose_plane_env_additions_survive_rerender(tmp_path):
         env_path.read_text()
         + "DRUKS_UID=1000\nDRUKS_DOCKER_GID=988\nDRUKS_SBX_HOME=/home/op\n"
         + "DRUKS_CHANNEL=stable\nDRUKS_SANDBOX_TAG=v0.17.0\n"
+        + "DRUKS_APPS_DATABASE_HOST=172.17.0.1\n"
         + "COMPOSE_FILE=compose.yaml:compose.override.yaml\nCOMPOSE_PROFILES=hosted\n"
     )
 
@@ -485,6 +486,8 @@ def test_compose_plane_env_additions_survive_rerender(tmp_path):
     assert values["DRUKS_SBX_HOME"] == "/home/op"
     assert values["DRUKS_CHANNEL"] == "stable"
     assert values["DRUKS_SANDBOX_TAG"] == "v0.17.0"
+    assert values["DRUKS_APPS_DATABASE_HOST"] == "172.17.0.1"
+    assert "DRUKS_APPS_DATABASE_HOST" not in _read_secrets(env_path)
     assert "DRUKS_CHANNEL" not in _read_secrets(env_path)
     assert "DRUKS_SANDBOX_TAG" not in _read_secrets(env_path)
     assert values["COMPOSE_FILE"] == "compose.yaml:compose.override.yaml"
