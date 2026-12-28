@@ -8,18 +8,24 @@ import pytest
 import requests
 from conftest import capture_spans, reset_tracing
 from druks import tracing
+from druks.accounts.dependencies import (
+    current_account,
+    current_session_account,
+    require_operator,
+)
 from druks.api.routes import router as health_router
 from druks.database import create_async_engine_from_url
 from druks.durable.live import EventStream
 from druks.settings import get_settings
 from druks.testing import TEST_DATABASE_URL, asgi_client, make_settings
 from druks.tracing import init_tracing
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from sqlalchemy import text
+from starlette.requests import HTTPConnection
 
 COLLECTOR = "https://collector.example.com/v1/traces"
 TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
@@ -129,6 +135,10 @@ async def probe(spans, outside_service):
         async with engine.connect() as connection:
             await connection.execute(text("SELECT :note"), {"note": note})
 
+    @probe.put("/notes/{note}")
+    async def replace_note(note: str, request: Request) -> str:
+        return (await request.body()).decode()
+
     @probe.get("/notes/{note}/stream")
     async def stream_note(note: str) -> EventStream:
         async def poll() -> AsyncIterator[str]:
@@ -190,6 +200,49 @@ async def test_a_span_leaves_with_identifiers_route_templates_and_exception_type
     }
 
 
+async def test_a_request_shows_the_sizes_of_its_bodies(spans, probe):
+    async with asgi_client(probe) as client:
+        await client.put("/notes/7", content=b"twelve bytes")
+
+    [request] = spans()
+    assert request.attributes["http.request.body.size"] == 12
+    # The response is JSON, so the text is in quotes.
+    assert request.attributes["http.response.body.size"] == 14
+    assert not [name for name in request.attributes if ".header." in name]
+
+
+async def test_a_request_names_its_account_by_id_only(spans, druks_db):
+    app = FastAPI()
+    for dependency in (current_account, current_session_account):
+        app.add_api_route(
+            f"/{dependency.__name__}", lambda: None, dependencies=[Depends(dependency)]
+        )
+    app.add_api_route("/webhook", lambda: None)
+    tracing.instrument_app(app)
+
+    async with asgi_client(app) as client:
+        for path in ("/current_account", "/current_session_account", "/webhook"):
+            assert (await client.get(path)).status_code == 200
+    # The upgrade of a WebSocket resolves its operator in its route.
+    with trace.get_tracer(__name__).start_as_current_span("socket"):
+        account = await require_operator(
+            druks_db, HTTPConnection({"type": "websocket", "headers": []})
+        )
+
+    accounts = {
+        span.name: span.attributes.get("druks.account_id")
+        for span in spans()
+        if span.name == "socket" or span.name.startswith("GET /")
+    }
+    assert accounts == {
+        "GET /current_account": account.id,
+        "GET /current_session_account": account.id,
+        "GET /webhook": None,
+        "socket": account.id,
+    }
+    assert account.username.encode() not in encode_spans(spans()).SerializeToString()
+
+
 async def test_a_read_leaves_a_trace_unless_its_caller_samples_none(spans, probe):
     async with asgi_client(probe) as client:
         await client.get("/health")
@@ -205,4 +258,7 @@ async def test_a_stream_sends_the_span_of_its_request_and_none_of_its_polls(span
         response = await client.get("/notes/7/stream")
 
     assert response.text == "data: 7\n\n"
-    assert [span.name for span in spans()] == ["GET /notes/{note}/stream"]
+    [request] = spans()
+    assert request.name == "GET /notes/{note}/stream"
+    # A stream does not know its size when it starts.
+    assert "http.response.body.size" not in request.attributes

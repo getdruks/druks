@@ -468,7 +468,11 @@ A trace shows:
   `druks.cost_usd`.
 - A span for each request to Druks, each database statement, and each call
   that Druks makes through httpx. The work in a sandbox has no spans. The span
-  of the step that waits for it covers it.
+  of the step that waits for it covers it. The span of a request to Druks
+  carries the sizes of its bodies in bytes, as `http.request.body.size` and
+  `http.response.body.size`. The sizes come from `Content-Length`, so a stream
+  has no response size. The span also carries the ID of the account that made the
+  request, as `druks.account_id`. A webhook has no account.
 
 Each span names its service, `druks`, as `service.name`. It also names the host
 of the webhook URL as `druks.host`. A collector can then tell one installation
@@ -496,8 +500,9 @@ opens its trace in the collector.
 A span leaves the process with only its identifiers, its route template, and the
 attributes that this section names. Druks removes the rest before the export:
 
-- A request shows its method, its route template, and its status code. Its
-  path and its query do not leave.
+- A request shows its method, its route template, its status code, the sizes of
+  its bodies, and the ID of its account. Its path, its query, and the username of
+  the account do not leave.
 - A call through httpx shows its method, the host that it reached, and its
   status code. Its URL does not leave, with its path, its query, and its user.
 - A statement shows its SQL without the values of its parameters.
