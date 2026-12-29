@@ -2,9 +2,9 @@ from enum import StrEnum
 
 
 class LessonState(StrEnum):
-    # Another person's proposal, not sent to the owner yet.
+    # The person who made the correction has not sent it for review.
     UNSENT = "unsent"
-    # The person kept it back, or the owner had the same rule at the send.
+    # The person kept it back, or the rule already existed.
     WITHDRAWN = "withdrawn"
     PROPOSED = "proposed"
     ACCEPTED = "accepted"

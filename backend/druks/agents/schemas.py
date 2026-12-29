@@ -43,7 +43,7 @@ class AgentRequest(BaseModel):
 
 
 class AgentUpdateRequest(AgentRequest):
-    owner_id: str = Field(alias="ownerId")
+    owner_id: NonBlank | None = Field(alias="ownerId")
     parent_id: NonBlank | None = Field(alias="parentId")
     channel_id: NonBlank | None = Field(alias="channelId")
     number_id: NonBlank | None = Field(alias="numberId")
@@ -52,7 +52,7 @@ class AgentUpdateRequest(AgentRequest):
 
 class AgentPreviewRequest(AgentDraft):
     name: str
-    owner_id: str = Field(alias="ownerId")
+    owner_id: NonBlank | None = Field(alias="ownerId")
 
 
 class AgentResponse(Schema):
@@ -68,7 +68,7 @@ class AgentResponse(Schema):
     services: list[str]
     harness: str
     model: str
-    owner_id: str
+    owner_id: str | None
     is_private: bool
     parent_id: str | None
     channel_id: str | None
@@ -101,7 +101,7 @@ class AgentWorkflowResponse(Schema):
 
 
 class AgentListResponse(AgentResponse):
-    owner: AccountResponse
+    owner: AccountResponse | None
     model_label: str
     activity: AgentActivityResponse
     billing: AgentBillingResponse | None

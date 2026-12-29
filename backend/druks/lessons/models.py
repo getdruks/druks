@@ -11,7 +11,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from druks.accounts.models import Account
 from druks.agents.models import Agent
-from druks.chat.models import Conversation, Message
 from druks.core.models import Uuid7Pk
 from druks.exceptions import ObjectNotFound, ValidationError
 from druks.lessons.constants import LESSONS_CAP
@@ -49,7 +48,6 @@ class Lesson(Model, Uuid7Pk):
         ForeignKey("accounts.id", ondelete="RESTRICT"), default=None
     )
     retired_at: Mapped[datetime | None] = mapped_column(default=None)
-    # The owner wrote this text.
     is_edited: Mapped[bool] = mapped_column(default=False)
     # The first tool call of the conversation that read outside content. It flags the
     # lesson: outside content can carry instructions, so no chat answer decides it.
@@ -78,25 +76,6 @@ class Lesson(Model, Uuid7Pk):
         )
 
     @classmethod
-    async def list_unnoticed_proposals(cls, session: AsyncSession, agent: Agent) -> list[Self]:
-        """The proposals of other people that no conversation of the owner showed yet."""
-        return list(
-            await session.scalars(
-                select(cls)
-                .where(
-                    cls.agent_id == agent.id,
-                    cls.state == LessonState.PROPOSED,
-                    cls.corrected_by != agent.owner_id,
-                    ~select(Message.id)
-                    .join(Conversation, Conversation.id == Message.conversation_id)
-                    .where(Message.lesson_id == cls.id, Conversation.account_id == agent.owner_id)
-                    .exists(),
-                )
-                .order_by(cls.created_at, cls.id)
-            )
-        )
-
-    @classmethod
     async def propose(
         cls,
         session: AsyncSession,
@@ -108,7 +87,7 @@ class Lesson(Model, Uuid7Pk):
         replaces: Sequence[str] = (),
         outside_read: dict | None = None,
     ) -> Self:
-        """Another person's proposal stays unsent until that person sends it to the owner."""
+        """People who cannot change the agent choose whether to send their correction."""
         if threats := scan_for_threats(text):
             raise ValidationError(f"The text holds what the scan blocks: {', '.join(threats)}.")
         lessons = await cls._list_known(session, agent_id=agent_id, corrected_by=corrected_by)
@@ -126,13 +105,13 @@ class Lesson(Model, Uuid7Pk):
                 "The proposal names a lesson that it replaces more than once. Name each "
                 "lesson once."
             )
-        state = LessonState.PROPOSED
-        if corrected_by != await session.scalar(select(Agent.owner_id).where(Agent.id == agent_id)):
-            state = LessonState.UNSENT
+        # A review holds the account and the agent that it read before its model call.
+        account = await session.get_one(Account, corrected_by, populate_existing=True)
+        agent = await session.get_one(Agent, agent_id, populate_existing=True)
         lesson = cls(
             agent_id=agent_id,
             text=text,
-            state=state,
+            state=LessonState.PROPOSED if account.can_edit(agent) else LessonState.UNSENT,
             replaces=list(replaces),
             conversation_id=conversation_id,
             corrected_by=corrected_by,
@@ -205,7 +184,7 @@ class Lesson(Model, Uuid7Pk):
         logger.info("Lesson %s of agent %s is %s.", self.id, self.agent_id, self.state)
 
     async def send(self, session: AsyncSession) -> None:
-        """Send the unsent proposal to the owner, or withdraw it when the owner has its rule."""
+        """Send the proposal for review. Withdraw it if the rule already exists."""
         await self._lock_accepted(session)
         self._check_unsent()
         lessons = await self._list_known(
@@ -216,7 +195,7 @@ class Lesson(Model, Uuid7Pk):
         else:
             self.state = LessonState.PROPOSED
             await session.flush()
-            logger.info("Lesson %s of agent %s is sent to the owner.", self.id, self.agent_id)
+            logger.info("Lesson %s of agent %s is sent for review.", self.id, self.agent_id)
 
     async def withdraw(self, session: AsyncSession, *, is_known: bool = False) -> None:
         self._check_unsent()
@@ -224,7 +203,7 @@ class Lesson(Model, Uuid7Pk):
         self.decided_by = self.corrected_by
         self.decided_at = self.utc_now()
         await session.flush()
-        withdrawn_by = "Druks: the owner has the rule" if is_known else "the person"
+        withdrawn_by = "Druks because the rule already exists" if is_known else "the person"
         logger.info(
             "Lesson %s of agent %s is withdrawn by %s.", self.id, self.agent_id, withdrawn_by
         )
@@ -276,7 +255,7 @@ class Lesson(Model, Uuid7Pk):
         if self.state != LessonState.UNSENT:
             raise ValidationError(
                 f"The lesson is {self.state} already. Only the person who made the correction "
-                "sends an unsent lesson to the owner, or keeps it back."
+                "can send the lesson or keep it back."
             )
 
     async def edit(self, session: AsyncSession, text: str, *, decided_by: Account) -> None:

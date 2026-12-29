@@ -394,6 +394,21 @@ it('lists every model with its reason when none can run the agent', async () => 
   await waitFor(() => expect(within(menu).getAllByText('Connect a subscription in Settings → Providers.')).toHaveLength(4))
 })
 
+it('lets an admin remove the owner only for Everyone', async () => {
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, ownerId: null })
+  renderEditor(admin, agent.id)
+  const owner = await screen.findByLabelText('Owner')
+  const privateAccess = screen.getByRole('radio', { name: /^Only the owner/ })
+  fireEvent.click(privateAccess)
+  expect(screen.queryByRole('option', { name: 'No owner' })).toBeNull()
+  fireEvent.click(screen.getByRole('radio', { name: /^Everyone/ }))
+  fireEvent.change(owner, { target: { value: '' } })
+  expect(screen.getByRole('option', { name: 'No owner' })).toHaveProperty('selected', true)
+  expect(privateAccess).toHaveProperty('disabled', true)
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ ownerId: null })))
+})
+
 it('leaves the agent when an admin makes it private for its new owner', async () => {
   const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, isPrivate: true, channelId: null, ownerId: other.id })
   const { location } = renderEditor(admin, agent.id)

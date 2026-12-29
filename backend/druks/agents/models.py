@@ -35,7 +35,7 @@ from druks.manifests.constants import FOLDER_LOCK
 from druks.models import Model
 from druks.prompts.resolver import render_prompt
 from druks.schedules.models import Schedule
-from druks.services.sign_ins import list_sign_ins
+from druks.services.sign_ins import list_sign_in_names
 from druks.settings import get_settings
 from druks.skills.models import Skill
 from druks.user_settings.models import InstallationSettings
@@ -47,12 +47,16 @@ if TYPE_CHECKING:
 
 class Agent(Model, Uuid7Pk, SoftDelete):
     """An agent a person saves with its own instructions, skills, services, harness and model.
-    Its owner can use it. Everyone can use it when it is public. A draft is the form of
-    the agent editor, kept so that Try it can run it before a save."""
+    Its owner can use it. Everyone can use it when it is public, and a public agent can
+    have no owner. A draft is the form of the agent editor, kept so that Try it can run it
+    before a save."""
 
     __tablename__ = "agents"
     __table_args__ = (
         sqlalchemy.CheckConstraint("kind = 'draft' OR slug IS NOT NULL", name="agents_slug_check"),
+        sqlalchemy.CheckConstraint(
+            "NOT is_private OR owner_id IS NOT NULL", name="agents_private_owner_check"
+        ),
     )
 
     kind: Mapped[str] = mapped_column(
@@ -86,7 +90,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     )
     harness: Mapped[str]
     model: Mapped[str]
-    owner_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    owner_id: Mapped[str | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     is_private: Mapped[bool]
     # A tag that names no agent in this channel reaches this agent.
     channel_id: Mapped[str | None] = mapped_column(default=None, unique=True)
@@ -250,11 +254,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         manifest: spec.Agent,
         *,
         agent: "Agent | None",
-        new_owner: Account,
     ) -> None:
         """Raise ``ValidationError`` or ``AgentConfigError`` when Druks refuses the Agent file
         ``manifest``. ``agent`` is the agent that has the slug of the file. With no such
-        agent, the file makes a new agent of ``new_owner``."""
+        agent, the file makes a new agent."""
         if agent and agent.is_private:
             raise ValidationError(
                 f"The agent {manifest.name!r} is for its owner only, and the agent of a file "
@@ -265,20 +268,16 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             raise ValidationError(
                 f"An agent named {manifest.label!r} already exists. Change label in the file."
             )
-        if agent:
-            owner = await session.get_one(Account, agent.owner_id)
-        else:
-            owner = new_owner
+        if not agent:
             settings = await InstallationSettings.get_or_create(session)
             await cls.check_harness(session, settings.default_harness, settings.default_model)
         await cls.get_skills(session, manifest.skills)
-        await cls.get_services(session, owner, manifest.services)
+        await cls.get_services(session, manifest.services)
 
     @classmethod
     async def list_file_problems(cls, session: AsyncSession) -> dict[str, list[str]]:
         """The problems of each Agent file that Druks refuses, that Druks has not loaded, or
         whose parent no agent has, by file name."""
-        new_owner = await Account.get_default(session)
         rows = await session.execute(
             select(cls.file_name, cls.file_hash).where(cls.is_active, cls.file_name.is_not(None))
         )
@@ -287,7 +286,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         for file_name, (manifest, file_hash) in files.items():
             agent = await cls.get_for_slug(session, manifest.name)
             try:
-                await cls.check_manifest(session, manifest, agent=agent, new_owner=new_owner)
+                await cls.check_manifest(session, manifest, agent=agent)
             except (ValidationError, AgentConfigError) as error:
                 problems[file_name] = [str(error)]
                 continue
@@ -306,80 +305,74 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     @classmethod
     async def load_files(cls, session: AsyncSession) -> None:
         """Make or change the agent of each Agent file of the folder. A refused file changes
-        no agent, except that an agent has no file after its file names another agent. The
-        default account owns a new agent, so nothing loads before it exists."""
-        new_owner = await Account.get_default(session)
-        if new_owner:
-            async with lock(FOLDER_LOCK):
-                file_agents = list(
-                    await session.scalars(
-                        select(cls).where(cls.is_active, cls.file_name.is_not(None))
+        no agent, except that an agent has no file after its file names another agent. A
+        new agent has no owner."""
+        async with lock(FOLDER_LOCK):
+            file_agents = list(
+                await session.scalars(select(cls).where(cls.is_active, cls.file_name.is_not(None)))
+            )
+            files, problems = await asyncio.to_thread(
+                folder.read_agent_files, {agent.file_name for agent in file_agents}
+            )
+            parent_slugs_by_agent = {}
+            for file_name, (manifest, file_hash) in files.items():
+                agent = await cls.get_for_slug(session, manifest.name)
+                try:
+                    await cls.check_manifest(session, manifest, agent=agent)
+                except (ValidationError, AgentConfigError):
+                    continue
+                if agent:
+                    agent.name = manifest.label
+                    agent.description = manifest.description
+                    agent.instructions = manifest.instructions
+                    agent.skills = manifest.skills
+                    agent.services = manifest.services
+                else:
+                    settings = await InstallationSettings.get_or_create(session)
+                    agent = await cls.create(
+                        session,
+                        owner=None,
+                        slug=manifest.name,
+                        name=manifest.label,
+                        description=manifest.description,
+                        instructions=manifest.instructions,
+                        skills=manifest.skills,
+                        services=manifest.services,
+                        harness=settings.default_harness,
+                        model=settings.default_model,
+                        is_private=False,
                     )
-                )
-                files, problems = await asyncio.to_thread(
-                    folder.read_agent_files, {agent.file_name for agent in file_agents}
-                )
-                parent_slugs_by_agent = {}
-                for file_name, (manifest, file_hash) in files.items():
-                    agent = await cls.get_for_slug(session, manifest.name)
-                    try:
-                        await cls.check_manifest(
-                            session, manifest, agent=agent, new_owner=new_owner
-                        )
-                    except (ValidationError, AgentConfigError):
-                        continue
-                    if agent:
-                        agent.name = manifest.label
-                        agent.description = manifest.description
-                        agent.instructions = manifest.instructions
-                        agent.skills = manifest.skills
-                        agent.services = manifest.services
-                    else:
-                        settings = await InstallationSettings.get_or_create(session)
-                        agent = await cls.create(
-                            session,
-                            owner=new_owner,
-                            slug=manifest.name,
-                            name=manifest.label,
-                            description=manifest.description,
-                            instructions=manifest.instructions,
-                            skills=manifest.skills,
-                            services=manifest.services,
-                            harness=settings.default_harness,
-                            model=settings.default_model,
-                            is_private=False,
-                        )
-                    agent.file_name = file_name
-                    agent.file_hash = file_hash
-                    parent_slugs_by_agent[agent] = manifest.parent
-                    # The check of the next file must find the name of this agent.
-                    await session.flush()
-                # An agent has no file after its file left the folder, or after the file
-                # names another agent. A file with a problem keeps its agent, so that a save
-                # on the page does not replace the file.
-                slugs_by_file = {name: manifest.name for name, (manifest, _) in files.items()}
-                for agent in file_agents:
-                    is_in_folder = agent.file_name in files or agent.file_name in problems
-                    slug_of_file = slugs_by_file.get(agent.file_name, agent.slug)
-                    if not is_in_folder or slug_of_file != agent.slug:
-                        agent.file_name = None
-                        agent.file_hash = None
-                # A parent can come from a later file, so the parents come last. A slug that
-                # no agent has gives no parent.
-                for agent, parent_slug in parent_slugs_by_agent.items():
-                    agent.parent_id = await session.scalar(
-                        select(cls.id).where(
-                            cls.is_active, cls.kind == AgentKind.PUBLISHED, cls.slug == parent_slug
-                        )
-                    )
+                agent.file_name = file_name
+                agent.file_hash = file_hash
+                parent_slugs_by_agent[agent] = manifest.parent
+                # The check of the next file must find the name of this agent.
                 await session.flush()
+            # An agent has no file after its file left the folder, or after the file
+            # names another agent. A file with a problem keeps its agent, so that a save
+            # on the page does not replace the file.
+            slugs_by_file = {name: manifest.name for name, (manifest, _) in files.items()}
+            for agent in file_agents:
+                is_in_folder = agent.file_name in files or agent.file_name in problems
+                slug_of_file = slugs_by_file.get(agent.file_name, agent.slug)
+                if not is_in_folder or slug_of_file != agent.slug:
+                    agent.file_name = None
+                    agent.file_hash = None
+            # A parent can come from a later file, so the parents come last. A slug that
+            # no agent has gives no parent.
+            for agent, parent_slug in parent_slugs_by_agent.items():
+                agent.parent_id = await session.scalar(
+                    select(cls.id).where(
+                        cls.is_active, cls.kind == AgentKind.PUBLISHED, cls.slug == parent_slug
+                    )
+                )
+            await session.flush()
 
     @classmethod
     async def create(
         cls,
         session: AsyncSession,
         *,
-        owner: Account,
+        owner: Account | None,
         name: str,
         description: str,
         instructions: str,
@@ -394,6 +387,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         number_id: str | None = None,
         picture: str | None = None,
     ) -> "Agent":
+        owner_id = owner.id if owner else None
+        await cls.check_owner(session, owner_id=owner_id, is_private=is_private)
         if await cls.get_for_name(session, name):
             raise ValidationError(f"An agent named {name!r} already exists.")
         # An Agent file gives the slug. A name with no letter from a to z and no digit gives
@@ -411,16 +406,18 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             description=description,
             instructions=instructions,
             skills=await cls.get_skills(session, skills),
-            services=await cls.get_services(session, owner, services),
+            services=await cls.get_services(session, services),
             harness=harness,
             model=model,
-            owner_id=owner.id,
+            owner_id=owner_id,
             is_private=is_private,
         )
-        await agent.set_parent(session, editor=owner, parent_id=parent_id)
-        await agent.set_channel(session, editor=owner, channel_id=channel_id)
-        await agent.set_number(session, editor=owner, number_id=number_id)
-        await agent.set_picture(session, editor=owner, picture=picture)
+        # The agent of a file has no owner, and none of these.
+        if owner:
+            await agent.set_parent(session, editor=owner, parent_id=parent_id)
+            await agent.set_channel(session, editor=owner, channel_id=channel_id)
+            await agent.set_number(session, editor=owner, number_id=number_id)
+            await agent.set_picture(session, editor=owner, picture=picture)
         session.add(agent)
         await session.flush()
         return agent
@@ -479,7 +476,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         session: AsyncSession,
         *,
         editor: Account,
-        owner_id: str,
+        owner_id: str | None,
         name: str,
         description: str,
         instructions: str,
@@ -501,9 +498,9 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 raise ValidationError(
                     "This agent comes from a file on the server, so it is for Everyone."
                 )
-            await self.check_owner(
-                session, editor=editor, owner_id=owner_id, current_owner_id=self.owner_id
-            )
+            if owner_id != self.owner_id and not editor.is_admin:
+                raise PermissionDenied("Only an admin can change an agent's owner.")
+            await self.check_owner(session, owner_id=owner_id, is_private=is_private)
             freed_ancestor = await self.set_parent(session, editor=editor, parent_id=parent_id)
             becomes_private = not self.is_private and is_private
             if becomes_private:
@@ -523,7 +520,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             self.description = description
             self.instructions = instructions
             self.skills = await self.get_skills(session, skills)
-            self.services = await self.get_services(session, editor, services)
+            self.services = await self.get_services(session, services)
             self.harness = harness
             self.model = model
             self.is_private = is_private
@@ -582,7 +579,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         editor: Account,
         agent_id: str | None,
         start_over: bool,
-        owner_id: str,
+        owner_id: str | None,
         name: str,
         description: str,
         instructions: str,
@@ -622,12 +619,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 published = agent
                 if not editor.can_edit(published):
                     raise PermissionDenied("Only the agent's owner or an admin can preview it.")
-        await cls.check_owner(
-            session,
-            editor=editor,
-            owner_id=owner_id,
-            current_owner_id=published.owner_id if published else editor.id,
-        )
+        current_owner_id = published.owner_id if published else editor.id
+        if owner_id != current_owner_id and not editor.is_admin:
+            raise PermissionDenied("Only an admin can change an agent's owner.")
+        await cls.check_owner(session, owner_id=owner_id, is_private=is_private)
         draft = (
             conversation.agent
             if conversation
@@ -648,7 +643,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         if not start_over:
             await cls.check_harness(session, harness, model)
             draft.skills = await cls.get_skills(session, skills)
-            draft.services = await cls.get_services(session, editor, services)
+            draft.services = await cls.get_services(session, services)
         session.add(draft)
         await session.flush()
         if start_over and conversation:
@@ -662,15 +657,14 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         return conversation
 
     @staticmethod
-    async def check_owner(
-        session: AsyncSession, *, editor: Account, owner_id: str, current_owner_id: str
-    ) -> None:
-        """Only an admin gives an agent another owner. The owner is an operator account."""
-        if owner_id != current_owner_id and not editor.is_admin:
-            raise PermissionDenied("Only an admin can change an agent's owner.")
-        owner = await session.get(Account, owner_id)
-        if not owner or owner.kind != AccountKind.OPERATOR:
-            raise ValidationError("Choose an operator account as the owner.")
+    async def check_owner(session: AsyncSession, *, owner_id: str | None, is_private: bool) -> None:
+        """The owner is an operator account. A private agent has one."""
+        if owner_id:
+            owner = await session.get(Account, owner_id)
+            if not owner or owner.kind != AccountKind.OPERATOR:
+                raise ValidationError("Choose an operator account as the owner.")
+        elif is_private:
+            raise ValidationError("A private agent needs an owner. Choose an operator account.")
 
     async def set_parent(
         self, session: AsyncSession, *, editor: Account, parent_id: str | None
@@ -1100,10 +1094,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         return list(dict.fromkeys(names))
 
     @staticmethod
-    async def get_services(session: AsyncSession, account: Account, names: list[str]) -> list[str]:
+    async def get_services(session: AsyncSession, names: list[str]) -> list[str]:
         """The names, each one time. An agent lists only what ``list_sign_ins`` names: a
         service with a sign-in, or an enabled MCP server."""
-        known_names = {sign_in["name"] for sign_in in await list_sign_ins(session, account)}
+        known_names = await list_sign_in_names(session)
         for name in names:
             if name not in known_names:
                 raise ValidationError(

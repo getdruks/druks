@@ -8,6 +8,8 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps import loader
 from druks.manifests import folder, spec
+from druks.mcp.enums import IdentityMode
+from druks.mcp.models import McpServer
 from druks.registry import get_workflow
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import SkillCollection
@@ -117,26 +119,36 @@ Review the change.
         cli.main()
 
 
-async def test_the_first_account_gets_five_agents_under_the_agent_of_the_last_file(
+async def test_files_load_before_the_first_account_and_sign_in_does_not_reload_them(
     manifests, druks_db, client
 ):
+    server = await McpServer.create(
+        druks_db, name="builds", url="https://builds.example.com/mcp", is_oauth=True
+    )
+    # Each person signs in to this server, so Druks cannot read it for no account.
+    server.identity_mode = IdentityMode.PER_USER
     for number in range(5):
         (manifests / f"child-{number}.md").write_text(
             agent_file(f"child-{number}", f"Child {number}", "parent: release-manager")
         )
-    (manifests / "release.md").write_text(RELEASE)
+    (manifests / "release.md").write_text(
+        agent_file("release-manager", "Release manager", "services: [builds]")
+    )
     await Agent.load_files(druks_db)
-    assert not await Agent.list_public(druks_db)
+    assert len(await Agent.list_public(druks_db)) == 6
+    assert not await Agent.list_file_problems(druks_db)
+    (manifests / "release.md").write_text(RELEASE)
 
     agents = (await client.get("/api/agents")).json()
 
-    owner = await Account.get_default(druks_db)
     settings = await InstallationSettings.get_or_create(druks_db)
     [parent] = [agent for agent in agents if not agent["parentId"]]
     assert parent["slug"] == "release-manager"
+    assert parent["services"] == ["builds"]
     assert [agent["parentId"] for agent in agents if agent["parentId"]] == [parent["id"]] * 5
     assert all(
-        agent["ownerId"] == owner.id
+        agent["ownerId"] is None
+        and agent["owner"] is None
         and not agent["isPrivate"]
         and agent["harness"] == settings.default_harness
         and agent["model"] == settings.default_model
@@ -368,8 +380,10 @@ async def test_removing_the_file_frees_the_agent_at_the_next_start(
     path = manifests / "release.md"
     path.unlink()
     await Agent.load_files(druks_db)
+    admin = await Account.get_default(druks_db)
     response = await client.put(
-        f"/api/agents/{file_agent['id']}", json={**file_agent, "isPrivate": True}
+        f"/api/agents/{file_agent['id']}",
+        json={**file_agent, "isPrivate": True, "ownerId": admin.id},
     )
     assert response.json()["fileName"] is None
     assert response.json()["isPrivate"]

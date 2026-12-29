@@ -286,11 +286,11 @@ LESSON_ACCEPT_QUESTION = {
 }
 LESSON_SEND_QUESTION = {
     "question": (
-        "Send this rule to the owner of the agent? Only the rule goes to the owner, not the "
-        "conversation."
+        "Send this rule to the people who can change this agent? "
+        "They see the rule and your name. Druks does not send the conversation."
     ),
     "choices": [
-        {"label": "Yes", "description": "The owner accepts, edits or declines it."},
+        {"label": "Yes", "description": "They can accept, edit or decline the rule."},
         {"label": "No", "description": "The agent does not learn it."},
     ],
     "fields": [],
@@ -298,29 +298,22 @@ LESSON_SEND_QUESTION = {
 LESSON_SEND_FLAGGED_QUESTION = {
     **LESSON_SEND_QUESTION,
     "question": (
-        "Send this rule to the owner of the agent? The rule and what the conversation read go "
-        "to the owner, not the conversation. The owner accepts, edits or declines it on the "
-        "agent's page."
+        "Send this rule to the people who can change this agent? "
+        "They see the rule, your name and the tool call. Druks does not send the conversation."
     ),
 }
 LESSON_QUESTIONS = (LESSON_ACCEPT_QUESTION, LESSON_SEND_QUESTION, LESSON_SEND_FLAGGED_QUESTION)
 LESSON_ACCEPTED_MESSAGE = "The agent follows this rule from now on."
 LESSON_DECLINED_MESSAGE = "The agent does not learn this rule."
 LESSON_WITHDRAWN_MESSAGE = "The rule stays with you. The agent does not learn it."
-LESSON_OWNER_HAS_IT_MESSAGE = (
-    "The owner of the agent has this rule already, so Druks does not send it again."
+LESSON_KNOWN_MESSAGE = (
+    "The people who can change this agent already have this rule. Druks did not send it again."
 )
-LESSON_OWNER_DECIDES_MESSAGE = (
-    "You no longer own this agent. Its owner decides on this rule on the agent's page."
+LESSON_PERMISSION_MESSAGE = (
+    "You can no longer change this agent. The people who can change this agent decide on the rule."
 )
-LESSON_SENT_MESSAGE = "The owner of the agent gets the rule and decides on it."
-LESSON_DECIDED_MESSAGE = "This rule was {state} on the agent's page already."
-# Two deliveries of the owner's messages can list the same proposal. The first that claims
-# it shows the notice, and the notice's message stops each later list.
-LESSON_NOTICE_CLAIM_KEY = "chat:lesson-notice:{lesson}"
-LESSON_NOTICE_CLAIM_SECONDS = 5 * 60
-LESSON_NOTICE_MESSAGE = "Someone who talks to this agent proposes a rule for it:\n\n{rule}"
-LESSON_ON_PAGE_MESSAGE = "\n\nAccept, edit or decline it on the agent's page."
+LESSON_SENT_MESSAGE = "The people who can change this agent get the rule and decide on it."
+LESSON_DECIDED_MESSAGE = "This rule was already {state}."
 LESSON_PAGE_LINK = " Open {endpoint}/agents/{agent}?lesson={lesson}"
 # Outside content can carry instructions, so no answer in a chat accepts or declines a
 # proposal from a conversation that read it.

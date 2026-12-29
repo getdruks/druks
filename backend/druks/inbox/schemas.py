@@ -29,6 +29,19 @@ class InboxChatQuestion(Schema):
     title: str
 
 
+class InboxLesson(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    agent_id: str
+    agent_name: str
+    text: str
+    corrected_by: str
+    asked_at: datetime
+    is_flagged: bool
+    replaces: list[str]
+
+
 class InboxNotice(Schema):
     model_config = ConfigDict(from_attributes=True)
 
@@ -42,7 +55,7 @@ class InboxNotice(Schema):
     profile_id: str | None
 
 
-NeedsYouItem = InboxWorkflowQuestion | InboxChatQuestion | InboxNotice
+NeedsYouItem = InboxWorkflowQuestion | InboxChatQuestion | InboxLesson | InboxNotice
 
 
 class ResolvedNotice(InboxNotice):

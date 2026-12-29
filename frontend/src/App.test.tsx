@@ -19,6 +19,7 @@ vi.mock('./api/client', () => ({
   api: {
     inboxWaiting: vi.fn(),
     needsYouItems: vi.fn(),
+    changeLesson: vi.fn(),
     inboxUpdates: vi.fn(),
     inboxDone: vi.fn(),
     artifact: vi.fn(),
@@ -446,6 +447,57 @@ describe('Inbox', () => {
     expect(screen.getByText('Druks could not sync Shared, so its skills stay as they were. Offline.')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Open Skills' }).getAttribute('href')).toBe('/settings/skills')
     expect(api.markNotificationRead).not.toHaveBeenCalled()
+  })
+
+  it('shows a proposed lesson and removes it from both counts after acceptance', async () => {
+    const lesson = {
+      id: 'notes', agentId: 'release', agentName: 'Release manager', text: 'Write the release notes.',
+      correctedBy: 'Ana', askedAt: parkedAt, isFlagged: false, replaces: [],
+    }
+    vi.mocked(api.needsYouItems).mockResolvedValueOnce([lesson])
+    vi.mocked(api.inboxWaiting).mockResolvedValueOnce({ total: 1, byPage: {}, byApp: {} })
+    vi.mocked(api.changeLesson).mockResolvedValueOnce(undefined)
+    renderApp('/')
+    await screen.findByRole('heading', { name: lesson.agentName })
+    expect(screen.getByText(lesson.text)).toBeTruthy()
+    expect(screen.getByText('Corrected by Ana')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Open on the agent page' }).getAttribute('href')).toBe('/agents/release?lesson=notes')
+    expect(await screen.findByRole('link', { name: 'Inbox, 1 waiting on you' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+
+    await screen.findByRole('heading', { name: 'Nothing needs you' })
+    expect(api.changeLesson).toHaveBeenCalledWith('release', 'notes', 'accept')
+    expect(screen.getByRole('tab', { name: 'Needs you' })).toBeTruthy()
+    expect(await screen.findByRole('link', { name: 'Inbox' })).toBeTruthy()
+  })
+
+  it.each([
+    { isFlagged: true, replaces: [] },
+    { isFlagged: false, replaces: ['old'] },
+  ])('has no Accept for a lesson that only the agent page shows in full: %o', async (lesson) => {
+    vi.mocked(api.needsYouItems).mockResolvedValue([{
+      id: 'tag', agentId: 'release', agentName: 'Release manager', text: 'Tag the release.',
+      correctedBy: 'Sam', askedAt: parkedAt, ...lesson,
+    }])
+    renderApp('/')
+    await screen.findByRole('button', { name: 'Decline' })
+    expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+  })
+
+  it('shows the refusal on a lesson that another person accepted first', async () => {
+    const lesson = {
+      id: 'tag', agentId: 'release', agentName: 'Release manager', text: 'Tag the release.',
+      correctedBy: 'Sam', askedAt: parkedAt, isFlagged: false, replaces: [],
+    }
+    const refusal = 'The lesson is accepted already. Only a proposal is accepted or declined.'
+    vi.mocked(api.needsYouItems).mockResolvedValue([lesson])
+    vi.mocked(api.changeLesson).mockRejectedValueOnce(new Error(refusal))
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('button', { name: 'Decline' }))
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', refusal)
+    expect(api.changeLesson).toHaveBeenCalledWith('release', 'tag', 'decline')
+    expect(screen.getByText(lesson.text)).toBeTruthy()
   })
 
   it('answers the selected question of six and opens its successor on the same row', async () => {

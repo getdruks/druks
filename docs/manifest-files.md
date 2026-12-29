@@ -2989,7 +2989,7 @@ hyphens. Druks ignores other Markdown files in the folder.
 | `label` | The name that people see. Required. Change this to rename the agent. Its slug stays the same. |
 | `description` | What the agent does. Required. |
 | `skills` | A list of enabled skills. Omit it for no skills. |
-| `services` | A list of services and servers that the owner can select. Omit it for none. |
+| `services` | Services with a host and a sign-in, and enabled MCP servers. Omit it for none. |
 | `parent` | The slug of another agent to show this agent under. Omit it for no parent. |
 
 Run `druks check manifest release-manager.md` to check the shape. Give each
@@ -2998,10 +2998,10 @@ extra keys, a parent that is the agent itself, and two given files with the
 same slug. It does not look up agents, skills or services, and an Agent file
 turns on no service.
 
-Restart Druks to load a file that you add or change on the server. A new
-agent is for **Everyone**. It gets the default account as its owner and the
-installation's default harness and model. On a new installation, Druks loads
-the files when it creates the first account.
+Druks loads Agent files at startup, even before the first account exists.
+Restart Druks after you add or change a file on the server. A new agent is
+for **Everyone** and has no owner. It uses the installation's default
+harness and model. Only admins can change it until an admin assigns an owner.
 
 If a public agent has the slug, Druks changes only its name, description,
 instructions, skills, services and parent. It keeps its id, owner, harness,
@@ -3011,8 +3011,8 @@ the agent without one. The [Agents page](chat.md#save-or-delete-an-agent)
 decides when to show it under its parent.
 
 Druks refuses a file with the wrong shape, the slug of a private agent, a
-`label` that another agent has, a disabled skill or a service the owner cannot
-select. If two files give the same slug, Druks refuses both. A new agent
+`label` that another agent has, a disabled skill or a service that the agent
+cannot use. If two files give the same slug, Druks refuses both. A new agent
 also needs a default harness and model that can run Chat. Druks still starts.
 Each refused agent keeps its last settings and its file. So does an agent
 whose file Druks can no longer read as an Agent file. An admin sees the

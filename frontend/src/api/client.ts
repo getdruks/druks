@@ -389,8 +389,11 @@ export const api = {
     postJSON<Pick<AgentInput, 'name' | 'description' | 'instructions' | 'skills' | 'services' | 'harness' | 'model' | 'isPrivate'>>('/api/agents/draft', { prompt, ...defaults }),
   improveAgentInstructions: (instructions: string) =>
     postJSON<{ instructions: string }>('/api/agents/improve-instructions', { instructions }),
-  agentBilling: (input: Pick<AgentInput, 'harness' | 'model' | 'isPrivate' | 'ownerId'>) =>
-    getJSON<AgentBilling>(`/api/agents/billing?${new URLSearchParams({ harness: input.harness, model: input.model, isPrivate: String(input.isPrivate), ownerId: input.ownerId })}`),
+  agentBilling: ({ harness, model, isPrivate, ownerId }: Pick<AgentInput, 'harness' | 'model' | 'isPrivate' | 'ownerId'>) => {
+    const params = new URLSearchParams({ harness, model, isPrivate: String(isPrivate) })
+    if (ownerId) params.set('ownerId', ownerId)
+    return getJSON<AgentBilling>(`/api/agents/billing?${params}`)
+  },
   agentChannels: () => getJSON<AgentChannel[]>('/api/agents/channels'),
   agentServices: () => getJSON<AgentService[]>('/api/agents/services'),
   agentUsage: (agentId: string) =>
@@ -409,9 +412,7 @@ export const api = {
     getJSON<AgentChat[]>(`/api/agents/${encodeURIComponent(agentId)}/conversations`),
   agentLessons: (agentId: string) =>
     getJSON<AgentLesson[]>(`/api/agents/${encodeURIComponent(agentId)}/lessons`),
-  // The owner or an admin acts on a lesson: accept or decline a proposal, and edit, retire,
-  // roll back or move an accepted lesson to the end of the instructions. Accept takes the
-  // edited text of a proposal.
+  // Accept can include the edited text of a proposal.
   changeLesson: (agentId: string, lessonId: string, action: 'accept' | 'decline' | 'edit' | 'retire' | 'roll-back' | 'move', text?: string) =>
     postNoContent(`/api/agents/${encodeURIComponent(agentId)}/lessons/${encodeURIComponent(lessonId)}/${action}`, text === undefined ? undefined : { text }),
   scheduleRooms: () => getJSON<NotificationChannel[]>('/api/schedules/rooms'),

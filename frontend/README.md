@@ -71,10 +71,10 @@ The column of an app has no icons. Chat uses its own conversation list.
 The dock and the column share one read of `/api/inbox/waiting`. While the
 window is active, the dock reads the counts every 30 seconds. If the open page
 has `isRefreshedWithDock` or a question card, the shell reads it again with
-each new answer. `total` counts your open questions, including questions in
-web chats, and login notices that need action. The Inbox tile shows this
-number. `byApp` gives the count on each
-app tile. For an App file, `byPage` gives the counts in the column by page
+each new answer. `total` counts your open questions, proposed lessons and
+login notices that need action. It includes questions in web chats. The Inbox
+tile shows this number. `byApp` gives the count on each app tile.
+For an App file, `byPage` gives the counts in the column by page
 path. They add up to the tile count. See [The home page of an App
 file](../docs/manifest-files.md#the-home-page-of-an-app-file) for the pages
 that Druks refreshes in this way, and for how it counts rows and questions.
@@ -262,12 +262,13 @@ supplies one shared React instance. See the app-author guide.
 
 ## Inbox and owner links
 
-The [Inbox](../docs/concepts.md#inbox) reads open questions and login notices from
-`/api/inbox/needs-you` every 30 seconds and on window focus. The tab counts
-the items in that list. The dock uses the total from `/api/inbox/waiting`.
-A workflow answer, a reply to a chat question, a provider sign-in or a browser
-profile save refreshes both reads. The page uses the reason, login label
-and expiry or profile id to show the action for a notice. An unread login
+The [Inbox](../docs/concepts.md#inbox) reads open questions, proposed lessons
+and login notices from `/api/inbox/needs-you` every 30 seconds and on window
+focus. The tab counts the items in that list. The dock uses the total from
+`/api/inbox/waiting`.
+A workflow answer, a reply to a chat question, a lesson decision, a provider
+sign-in or a browser profile save refreshes both reads. The page uses the reason,
+login label and expiry or profile id to show the action for a notice. An unread login
 notice or an unread `gate.parked` notice for the account and the same
 question time gives the item a dot. Opening the item calls
 `POST /api/notifications/{notification_id}/read` for that notice.

@@ -16,6 +16,7 @@ import { canEditAgent, serviceSignIn } from '../lib/agents'
 import { cronWords, scheduleCadence } from '../lib/cron'
 import { calendarDaysSince, clockTime, initials, money } from '../lib/format'
 import { harnessLabel, payerLabel } from '../lib/harnessDisplay'
+import { refreshInbox } from '../lib/inbox'
 import { useTimezone } from '../lib/preferences'
 import { ToolRow } from './ChatPage'
 import { refreshSchedules, reportPlace, scheduleEntry } from '../lib/schedules'
@@ -132,7 +133,6 @@ function ChatRow({ chat }: { chat: AgentChat }) {
 function LessonItem({ agentId, lesson, accepted, canEdit, account, isSelected = false }: { agentId: string; lesson: AgentLesson; accepted: AgentLesson[]; canEdit: boolean; account: Account; isSelected?: boolean }) {
   const client = useQueryClient()
   const item = useRef<HTMLLIElement>(null)
-  // A notice in a chat links to the lesson.
   useEffect(() => {
     if (isSelected) item.current?.scrollIntoView({ block: 'center' })
   }, [isSelected])
@@ -141,6 +141,7 @@ function LessonItem({ agentId, lesson, accepted, canEdit, account, isSelected = 
     mutationFn: ({ action, edited }: { action: Parameters<typeof api.changeLesson>[2]; edited?: string }) => api.changeLesson(agentId, lesson.id, action, edited),
     onSuccess: async () => {
       setText(null)
+      if (isProposed) refreshInbox(client)
       await client.invalidateQueries({ queryKey: ['agentLessons', agentId] })
       // A move adds the lesson's text to the instructions.
       await client.invalidateQueries({ queryKey: ['agents', agentId] })
@@ -319,7 +320,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         <div className="agents-detail-meta">
           <span className="druks-badge druks-badge--tinted">{agent.isPrivate ? <Lock size={16} aria-hidden="true" /> : <Users size={16} aria-hidden="true" />}{agent.isPrivate ? 'Only you' : 'Everyone'}</span>
           {agent.channelName && <span className="druks-badge druks-badge--tinted"><Hash size={16} aria-hidden="true" />{agent.channelName}</span>}
-          {agent.ownerId !== account.id && <span className="agents-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>Owned by {agent.owner.username}</span></span>}
+          {agent.owner && agent.ownerId !== account.id && <span className="agents-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>Owned by {agent.owner.username}</span></span>}
           <span className="agents-week">{isCreated && !agent.activity.lastAskAt ? 'New · no runs yet' : <>Last 7 days: <strong>{agent.activity.runs}</strong> {agent.activity.runs === 1 ? 'run' : 'runs'} · <strong>{money(agent.activity.costUsd)}</strong> · <strong>{agent.activity.people}</strong> {agent.activity.people === 1 ? 'person' : 'people'}</>}</span>
         </div>
       </div>
@@ -430,9 +431,9 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
           </>}</dd></div>
           <div className="druks-description-list__item"><dt>Slug</dt><dd><code>{agent.slug}</code><small>The file of a workflow names this agent with <code>agent: {agent.slug}</code>.</small></dd></div>
           <div className="druks-description-list__item"><dt>Workflows</dt><dd><span className="agents-chips">{agent.workflows.map(({ kind, agent: source }) => <span className="druks-badge druks-badge--tinted" key={kind}><code>{kind}</code>{source.startsWith('{{') && ` ${uncapitalize(workflowAgent(source, []))}`}</span>)}</span>{agent.workflows.length === 0 && 'No workflows'}</dd></div>
-          <div className="druks-description-list__item"><dt>Owner</dt><dd><span className="agents-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>{agent.owner.username}{agent.ownerId === account.id && ' (you)'}</span></span></dd></div>
+          <div className="druks-description-list__item"><dt>Owner</dt><dd>{agent.owner ? <span className="agents-person"><span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span><span>{agent.owner.username}{agent.ownerId === account.id && ' (you)'}</span></span> : 'No owner'}</dd></div>
         </dl>
-        {!canEdit && <p className="agents-about-note">Only {agent.owner.username} and the admins can change it. Duplicate it to make your own version.</p>}
+        {!canEdit && <p className="agents-about-note">Only {agent.owner ? `${agent.owner.username} and the admins` : 'admins'} can change it. Duplicate it to make your own version.</p>}
       </section>
     </aside></div>
     {(openSchedule || openId === 'new') && <ScheduleWindow key={openId} agentId={id}

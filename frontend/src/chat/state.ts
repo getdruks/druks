@@ -33,7 +33,7 @@ export interface Message {
   toolCalls: Array<ToolCall & { textOffset: number }>
   /** The question that the agent asked with its reply. The web chat draws it in a web conversation. */
   question: Question | null
-  /** The saved agent's lesson that the reply asks the person about, or tells the owner of. */
+  /** The lesson that the reply refers to. */
   lessonId: string | null
   /** The ids of the saved agent's lessons that the turn which answered the message read. */
   lessonsUsed: string[]

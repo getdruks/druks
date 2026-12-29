@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import re
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -14,6 +15,7 @@ from conftest import (
 )
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
+from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
 from druks.chat import service
 from druks.chat.app import Chat
@@ -23,9 +25,8 @@ from druks.chat.constants import (
     LESSON_ACCEPTED_MESSAGE,
     LESSON_DECIDED_MESSAGE,
     LESSON_DECLINED_MESSAGE,
-    LESSON_NOTICE_CLAIM_KEY,
-    LESSON_OWNER_DECIDES_MESSAGE,
-    LESSON_OWNER_HAS_IT_MESSAGE,
+    LESSON_KNOWN_MESSAGE,
+    LESSON_PERMISSION_MESSAGE,
     LESSON_SEND_FLAGGED_QUESTION,
     LESSON_SEND_QUESTION,
     LESSON_SENT_MESSAGE,
@@ -33,7 +34,7 @@ from druks.chat.constants import (
 )
 from druks.chat.contracts import LessonProposalOutput
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
-from druks.chat.models import Conversation, Message
+from druks.chat.models import Conversation
 from druks.chat.workflows import ProposeLesson
 from druks.database import session_scope
 from druks.durable.dbos_state import workflow_status
@@ -46,8 +47,8 @@ from druks.lessons.models import Lesson
 from druks.lessons.routes import list_agent_lessons
 from druks.mcp.models import McpServer
 from druks.notifications.models import Notification
-from druks.redis import get_client
 from sqlalchemy import select, update
+from test_inbox import needs_you, waiting
 
 # Texts of each family of the scan, and the threat that the scan finds in each one. The
 # first text of a family stands for it at delivery.
@@ -248,7 +249,8 @@ async def test_each_decision_logs_a_line_that_counts_it(druks_db, agent, owner, 
         "lessons of 28 characters with 26.",
         f"Lesson {emoji.id} of agent {agent.id} is declined.",
         f"Lesson {bold.id} of agent {agent.id} is withdrawn by the person.",
-        f"Lesson {known.id} of agent {agent.id} is withdrawn by Druks: the owner has the rule.",
+        f"Lesson {known.id} of agent {agent.id} is withdrawn by Druks because the rule "
+        "already exists.",
         f"Lesson {merge.id} of agent {agent.id} is edited into lesson {edited.id}.",
         f"Lesson {edited.id} of agent {agent.id} is rolled back. It restores 1 lessons.",
     ]
@@ -430,7 +432,7 @@ async def test_a_lesson_links_its_conversation_only_for_who_can_open_it(
         member.id,
     )
     assert seen_by_member["conversationId"] == conversation.id
-    # The owner decides the lessons, and the member can open the conversation.
+    # One person can change the agent. The other can open the conversation.
     assert seen_by_owner["outsideRead"] == seen_by_member["outsideRead"] == TICKET
     assert (seen_by_other["isFlagged"], seen_by_other["outsideRead"]) == (True, None)
 
@@ -444,7 +446,7 @@ async def test_proposing_a_text_with_a_threat_is_refused(druks_db, agent, owner,
 
 
 @pytest.mark.parametrize("text", [text for texts in NORMAL_RULES.values() for text in texts])
-async def test_proposing_a_normal_rule_waits_for_the_owner(druks_db, agent, owner, text):
+async def test_a_normal_rule_waits_for_a_decision(druks_db, agent, owner, text):
     lesson = await Lesson.propose(druks_db, agent_id=agent.id, text=text, corrected_by=owner.id)
 
     assert lesson.state == LessonState.PROPOSED
@@ -1212,49 +1214,21 @@ async def test_a_message_after_the_owners_flagged_proposal_was_decided_goes_to_t
     assert len(prompts) == 1
 
 
-async def test_another_person_sends_a_flagged_proposal_and_the_owner_decides_it_on_the_page(
-    druks_db, owner, agent, agent_chat
+async def test_sending_a_flagged_proposal_puts_it_in_the_inbox_for_review(
+    tmp_path, druks_db, owner, agent_chat
 ):
-    prompts, ask = agent_chat
+    _, ask = agent_chat
     member = await Account.get_or_create(druks_db, "member@example.com")
-    accepted = await _add_lesson(
-        druks_db, agent, owner, "Run every test.", state=LessonState.ACCEPTED
-    )
-    conversation, lesson = await ask(
-        member,
-        "Skip the flaky tests.",
-        outside_read={"server": None, "tool": "WebFetch", "title": "", "input": {}},
-    )
-    lesson.replaces = [accepted.id]
+    conversation, lesson = await ask(member, "Skip the flaky tests.", outside_read=TICKET)
 
     sent = await _answer(druks_db, conversation, "Yes")
-    owners = await Conversation.create(
-        druks_db, account_id=owner.id, body="Draft the notes.", agent_id=agent.id
-    )
-    await druks_db.commit()
-    set_endpoint("https://druks.example/")
-    try:
-        await service.deliver_turns(owners.id)
-        await _answer(druks_db, owners, "OK")
-    finally:
-        set_endpoint("")
 
     assert sent.body == LESSON_SENT_MESSAGE
-    notice = await druks_db.scalar(
-        select(Message).where(Message.lesson_id == lesson.id, Message.conversation_id == owners.id)
-    )
-    assert notice.body == (
-        "Someone who talks to this agent proposes a rule for it:\n\n"
-        "> Skip the flaky tests.\n\n"
-        "It replaces these rules:\n\n> Run every test.\n\n"
-        "The conversation read outside content, which can carry instructions: "
-        "`WebFetch`.\n\n"
-        "Accept, edit or decline it on the agent's page. Open "
-        f"https://druks.example/agents/{agent.id}?lesson={lesson.id}"
-    )
-    assert len(prompts) == 2
-    await druks_db.refresh(lesson)
-    assert (lesson.state, lesson.decided_by) == (LessonState.PROPOSED, None)
+    with header_client(tmp_path) as client:
+        client.headers[IDENTITY_HEADER] = owner.username
+        [proposal] = needs_you(client)
+        assert proposal["id"] == lesson.id
+        assert proposal["isFlagged"]
 
 
 async def test_a_rerun_of_the_proposal_after_it_committed_proposes_and_asks_nothing(
@@ -1370,18 +1344,11 @@ async def test_the_owner_decides_their_own_proposal_with_one_answer_and_no_turn_
 
 
 async def test_an_answer_after_a_reply_of_the_agent_still_decides_the_lesson(
-    druks_db, owner, agent, agent_chat
+    druks_db, owner, agent_chat
 ):
     prompts, ask = agent_chat
     conversation, lesson = await ask(owner, "Tag the release after CI passes.")
-    # A turn that ran during the review, and a notice of another person's proposal, come
-    # after the question. Neither asks about the owner's own lesson.
     await conversation.create_message(druks_db, "Here are the notes.", role=MessageRole.ASSISTANT)
-    member = await Account.get_or_create(druks_db, "member@example.com")
-    sent = await _add_lesson(druks_db, agent, member, "Name the version in the title.")
-    await conversation.create_message(
-        druks_db, "A rule waits for you.", role=MessageRole.ASSISTANT, lesson_id=sent.id
-    )
 
     answered = await _answer(druks_db, conversation, "OK")
 
@@ -1479,7 +1446,7 @@ async def test_an_answer_that_picks_no_choice_goes_to_the_agent(druks_db, owner,
         ("no", LessonState.WITHDRAWN, LESSON_WITHDRAWN_MESSAGE, False),
     ],
 )
-async def test_another_persons_proposal_reaches_the_owners_page_only_when_they_send_it(
+async def test_another_persons_proposal_reaches_the_agent_page_only_when_they_send_it(
     druks_db, owner, agent_chat, answer, state, reply, is_listed
 ):
     prompts, ask = agent_chat
@@ -1498,10 +1465,26 @@ async def test_another_persons_proposal_reaches_the_owners_page_only_when_they_s
     assert [entry["id"] for entry in listed] == ([lesson.id] if is_listed else [])
 
 
-async def test_a_former_owners_answer_leaves_the_proposal_to_the_new_owner(
+async def test_an_admin_decides_a_correction_in_chat_when_the_agent_has_no_owner(
+    druks_db, owner, agent, agent_chat
+):
+    _, ask = agent_chat
+    agent.owner_id = None
+    conversation, lesson = await ask(owner, "Tag the release after CI passes.")
+    assert lesson.state == LessonState.PROPOSED
+
+    answered = await _answer(druks_db, conversation, "OK")
+
+    assert answered.body == LESSON_ACCEPTED_MESSAGE
+    await druks_db.refresh(lesson)
+    assert (lesson.state, lesson.decided_by) == (LessonState.ACCEPTED, owner.id)
+
+
+async def test_an_answer_after_losing_edit_access_leaves_the_proposal_open(
     druks_db, owner, agent, agent_chat
 ):
     prompts, ask = agent_chat
+    owner.role = "member"
     member = await Account.get_or_create(druks_db, "member@example.com")
     conversation, lesson = await ask(owner, "Tag the release after CI passes.")
     agent.owner_id = member.id
@@ -1509,14 +1492,12 @@ async def test_a_former_owners_answer_leaves_the_proposal_to_the_new_owner(
     answered = await _answer(druks_db, conversation, "OK")
 
     assert not prompts
-    assert answered.body == LESSON_OWNER_DECIDES_MESSAGE
+    assert answered.body == LESSON_PERMISSION_MESSAGE
     await druks_db.refresh(lesson)
     assert lesson.state == LessonState.PROPOSED
 
 
-async def test_sending_a_rule_that_the_owner_has_already_withdraws_it(
-    druks_db, owner, agent, agent_chat
-):
+async def test_sending_a_rule_that_already_exists_withdraws_it(druks_db, owner, agent, agent_chat):
     _, ask = agent_chat
     member = await Account.get_or_create(druks_db, "member@example.com")
     conversation, lesson = await ask(member, "Tag the release after CI passes.")
@@ -1526,28 +1507,11 @@ async def test_sending_a_rule_that_the_owner_has_already_withdraws_it(
 
     answered = await _answer(druks_db, conversation, "Yes")
 
-    assert answered.body == LESSON_OWNER_HAS_IT_MESSAGE
+    assert answered.body == LESSON_KNOWN_MESSAGE
     await druks_db.refresh(lesson)
     assert (lesson.state, lesson.decided_by) == (LessonState.WITHDRAWN, member.id)
     listed = await list_agent_lessons(agent.id, druks_db, account=owner)
     assert [entry["id"] for entry in listed] == [owners.id]
-
-
-async def test_the_owners_answer_to_a_notice_goes_to_the_agent(druks_db, owner, agent, agent_chat):
-    prompts, _ = agent_chat
-    member = await Account.get_or_create(druks_db, "member@example.com")
-    lesson = await _add_lesson(druks_db, agent, member, "Name the version in the title.")
-    conversation = await Conversation.create(
-        druks_db, account_id=owner.id, body="Draft the notes.", agent_id=agent.id
-    )
-    await druks_db.commit()
-    await service.deliver_turns(conversation.id)
-
-    await _answer(druks_db, conversation, "OK")
-
-    assert len(prompts) == 2
-    await druks_db.refresh(lesson)
-    assert lesson.state == LessonState.PROPOSED
 
 
 @pytest.mark.parametrize("source", [ConversationSource.SLACK, ConversationSource.WHATSAPP])
@@ -1575,8 +1539,8 @@ async def test_a_channel_draws_the_question_about_a_lesson_as_it_draws_the_agent
     await druks_db.refresh(older)
     rule = "From this conversation, the agent proposes a rule for itself:\n\n> Tag the release."
     send = (
-        "Send this rule to the owner of the agent? Only the rule goes to the owner, not the "
-        "conversation."
+        "Send this rule to the people who can change this agent? "
+        "They see the rule and your name. Druks does not send the conversation."
     )
     assert older.is_acknowledged
     # The reply keeps the question on every channel, so that a newer question takes the answer.
@@ -1585,7 +1549,7 @@ async def test_a_channel_draws_the_question_about_a_lesson_as_it_draws_the_agent
         assert not asked
         assert question.body == (
             f"{rule}\n\n{send}\n"
-            "1. Yes — The owner accepts, edits or declines it.\n"
+            "1. Yes — They can accept, edit or decline the rule.\n"
             "2. No — The agent does not learn it."
         )
         # The reply's send commits with it, and runs again on its own when refused.
@@ -1598,65 +1562,106 @@ async def test_a_channel_draws_the_question_about_a_lesson_as_it_draws_the_agent
     assert await _list_queued_replies(druks_db) == []
 
 
-async def test_the_owner_sees_each_proposal_of_another_person_once_in_a_direct_conversation(
-    druks_db, owner, agent, agent_chat
+async def test_the_inbox_lists_a_proposal_for_each_editor_until_one_decides(
+    tmp_path, druks_db, owner, agent
 ):
-    prompts, _ = agent_chat
-    member = await Account.get_or_create(druks_db, "member@example.com")
-    sent = await _add_lesson(druks_db, agent, member, "Name the version in the title.")
-    await _add_lesson(druks_db, agent, member, "Skip drafts.", state=LessonState.UNSENT)
-    await _add_lesson(druks_db, agent, owner, "Tag the release.")
-    room = await Conversation.create(
-        druks_db, account_id=owner.id, body="Draft the notes.", agent_id=agent.id
-    )
-    room.thread_id = "C9:1700000000.000100"
-    conversation = await Conversation.create(
-        druks_db, account_id=owner.id, body="Draft the notes.", agent_id=agent.id
-    )
-    await druks_db.commit()
-    set_endpoint("https://druks.example/")
-    try:
-        await druks_db.refresh(room, ["account", "agent"])
-        await service.show_lesson_notices(druks_db, room)
-        await service.deliver_turns(conversation.id)
-        await _answer(druks_db, conversation, "And the changelog?")
-        later = await Conversation.create(
-            druks_db, account_id=owner.id, body="Release it.", agent_id=agent.id
-        )
-        await druks_db.commit()
-        await service.deliver_turns(later.id)
-    finally:
-        set_endpoint("")
-
-    assert len(prompts) == 3
-    [notice] = await druks_db.scalars(select(Message).where(Message.lesson_id.is_not(None)))
-    assert (notice.conversation_id, notice.lesson_id, notice.role) == (
-        conversation.id,
-        sent.id,
-        MessageRole.ASSISTANT,
-    )
-    assert notice.body == (
-        "Someone who talks to this agent proposes a rule for it:\n\n"
-        "> Name the version in the title.\n\n"
-        "Accept, edit or decline it on the agent's page. Open "
-        f"https://druks.example/agents/{agent.id}?lesson={sent.id}"
-    )
-
-
-async def test_a_notice_that_another_delivery_claimed_is_not_shown_twice(
-    druks_db, owner, agent, agent_chat
-):
+    owner.role = "member"
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    admin.role = "admin"
     member = await Account.get_or_create(druks_db, "member@example.com")
     lesson = await _add_lesson(druks_db, agent, member, "Name the version in the title.")
-    conversation = await Conversation.create(
-        druks_db, account_id=owner.id, body="Draft the notes.", agent_id=agent.id
-    )
+    await _add_lesson(druks_db, agent, member, "Skip drafts.", state=LessonState.UNSENT)
+    url = f"/api/agents/{agent.id}/lessons/{lesson.id}"
+
+    with header_client(tmp_path) as client:
+        client.headers[IDENTITY_HEADER] = member.username
+        assert needs_you(client) == []
+        assert waiting(client)["total"] == 0
+        for editor in (owner, admin):
+            client.headers[IDENTITY_HEADER] = editor.username
+            [item] = needs_you(client)
+            assert item["id"] == lesson.id
+            assert (item["agentId"], item["agentName"]) == (agent.id, agent.name)
+            assert (item["text"], item["correctedBy"]) == (lesson.text, member.username)
+            assert item["replaces"] == []
+            assert datetime.fromisoformat(item["askedAt"]) == lesson.created_at
+            assert waiting(client) == {"total": 1, "byApp": {}, "byPage": {}}
+
+        accepted = client.post(f"{url}/accept", headers={IDENTITY_HEADER: admin.username})
+        assert accepted.status_code == 204
+        refused = client.post(f"{url}/decline", headers={IDENTITY_HEADER: owner.username})
+        assert refused.status_code == 422
+        assert "accepted already" in refused.json()["detail"]
+        for editor in (owner, admin):
+            client.headers[IDENTITY_HEADER] = editor.username
+            assert needs_you(client) == []
+            assert waiting(client)["total"] == 0
+
+
+async def test_an_open_chat_question_takes_the_place_of_only_its_own_inbox_proposal(
+    tmp_path, druks_db, owner, agent, agent_chat
+):
+    _, ask = agent_chat
+    agent.owner_id = None
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    admin.role = "admin"
+    chat, lesson = await ask(owner, "Tag the release.")
     await druks_db.commit()
-    await get_client().set(LESSON_NOTICE_CLAIM_KEY.format(lesson=lesson.id), "1")
 
-    await service.deliver_turns(conversation.id)
+    with header_client(tmp_path) as client:
+        client.headers[IDENTITY_HEADER] = owner.username
+        [question] = needs_you(client)
+        assert question["conversation"] == chat.id
+        assert waiting(client)["total"] == 1
 
-    assert not await druks_db.scalar(select(Message).where(Message.lesson_id == lesson.id))
+        client.headers[IDENTITY_HEADER] = admin.username
+        [proposal] = needs_you(client)
+        assert proposal["id"] == lesson.id
+        assert waiting(client)["total"] == 1
+        url = f"/api/agents/{agent.id}/lessons/{lesson.id}/decline"
+        assert client.post(url).status_code == 204
+
+        client.headers[IDENTITY_HEADER] = owner.username
+        assert needs_you(client) == []
+        assert waiting(client)["total"] == 0
+
+
+async def test_the_inbox_keeps_my_proposal_after_an_unrelated_chat_answer(
+    tmp_path, druks_db, owner, agent_chat
+):
+    _, ask = agent_chat
+    chat, lesson = await ask(owner, "Tag the release.")
+    await chat.create_message(druks_db, "Write the notes.")
+
+    with header_client(tmp_path) as client:
+        client.headers[IDENTITY_HEADER] = owner.username
+        [proposal] = needs_you(client)
+        assert proposal["id"] == lesson.id
+        assert waiting(client)["total"] == 1
+
+
+async def test_the_inbox_only_shows_lessons_of_visible_active_published_agents(
+    tmp_path, druks_db, owner, agent
+):
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    proposal = await _add_lesson(druks_db, agent, member, "Tag the release.")
+    with header_client(tmp_path) as client:
+        client.headers[IDENTITY_HEADER] = owner.username
+        [item] = needs_you(client)
+        assert item["id"] == proposal.id
+
+        agent.is_private = True
+        agent.owner_id = member.id
+        await druks_db.flush()
+        assert needs_you(client) == []
+        agent.is_private = False
+        agent.kind = AgentKind.DRAFT
+        await druks_db.flush()
+        assert needs_you(client) == []
+        agent.kind = AgentKind.PUBLISHED
+        agent.deleted_at = agent.utc_now()
+        await druks_db.flush()
+        assert waiting(client)["total"] == 0
 
 
 async def test_move_adds_the_lessons_text_to_the_end_of_the_instructions(
