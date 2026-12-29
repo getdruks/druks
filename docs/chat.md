@@ -277,9 +277,18 @@ The new conversation page also lists the installed apps.
 ## Talk to an agent
 
 An agent can answer a conversation instead of the Bot. Select **New agent** on
-the **Agents** page. New agent and Edit use the same editor. Give it a name,
-a picture, a description, markdown instructions, skills, and services. The agent reads its
-name and its description before its instructions, in every chat and every task.
+the **Agents** page. New agent and Edit have three tabs. On **Agent**, set the
+name, picture, description, access, model, and instructions. On **Skills and services**,
+choose what the agent can use. On **Channels**, see where people reach the agent
+outside Druks. All three tabs share one draft. You can use **Try it** on each tab.
+
+The agent reads its name, description, and instructions in every chat and task.
+Only an admin can add, change, or remove a channel. For an agent for **Everyone**,
+select **Channels** and **Add channel**. Choose a Slack channel or the WhatsApp
+number of a public Bot. You can add instructions for each channel. The agent reads
+them after its own instructions, only in chats of that source. Web chat, **Try it**,
+workflows, and schedules use no channel instructions.
+
 When you create an agent on the page, Druks makes its slug from its name. `Release manager`
 gets `release-manager`. The file of a workflow names the agent by its slug, as
 [A workflow that a saved agent does](manifest-files.md#a-workflow-that-a-saved-agent-does)
@@ -304,7 +313,7 @@ and **Discard** on Edit clear it. A change to the saved agent also clears an old
 **Describe the job** fills the form from a description. The example buttons fill
 that box on New agent and from the empty Agents list. **Fill in the form** proposes
 a name, description, instructions, enabled skills, services, model, and access. It changes no
-owner, picture, or Slack channel. The badge marks the drafted form.
+owner, picture, or channel. The badge marks the drafted form.
 The draft says who the agent is and how it works. It does not include a task or a
 time for a task. Give the agent a task in a chat, or ask it there for a
 [schedule](#schedules).
@@ -584,7 +593,7 @@ no restore or hard delete.
 
 **Duplicate**, on the list and the agent page, opens New agent with `Copy of` before
 the name. It copies the description, instructions, skills, services, harness, and model.
-The copy belongs to you, uses **Only you**, and has no picture or Slack channel.
+The copy belongs to you, uses **Only you**, and has no picture or channels.
 The model picker explains when that model cannot run for Only you.
 **Copy an existing agent** on New agent uses the same fields as Duplicate.
 Its picker lists only agents that you can use.
@@ -638,8 +647,8 @@ or a public agent turns private, the next turn of everyone but its current owner
 fails.
 Before a change from **Everyone** to **Only you**, the editor lists the other
 accounts with conversations or schedules. It also lists the schedules that stop, the
-Slack channel that Save removes, and who pays after the change. Save removes that
-channel and stops the schedules of accounts other than the owner. The owner or an
+Slack channel that Save removes, and who pays after the change. Save removes all
+channels and stops the schedules of accounts other than the owner. The owner or an
 admin can make this change. An admin who makes another person's agent private no longer
 sees it. The conversations stay.
 Each turn adds the agent's instructions to the Chat prompt. The turn runs on
@@ -1615,16 +1624,17 @@ turns and runs of the bot admin account bill the default account. The turns and
 runs of the bot account use only API key billing, because strangers write under
 it and a subscription belongs to one person.
 
-An admin can give a public number one agent for Everyone, under **WhatsApp
-number** when they create or edit the agent. A number that another agent has
-shows as taken. Then each person that the number answers, except its admin,
-talks to that agent. The chat reads the Bot's `prompt`, then the agent's name,
-description, and instructions. It keeps the Bot's `user_tools`. The agent's
+To give a public agent a WhatsApp number, open **Channels** in the agent editor.
+Select **Add channel**, then **WhatsApp**. Choose a **Number**. A number that
+another agent has shows as taken. Each person that the number answers, except
+its admin, talks to that agent. The chat reads the Bot's `prompt`, the agent's
+name, description, and instructions, then the WhatsApp instructions.
+It keeps the Bot's `user_tools`. The agent's
 skills, harness, and model take the place of the Bot's. A change to the agent
 shows in its next reply. A person's chat with the agent is not their chat with
 the Bot, so the agent does not read their earlier messages. A number has one
-agent at most. Choose **No number** to return the number to the Bot. A private
-or deleted agent also returns it.
+agent at most. To return the number to the Bot, select **Edit**, then **Remove
+channel**, and save. A private or deleted agent also returns it.
 
 All pending messages of a WhatsApp conversation go into one turn. Druks saves
 media as a Druks file on its message. An image reaches the agent with its
@@ -1837,14 +1847,16 @@ for that thread only: everyone else in the thread still tags the bot. An agent's
 name counts only after a tag. Tell the agent to answer only when you tag it. Then
 your replies need a tag again.
 
-An admin can give a public agent one Slack channel, under **Slack channel**
-when they create or edit the agent. A channel that another agent has shows as
-taken. The bot must be in the channel. In that channel, a tag
+To give a public agent a Slack channel, open **Channels** in the agent editor.
+Select **Add channel**, then **Slack**. Choose a **Slack channel**. A channel
+that another agent has shows as taken. The bot must be in the channel. In that channel, a tag
 that names no agent reaches that agent. This does not apply in a thread that
 another agent owns. A tag that names another agent still reaches that agent. A
 message without the tag still reaches nobody, unless the tag is off for you in
-that thread. A channel has one agent at most. Choose
-**No channel** to return the channel to normal chat.
+that thread. A channel has one agent at most. The agent reads its Slack
+instructions in all its Slack chats, including chats outside this channel.
+To return the channel to normal chat, select **Edit**, then **Remove channel**,
+and save.
 
 An agent can also write at the top of a channel, for a [schedule](#schedules)
 that names the channel. Druks then makes an internal conversation at the top of

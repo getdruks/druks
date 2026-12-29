@@ -183,7 +183,7 @@ async def get_or_create_bot_conversation(
 ) -> Conversation:
     """The chat of a person who writes to a public number, under the bot account. The
     number's agent answers it, or else the Bot alone."""
-    agent = await Agent.get_or_none(session, number_id=connection.id)
+    agent = await Agent.get_for_number(session, connection.id)
     return await Conversation.get_or_create_for_user(
         session, connection, connection.account_id, **user, agent_id=agent.id if agent else None
     )

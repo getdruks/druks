@@ -14,17 +14,17 @@ const coworker: Account = { id: 'other', username: 'Ravi Patel', isDefault: fals
 const reviewer: AgentListEntry = {
   id: 'agent-1', name: 'Security engineer', slug: 'security-engineer', description: 'Reviews pull requests and dependencies for vulnerabilities',
   instructions: '', skills: [], services: [], harness: 'claude', model: 'anthropic/opus', modelLabel: 'Claude Opus 4.5',
-  ownerId: member.id, owner: member, channelId: 'C1', channelName: 'security', numberId: null, parentId: null, fileName: null, number: null, picture: null, isPrivate: false,
+  ownerId: member.id, owner: member, channelName: 'security', channels: [{ id: 'room', source: 'slack', roomId: 'C1', connectionId: null, instructions: '', name: '#security' }], parentId: null, fileName: null, picture: null, isPrivate: false,
   activity: { runs: 14, costUsd: 6.1, people: 2, lastAskAt: '2026-11-17T10:00:00Z' }, billing: null, workflows: [],
 }
 const inbox: AgentListEntry = {
   ...reviewer, id: 'agent-2', name: 'Inbox helper', description: 'Drafts replies to my mail in my own voice',
-  isPrivate: true, channelId: null, channelName: null, billing: { method: 'subscription', providerLabel: 'Anthropic', account: member },
+  isPrivate: true, channels: [], channelName: null, billing: { method: 'subscription', providerLabel: 'Anthropic', account: member },
   activity: { runs: 5, costUsd: 1.2, people: 1, lastAskAt: '2026-11-16T10:00:00Z' },
 }
 const writer: AgentListEntry = {
   ...reviewer, id: 'agent-3', name: 'Release notes', description: 'Writes security release notes', ownerId: coworker.id, owner: coworker,
-  channelId: null, channelName: null, picture: { id: 'picture', name: 'agent.png', size: 12, contentType: 'image/png', url: '/api/core/files/picture' },
+  channels: [], channelName: null, picture: { id: 'picture', name: 'agent.png', size: 12, contentType: 'image/png', url: '/api/core/files/picture' },
   activity: { runs: 1, costUsd: 0.4, people: 1, lastAskAt: '2026-11-17T11:00:00Z' },
 }
 const parent = { ...writer, id: 'parent', name: 'Review coordinator', description: 'Checks the report', activity: inbox.activity }

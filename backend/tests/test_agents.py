@@ -58,8 +58,7 @@ async def test_agent_names_are_unique_in_any_case(tmp_path: Path, druks_db):
                 **AGENT,
                 "name": "SECURITY ENGINEER",
                 "ownerId": admin.id,
-                "channelId": None,
-                "numberId": None,
+                "channels": [],
                 "parentId": None,
                 "picture": None,
             },
@@ -86,8 +85,7 @@ async def test_an_agent_gets_its_slug_from_its_name_and_a_rename_keeps_it(tmp_pa
                 **AGENT,
                 "name": "Shipper",
                 "ownerId": admin.id,
-                "channelId": None,
-                "numberId": None,
+                "channels": [],
                 "parentId": None,
                 "picture": None,
             },
@@ -139,8 +137,7 @@ async def test_only_the_owner_sees_or_changes_a_private_agent(tmp_path: Path, dr
         update = {
             **AGENT,
             "ownerId": owner.id,
-            "channelId": None,
-            "numberId": None,
+            "channels": [],
             "parentId": None,
             "picture": None,
         }
@@ -188,8 +185,7 @@ async def test_only_an_admin_changes_the_owner(tmp_path: Path, druks_db):
             json={
                 **AGENT,
                 "ownerId": other.id,
-                "channelId": None,
-                "numberId": None,
+                "channels": [],
                 "parentId": None,
                 "picture": None,
             },
@@ -200,8 +196,7 @@ async def test_only_an_admin_changes_the_owner(tmp_path: Path, druks_db):
             json={
                 **AGENT,
                 "ownerId": other.id,
-                "channelId": None,
-                "numberId": None,
+                "channels": [],
                 "parentId": None,
                 "picture": None,
             },
@@ -213,8 +208,7 @@ async def test_only_an_admin_changes_the_owner(tmp_path: Path, druks_db):
                 json={
                     **AGENT,
                     "ownerId": owner_id,
-                    "channelId": None,
-                    "numberId": None,
+                    "channels": [],
                     "parentId": None,
                     "picture": None,
                 },
@@ -232,8 +226,8 @@ async def test_only_an_admin_changes_the_owner(tmp_path: Path, druks_db):
 async def test_only_an_admin_gives_an_agent_a_channel_the_bot_is_in(
     tmp_path: Path, druks_db, monkeypatch
 ):
-    channels = AsyncMock(return_value=[{"id": "C1", "name": "security"}])
-    monkeypatch.setattr("druks.chat.channels.slack.channel.SlackChannel.list_rooms", channels)
+    rooms = AsyncMock(return_value=[{"id": "C1", "name": "security"}])
+    monkeypatch.setattr("druks.chat.channels.slack.channel.SlackChannel.list_rooms", rooms)
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     owner = await Account.get_or_create(druks_db, "owner@example.com")
 
@@ -245,28 +239,82 @@ async def test_only_an_admin_gives_an_agent_a_channel_the_bot_is_in(
         update = {
             **AGENT,
             "ownerId": owner.id,
-            "channelId": "C1",
-            "numberId": None,
+            "channels": [{"source": "slack", "roomId": "C1"}],
             "parentId": None,
             "picture": None,
         }
         by_owner = client.put(url, json=update, headers={IDENTITY_HEADER: owner.username})
         outside = client.put(
             url,
-            json={**update, "channelId": "C2", "numberId": None},
+            json={**update, "channels": [{"source": "slack", "roomId": "C2"}]},
             headers={IDENTITY_HEADER: admin.username},
         )
         by_admin = client.put(url, json=update, headers={IDENTITY_HEADER: admin.username})
-        # The bot has left the channel since: an edit that keeps the channel still saves.
-        channels.return_value = []
+        rooms.return_value = []
+        changed_by_owner = client.put(
+            url,
+            json={**update, "channels": [{**update["channels"][0], "instructions": "Be brief."}]},
+            headers={IDENTITY_HEADER: owner.username},
+        )
         kept_by_owner = client.put(
             url, json={**update, "name": "Security"}, headers={IDENTITY_HEADER: owner.username}
         )
 
     assert by_owner.status_code == 403
     assert outside.status_code == 422
-    assert by_admin.json()["channelId"] == "C1"
-    assert kept_by_owner.json()["channelId"] == "C1"
+    assert by_admin.json()["channels"][0]["roomId"] == "C1"
+    assert kept_by_owner.json()["channels"][0]["roomId"] == "C1"
+    assert changed_by_owner.status_code == 403
+
+
+async def test_a_save_replaces_the_agents_channels(tmp_path: Path, druks_db, monkeypatch):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    headers = {IDENTITY_HEADER: admin.username}
+    monkeypatch.setattr(
+        "druks.chat.channels.slack.channel.SlackChannel.list_rooms",
+        AsyncMock(return_value=[{"id": "C1", "name": "help"}, {"id": "C2", "name": "desk"}]),
+    )
+    monkeypatch.setattr(
+        "druks.chat.channels.slack.channel.SlackChannel.list_channel_names",
+        AsyncMock(return_value={"C2": "desk"}),
+    )
+    with header_client(tmp_path) as client:
+        agent = client.post(
+            "/api/agents",
+            json={**AGENT, "channels": [{"source": "slack", "roomId": "C1"}]},
+            headers=headers,
+        ).json()
+        url = f"/api/agents/{agent['id']}"
+        channel = {"source": "slack", "roomId": "C2", "instructions": "Keep it short."}
+        update = {**agent, "ownerId": owner.id, "channels": [channel]}
+        client.put(url, json=update, headers=headers)
+        saved = client.get(url, headers={IDENTITY_HEADER: owner.username}).json()
+        client.put(url, json={**update, "channels": []}, headers=headers)
+        cleared = client.get(url, headers=headers)
+
+    assert saved["channels"] == [
+        {**channel, "id": agent["channels"][0]["id"], "name": "#desk", "connectionId": None}
+    ]
+    assert cleared.json()["channels"] == []
+
+
+async def test_an_agent_cannot_have_two_slack_channels(tmp_path: Path, druks_db, monkeypatch):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    monkeypatch.setattr(
+        "druks.chat.channels.slack.channel.SlackChannel.list_rooms",
+        AsyncMock(return_value=[{"id": "C1", "name": "help"}, {"id": "C2", "name": "desk"}]),
+    )
+    channels = [{"source": "slack", "roomId": room} for room in ("C1", "C2")]
+    with header_client(tmp_path) as client:
+        response = client.post(
+            "/api/agents",
+            json={**AGENT, "channels": channels},
+            headers={IDENTITY_HEADER: admin.username},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Two channels have the same source. Choose one."
 
 
 async def test_a_channel_has_one_agent_and_only_a_public_one(tmp_path: Path, druks_db, monkeypatch):
@@ -287,8 +335,7 @@ async def test_a_channel_has_one_agent_and_only_a_public_one(tmp_path: Path, dru
         bound = {
             **AGENT,
             "ownerId": admin.id,
-            "channelId": "C1",
-            "numberId": None,
+            "channels": [{"source": "slack", "roomId": "C1"}],
             "parentId": None,
             "picture": None,
         }
@@ -303,8 +350,7 @@ async def test_a_channel_has_one_agent_and_only_a_public_one(tmp_path: Path, dru
             json={
                 **AGENT,
                 "name": "Private reviewer",
-                "channelId": "C2",
-                "numberId": None,
+                "channels": [{"source": "slack", "roomId": "C2"}],
                 "isPrivate": True,
             },
             headers=headers,
@@ -434,7 +480,7 @@ async def test_a_file_answers_publicly_only_while_it_is_an_agents_picture(tmp_pa
     await Account.get_or_create(druks_db, "admin@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")
     headers = {IDENTITY_HEADER: member.username}
-    update = {**AGENT, "ownerId": member.id, "channelId": None, "numberId": None, "parentId": None}
+    update = {**AGENT, "ownerId": member.id, "channels": [], "parentId": None}
 
     with header_client(tmp_path) as client:
         agent = client.post("/api/agents", json=AGENT, headers=headers).json()
@@ -471,8 +517,7 @@ async def test_a_picture_must_be_a_png_jpg_or_gif(tmp_path: Path, druks_db):
             json={
                 **AGENT,
                 "ownerId": member.id,
-                "channelId": None,
-                "numberId": None,
+                "channels": [],
                 "parentId": None,
                 "picture": uploaded["id"],
             },
@@ -499,8 +544,7 @@ async def test_a_picture_must_be_a_file_the_editor_uploaded(tmp_path: Path, druk
             json={
                 **AGENT,
                 "ownerId": member.id,
-                "channelId": None,
-                "numberId": None,
+                "channels": [],
                 "parentId": None,
                 "picture": uploaded["id"],
             },
@@ -523,8 +567,7 @@ async def test_an_admin_saves_a_members_agent_and_keeps_its_picture(tmp_path: Pa
         update = {
             **AGENT,
             "ownerId": member.id,
-            "channelId": None,
-            "numberId": None,
+            "channels": [],
             "parentId": None,
             "picture": uploaded["id"],
         }

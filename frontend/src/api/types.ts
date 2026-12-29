@@ -1162,8 +1162,7 @@ export interface AgentInput {
   isPrivate: boolean
   ownerId: string | null
   parentId: string | null
-  channelId: string | null
-  numberId: string | null
+  channels: AgentChannelInput[]
   // The id of an uploaded png, jpg or gif.
   picture: string | null
 }
@@ -1183,7 +1182,19 @@ export interface AgentService {
   profile: Record<string, unknown>
 }
 
-export interface AgentChannel {
+export interface AgentChannelInput {
+  source: 'slack' | 'whatsapp'
+  roomId: string | null
+  connectionId: string | null
+  instructions: string
+}
+
+export interface AgentChannel extends AgentChannelInput {
+  id: string
+  name: string
+}
+
+export interface AgentRoom {
   id: string
   name: string
   agentId: string | null
@@ -1204,6 +1215,7 @@ export interface AgentDraft extends Omit<AgentInput, 'picture'> {
 
 export interface Agent extends AgentDraft {
   id: string
+  channels: AgentChannel[]
   // The name of the agent in the file of a workflow. A rename keeps it.
   slug: string
   fileName: string | null
@@ -1215,7 +1227,6 @@ export interface AgentListEntry extends Agent {
   activity: { runs: number; costUsd: number; people: number; lastAskAt: string | null }
   billing: AgentBilling | null
   channelName: string | null
-  number: string | null
   // Each workflow that works as the agent. ``agent`` is the slug, or the read of the
   // input or the field that named the agent.
   workflows: { kind: string; agent: string }[]

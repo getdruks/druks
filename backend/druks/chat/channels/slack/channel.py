@@ -202,7 +202,7 @@ class SlackChannel(Channel):
         if not agent and thread_id:
             agent = await Conversation.get_thread_owner(
                 session, row, thread_id=thread_id
-            ) or await Agent.get_for_channel(session, message["channel"])
+            ) or await Agent.get_for_room(session, message["channel"])
         if agent and not agent.is_visible_to(account):
             # A reply with no tag gets no refusal, because it can be for a person in the
             # thread.
