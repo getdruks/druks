@@ -132,34 +132,6 @@ async def list_agent_details(
     labels = {}
     for catalog in await ProviderCatalog.list_all(session):
         labels.update({model["id"]: model["label"] for model in catalog.models})
-    responses = await list_agent_responses(session, agents)
-    rows = []
-    for agent, response in zip(agents, responses, strict=True):
-        billing = None
-        if agent.is_private or include_public_billing:
-            try:
-                billing = await agent.get_billing(session)
-            except (HarnessError, ValidationError):
-                logger.warning("Could not read the agent's billing: %s", agent.id, exc_info=True)
-        rows.append(
-            {
-                **response,
-                "parent_id": parent_ids_by_agent.get(agent.id),
-                "owner": owners[agent.owner_id] if agent.owner_id else None,
-                "model_label": labels.get(agent.model, agent.model.partition("/")[2]),
-                "activity": activity[agent.id],
-                "billing": billing,
-                "workflows": [
-                    {"kind": workflow.kind, "agent": workflow.manifest.agent}
-                    for workflow in workflows[agent.id]
-                ],
-            }
-        )
-    return rows
-
-
-async def list_agent_responses(session: AsyncSession, agents: list[Agent]) -> list[dict]:
-    """Each agent with its channels, and the name that a person reads for each address."""
     channels = [channel for agent in agents for channel in agent.channels]
     rooms = {}
     if any(channel.room_id for channel in channels):
@@ -181,26 +153,35 @@ async def list_agent_responses(session: AsyncSession, agents: list[Agent]) -> li
     )
     rows = []
     for agent in agents:
-        row = schemas.AgentFields.model_validate(agent).model_dump()
-        row.update(channels=[], channel_name=None)
-        for channel in agent.channels:
-            if channel.room_id:
-                row["channel_name"] = rooms.get(channel.room_id)
-                name = f"#{row['channel_name'] or channel.room_id}"
+        billing = None
+        if agent.is_private or include_public_billing:
+            try:
+                billing = await agent.get_billing(session)
+            except (HarnessError, ValidationError):
+                logger.warning("Could not read the agent's billing: %s", agent.id, exc_info=True)
+        row = schemas.AgentResponse.model_validate(agent).model_dump()
+        for channel in row["channels"]:
+            if room_id := channel["room_id"]:
+                channel["name"] = f"#{rooms.get(room_id) or room_id}"
             else:
-                name = numbers[channel.connection_id] or channel.connection_id
-            row["channels"].append(
-                {
-                    "id": channel.id,
-                    "source": channel.source,
-                    "room_id": channel.room_id,
-                    "connection_id": channel.connection_id,
-                    "instructions": channel.instructions,
-                    "guest_apps": [app.name for app in channel.installed_guest_apps],
-                    "name": name,
-                }
-            )
-        rows.append(row)
+                connection_id = channel["connection_id"]
+                channel["name"] = numbers[connection_id] or connection_id
+        room = agent.get_channel(ConversationSource.SLACK)
+        rows.append(
+            {
+                **row,
+                "parent_id": parent_ids_by_agent.get(agent.id),
+                "owner": owners[agent.owner_id] if agent.owner_id else None,
+                "model_label": labels.get(agent.model, agent.model.partition("/")[2]),
+                "activity": activity[agent.id],
+                "billing": billing,
+                "channel_name": rooms.get(room.room_id) if room else None,
+                "workflows": [
+                    {"kind": workflow.kind, "agent": workflow.manifest.agent}
+                    for workflow in workflows[agent.id]
+                ],
+            }
+        )
     return rows
 
 
@@ -211,11 +192,9 @@ async def create_agent(
     session: SessionDep,
     body: schemas.AgentRequest,
     account: Account = Depends(current_session_account),
-) -> dict:
+) -> Agent:
     await check_channels(session, body, account)
-    agent = await Agent.create(session, owner=account, **body.model_dump())
-    [response] = await list_agent_responses(session, [agent])
-    return response
+    return await Agent.create(session, owner=account, **body.model_dump())
 
 
 @router.post(
@@ -564,8 +543,10 @@ async def update_agent(
     await check_channels(session, body, account, agent)
     await agent.replace(session, editor=account, **body.model_dump())
     parent_ids_by_agent = await Agent.list_parents(session)
-    [response] = await list_agent_responses(session, [agent])
-    return {**response, "parent_id": parent_ids_by_agent.get(agent.id)}
+    return {
+        **schemas.AgentResponse.model_validate(agent).model_dump(),
+        "parent_id": parent_ids_by_agent.get(agent.id),
+    }
 
 
 @router.delete("/{agent_id}", status_code=204, dependencies=[Depends(require_agent_editor)])

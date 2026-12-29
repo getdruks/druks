@@ -13,7 +13,6 @@ import type {
   CallLine,
   ConnectChallenge,
   Connection,
-  Agent,
   AgentListEntry,
   AgentInput,
   AgentBilling,
@@ -21,6 +20,7 @@ import type {
   AgentRoom,
   AgentService,
   AgentUsage,
+  SavedAgent,
   AgentChat,
   AgentLesson,
   ScheduleCalls,
@@ -401,9 +401,9 @@ export const api = {
   agentUsage: (agentId: string) =>
     getJSON<AgentUsage>(`/api/agents/${encodeURIComponent(agentId)}/usage`),
   createAgent: (body: Omit<AgentInput, 'ownerId'>) =>
-    postJSON<Agent>('/api/agents', body),
+    postJSON<SavedAgent>('/api/agents', body),
   updateAgent: (agentId: string, body: AgentInput) =>
-    postJSON<Agent>(`/api/agents/${encodeURIComponent(agentId)}`, body, 'PUT'),
+    postJSON<SavedAgent>(`/api/agents/${encodeURIComponent(agentId)}`, body, 'PUT'),
   deleteAgent: (agentId: string) =>
     deleteRequest(`/api/agents/${encodeURIComponent(agentId)}`),
   agent: (agentId: string) =>
