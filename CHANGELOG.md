@@ -35,8 +35,11 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 - A field, input or output of a manifest file can hold one or more accounts
   of an installed service. You can select Facebook Pages and Instagram
-  accounts by name. Druks keeps their IDs. An install from before this change
-  shows IDs until an admin installs the service again.
+  accounts by name. Druks keeps their IDs. A save and a start also take the
+  name of an account, so a step can give the name that a person wrote in
+  another tool.
+  An install from before this change shows IDs until an admin installs the
+  service again.
 - A step of a manifest file publishes a post with `facebook_pages.publish_post`
   or `instagram.publish_post`. It gives the key that comments carry, the
   permanent address of the post and the time when Meta published it.

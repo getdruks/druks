@@ -2456,8 +2456,11 @@ select is empty, an admin installs the service in **Settings → Connections**.
 
 A template reads the ID. A list, the page of a row, a chart, an approval and a
 question show the name, or the ID when the install no longer has the account.
-A question keeps the names that it read when the workflow asked. A save and a
-start refuse a value that is not the ID of an account of the install.
+A question keeps the names that it read when the workflow asked.
+
+A save and a start take the ID of an account or its name, with no case, and
+keep the ID. So a step can give the name that a person wrote in another tool.
+They refuse each other value, and a name that two accounts have.
 
 ### A row that holds a sign-in
 

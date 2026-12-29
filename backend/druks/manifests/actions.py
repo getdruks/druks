@@ -278,12 +278,12 @@ def declare_add(
     async def add(values: body_model, session: SessionDep) -> dict:
         checked = await check_repositories(values.model_dump(), declarations)
         given = await check_sign_ins(session, checked, declarations)
+        given = await check_granted_accounts(declarations.values(), given)
         if title := record.title_field:
             given[key.name] = make_key(given[title.name], key, title.name)
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
         await check_agents(session, record, row)
-        await check_granted_accounts(record.fields, row)
         row |= await get_link_columns(session, module, table, links, records, row)
         row |= await get_user_columns(session, app, record, row)
         row |= await get_file_columns(session, app, record, row)
@@ -314,7 +314,7 @@ def declare_add(
             listener = app.workflows.get(f"{app.name}.{workflow.name}")
             try:
                 # A workflow reads only its own inputs in the body.
-                await check_start(session, listener, given, added)
+                inputs = await check_start(session, listener, given, added)
             except StartRefusedError as error:
                 if not error.needs:
                     raise HTTPException(
@@ -323,7 +323,7 @@ def declare_add(
                 not_started.append({"workflow": workflow.name, "row": row_id, "needs": error.needs})
                 continue
             with following_event():
-                run_id = await listener.start(given, subject=added)
+                run_id = await listener.start(inputs, subject=added)
             started.append({"workflow": workflow.name, "run": run_id})
         starts, change_not_started = await list_listeners(
             session,
@@ -708,7 +708,7 @@ def declare_start(
         session: AsyncSession, values: pydantic.BaseModel, row: models.StoredSubject | None
     ) -> WorkflowStart:
         try:
-            await check_start(session, started, values.model_dump(), row)
+            inputs = await check_start(session, started, values.model_dump(), row)
         except StartRefusedError as error:
             reason = str(error)
             if error.needs:
@@ -722,7 +722,7 @@ def declare_start(
         # A start whose inputs are all empty gives no input, so it joins the run that waits.
         # A value of 0 or false is an input.
         # ast-grep-ignore: rule-2
-        filled = {name: value for name, value in values.model_dump().items() if value is not None}
+        filled = {name: value for name, value in inputs.items() if value is not None}
         checked = await check_repositories(filled, declarations)
         given = await check_sign_ins(session, checked, declarations)
         run_id = await started.start(given, subject=row)
@@ -773,13 +773,14 @@ async def check_start(
     listener: type[Workflow],
     given: dict,
     row: models.StoredSubject | None,
-) -> None:
+) -> dict:
     """Raise ``StartRefusedError`` when no run of ``listener``, the workflow of a file, can start
     on ``row`` with the inputs ``given``: a value does not fit its input, a link names no
     row, a ``user`` input names nobody who can use the app, a ``file`` input names no file
     of the app, an input typed with a service names no account of its install, or a need
     is empty. Each start of a workflow of a file goes through this
-    check."""
+    check. Give the inputs of the start: ``given`` with the ID of each account, as
+    ``check_granted_accounts`` gives it."""
     manifest = listener.manifest
     fields = listener.records[manifest.record].fields if manifest.record else []
     # A Workflow file has no app.
@@ -795,7 +796,7 @@ async def check_start(
                 elif kind == "file":
                     await get_file(session, app, entry.name, value)
         declarations = [spec.find_declaration(entry, fields) for entry in manifest.inputs]
-        await check_granted_accounts(declarations, given)
+        inputs = await check_granted_accounts(declarations, given)
         needs = await list_empty_needs(
             session,
             # The class of a workflow of an App file is in the module of the tables of
@@ -812,6 +813,7 @@ async def check_start(
         raise StartRefusedError(error.detail, []) from error
     if needs:
         raise StartRefusedError(f"empty needs {', '.join(needs)}", needs)
+    return inputs
 
 
 def is_empty_need(value) -> bool:
@@ -909,7 +911,7 @@ async def update_row(
     table = getattr(module, record.name).__table__
     links = [field for field in record.fields if field.type in records and not field.many]
     await check_agents(session, record, values)
-    await check_granted_accounts(record.fields, values)
+    values = await check_granted_accounts(record.fields, values)
     columns = values | await get_link_columns(session, module, table, links, records, values)
     app = registry.get_app_by_module(module.__name__)
     columns |= await get_user_columns(session, app, record, values)
@@ -1195,34 +1197,61 @@ async def get_row(
     return row
 
 
-async def check_granted_accounts(declarations: Iterable[spec.Entry], values: dict) -> None:
-    """Refuse ``values`` when a value typed with a service whose install grants Druks
-    accounts at the provider is not the ID of one of them. ``declarations`` gives the part
-    that types each name: the fields of a record for a save, the inputs of a workflow for
-    a start."""
+def get_granted_account_id(accounts: dict[str, str], *, name: str | None) -> str | None:
+    """The ID of the account of ``accounts`` that ``name`` gives: an ID stays, and a name
+    that one account has, with no case, gives the ID of that account. Each other value
+    stays as it is, and ``check_granted_accounts`` refuses it."""
+    # A ``forEach`` step gives null for a call that left the output out.
+    if not name or name in accounts:
+        return name
+    named_ids = [
+        account_id
+        for account_id, account_name in accounts.items()
+        if account_name.casefold() == name.casefold()
+    ]
+    return named_ids[0] if len(named_ids) == 1 else name
+
+
+async def check_granted_accounts(declarations: Iterable[spec.Entry], values: dict) -> dict:
+    """``values`` with the ID of an account in place of each value typed with a service
+    whose install grants Druks accounts at the provider. A value gives an account by its
+    ID, or by its name with no case. A value that gives no account, and a name that two
+    accounts have, is a 422 that lists the accounts. ``declarations`` gives the part that
+    types each name: the fields of a record for a save, the inputs of a workflow for a
+    start."""
     services = registry.service_registry.list_granted_account_services()
+    checked = dict(values)
     for declaration in declarations:
-        # Null empties the field, and an empty text is the ID of no account.
+        service = services.get(declaration.type)
+        given = values.get(declaration.name)
+        # Null empties the field, and an empty text gives no account.
         # ast-grep-ignore: rule-2
-        if declaration.type in services and (value := values.get(declaration.name)) is not None:
-            service = services[declaration.type]
+        if service and given is not None:
             accounts = await service.list_granted_accounts()
-            # A ``forEach`` step gives null for a call that left the output out.
-            # ast-grep-ignore: rule-2
-            ids = [each for each in (value if declaration.many else [value]) if each is not None]
-            unknown_ids = [each for each in ids if each not in accounts]
-            if unknown_ids:
+            account_ids = [
+                get_granted_account_id(accounts, name=name)
+                for name in (given if declaration.many else [given])
+            ]
+            refused = [
+                account_id
+                for account_id in account_ids
+                # ast-grep-ignore: rule-2
+                if account_id is not None and account_id not in accounts
+            ]
+            if refused:
                 fix = f"Install {service.title} in Settings → Connections."
                 if accounts:
                     offered = ", ".join(
                         f"{name} ({account_id})" for account_id, name in accounts.items()
                     )
-                    fix = f"Give the ID of one of these accounts: {offered}."
+                    fix = f"Give one of these accounts: {offered}."
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    f"'{declaration.name}' names '{unknown_ids[0]}', which is no account of "
-                    f"{service.title}. {fix}",
+                    f"'{declaration.name}' holds '{refused[0]}', which is not the ID or the "
+                    f"name of one account of {service.title}. {fix}",
                 )
+            checked[declaration.name] = account_ids if declaration.many else account_ids[0]
+    return checked
 
 
 async def check_agents(session: AsyncSession, record: spec.Record, row: dict) -> None:
