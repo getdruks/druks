@@ -85,6 +85,25 @@ class SecretRef(Base):
         )
 
     @property
+    def variable(self) -> str:
+        """The environment variable that Druks names for the placeholder. At ``github.com``
+        Drukbox sets ``GH_TOKEN`` in its place."""
+        return self.name.upper()
+
+    def get_auth(self, secret: VaultSecret) -> tuple[str, str]:
+        """The request header in which the box's secrets proxy replaces the placeholder of
+        ``secret``, and the text before the placeholder there."""
+        # A header row stores the verbatim header value, and the card of a service sends its
+        # key with the header and the word that the service gives. Any other row is a raw
+        # token that the header frames at egress.
+        header, word = secret.get_auth(self.name)
+        if word:
+            prefix = f"{word} "
+        else:
+            prefix = "" if header else BEARER_PREFIX
+        return header or BEARER_HEADER, prefix
+
+    @property
     def is_stale(self) -> bool:
         """The vault row changed after the issuer's last answer to the box."""
         return self.fingerprint != self.secret.get_fingerprint()
@@ -265,15 +284,12 @@ class SandboxIdentity(Base, Uuid7Pk):
             # entry leaves those to Drukbox.
             fields = {}
             if ref.host:
-                # A header row stores the verbatim header value, and the card of a service
-                # sends its key with the header and the word that the service gives. Any
-                # other row is a raw token that the header frames at egress.
-                header, prefix = secret.get_auth(ref.name)
+                header, prefix = ref.get_auth(secret)
                 fields = {
                     "host": ref.host,
-                    "auth_variable": ref.name.upper(),
-                    "auth_header": header or BEARER_HEADER,
-                    "auth_prefix": f"{prefix} " if prefix else ("" if header else BEARER_PREFIX),
+                    "auth_variable": ref.variable,
+                    "auth_header": header,
+                    "auth_prefix": prefix,
                 }
             entries[ref.name] = Issuer(
                 url=f"{issuer_url}/api/secrets/{identity.id}/{ref.name}",
