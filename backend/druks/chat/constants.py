@@ -144,8 +144,9 @@ CLICK_ANSWER_MESSAGE = (
     "[Internal: The person answered run {run} with a button in this thread. Their answer:\n"
     "{answer}]"
 )
-QUOTA_RESUMED_MESSAGE = (
-    "[Internal: Run {run} continues after its usage-limit wait. Tell the person in one short line.]"
+RESUMED_MESSAGE = (
+    "[Internal: Run {run} continues after its wait for the provider. Tell the person in one "
+    "short line.]"
 )
 FAILURE_MESSAGE = (
     "[Internal: Run {run} failed: {failure}. Tell the person in one short line what failed, "
@@ -199,11 +200,22 @@ AUTH_INTERRUPTED_MESSAGE = (
     "This turn stopped: the agent's provider refused its key or sign-in. Check it in "
     "Settings → Providers."
 )
+# Shown to an operator, as the usage-limit reply is, when the credit of the API key that
+# the turn bills is used up.
+CREDIT_INTERRUPTED_MESSAGE = (
+    "This turn stopped: the credit of the provider's API key is used up. Add credit at the "
+    "provider, or enter another key in Settings → Providers."
+)
 # Druks sends this line itself: the chat's agent shares the run's login, so its turn
 # would fail on the same limit.
 QUOTA_WAIT_MESSAGE = (
     "The run waits for the provider's usage limit. It continues on {resumes_at:%d %b} at "
     "{resumes_at:%H:%M %Z}."
+)
+# Druks sends this line itself, as it sends QUOTA_WAIT_MESSAGE.
+CREDIT_WAIT_MESSAGE = (
+    "The run waits: the credit of the provider's API key is used up. It continues after an "
+    "admin adds credit at the provider, or enters another key in Settings → Providers."
 )
 TRANSCRIPTION_FAILED_MESSAGE = (
     "[Internal: Druks could not turn the person's voice note into text. Tell the person "

@@ -253,7 +253,7 @@ describe('Inbox', () => {
     subjectType: null, subjectId: null, subjectLabel: null, parents: [], startedBy: 'schedule',
     startedAt: '2026-12-17T08:30:00Z', at: parkedAt, unreadNotification: 'failed',
     failure: 'Gmail refused the sign-in.', reconnect: { slug: 'gmail', title: 'Gmail' },
-    provider: null, resumesAt: null, canRetry: true,
+    phase: null, provider: null, resumesAt: null, canRetry: true,
   }
   const failedPost = {
     ...failure, run: post.run, app: post.app, title: post.title, subjectType: post.subjectType,
@@ -367,10 +367,28 @@ describe('Inbox', () => {
     expect(card.getByText('Not approved').className).not.toContain('druks-badge--success')
   })
 
+  it('shows a wait for credit with its provider, and no time or action of a failure', async () => {
+    const waiting = { ...failedPost, failure: null, phase: 'waiting_for_credit', provider: 'Anthropic', canRetry: false }
+    vi.mocked(api.inboxUpdates).mockResolvedValue([waiting])
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Updates 1' }))
+    const list = within(screen.getByRole('tabpanel'))
+    fireEvent.click(list.getByText('Waits for credit on the Anthropic API key'))
+
+    expect(await screen.findByRole('heading', { name: 'The workflow waits' })).toBeTruthy()
+    expect(screen.getByText(/^The credit of the Anthropic API key is used up\. An admin can add credit at Anthropic, or enter another key/)).toBeTruthy()
+    expect(screen.queryByText(/until/)).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'The workflow failed' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Start it again' })).toBeNull()
+  })
+
   it('counts Updates separately and opens only the selected notice', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-12-17T17:00:00Z'))
-    const waiting = { ...failedPost, failure: null, provider: 'Anthropic', resumesAt: '2026-12-17T19:00:00Z', canRetry: false }
+    const waiting = {
+      ...failedPost, failure: null, phase: 'waiting_for_quota', provider: 'Anthropic',
+      resumesAt: '2026-12-17T19:00:00Z', canRetry: false,
+    }
     vi.mocked(api.inboxUpdates).mockResolvedValue([
       waiting, failure, { ...waiting, run: 'weekly', resumesAt: '2026-12-20T19:00:00Z' },
     ])

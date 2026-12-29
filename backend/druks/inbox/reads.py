@@ -12,6 +12,7 @@ from druks.browser.models import BrowserProfile
 from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.models import Conversation, Message
 from druks.chat.workflows import RunTask
+from druks.durable.constants import CREDIT_WAIT_PHASE, QUOTA_WAIT_PHASE
 from druks.durable.dbos_state import event_expression
 from druks.durable.enums import RunState
 from druks.durable.models import AgentCall, Artifact, Run
@@ -19,6 +20,7 @@ from druks.harnesses.providers import get_providers, provider_label
 from druks.lessons.enums import LessonState
 from druks.lessons.models import Lesson
 from druks.manifests import pages, workflow_pages
+from druks.notifications.constants import CREDIT_WAIT_REASON, QUOTA_WAIT_REASON
 from druks.notifications.models import Notification
 from druks.registry import get_workflow, iter_apps, service_registry
 from druks.secrets.datastructures import Audience
@@ -26,6 +28,12 @@ from druks.secrets.models import VaultSecret
 from druks.skills.models import SkillCollection
 
 from . import schemas
+
+# The phase of a run that waits, and the reason of the notification that tells of that wait.
+_WAIT_REASONS = {
+    QUOTA_WAIT_PHASE: QUOTA_WAIT_REASON,
+    CREDIT_WAIT_PHASE: CREDIT_WAIT_REASON,
+}
 
 
 async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas.WaitingCounts:
@@ -228,15 +236,19 @@ async def list_login_notices(session: AsyncSession, account: Account) -> list[sc
 
 
 def select_workflow_updates(account: Account, names: list[str]) -> Select:
-    """The failures that nothing has replaced, and the runs that wait for a quota."""
+    """The failures that nothing has replaced, and the runs that wait for a quota or for
+    credit on an API key."""
     current = Run.get_inbox_runs(account, names)
-    waiting = and_(current.c.state == RunState.RUNNING, Run.phase == "waiting_for_quota")
+    waiting = and_(current.c.state == RunState.RUNNING, Run.phase.in_(_WAIT_REASONS))
     failed = and_(
         current.c.state.in_((RunState.FAILED, RunState.ORPHANED)),
         # ``get_inbox_runs`` gives only the current run of a row.
         or_(current.c.subject_id.is_not(None), ~Run.has_newer_start()),
     )
-    reason = case((current.c.state == RunState.RUNNING, "run.quota_wait"), else_="run.failed")
+    reason = case(
+        (current.c.state == RunState.RUNNING, case(_WAIT_REASONS, value=Run.phase)),
+        else_="run.failed",
+    )
     unread = Notification.get_unread_id(
         account,
         Notification.run_id == current.c.run_id,
@@ -284,7 +296,10 @@ async def list_workflow_updates(
     for row, subject in zip(rows, subjects, strict=True):
         run = row.Run
         if run.is_running:
-            state = {"at": row.phase_started_at or run.updated_at, "resumes_at": run.phase_ends_at}
+            state = {"at": row.phase_started_at or run.updated_at, "phase": run.phase}
+            # A run keeps the end of its last timed phase, and a wait for credit has none.
+            if run.phase == QUOTA_WAIT_PHASE:
+                state["resumes_at"] = run.phase_ends_at
             if row.phase_model:
                 provider_id = row.phase_model.partition("/")[0]
                 state["provider"] = await provider_label(session, provider_id)

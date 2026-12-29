@@ -66,21 +66,23 @@ from druks.browser.enums import BrowserClient
 from druks.browser.exceptions import BrowserProfileNeededError
 from druks.browser.models import BrowserProfile
 from druks.chat.bots.service import ask_for_answer, request_approval
-from druks.chat.constants import REFUSED_FIELDS
+from druks.chat.constants import CREDIT_WAIT_MESSAGE, QUOTA_WAIT_MESSAGE, REFUSED_FIELDS
 from druks.chat.models import Conversation
 from druks.chat.service import (
     check_start_confirmation,
     deliver,
     report_failure,
-    report_quota_resume,
-    report_quota_wait,
     report_result,
+    report_resume,
+    report_wait,
 )
 from druks.db import db_session
 from druks.durable.activity import set_run_phase
 from druks.durable.constants import (
     CALLED_INPUT_KEY,
+    CREDIT_WAIT_PHASE,
     NOTIFICATIONS_QUEUE,
+    QUOTA_WAIT_PHASE,
     REPLACED_FAILURE,
     RUN_QUEUE,
     STEP_CHANGED_FAILURE,
@@ -130,9 +132,12 @@ from druks.harnesses.constants import (
     USAGE_LIMIT_FILES_BACK_RETRY_PROMPT,
     USAGE_LIMIT_RETRY_PROMPT,
 )
+from druks.harnesses.credit import ModelCredit
 from druks.harnesses.exceptions import (
+    HarnessCreditError,
     HarnessError,
     HarnessInvalidOutputError,
+    HarnessKnownCreditError,
     HarnessKnownLimitError,
     HarnessRateLimitError,
     HarnessSandboxProvisioningError,
@@ -140,14 +145,21 @@ from druks.harnesses.exceptions import (
     Retry,
 )
 from druks.harnesses.models import ProviderCatalog
-from druks.harnesses.providers import get_provider
+from druks.harnesses.providers import get_provider, provider_label
 from druks.lessons.models import Lesson
 from druks.locks import lock
 from druks.mcp.server import current_tool_call, get_command_name, list_argument_rows
 from druks.models import StoredSubject, snake_name
-from druks.notifications.constants import RUN_FAILED_MESSAGE, RUN_QUOTA_WAIT_MESSAGE, STATUS_REASON
+from druks.notifications.constants import (
+    CREDIT_WAIT_REASON,
+    QUOTA_WAIT_REASON,
+    RUN_CREDIT_WAIT_MESSAGE,
+    RUN_FAILED_MESSAGE,
+    RUN_QUOTA_WAIT_MESSAGE,
+    STATUS_REASON,
+)
 from druks.notifications.models import Notification
-from druks.notifications.outbox import queue_status_send, send_notification
+from druks.notifications.outbox import notify_account, queue_status_send, send_notification
 from druks.notifications.services import create_park_notification, get_run_card
 from druks.prompts.resolver import get_template, get_template_from_text, render_prompt
 from druks.redis import get_client
@@ -255,21 +267,26 @@ _QUOTA_LONG_WAIT_SECONDS = 6 * 60 * 60
 # Runs that one usage limit refuses at the same time must not hammer the provider.
 _USAGE_FRESH_SECONDS = 60
 _REAP_BEFORE_WAIT_SECONDS = 120
+# The admins hear once of an API key with no credit. The notice counts as given while runs
+# still wait on the key: each refused call gives this time again.
+_CREDIT_NOTICE_KEY = "notifications:credit-wait:{api_key}"
+_CREDIT_NOTICE_SECONDS = 2 * ModelCredit.hold_seconds
 # The failures whose retry continues the session of the failed call, each with the prompt
 # of that retry.
 _CONTINUED_RETRY_PROMPTS = {
     HarnessRateLimitError.code: USAGE_LIMIT_RETRY_PROMPT,
     HarnessUsageLimitError.code: USAGE_LIMIT_RETRY_PROMPT,
+    HarnessCreditError.code: USAGE_LIMIT_RETRY_PROMPT,
     HarnessInvalidOutputError.code: INVALID_OUTPUT_RETRY_PROMPT,
 }
-# The archive, in the artifacts of a call that a usage limit stopped, of the files that its
-# agent wrote outside the checkouts of Druks.
+# The archive, in the artifacts of a call that a usage limit or used-up credit stopped, of the
+# files that its agent wrote outside the checkouts of Druks.
 _WORK_ARCHIVE_FILENAME = "work.tar"
 # The length of a value of an answer that does not fit, in the failure that names it.
 _ANSWER_LENGTH = 80
-# The topic that a run listens on while it waits for the end of a quota window. A changed
-# provider or account arrives on it.
-_QUOTA_TOPIC = "agents.quota"
+# The topic that a run listens on while it waits for its provider: for the end of a quota
+# window, or for credit on an API key. A changed provider, account or key arrives on it.
+_PROVIDER_TOPIC = "agents.quota"
 
 # The workspace of the hooked agent, while its after-agent hooks run.
 _hooked_workspace: ContextVar[Workspace | None] = ContextVar("_hooked_workspace", default=None)
@@ -806,7 +823,7 @@ async def _create_quota_wait_notification(
         notification = await Notification.create(
             session,
             account_id=run.account_id,
-            reason="run.quota_wait",
+            reason=QUOTA_WAIT_REASON,
             body=ui.Stack(blocks).to_markdown(),
             blocks=[block.model_dump(mode="json", by_alias=True) for block in blocks],
             subject=subject,
@@ -1668,6 +1685,53 @@ class Workflow:
                 await profile.allow(self.kind)
 
         await DBOS.run_step_async(StepOptions(name="browser.allow", **_IO_RETRIES), allow)
+
+    async def _wait_for_credit(
+        self, error: HarnessCreditError, *, seconds: float, is_first: bool
+    ) -> None:
+        """Sleep until the next call on the API key whose credit is used up. The chat of the
+        run reads of the first wait on each key. A new key, account, model or billing wakes
+        the run."""
+        await DBOS.run_step_async(
+            StepOptions(name="notifications.credit_wait", **_IO_RETRIES),
+            self._notify_credit_wait,
+            error,
+            is_first=is_first,
+        )
+        if is_first and self.conversation_id:
+            await _post_to_chat(
+                self.workflow_id,
+                name="chat.report_credit_wait",
+                post=partial(report_wait, body=CREDIT_WAIT_MESSAGE),
+            )
+        # Druks adds jitter, so that the run that wakes first asks the provider, and the
+        # others find its refusal.
+        await self.sleep(
+            seconds + ModelCredit.hold_seconds * random.uniform(0, 0.15),
+            label=CREDIT_WAIT_PHASE,
+            until=_PROVIDER_TOPIC,
+        )
+
+    async def _notify_credit_wait(self, error: HarnessCreditError, *, is_first: bool) -> None:
+        """Tell each admin that the credit of the API key is used up. All the runs that
+        wait on one key give one notice."""
+        if is_first:
+            await set_run_phase(CREDIT_WAIT_PHASE, model=error.model)
+        notice_key = _CREDIT_NOTICE_KEY.format(api_key=error.key_fingerprint)
+        async with lock(f"{notice_key}:lock"):
+            if not await get_client().exists(notice_key):
+                async with step_session() as session:
+                    provider = await provider_label(session, error.model.partition("/")[0])
+                    for admin in await Account.list_admins(session):
+                        await notify_account(
+                            session,
+                            admin.id,
+                            reason=CREDIT_WAIT_REASON,
+                            body=RUN_CREDIT_WAIT_MESSAGE.format(provider=provider),
+                            path="/settings/providers",
+                            run_id=self.workflow_id,
+                        )
+            await get_client().set(notice_key, 1, ex=_CREDIT_NOTICE_SECONDS)
 
     async def _get_approver(self, username: str) -> str:
         """The approver of an ask: the username, as the account spells it. The account must
@@ -2939,8 +3003,9 @@ class Instruction:
                 except HarnessError as error:
                     last_failure = str(error)
                     # Only a transient error retries here, on the error's own schedule. A
-                    # quota wait can last hours. A wait that long must not be inside a held
-                    # step. A quota error then fails here. It does not sleep.
+                    # quota wait can last hours, and a wait for credit days. A wait that long
+                    # must not be inside a held step. Such an error then fails here. It does
+                    # not sleep.
                     if error.retry is not Retry.TRANSIENT or transient_retry_index >= len(
                         error.retry_delays
                     ):
@@ -2953,6 +3018,8 @@ class Instruction:
 
         transient_retry_index = 0
         has_waited_without_reset = False
+        # The fingerprint of the API key and the model that the run waited for last.
+        last_unpaid = None
         while True:
             try:
                 result = await DBOS.run_step_async(
@@ -2982,6 +3049,28 @@ class Instruction:
                     checkpoint=checkpoint,
                     is_refused=False,
                 )
+                continue
+            except HarnessKnownCreditError as error:
+                # No provider refused this call, so the call after the wait reads of no
+                # failure.
+                unpaid = (error.key_fingerprint, error.model)
+                await workflow._wait_for_credit(
+                    error, seconds=error.wait_seconds, is_first=unpaid != last_unpaid
+                )
+                last_unpaid = unpaid
+                continue
+            except HarnessCreditError as error:
+                # A call on a subscription has no key to add credit to.
+                if not error.key_fingerprint:
+                    raise
+                last_failure = str(error)
+                # The wait can last days, so the call gets its transient retries again.
+                transient_retry_index = 0
+                unpaid = (error.key_fingerprint, error.model)
+                await workflow._wait_for_credit(
+                    error, seconds=ModelCredit.hold_seconds, is_first=unpaid != last_unpaid
+                )
+                last_unpaid = unpaid
                 continue
             except HarnessError as error:
                 last_failure = str(error)
@@ -3023,6 +3112,10 @@ class Instruction:
                 # resumes with the rest of the wait. A replay skips the sleep entirely.
                 await DBOS.sleep_async(wait_seconds)
             else:
+                if last_unpaid and workflow.conversation_id:
+                    await _post_to_chat(
+                        workflow.workflow_id, name="chat.report_credit_resume", post=report_resume
+                    )
                 # Only a call at body level adds its result to the journal, on the first pass
                 # and on a replay. A call inside a step returns early. On replay, its
                 # memoized step skips it.
@@ -3043,23 +3136,26 @@ class Instruction:
         while wait["wait_seconds"] > 0:
             if wait["resumes_at"] and wait["resumes_at"] != told_time:
                 told_time = wait["resumes_at"]
-                await set_run_phase("waiting_for_quota", ends_at=told_time)
+                await set_run_phase(QUOTA_WAIT_PHASE, ends_at=told_time)
                 if workflow.conversation_id:
+                    local_time = told_time.astimezone(ZoneInfo(get_settings().timezone))
                     await _post_to_chat(
                         workflow.workflow_id,
                         name="chat.report_quota_wait",
-                        post=partial(report_quota_wait, resumes_at=told_time),
+                        post=partial(
+                            report_wait, body=QUOTA_WAIT_MESSAGE.format(resumes_at=local_time)
+                        ),
                     )
                 if wait["wait_seconds"] > _QUOTA_LONG_WAIT_SECONDS:
                     await _notify_quota_wait(workflow.workflow_id, workflow._subject, told_time)
             elif wait["looks_again_at"]:
                 # No scrape says when the limit is over, so the run page shows when the run
                 # looks again.
-                await set_run_phase("waiting_for_quota", ends_at=wait["looks_again_at"])
+                await set_run_phase(QUOTA_WAIT_PHASE, ends_at=wait["looks_again_at"])
             is_woken = await workflow.sleep(
                 min(wait["wait_seconds"], _QUOTA_READ_AGAIN_SECONDS),
-                label="waiting_for_quota",
-                until=_QUOTA_TOPIC,
+                label=QUOTA_WAIT_PHASE,
+                until=_PROVIDER_TOPIC,
             )
             # The sleep reached the time that the run told, so the call runs.
             if told_time and not is_woken and wait["wait_seconds"] <= _QUOTA_READ_AGAIN_SECONDS:
@@ -3077,7 +3173,7 @@ class Instruction:
             )
         if told_time and workflow.conversation_id:
             await _post_to_chat(
-                workflow.workflow_id, name="chat.report_quota_resume", post=report_quota_resume
+                workflow.workflow_id, name="chat.report_quota_resume", post=report_resume
             )
         return bool(told_time)
 
@@ -3094,22 +3190,23 @@ class Instruction:
         return await get_config(session, agent_name=self.id, account_id=account_id)
 
     @classmethod
-    async def wake_runs_waiting_for_quota(cls, session: AsyncSession) -> None:
-        """Wake every run that waits for the end of a quota window, so that it reads its
-        agent's provider and account again. The wake commits with the session."""
+    async def wake_runs_waiting_for_provider(cls, session: AsyncSession) -> None:
+        """Wake every run that waits for the end of a quota window, or for credit on an API
+        key, so that it reads its agent's provider, account and key again. The wake commits
+        with the session."""
         running_ids = await session.scalars(
             select(Run.id).where(Run.state == RunState.RUNNING.value)
         )
         for run_id in running_ids:
             if (
                 await DBOS.get_event_async(run_id, _WAITING_ON_EVENT, timeout_seconds=0)
-                == _QUOTA_TOPIC
+                == _PROVIDER_TOPIC
             ):
                 await session.run_sync(
                     get_dbos_client().send_in_transaction,
                     destination_id=run_id,
                     message={},
-                    topic=_QUOTA_TOPIC,
+                    topic=_PROVIDER_TOPIC,
                 )
 
     async def _run(
@@ -3157,17 +3254,21 @@ class Instruction:
             )
             # A call inside a step cannot wait. A wait releases the warm sandbox of the
             # run with the files in it, and a call on that sandbox starts none.
-            if (
-                config.subscription
-                and not running_call
-                and not _in_step.get()
-                and not workflow._host
-            ):
+            can_wait = not running_call and not _in_step.get() and not workflow._host
+            if can_wait and config.subscription:
                 refusal = await AgentCall.lookup_limit_refusal(
                     session, config.subscription, config.model
                 )
                 if refusal:
                     raise HarnessKnownLimitError(refusal.last_error)
+            if can_wait and config.api_key:
+                hold_seconds = await ModelCredit(config.api_key, config.model).get_hold_seconds()
+                if hold_seconds:
+                    error = HarnessKnownCreditError("The credit of the API key is used up.")
+                    error.key_fingerprint = config.api_key.get_fingerprint()
+                    error.model = config.model
+                    error.wait_seconds = hold_seconds
+                    raise error
             # The workflow that asks its person for a browser profile.
             borrower = None
             if (
@@ -3182,7 +3283,8 @@ class Instruction:
             # the browser of one site runs on a box of its own, and a call from an
             # after-agent hook is no next round. Each starts a session.
             continued_session = None
-            # The call that a usage limit stopped, when this call continues its session.
+            # The call that a usage limit or used-up credit stopped, when this call continues
+            # its session.
             stopped_call = None
             retry_prompt = RETRY_PROMPT
             session_filename = config.harness_class.session_filename
@@ -3196,12 +3298,15 @@ class Instruction:
             )
             if can_continue_session:
                 # Count the calls that succeeded or failed: a call that a stopped process left
-                # running did neither, so the attempt after it picks the same session.
+                # running did neither, so the attempt after it picks the same session. A call
+                # refused for credit before the agent used a token added only its prompt to
+                # the session. The run can get such a refusal for days, so none counts.
                 calls = [
                     call
                     for call in await AgentCall.list_for_run(session, workflow_id)
                     if call.agent == self.id
                     and call.status in (AgentCallStatus.SUCCEEDED, AgentCallStatus.FAILED)
+                    and (call.failure_code != HarnessCreditError.code or call.token_usage)
                 ]
                 sessions = [
                     artifact_dir / call.id / session_filename
@@ -3214,9 +3319,9 @@ class Instruction:
                     and config.harness_class.can_continue(sessions[-1], config.identity)
                 ):
                     continued_session = sessions[-1]
-                # The retry after a usage limit, or after a result that Druks refused,
-                # continues the session of the call that failed, so the agent does not do
-                # the work of that call again.
+                # The retry after a usage limit, after used-up credit, or after a result that
+                # Druks refused, continues the session of the call that failed, so the agent
+                # does not do the work of that call again.
                 if last_failure and calls and calls[-1].failure_code in _CONTINUED_RETRY_PROMPTS:
                     failed_session = artifact_dir / calls[-1].id / session_filename
                     if failed_session.is_file() and config.harness_class.can_continue(
@@ -3601,14 +3706,18 @@ class Instruction:
                     span.set_attribute("druks.cost_usd", result.cost_usd)
                 if result.error:
                     await AgentCall.finish(engine, call_id=call_id, result=result)
-                    # The wait for the limit releases this box. The call after the wait
-                    # continues this session, and gets back the files of the agent. A call
-                    # inside a step does not wait, so it saves nothing.
-                    if (
-                        can_continue_session
-                        and not _in_step.get()
-                        and result.error.retry is Retry.QUOTA
-                    ):
+                    has_work = result.error.retry is Retry.QUOTA
+                    if result.error.retry is Retry.CREDIT:
+                        result.error.model = model
+                        if config.api_key:
+                            result.error.key_fingerprint = config.api_key.get_fingerprint()
+                            await ModelCredit(config.api_key, model).hold_calls()
+                        # The provider can refuse the call before the agent uses a token.
+                        has_work = bool(usage)
+                    # The wait for the limit, or for credit, releases this box. The call after
+                    # the wait continues this session, and gets back the files of the agent. A
+                    # call inside a step does not wait, so it saves nothing.
+                    if can_continue_session and not _in_step.get() and has_work:
                         try:
                             await runner.host.download_work_files(
                                 local=artifact_dir / call_id / _WORK_ARCHIVE_FILENAME
@@ -3616,7 +3725,7 @@ class Instruction:
                         except Exception as error:  # noqa: BLE001 — the limit error stands
                             logger.warning(
                                 "Druks kept no files of agent call %s for the call after its "
-                                "usage limit: %s",
+                                "wait: %s",
                                 call_id,
                                 error,
                             )

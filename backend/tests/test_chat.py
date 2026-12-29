@@ -45,6 +45,7 @@ from druks.chat.constants import (
     BRIDGE_VERSION,
     CHAT_KEY_NAME,
     CONVERSATION_HEADER,
+    CREDIT_INTERRUPTED_MESSAGE,
     DELIVER_REPLY_WORKFLOW,
     DELIVERY_FAILED_MESSAGE,
     EVENTS_KEY,
@@ -1243,6 +1244,76 @@ async def test_a_refused_key_tells_the_web_chat_and_links_providers(druks_db, mo
     assert reply.body == (
         f"{AUTH_INTERRUPTED_MESSAGE} Open https://druks.example/settings/providers"
     )
+
+
+_NO_CREDIT = (
+    'API Error: 400 {"type":"error","error":{"type":"invalid_request_error",'
+    '"message":"Your credit balance is too low to access the Anthropic API."}}'
+)
+
+
+async def test_a_used_up_credit_interrupt_names_the_credit_and_links_providers(
+    druks_db, slack_conversation, monkeypatch
+):
+    monkeypatch.setattr(
+        service,
+        "get_settings",
+        lambda: SimpleNamespace(urls=SimpleNamespace(endpoint="https://druks.example/")),
+    )
+    [reply], message = await _follow_interrupted(
+        druks_db, slack_conversation, monkeypatch, error=_NO_CREDIT
+    )
+
+    # The turn stays interrupted. A chat turn does not wait for credit as a run does.
+    assert message.state == MessageState.INTERRUPTED
+    assert reply.body == (
+        f"{CREDIT_INTERRUPTED_MESSAGE} Open https://druks.example/settings/providers"
+    )
+
+
+async def test_used_up_credit_tells_the_web_chat_and_links_providers(druks_db, monkeypatch):
+    monkeypatch.setattr(
+        service,
+        "get_settings",
+        lambda: SimpleNamespace(urls=SimpleNamespace(endpoint="https://druks.example/")),
+    )
+    operator = await Account.get_or_create(druks_db, "op@example.com")
+    conversation = await Conversation.create(druks_db, account_id=operator.id, body="hi")
+    queued, message = await _follow_interrupted(
+        druks_db, conversation, monkeypatch, error=_NO_CREDIT
+    )
+
+    assert queued == []
+    reply = await druks_db.scalar(select(Message).where(Message.reply_to == message.id))
+    assert reply.body == (
+        f"{CREDIT_INTERRUPTED_MESSAGE} Open https://druks.example/settings/providers"
+    )
+
+
+async def test_a_non_operator_used_up_credit_interrupt_gets_the_plain_message(
+    druks_db, slack_conversation, monkeypatch
+):
+    slack_conversation.account.kind = AccountKind.BOT
+    await druks_db.commit()
+    [reply], _ = await _follow_interrupted(
+        druks_db, slack_conversation, monkeypatch, error=_NO_CREDIT
+    )
+
+    assert reply.body == INTERRUPTED_MESSAGE
+
+
+async def test_a_turn_on_a_subscription_does_not_name_credit(
+    druks_db, slack_conversation, monkeypatch
+):
+    # A subscription bills no API key, so there is no key to add credit to.
+    subscription = await connect_anthropic_subscription("owner@example.com")
+    message = await slack_conversation.get_unanswered_message(druks_db)
+    message.subscription_id = subscription.id
+    [reply], _ = await _follow_interrupted(
+        druks_db, slack_conversation, monkeypatch, error=_NO_CREDIT
+    )
+
+    assert reply.body == INTERRUPTED_MESSAGE
 
 
 async def test_an_error_of_an_earlier_turn_does_not_name_the_limit(
@@ -4623,7 +4694,7 @@ async def test_only_a_scheduled_task_with_nothing_to_report_reports_nothing(druk
     ] == [True] * 4
 
 
-async def test_a_quota_wait_tells_the_person_when_the_run_continues_without_a_turn(
+async def test_a_wait_tells_the_person_its_reason_without_a_turn(
     druks_db, conversation, monkeypatch
 ):
     conversation.source = "slack"
@@ -4632,16 +4703,14 @@ async def test_a_quota_wait_tells_the_person_when_the_run_continues_without_a_tu
     await druks_db.commit()
     send_reply = AsyncMock()
     monkeypatch.setattr(channel_registry.get("slack"), "send_reply", send_reply)
-    monkeypatch.setattr(service, "get_settings", lambda: SimpleNamespace(timezone="Europe/Madrid"))
 
-    resumes_at = datetime(2026, 8, 1, 10, 31, 30, tzinfo=UTC)
-    assert not await service.report_quota_wait(druks_db, run, resumes_at=resumes_at)
+    assert not await service.report_wait(druks_db, run, body="The run waits.")
 
     *_, notice = await list_messages(druks_db, conversation)
-    assert (notice.role, notice.is_internal, "on 01 Aug at 12:31 CEST" in notice.body) == (
+    assert (notice.role, notice.is_internal, notice.body) == (
         MessageRole.ASSISTANT,
         False,
-        True,
+        "The run waits.",
     )
     send_reply.assert_awaited_once_with(druks_db, conversation, notice)
 

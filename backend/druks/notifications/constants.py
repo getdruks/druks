@@ -8,12 +8,23 @@ RUN_FINISHED_REASON = "run.finished"
 # reports it.
 RUN_FAILED_MESSAGE = "Failed: {failure}"
 
+# The notices of a run that waits: for a usage limit, and for credit on an API key.
+QUOTA_WAIT_REASON = "run.quota_wait"
+CREDIT_WAIT_REASON = "run.credit_wait"
+
 # What the run's account reads under the card of the run when the run waits a long time
 # for a usage limit and no chat reports it.
 RUN_QUOTA_WAIT_MESSAGE = (
     "The run waits for the provider's usage limit. It continues on {resumes_at:%d %b} at "
     "{resumes_at:%H:%M %Z}. To continue sooner, change the agent's model or billing, or "
     "sign in to another account of the provider."
+)
+
+# What each admin reads when the credit of an API key is used up.
+RUN_CREDIT_WAIT_MESSAGE = (
+    "The credit of the {provider} API key is used up, so the workflows that use it wait. "
+    "Add credit at {provider}, and they continue, usually within five minutes. To continue "
+    "at once, save the key again in Settings → Providers."
 )
 
 # The names of a run's inputs: a question's id after its prefix, the name of the field of

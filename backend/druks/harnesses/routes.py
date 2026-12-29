@@ -9,6 +9,7 @@ from druks.notifications.models import Notification
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.workflows import Instruction
 
 from . import directory
 from .connections import connect_key, connect_subscription, connect_token
@@ -225,13 +226,15 @@ async def create_key(
             await directory.check_key(provider_id, key, settings)
         except KeyCheckError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        return await VaultSecret.paste(
+        stored = await VaultSecret.paste(
             session,
             audience,
             key,
             pasted_by=account,
             identity={"settings": settings},
         )
+        await Instruction.wake_runs_waiting_for_provider(session)
+        return stored
     raise HTTPException(
         status_code=422,
         detail=(

@@ -76,6 +76,17 @@ class OpenCodeHarness(Harness):
     reply_command = (command, "run", "--standalone")
     skills_folder = ".config/opencode/skills"
     session_filename = "export.json"
+    # OpenCode runs the keys of many providers. Most answer used-up credit with the status
+    # 402, "Payment Required". The words are for an answer with another status, and for a
+    # chat turn.
+    credit_markers = (
+        *Harness.credit_markers,
+        "http 402",
+        "insufficient balance",
+        "insufficient credits",
+    )
+    # OpenRouter also answers 402 when too many requests run at once. That ends by itself.
+    other_limit_markers = (*Harness.other_limit_markers, "in_flight_budget")
     # A call reads the type of OpenCode's error. A chat turn carries only the message of the
     # provider's error: the adapter drops its HTTP status. OpenCode writes "Authentication
     # required" for a refused key and "Quota exceeded" for a used-up quota. A bare "429" is no
@@ -323,12 +334,19 @@ class OpenCodeHarness(Harness):
                 )
             if failure := info["error"]:
                 detail = f"{failure['type']}: {failure['message']}"
+                # OpenCode keeps the provider's answer beside its own message. Only that
+                # answer tells used-up credit from a quota that ends by itself.
+                answer = failure.get("response", {}).get("body", "")
+                status = failure.get("status")
+                reason = self.classify_failure(f"{detail} HTTP {status} {answer}")
+                if reason is exceptions.HarnessCreditError:
+                    raise reason(detail)
                 if failure["type"] in _ERROR_TYPES:
                     raise _ERROR_TYPES[failure["type"]](detail)
                 if limit := self.classify_failure(detail):
                     raise limit(detail)
                 # The provider's own words need not name the limit.
-                if failure.get("status") == 429:
+                if status == 429:
                     raise exceptions.HarnessRateLimitError(detail)
                 raise exceptions.HarnessError(detail)
             self.check_returncode(result)

@@ -10,6 +10,7 @@ from druks.harnesses.artifacts import read_cost
 from druks.harnesses.base import Harness
 from druks.harnesses.datastructures import Manifest
 from druks.harnesses.exceptions import (
+    HarnessCreditError,
     HarnessError,
     HarnessInvalidOutputError,
     HarnessNotConnectedError,
@@ -865,3 +866,107 @@ def test_parse_maps_the_error_of_the_last_turn(
 
     assert type(error.value) is expected
     assert str(failure["type"]) in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (
+            {
+                "type": "provider.quota",
+                "message": "Quota exceeded",
+                "status": 429,
+                "response": {
+                    "body": '{"error":{"message":"Your credit balance is exhausted.",'
+                    '"type":"insufficient_quota","code":"credit_balance_exhausted"}}'
+                },
+            },
+            HarnessCreditError,
+        ),
+        (
+            {
+                "type": "provider.quota",
+                "message": "You exceeded your current quota, please check your plan and "
+                "billing details.",
+                "status": 429,
+            },
+            HarnessCreditError,
+        ),
+        (
+            {
+                "type": "provider.invalid-request",
+                "message": "Your credit balance is too low to access the Anthropic API.",
+                "status": 400,
+            },
+            HarnessCreditError,
+        ),
+        # Most other providers answer used-up credit with a 402, whatever their words.
+        (
+            {"type": "provider.quota", "message": "Top up your account", "status": 402},
+            HarnessCreditError,
+        ),
+        (
+            {
+                "type": "provider.quota",
+                "message": "Insufficient balance or no resource package. Please recharge.",
+                "status": 429,
+            },
+            HarnessCreditError,
+        ),
+        # OpenRouter gives a 402 also to too many requests at once.
+        (
+            {
+                "type": "provider.quota",
+                "message": "This request would exceed your available credits",
+                "status": 402,
+                "response": {
+                    "body": '{"error":{"code":402,"metadata":{"reason":'
+                    '"in_flight_budget_exhausted","limit_source":"openrouter_in_flight_budget"}}}'
+                },
+            },
+            HarnessUsageLimitError,
+        ),
+        # A quota with no evidence of credit ends by itself, and a spend limit is no credit.
+        (
+            {"type": "provider.quota", "message": "Quota exceeded", "status": 429},
+            HarnessUsageLimitError,
+        ),
+        (
+            {
+                "type": "provider.quota",
+                "message": "Quota exceeded",
+                "status": 429,
+                "response": {
+                    "body": '{"error":{"message":"The project reached its spend limit.",'
+                    '"type":"insufficient_quota","code":"project_spend_limit_exceeded"}}'
+                },
+            },
+            HarnessUsageLimitError,
+        ),
+        # Google answers a rate limit with the words of OpenAI's legacy message.
+        (
+            {
+                "type": "provider.quota",
+                "message": "Quota exceeded",
+                "status": 429,
+                "response": {
+                    "body": '{"error":{"code":429,"message":"You exceeded your current quota, '
+                    'please check your plan and billing details.",'
+                    '"status":"RESOURCE_EXHAUSTED"}}'
+                },
+            },
+            HarnessUsageLimitError,
+        ),
+    ],
+)
+def test_parse_tells_used_up_credit_from_a_quota_that_ends_by_itself(
+    tmp_path: Path, failure: dict[str, object], expected: type[HarnessError]
+) -> None:
+    result = HarnessRunResult(returncode=1, stdout=_stdout(error=failure), stderr=b"")
+    harness = OpenCodeHarness(model=_MODEL, fast_mode=False, effort=None)
+
+    with pytest.raises(expected) as error:
+        harness.parse(result, artifact_dir=tmp_path, run_id="run-1")
+
+    assert type(error.value) is expected
+    assert str(error.value) == f"{failure['type']}: {failure['message']}"

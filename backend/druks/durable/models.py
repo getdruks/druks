@@ -39,6 +39,7 @@ from druks.durable.constants import (
     ANSWER_CLAIM_SECONDS,
     CALLED_INPUT_KEY,
     CALLER_FILE_CHANGED_FAILURE,
+    CREDIT_WAIT_PHASE,
     FILE_CHANGED_FAILURE,
     NOTIFICATIONS_QUEUE,
     RUN_QUEUE,
@@ -68,7 +69,10 @@ from druks.durable.exceptions import AgentCallNotFound, ArtifactContentMissing
 from druks.durable.schemas import get_display_label
 from druks.events.models import Event
 from druks.harnesses.artifacts import normalize_token_usage
-from druks.harnesses.exceptions import HarnessRateLimitError, HarnessUsageLimitError
+from druks.harnesses.exceptions import (
+    HarnessRateLimitError,
+    HarnessUsageLimitError,
+)
 from druks.models import Base, StoredSubject
 from druks.notifications.constants import CLOSE_WORKFLOW, REFRESH_STATUS_WORKFLOW
 from druks.redis import get_client
@@ -764,6 +768,19 @@ class Run(Base):
             for run, started_on in rows
             if not run.workflow or run.workflow._fingerprint != started_on
         ]
+
+    @classmethod
+    async def list_models_without_credit(cls, session: AsyncSession) -> list[str]:
+        """The models whose calls the runs hold back until an API key has credit."""
+        model = event_expression(cls.id, "phase_model")
+        return list(
+            await session.scalars(
+                select(model)
+                .select_from(cls)
+                .where(cls.state == RunState.RUNNING.value, cls.phase == CREDIT_WAIT_PHASE)
+                .distinct()
+            )
+        )
 
     @classmethod
     async def list_step_changed(cls, session: AsyncSession) -> list["Run"]:

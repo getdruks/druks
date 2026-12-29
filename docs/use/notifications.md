@@ -16,6 +16,7 @@ If Slack messages have no links to Druks, ask an admin to set [`urls.endpoint`](
 | [Workflow with its own web chat](/use/workflows#where-results-go) finished | Open the chat to see the result. |
 | Run failed | Open the run to see the failure. |
 | [Usage limit](/use/limits) delays a run by more than six hours | Check the next attempt in your timezone. A new time can trigger another notice. |
+| [Credit of an API key](/use/limits) used up | An admin adds credit at the provider or enters another key. Each admin gets one notice, even if several runs wait. |
 | Run needs a decision | Use the buttons or open the run. A missed deadline fails the run. |
 | Skill sync failed | Ask an admin to check **Inbox → Updates**. Druks sends at most one notice per collection every 24 hours. |
 | Shared browser profile signed out | An admin must sign in again. Each admin gets at most one alert per profile per day. |

@@ -4,13 +4,14 @@ from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from conftest import connect_provider, connect_service, installation_key, make_agent_result
 from drukbox_sdk import Secret
 from drukbox_sdk.exceptions import SandboxConflictError, SandboxValidationError
 from druks import workflows
+from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps import App
@@ -18,9 +19,11 @@ from druks.browser import BrowserClient, BrowserSession
 from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.exceptions import BrowserProfileNeededError
 from druks.browser.models import BrowserProfile
-from druks.chat.service import report_quota_resume, report_quota_wait
+from druks.chat.constants import CREDIT_WAIT_MESSAGE
+from druks.chat.service import report_resume, report_wait
 from druks.db import db_session
 from druks.durable import AgentCall, FatalError, WorkflowError
+from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import _step_engine
 from druks.durable.models import Run
 from druks.exceptions import ObjectNotFound
@@ -34,8 +37,10 @@ from druks.harnesses.constants import (
     USAGE_LIMIT_FILES_BACK_RETRY_PROMPT,
     USAGE_LIMIT_RETRY_PROMPT,
 )
+from druks.harnesses.credit import CreditAnswer, ModelCredit
 from druks.harnesses.exceptions import (
     HarnessAuthError,
+    HarnessCreditError,
     HarnessError,
     HarnessFirstByteTimeoutError,
     HarnessInvalidOutputError,
@@ -51,7 +56,9 @@ from druks.harnesses.providers import AnthropicProvider
 from druks.lessons.enums import LessonState
 from druks.lessons.models import Lesson
 from druks.models import Base
+from druks.notifications.constants import SEND_WORKFLOW
 from druks.notifications.models import Notification
+from druks.redis import get_client
 from druks.registry import service_registry
 from druks.sandbox import Sandbox
 from druks.sandbox.client import sandbox_client
@@ -72,7 +79,7 @@ from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workspaces import Workspace
 from druks_field_notes.workflows import Summarize
 from pydantic import BaseModel, SecretStr
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 
 class DummyOutput(InstructionOutput):
@@ -139,6 +146,7 @@ def _patch_runtime(monkeypatch, tmp_path, payload):
     monkeypatch.setattr("druks.sandbox.client.Client.lease", lease)
     settings = MagicMock()
     settings.artifacts_dir = tmp_path
+    settings.timezone = "Europe/Madrid"
     monkeypatch.setattr(workflows, "get_settings", lambda: settings)
 
     async def _template(name, *, repo):
@@ -1944,12 +1952,10 @@ async def test_a_refused_call_waits_for_the_reset_that_a_new_scrape_gives(
         21 * 60 + 30.0, label="waiting_for_quota", until="agents.quota"
     )
     [wait, resume] = posts
-    assert (wait[:2], wait[2].func, wait[2].keywords) == (
-        ("wf-9", "chat.report_quota_wait"),
-        report_quota_wait,
-        {"resumes_at": now + timedelta(minutes=21)},
-    )
-    assert resume == ("wf-9", "chat.report_quota_resume", report_quota_resume)
+    assert (wait[:2], wait[2].func) == (("wf-9", "chat.report_quota_wait"), report_wait)
+    # The chat reads the time in the timezone of the installation.
+    assert "on 01 Aug at 12:21 CEST" in wait[2].keywords["body"]
+    assert resume == ("wf-9", "chat.report_quota_resume", report_resume)
     set_run_phase.assert_any_await(
         "waiting_for_quota",
         ends_at=now + timedelta(minutes=21),
@@ -2266,7 +2272,7 @@ async def test_a_save_of_the_files_that_fails_keeps_the_usage_limit_of_the_call(
     refused, _retry = sandbox.run_agent.await_args_list
     assert (
         f"Druks kept no files of agent call {refused.kwargs['call_id']} for the call after its "
-        "usage limit: over the limit"
+        "wait: over the limit"
     ) in caplog.text
 
 
@@ -2361,11 +2367,11 @@ async def test_a_wait_tells_the_time_again_when_a_later_scrape_changes_it(
         now=now,
         scrapes=scrapes,
     )
-    told_times = []
+    reports = []
 
     async def post_to_chat(workflow_id, name, post):
         if name == "chat.report_quota_wait":
-            told_times.append(post.keywords["resumes_at"])
+            reports.append(post.keywords["body"])
 
     monkeypatch.setattr(workflows, "_post_to_chat", post_to_chat)
     current_run.conversation_id = "conversation-1"
@@ -2374,10 +2380,9 @@ async def test_a_wait_tells_the_time_again_when_a_later_scrape_changes_it(
 
     slept = [awaited.args[0] for awaited in current_run.sleep.await_args_list]
     assert slept == [60 * 60, 31 * 60 + 30.0]
-    assert told_times == [
-        now + timedelta(hours=3, minutes=1),
-        now + timedelta(hours=1, minutes=31),
-    ]
+    [first, second] = reports
+    assert "at 15:01 CEST" in first
+    assert "at 13:31 CEST" in second
 
 
 async def test_a_waiting_call_runs_when_a_later_scrape_shows_no_exhausted_window(
@@ -2609,6 +2614,353 @@ async def test_a_refused_call_on_an_api_key_waits_five_minutes_and_runs_once_mor
     current_run.sleep.assert_awaited_once_with(
         5 * 60, label="waiting_for_quota", until="agents.quota"
     )
+
+
+def _refused_for_credit(*, has_work=False):
+    """The result of a call that the provider refused because the credit of the API key is
+    used up. ``has_work`` says that the agent used tokens before the refusal."""
+    return make_agent_result(
+        None,
+        agent=DUMMY_INSTRUCTION.id,
+        error=HarnessCreditError("Credit balance is too low"),
+        cost_metadata={"provider": "anthropic", "input_tokens": 40} if has_work else None,
+    )
+
+
+async def _patch_credit(druks_db, monkeypatch, tmp_path, current_run, outcomes):
+    """An agent that bills the API key of the installation. Its calls end with ``outcomes``
+    in turn, and the wait for credit has no jitter. Return the sandbox and the clock, as
+    ``_patch_quota`` does."""
+    sandbox, clock = _patch_quota(
+        monkeypatch, tmp_path, current_run, [], now=datetime(2026, 8, 1, 10, tzinfo=UTC)
+    )
+
+    async def sleep(*_args, **_kwargs):
+        # The time of the wait passes in Redis too.
+        await get_client().delete(*await get_client().keys("credit-hold:*"))
+        return False
+
+    current_run.sleep = AsyncMock(side_effect=sleep)
+    monkeypatch.setattr(ModelCredit, "_check", AsyncMock(return_value=CreditAnswer.UNKNOWN))
+    await installation_key()
+    await SettingsOverride.set_agent_billing(druks_db, name=DUMMY_INSTRUCTION.id, billing="api_key")
+    sandbox.run_agent = AsyncMock(side_effect=outcomes)
+    monkeypatch.setattr(workflows.random, "uniform", MagicMock(return_value=0))
+    return sandbox, clock
+
+
+_SUCCEEDED = make_agent_result({"ok": True}, agent=DUMMY_INSTRUCTION.id)
+
+
+async def test_a_call_on_a_key_with_no_credit_waits_and_runs_again_until_the_key_has_credit(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    outcomes = [_refused_for_credit(), _refused_for_credit(), _refused_for_credit(), _SUCCEEDED]
+    await _patch_credit(druks_db, monkeypatch, tmp_path, current_run, outcomes)
+    poll_usage = AsyncMock()
+    monkeypatch.setattr(AnthropicProvider, "poll_usage", poll_usage)
+    checkpoints, durable_sleep = _inline_agent_steps
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    # No reading says when a key has credit again, so each wait has the same length.
+    assert (
+        current_run.sleep.await_args_list
+        == [call(60 * 60, label="waiting_for_credit", until="agents.quota")] * 3
+    )
+    poll_usage.assert_not_awaited()
+    durable_sleep.assert_not_awaited()
+    checkpoint = f"test.agent.{DUMMY_INSTRUCTION.id}"
+    assert [options["name"] for options in checkpoints] == [
+        *[checkpoint, "notifications.credit_wait"] * 3,
+        checkpoint,
+    ]
+
+
+async def test_a_call_waits_with_no_sandbox_when_the_key_just_had_no_credit_for_another_run(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    sandbox, _clock = await _patch_credit(
+        druks_db, monkeypatch, tmp_path, current_run, [_SUCCEEDED]
+    )
+    config = await get_config(
+        druks_db, agent_name=DUMMY_INSTRUCTION.id, account_id=current_run.account_id
+    )
+    await ModelCredit(config.api_key, config.model).hold_calls()
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    # The call waits for the end of the hold. It is the only one of the run, and it reads of
+    # no failed attempt.
+    [wait] = current_run.sleep.await_args_list
+    assert 59 * 60 < wait.args[0] <= 60 * 60
+    sandbox.run_agent.assert_awaited_once()
+    assert sandbox.run_agent.await_args.kwargs["prompt"] == "PROMPT:dummy/agent.md:repo=None"
+
+
+async def test_used_up_credit_on_a_subscription_fails_the_call(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    failure = HarnessCreditError("Credit balance is too low")
+    _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [failure],
+        now=datetime(2026, 8, 1, 10, tzinfo=UTC),
+    )
+
+    with pytest.raises(HarnessCreditError) as raised:
+        await DUMMY_INSTRUCTION()
+
+    assert raised.value is failure
+    current_run.sleep.assert_not_awaited()
+
+
+async def test_no_call_continues_a_refusal_for_credit_before_the_agent_worked(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    outcomes = iter([_refused_for_credit(), _refused_for_credit(), _SUCCEEDED])
+    sandbox, _clock = await _patch_credit(druks_db, monkeypatch, tmp_path, current_run, [])
+
+    async def run_agent(*_args, artifact_dir, call_id, **_kwargs):
+        # The host downloads the session of a call however the call ends.
+        session = artifact_dir / call_id / ClaudeHarness.session_filename
+        session.parent.mkdir(parents=True)
+        session.write_text("")
+        return next(outcomes)
+
+    sandbox.run_agent.side_effect = run_agent
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    attempts = sandbox.run_agent.await_args_list
+    assert [attempt.args[0].continued_session for attempt in attempts] == [None, None, None]
+    sandbox.download_work_files.assert_not_awaited()
+    sandbox.upload_work_files.assert_not_awaited()
+
+
+async def test_the_retry_after_used_up_credit_continues_the_session_of_the_refused_call(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    outcomes = iter([_refused_for_credit(has_work=True), _SUCCEEDED])
+    sandbox, _clock = await _patch_credit(druks_db, monkeypatch, tmp_path, current_run, [])
+
+    async def run_agent(*_args, artifact_dir, call_id, **_kwargs):
+        session = artifact_dir / call_id / ClaudeHarness.session_filename
+        session.parent.mkdir(parents=True)
+        session.write_text("")
+        return next(outcomes)
+
+    sandbox.run_agent.side_effect = run_agent
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    refused, retry = sandbox.run_agent.await_args_list
+    assert retry.args[0].continued_session == (
+        refused.kwargs["artifact_dir"] / refused.kwargs["call_id"] / ClaudeHarness.session_filename
+    )
+    # The agent left no file of its own on the box, so the retry gets none back.
+    prompt = f"PROMPT:dummy/agent.md:repo=None\n\n{USAGE_LIMIT_RETRY_PROMPT}"
+    assert retry.kwargs["prompt"] == prompt
+
+
+async def test_refusals_for_credit_continue_the_last_work_and_keep_its_files(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    # The agent works in the first and the third call. The second call does no work.
+    outcomes = iter(
+        [
+            _refused_for_credit(has_work=True),
+            _refused_for_credit(),
+            _refused_for_credit(has_work=True),
+            _SUCCEEDED,
+        ]
+    )
+    sandbox, _clock = await _patch_credit(druks_db, monkeypatch, tmp_path, current_run, [])
+
+    async def run_agent(*_args, artifact_dir, call_id, **_kwargs):
+        # The calls of a run have an order by their whole seconds, and the test is faster.
+        agent_call = await AgentCall.get(db_session(), call_id)
+        agent_call.created_at += timedelta(minutes=sandbox.run_agent.await_count)
+        await db_session().flush()
+        session = artifact_dir / call_id / ClaudeHarness.session_filename
+        session.parent.mkdir(parents=True)
+        session.write_text("")
+        return next(outcomes)
+
+    def save(*, local):
+        local.write_bytes(b"the files of the agent")
+
+    sandbox.run_agent.side_effect = run_agent
+    sandbox.download_work_files.side_effect = save
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    first, second, third, fourth = sandbox.run_agent.await_args_list
+    first_dir = first.kwargs["artifact_dir"] / first.kwargs["call_id"]
+    third_dir = third.kwargs["artifact_dir"] / third.kwargs["call_id"]
+    # The second call added only a prompt to its session, so no call continues it.
+    assert [attempt.args[0].continued_session for attempt in (first, second, third, fourth)] == [
+        None,
+        first_dir / ClaudeHarness.session_filename,
+        first_dir / ClaudeHarness.session_filename,
+        third_dir / ClaudeHarness.session_filename,
+    ]
+    files_back = USAGE_LIMIT_FILES_BACK_RETRY_PROMPT.format(work_root=sandbox.work_root)
+    retry_prompt = f"PROMPT:dummy/agent.md:repo=None\n\n{files_back}"
+    assert [attempt.kwargs["prompt"] for attempt in (second, third, fourth)] == [retry_prompt] * 3
+    assert sandbox.upload_work_files.await_args_list == [
+        call(local=first_dir / "work.tar"),
+        call(local=first_dir / "work.tar"),
+        call(local=third_dir / "work.tar"),
+    ]
+    assert sandbox.download_work_files.await_count == 2
+
+
+async def test_a_wait_for_credit_tells_each_admin_and_the_chat_once(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    outcomes = [_refused_for_credit(), _refused_for_credit(), _SUCCEEDED]
+    sandbox, _clock = await _patch_credit(druks_db, monkeypatch, tmp_path, current_run, outcomes)
+    accounts = []
+    for email, role in [("ana@example.com", Role.ADMIN), ("cy@example.com", Role.MEMBER)]:
+        account = await Account.get_or_create(druks_db, email)
+        account.role = role
+        accounts.append(account)
+    # A member started the run, from a chat that the member still reads.
+    admin, member = accounts
+    (await druks_db.get(Run, "wf-9")).account_id = member.id
+    await druks_db.flush()
+    current_run.account, current_run.account_id = member, member.id
+    current_run.conversation_id = "conversation-1"
+    posts = []
+
+    async def post_to_chat(workflow_id, name, post):
+        posts.append((name, post, sandbox.run_agent.await_count))
+
+    monkeypatch.setattr(workflows, "_post_to_chat", post_to_chat)
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    notifications = list(
+        await druks_db.scalars(select(Notification).where(Notification.reason == "run.credit_wait"))
+    )
+    admins = await Account.list_admins(druks_db)
+    assert admin in admins and member not in admins
+    assert sorted(notification.account_id for notification in notifications) == sorted(
+        account.id for account in admins
+    )
+    for notification in notifications:
+        assert notification.run_id == "wf-9"
+        assert "The credit of the Anthropic API key is used up" in notification.body
+    queued = await druks_db.scalars(
+        select(workflow_status.c.workflow_uuid).where(
+            workflow_status.c.workflow_uuid.startswith(f"{SEND_WORKFLOW}:")
+        )
+    )
+    assert sorted(queued) == sorted(
+        f"{SEND_WORKFLOW}:{notification.id}" for notification in notifications
+    )
+    # The chat gets the wait after the first refusal, and the end only after the call that
+    # succeeded.
+    [wait, resume] = posts
+    assert (wait[0], wait[1].func, wait[1].keywords, wait[2]) == (
+        "chat.report_credit_wait",
+        report_wait,
+        {"body": CREDIT_WAIT_MESSAGE},
+        1,
+    )
+    assert resume == ("chat.report_credit_resume", report_resume, 3)
+
+
+async def test_the_runs_that_wait_on_one_key_give_one_notice(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    outcomes = [_refused_for_credit(), _SUCCEEDED] * 3
+    await _patch_credit(druks_db, monkeypatch, tmp_path, current_run, outcomes)
+    notices = select(func.count()).where(Notification.reason == "run.credit_wait")
+    admins = await Account.list_admins(druks_db)
+
+    await DUMMY_INSTRUCTION()
+    await DUMMY_INSTRUCTION()
+    assert await druks_db.scalar(notices) == len(admins)
+
+    # No run waited on the key for an hour, so the next refusal is news.
+    await get_client().delete(*await get_client().keys("notifications:credit-wait:*"))
+    await DUMMY_INSTRUCTION()
+    assert await druks_db.scalar(notices) == 2 * len(admins)
+
+
+async def test_transient_failures_before_a_wait_for_credit_do_not_count_after_it(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    def overloaded():
+        return make_agent_result(
+            None, agent=DUMMY_INSTRUCTION.id, error=HarnessOverloadedError("overloaded")
+        )
+
+    # An overloaded provider gets two retries. The four failures here are more than one
+    # call can have without the wait between them.
+    outcomes = [overloaded(), overloaded(), _refused_for_credit(), overloaded(), overloaded()]
+    sandbox, _clock = await _patch_credit(
+        druks_db, monkeypatch, tmp_path, current_run, [*outcomes, _SUCCEEDED]
+    )
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    assert sandbox.run_agent.await_count == 6
+    current_run.sleep.assert_awaited_once()
+
+
+async def test_a_new_key_runs_the_call_and_tells_again_when_it_has_no_credit(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    sandbox, clock = await _patch_credit(
+        druks_db,
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [_refused_for_credit(), _refused_for_credit(), _refused_for_credit(), _SUCCEEDED],
+    )
+    monkeypatch.setattr(Base, "utc_now", staticmethod(lambda: clock.now.return_value))
+    current_run.conversation_id = "conversation-1"
+    post_to_chat = AsyncMock()
+    monkeypatch.setattr(workflows, "_post_to_chat", post_to_chat)
+    keys = []
+
+    @asynccontextmanager
+    async def ephemeral(self, *, secrets, **_kwargs):
+        keys.append(secrets["anthropic"].value)
+        yield sandbox
+
+    monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", ephemeral)
+
+    async def replace_the_key_in_the_sleep(*_args, **_kwargs):
+        # A new key wakes the run.
+        clock.now.return_value += timedelta(minutes=10)
+        await VaultSecret.paste(
+            db_session(),
+            Audience.provider("anthropic"),
+            "second-key",
+            pasted_by=await Account.get_default(db_session()),
+        )
+        return True
+
+    current_run.sleep = AsyncMock(side_effect=replace_the_key_in_the_sleep)
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    assert keys == ["test-key", *["second-key"] * 3]
+    assert current_run.sleep.await_count == 3
+    # The first two waits are on two keys. The third is on the second key again.
+    assert [post.kwargs["name"] for post in post_to_chat.await_args_list] == [
+        "chat.report_credit_wait",
+        "chat.report_credit_wait",
+        "chat.report_credit_resume",
+    ]
+    notices = select(func.count()).where(Notification.reason == "run.credit_wait")
+    assert await druks_db.scalar(notices) == 2 * len(await Account.list_admins(druks_db))
 
 
 async def test_a_quota_wait_as_an_agent_reads_the_agents_model(
@@ -2865,8 +3217,9 @@ async def test_in_step_transient_retry_uses_asyncio_sleep(monkeypatch, current_r
 
 
 @pytest.mark.usefixtures("in_step")
-async def test_in_step_quota_reraises_without_sleeping(monkeypatch, current_run):
-    failure = HarnessRateLimitError("quota")
+@pytest.mark.parametrize("error_class", [HarnessRateLimitError, HarnessCreditError])
+async def test_in_step_wait_errors_fail_without_sleeping(monkeypatch, current_run, error_class):
+    failure = error_class("refused")
 
     async def run_agent(_self, **_context):
         raise failure
@@ -2877,7 +3230,7 @@ async def test_in_step_quota_reraises_without_sleeping(monkeypatch, current_run)
     monkeypatch.setattr(workflows.asyncio, "sleep", memory_sleep)
     monkeypatch.setattr(workflows.DBOS, "sleep_async", durable_sleep)
 
-    with pytest.raises(HarnessRateLimitError) as raised:
+    with pytest.raises(error_class) as raised:
         await DUMMY_INSTRUCTION()
 
     assert raised.value is failure

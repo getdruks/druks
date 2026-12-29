@@ -156,9 +156,12 @@ class PiHarness(Harness):
             self.check_returncode(result)
             # pi retries a failed attempt itself, so only the last assistant
             # message is the call's outcome. A runtime provider failure exits
-            # zero, so the HTTP status in ``errorMessage`` is what classifies it.
+            # zero, so the HTTP status in ``errorMessage`` is what classifies it. Used-up
+            # credit has no status of its own: OpenAI answers 429, and Anthropic 400.
             if messages and messages[-1]["stopReason"] == "error":
                 detail = messages[-1]["errorMessage"]
+                if failure := self.classify_failure(detail):
+                    raise failure(detail)
                 status = _PROVIDER_ERROR_STATUS.search(detail)
                 code = int(status.group(1)) if status else 0
                 if code >= 500:
