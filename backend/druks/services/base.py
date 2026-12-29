@@ -491,6 +491,7 @@ class Service:
     @classmethod
     async def get_grant(cls) -> VaultSecret | None:
         """The installed app's grant: the OAuth connection the service itself holds."""
+        check_accounts_are_here("get_grant()")
         return await VaultSecret.get_service_grant(db_session(), Audience.service(cls.slug))
 
     @classmethod
