@@ -18,6 +18,14 @@ SECRETS_URL = "https://apps.druks.internal/api/apps-box/secrets"
 INSTALL_LOCK = "apps-install"
 # The file of the data directory that says which box web uses.
 BOX_FILE = "apps-box.json"
+# The folder of the data directory with the wheels of the Python packages, each one in a
+# folder that its digest names. The file says which ones the installation has, and
+# the other folder holds the files of the wheel of a package.
+PACKAGES_FOLDER = "apps-packages"
+PACKAGES_FILE = "packages.json"
+UNPACKED_FOLDER = "files"
+# How large the packages of an installation can be. Web and the box hold them in memory.
+MAX_PACKAGES_BYTES = 100 * 1024**2
 # What a caller reads while web is not connected to its apps box yet, after a start, and
 # when to ask again.
 STARTING = "Druks is starting its apps. Try again in a moment."

@@ -4632,7 +4632,7 @@ def install(tmp_path, monkeypatch):
     (tmp_path / "druks.toml").write_text("")
     # The command configures the settings of the process.
     monkeypatch.setattr("druks.settings._settings", druks.settings._settings)
-    monkeypatch.setattr("druks.apps.loader.load_installed_apps", lambda checked: None)
+    monkeypatch.setattr("druks.apps.loader.load_installed_apps", lambda checked, errors: None)
     tried = SimpleNamespace(calls=[], answer={"answer": {}})
 
     async def check_step(manifests, name, sample, username):
@@ -4678,6 +4678,21 @@ def test_the_command_prints_a_prompt_and_a_skipped_step(tmp_path, monkeypatch, c
     assert capsys.readouterr().out.endswith(
         "sum.up: skipped, because one of its needs is empty: stars, repo\n"
     )
+
+
+def test_an_app_whose_code_only_the_box_has_stops_no_step(tmp_path, monkeypatch, capsys, install):
+    def load(checked, errors) -> None:
+        errors["guests"] = ModuleNotFoundError("No module named 'acme_guests'")
+
+    monkeypatch.setattr("druks.apps.loader.load_installed_apps", load)
+    monkeypatch.setenv("DRUKS_APPS_BOX_IMAGE", "the image of Druks")
+    path = write_manifest(tmp_path, "mailgun.yaml")
+
+    run_step(monkeypatch, path, "--step", "look.at", "--account", "ana")
+
+    printed = capsys.readouterr()
+    assert printed.err == "The app guests does not load here: No module named 'acme_guests'\n"
+    assert printed.out == f"{path}: ok\n{{}}\n"
 
 
 def test_a_step_that_fails_exits_non_zero_with_the_reason_of_a_run(tmp_path, monkeypatch, install):

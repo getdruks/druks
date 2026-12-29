@@ -156,8 +156,7 @@ The command installs `<DRUKS_DATA_DIR>/manifests/` as it is:
 4. `web` moves to the new box: its routes, its tools for agents, its schedules
    and its watchers follow the files. It cancels each live run of a workflow
    whose file changed. Each other run goes on in the new box. When this step
-   fails, `web` stays on the box of before, and the tables keep the change of
-   step 3.
+   fails, `web` stays on the box of before, and the change of step 3 is undone.
 5. `web` deletes the box of before, at most 30 seconds after the move. A step
    that still runs there starts again from its beginning in the new box, as after
    a restart.
@@ -165,10 +164,10 @@ The command installs `<DRUKS_DATA_DIR>/manifests/` as it is:
 The command prints what it did, or the reason of the refusal. An install takes
 about as long as the start of a box. Installs run one at a time.
 
-The first install of an App file moves its tables and their rows from `druks` to
+The first install of an app moves its tables and their rows from `druks` to
 `druks_apps`. The tables in `druks` stay as they are, so they use the disk a
-second time. With an apps box, `druks init-db` does not change the tables of App
-files.
+second time. With an apps box, `druks init-db` changes only the tables of Druks
+itself.
 
 #### Confirm a change of a table
 
@@ -196,6 +195,9 @@ of the install names each backup in `table_backups`. The name is that of the tab
 cut to 40 characters, and the UTC time. The comment of the backup has the whole
 name of the table. `web` keeps the three newest backups of each table.
 
+A migration of a Python app can change each table of the app, so `web` backs up all
+of them before it.
+
 A backup holds the rows of the table, and not its rules and links. Druks restores
 nothing by itself. Read a backup, and write back what you need:
 
@@ -210,6 +212,92 @@ UPDATE jotter_jot SET title = backup.title
   FROM druks_backup.jotter_jot_20261229_104223_791780 AS backup
   WHERE backup.id = jotter_jot.id;
 ```
+
+### Install a Python package
+
+The `python` package of an
+[App file](manifest-files.md#python-code-of-an-app-file) comes from a commit of a
+Git repository. So does [a Python app](writing-an-app.md), which has an entry point
+and no App file:
+
+```bash
+docker compose exec web druks apps install \
+  --repository https://github.com/acme/acme-reports \
+  --commit 5b1775a0c3f2d4e6a8b0c2d4e6f8a0b2c4d6e8f0
+```
+
+The commit is its full id. The root of the repository has the `pyproject.toml` of
+the package. The same command with another commit installs another version. Put an
+App file in the folder after the install of its package, then run `druks apps install`:
+`web` does not start with an App file whose package is missing. `web` checks the files
+of the folder after the box built the package.
+
+`web` fetches the source and runs none of its code. The new box builds the wheel and
+installs it together with the packages of the earlier installs. `web` keeps each
+wheel in `<DRUKS_DATA_DIR>/apps-packages/`. A later box with the same packages and the
+same version of Druks installs the same wheels, with no Git server and no package index.
+
+For a private repository, give a token that can read it. Druks does not save it, so
+give it again with the next commit:
+
+```bash
+docker compose exec -T web druks apps install \
+  --repository https://github.com/acme/acme-reports \
+  --commit 5b1775a0c3f2d4e6a8b0c2d4e6f8a0b2c4d6e8f0 \
+  --token-stdin < token.txt
+```
+
+When a workflow of the app has a sandbox with its own setup, build it after the
+install with `docker compose exec web druks sandboxes build`.
+
+To remove a package, first remove the App file that names it, if it has one, and the
+`[apps.<name>]` table of its app in `druks.toml`. Then:
+
+```bash
+docker compose exec web druks apps install --remove acme-reports
+```
+
+The rules for a package:
+
+- All packages share one Python with Druks. A package that needs another version
+  of a dependency of Druks, or of another package, is refused.
+- Each dependency comes from PyPI as a wheel. The box has no compiler, and it does
+  not read `tool.uv.sources`.
+- The wheels of all packages with their dependencies have at most 100 MB.
+
+After an upgrade of Druks, and after an install or a removal of a package, the new box
+finds the dependencies of every package again, so a dependency can get another version.
+This needs PyPI. When a package no longer fits, `web` keeps the box that runs. After an
+upgrade, its log has the reason.
+
+#### The tables of a Python app
+
+A Python app brings its tables as
+[migrations](writing-an-app.md#models-and-migrations). The new box writes the
+migrations that did not run yet as SQL, and `web` runs that SQL in the transaction of
+the other changes. Squawk examines each migration of tables that `druks_apps` has, and
+[a finding refuses the install](#confirm-a-change-of-a-table).
+
+**Druks trusts this SQL.** It runs with the login `druks_apps_tables`, which owns the
+tables of every app of the box. Squawk looks for changes that block or break a table,
+and not for harmful SQL. A migration can thus read, change and delete the rows of
+another app. It cannot open the core database `druks`. Read the migrations of a commit
+before you install it.
+
+- A migration cannot read rows with Python, for example with `op.get_bind()`. The box
+  has no rights to change a table, so it only writes SQL. Use the operations of
+  Alembic, or SQL in `op.execute()`. For the same reason, no migration can rename a
+  table or a column with encrypted values.
+- Alembic writes a tab in the values of a migration as four spaces.
+- `COMMIT` in a migration does nothing. The install is one transaction.
+- The first install cannot move two tables that link each other, unless the links are
+  `DEFERRABLE INITIALLY DEFERRED`.
+- A commit needs the revision that the tables are at. An older commit without that
+  revision is refused.
+- A table can link the accounts, the sign-ins and the files of Druks, and the tables of
+  the app. The apps database has no other table of Druks.
+- `--remove` keeps the tables of the app and their rows. A later install of the app
+  uses them again.
 
 ### At a start of `web`
 
