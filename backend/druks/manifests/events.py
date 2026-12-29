@@ -71,7 +71,7 @@ async def list_events(manifests: dict[str, spec.Manifest]) -> dict[str, Workflow
         if manifest.kind == "Watcher":
             service = services.get(manifest.watches)
             sign_in = None
-            if service and await service.signs_people_in():
+            if service and await service.has_sign_in():
                 access = list(service.Authentication.get_client().access)
                 sign_in = {"slug": service.slug, "access": access}
             events[manifest.emits.name] = {

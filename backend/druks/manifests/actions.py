@@ -31,7 +31,7 @@ from druks.durable.engine import enqueue_in_transaction
 from druks.durable.schemas import WorkflowStart
 from druks.files import File
 from druks.files.models import FileRecord
-from druks.services.exceptions import NoSignInError
+from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.github import Github
 from druks.services.github.exceptions import RepositoryNotFoundError
 from druks.signals import following_event
@@ -1149,8 +1149,10 @@ async def check_sign_ins(
         # The edit leaves out the fields that it does not change.
         if not (service and values.get(name)):
             continue
-        if not await service.signs_people_in():
-            raise NoSignInError(service)
+        if not await service.has_sign_in():
+            raise ServiceNotConnectedError(
+                service.slug, constants.NO_SIGN_IN_CLIENT.format(title=service.title)
+            )
         account = await Account.get_current(session)
         connections = await service.list_for_account(account)
         given = values[name].casefold()

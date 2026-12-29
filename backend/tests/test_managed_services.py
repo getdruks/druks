@@ -95,20 +95,20 @@ def secrets(tmp_path, monkeypatch):
 async def test_the_card_offers_sign_ins_only_while_it_holds_a_client(ledger, druks_db):
     bind_ambient_session(druks_db)
     owner = await Account.get_or_create(druks_db, "owner@example.com")
-    assert not await ledger.signs_people_in()
+    assert not await ledger.has_sign_in()
     await ledger.connect({"api_key": "key"})
     assert await ledger.has_login()
-    assert not await ledger.signs_people_in()
+    assert not await ledger.has_sign_in()
     assert not await list_sign_ins(druks_db, owner, [ledger.slug])
 
     await ledger.connect({"client_id": "id", "client_secret": "secret"})
-    assert await ledger.signs_people_in()
+    assert await ledger.has_sign_in()
     assert not await ledger.has_login()
     [sign_in] = await list_sign_ins(druks_db, owner, [ledger.slug])
     assert not sign_in["connected"]
 
     await ledger.disconnect(druks_db)
-    assert not await ledger.signs_people_in()
+    assert not await ledger.has_sign_in()
 
 
 @pytest.mark.parametrize(
@@ -239,7 +239,7 @@ async def test_sync_requires_the_client_secret_only_without_a_manager(
     settings.manager.services = [ledger.slug]
     configure_settings(settings)
     await Service.sync_configuration(druks_db)
-    assert await ledger.signs_people_in()
+    assert await ledger.has_sign_in()
     client = await ledger.get_oauth_client()
     assert client.token_endpoint == "https://manager.test/ledger/oauth/token"
 

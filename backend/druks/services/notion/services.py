@@ -2,7 +2,11 @@ import httpx
 from pydantic import BaseModel
 
 from druks.services import Connection, Service, auth
-from druks.services.exceptions import NoApiKeyError, OauthExchangeError, ServiceConnectError
+from druks.services.exceptions import (
+    OauthExchangeError,
+    ServiceConnectError,
+    ServiceNotConnectedError,
+)
 
 from .client import NOTION_VERSION, NotionClient
 
@@ -111,5 +115,9 @@ class Notion(Service):
         token = (await cls.get()).secrets.get("api_key")
 
         if not token:
-            raise NoApiKeyError(cls)
+            raise ServiceNotConnectedError(
+                cls.slug,
+                f"{cls.title} holds no API key on this Druks. "
+                "Give the step 'access' and say who it acts as.",
+            )
         return NotionClient(cls.host, token)

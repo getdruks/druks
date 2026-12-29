@@ -17,12 +17,14 @@ from druks.registry import get_workflow
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
-from druks.services.exceptions import NoApiKeyError, NoSignInError, ServiceNotConnectedError
+from druks.services.exceptions import ServiceNotConnectedError
 from druks.testing import seed_run
 from druks.workflows import _bind_instance
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+NO_KEY = "The ledger holds no API key."
+NO_SIGN_IN = "Its connection holds no sign-in client."
 WATCHER = """
 apiVersion: druks/v1
 kind: Watcher
@@ -106,7 +108,7 @@ def ledger(declared_services, manifests):
             key = (await cls.get()).secrets.get("api_key")
 
             if not key:
-                raise NoApiKeyError(cls)
+                raise ServiceNotConnectedError(cls.slug, NO_KEY)
             return LedgerClient(key)
 
     (manifests / "watcher.yaml").write_text(WATCHER)
@@ -224,19 +226,16 @@ async def test_a_pending_sign_in_poll_stops_when_the_key_replaces_the_client(
     with pytest.raises(WatcherNotConnectedError) as stopped:
         await poll(run)
 
-    assert str(stopped.value).endswith(str(NoSignInError(entries)))
+    assert str(stopped.value).endswith(NO_SIGN_IN)
 
 
 @pytest.mark.parametrize(
-    ("first_card", "second_card", "error"),
-    [
-        ({"api_key": "team"}, {"client_id": "id", "client_secret": "secret"}, NoApiKeyError),
-        (None, None, ServiceNotConnectedError),
-    ],
+    ("first_card", "second_card"),
+    [({"api_key": "team"}, {"client_id": "id", "client_secret": "secret"}), (None, None)],
     ids=["the client replaces the key", "no card"],
 )
 async def test_a_card_poll_stops_when_the_card_holds_no_key(
-    entries, druks_db, direct_steps, first_card, second_card, error
+    entries, druks_db, direct_steps, first_card, second_card
 ):
     bind_ambient_session(druks_db)
     await Account.get_or_create(druks_db, "ana@example.com")
@@ -249,7 +248,7 @@ async def test_a_card_poll_stops_when_the_card_holds_no_key(
     with pytest.raises(WatcherNotConnectedError) as stopped:
         await poll(run)
 
-    assert type(stopped.value.__cause__) is error
+    assert type(stopped.value.__cause__) is ServiceNotConnectedError
 
 
 @pytest.mark.parametrize(
@@ -338,7 +337,7 @@ async def test_a_card_call_cannot_use_the_callers_sign_in(entries, sign_in, druk
     with pytest.raises(FatalError) as stopped:
         await workflow.try_step("read", {})
 
-    assert str(stopped.value).endswith(str(NoApiKeyError(entries)))
+    assert str(stopped.value).endswith(NO_KEY)
 
 
 async def test_a_personal_event_skips_the_shared_workflow(entries, sign_in, druks_db, caplog):
@@ -367,14 +366,14 @@ async def test_a_step_with_a_sign_in_input_stops_after_a_switch_to_the_key(
     with pytest.raises(FatalError) as stopped:
         await workflow.try_step("read", sample)
 
-    assert str(stopped.value).endswith(str(NoSignInError(entries)))
+    assert str(stopped.value).endswith(NO_SIGN_IN)
 
 
 async def test_a_typed_login_needs_a_client_on_the_card(entries, druks_db):
     await entries.connect({"api_key": "team"})
     [account] = get_workflow("personal-entries").manifest.inputs
 
-    with pytest.raises(NoSignInError):
+    with pytest.raises(ServiceNotConnectedError, match=NO_SIGN_IN):
         await check_sign_ins(druks_db, {"account": "ana"}, {"account": account})
 
 
@@ -407,7 +406,7 @@ async def test_an_actor_cannot_use_the_card_key(saved_entry, ledger, druks_db):
     with pytest.raises(FatalError) as stopped:
         await saved_entry.run_multistep()
 
-    assert str(stopped.value).endswith(str(NoSignInError(ledger)))
+    assert str(stopped.value).endswith(NO_SIGN_IN)
 
 
 async def test_a_save_with_two_user_fields_leaves_both_empty(manifests, sign_in, druks_db):

@@ -20,7 +20,11 @@ from druks.manifests.check import check_manifests
 from druks.manifests.steps import take_event
 from druks.manifests.tables import change_file_tables
 from druks.registry import get_workflow, service_registry
-from druks.services.exceptions import NoApiKeyError, OauthExchangeError, ServiceConnectError
+from druks.services.exceptions import (
+    OauthExchangeError,
+    ServiceConnectError,
+    ServiceNotConnectedError,
+)
 from druks.services.sign_ins import list_connections
 from druks.settings import configure_settings, get_settings
 from druks.testing import seed_run
@@ -364,7 +368,7 @@ async def test_a_sign_in_needs_both_the_workspace_and_the_user(notion, notion_ap
 
 
 async def test_a_call_without_a_sign_in_needs_the_shared_token(public_connection):
-    with pytest.raises(NoApiKeyError):
+    with pytest.raises(ServiceNotConnectedError, match="holds no API key"):
         await public_connection.get_client()
 
 

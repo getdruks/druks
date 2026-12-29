@@ -53,7 +53,7 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
         """Poll the card once or each live sign-in that allows a file or app that takes
         the event. A replay uses the same subjects even if the card changes."""
         async with step_session() as session:
-            if not await service.signs_people_in():
+            if not await service.has_sign_in():
                 return [card_start]
             rows = await VaultSecret.list_connections(session, Audience.service(service.slug))
 
@@ -146,8 +146,10 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             async with step_session():
                 subject = await get_subject(self)
                 if subject.subject_type == Connection.subject_type:
-                    if not await service.signs_people_in():
-                        raise service_errors.NoSignInError(service)
+                    if not await service.has_sign_in():
+                        raise service_errors.ServiceNotConnectedError(
+                            service.slug, constants.NO_SIGN_IN_CLIENT.format(title=service.title)
+                        )
                     client = await service.get_client(subject)
                 else:
                     client = await service.get_client()

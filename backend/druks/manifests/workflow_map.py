@@ -273,7 +273,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
                 "title": service.title,
                 "description": service.description or None,
                 "file": parts[key]["file"] if key in parts else None,
-                "has_sign_in": await service.signs_people_in(),
+                "has_sign_in": await service.has_sign_in(),
                 "is_connected": await service.is_connected(),
                 "uses": set(),
             }
