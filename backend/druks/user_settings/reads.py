@@ -157,18 +157,16 @@ async def get_workflow_settings(
     return WorkflowSettingsResponse(kind=kind, fields=fields)
 
 
-async def get_app_settings(
-    session: AsyncSession,
-    app: "type[App]",
-    *,
-    settings: InstallationSettings,
-    overrides: dict[str, SettingsOverride],
-) -> AppSettingsResponse:
+async def list_app_setting_fields(
+    session: AsyncSession, app: "type[App]", *, overrides: dict[str, SettingsOverride]
+) -> list[SettingsFieldResponse]:
+    """The settings of the app with their saved values. For an app of the apps box, this
+    does not ask the box."""
     model = app.settings_model
-    fields = model.model_fields if model else {}
     configured = app.configured_settings()
-    values = {
-        name: await SettingsOverride.app_setting(
+    fields = []
+    for name, field in (model.model_fields if model else {}).items():
+        value = await SettingsOverride.app_setting(
             session,
             app.name,
             name,
@@ -176,9 +174,35 @@ async def get_app_settings(
             is_secret=field_kind(field) == "secret",
             overrides=overrides,
         )
-        for name, field in fields.items()
-    }
-    values.update(configured)
+        fields.append(
+            SettingsFieldResponse.from_field(
+                name,
+                field,
+                value=configured.get(name, value),
+                overridden=f"app:{app.name}:{name}" in overrides,
+                managed=name in configured,
+            )
+        )
+    for described in app._box_settings:
+        name = described["name"]
+        value = await SettingsOverride.app_setting(
+            session, app.name, name, described["default"], is_secret=False, overrides=overrides
+        )
+        fields.append(
+            SettingsFieldResponse(
+                **described | {"value": value, "overridden": f"app:{app.name}:{name}" in overrides}
+            )
+        )
+    return fields
+
+
+async def get_app_settings(
+    session: AsyncSession,
+    app: "type[App]",
+    *,
+    settings: InstallationSettings,
+    overrides: dict[str, SettingsOverride],
+) -> AppSettingsResponse:
     return AppSettingsResponse(
         name=app.name,
         description=app.description,
@@ -196,14 +220,5 @@ async def get_app_settings(
             for workflow in app.workflows.all()
             if workflow.Settings.model_fields or workflow._box_settings or workflow.every
         ],
-        settings=[
-            SettingsFieldResponse.from_field(
-                name,
-                field,
-                value=values[name],
-                overridden=f"app:{app.name}:{name}" in overrides,
-                managed=name in configured,
-            )
-            for name, field in fields.items()
-        ],
+        settings=await list_app_setting_fields(session, app, overrides=overrides),
     )

@@ -9,6 +9,7 @@ from druks.harnesses import providers
 from druks.harnesses.config import get_agent_execution, has_credential
 from druks.registry import app_registry, get_app, service_registry
 from druks.user_settings.models import InstallationSettings, SettingsOverride
+from druks.user_settings.reads import list_app_setting_fields
 
 from .constants import BOT_NAME
 from .models import Conversation, Message
@@ -175,19 +176,16 @@ async def tools_card(message_id: str):
                     [ui.Link("Connect your account", url=f"/api/oauth/{service.slug}/connect")]
                 )
             rows.append(ui.TableRow([ui.TextValue(f"Your {service.title} account"), sign_in]))
+    overrides = await SettingsOverride.list_by_key(session)
     for task_setting in message.task_settings:
         app = app_registry.get(task_setting.app)
-        model = app and app.settings_model
+        fields = await list_app_setting_fields(session, app, overrides=overrides) if app else []
+        field = next((field for field in fields if field.name == task_setting.field), None)
         # The card also shows a call that Druks refused, and druks.toml can switch the
         # app off after a reply showed its card.
-        if model and task_setting.field in model.model_fields:
-            # The settings also hold a default, which nobody saved.
-            is_saved = (
-                await SettingsOverride.app_setting(
-                    session, app.name, task_setting.field, None, is_secret=False
-                )
-                == task_setting.value
-            )
+        if field:
+            # A default is a value that nobody saved.
+            is_saved = field.overridden and field.value == task_setting.value
             if is_saved:
                 state = ui.StatusValue("Saved", tone="success")
             elif account.is_admin:
@@ -208,12 +206,11 @@ async def tools_card(message_id: str):
                 state = ui.TextValue("An admin saves it.")
             if not is_saved:
                 can_continue = False
-            title = model.model_fields[task_setting.field].title or task_setting.field
             rows.append(
                 ui.TableRow(
                     [
                         ui.TextValue(
-                            f"{title}: {task_setting.value}",
+                            f"{field.label}: {task_setting.value}",
                             description=f"A setting of {app.title}.",
                         ),
                         state,

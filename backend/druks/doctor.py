@@ -56,7 +56,8 @@ from .services import Service, ServiceNotConnectedError
 from .services.github import Github
 from .settings import Settings, configure_settings, load_settings
 from .skills.models import Skill
-from .user_settings.reads import list_live_choices
+from .user_settings.models import SettingsOverride
+from .user_settings.reads import list_app_setting_fields
 from .webhooks.base import Webhook
 from .webhooks.constants import PROBE_HEADER
 from .workflows import Workflow, _Task
@@ -668,20 +669,25 @@ def check_capability_modules(settings: Settings) -> CheckResult:
 async def check_apps(settings: Settings) -> list[CheckResult]:
     """Each installed app's settings and own checks, namespaced under it. A
     raise is contained under the app's name."""
-    async with _check_engine(settings) as engine, session_scope(engine):
+    async with _check_engine(settings) as engine, session_scope(engine) as session:
         results: list[CheckResult] = []
         for app in iter_apps():
-            if settings_model := app.settings_model:
+            if app.settings_model or app._box_settings:
                 try:
-                    app_settings = await app.settings()
-                    problems = app_settings.clean()
-                    for name, listed in (await list_live_choices(settings_model)).items():
-                        value = getattr(app_settings, name)
+                    overrides = await SettingsOverride.list_by_key(session)
+                    fields = {
+                        field.name: field
+                        for field in await list_app_setting_fields(
+                            session, app, overrides=overrides
+                        )
+                    }
+                    problems = await app.list_settings_problems()
+                    for name, listed in (await app.list_setting_choices()).items():
+                        value = fields[name].value
                         if value not in {choice["value"] for choice in listed}:
                             problems[name] = f"{value!r} is not one of the listed choices"
                     detail = "; ".join(
-                        f"{settings_model.model_fields[field].title or field}: {message}"
-                        for field, message in problems.items()
+                        f"{fields[name].label}: {message}" for name, message in problems.items()
                     )
                 except Exception as error:  # noqa: BLE001 — settings fail, doctor continues
                     results.append(
