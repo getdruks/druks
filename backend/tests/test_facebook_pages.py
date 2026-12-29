@@ -2,10 +2,10 @@ import hashlib
 import hmac
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qsl, urlparse
 
 import httpx
@@ -15,11 +15,14 @@ from conftest import MANAGER_KEY, bind_ambient_session, connect_service
 from cryptography.hazmat.primitives.asymmetric import rsa
 from druks.db import db_session
 from druks.files import File
+from druks.manifests.check import check_manifests
+from druks.manifests.watchers import read_answer
 from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import OauthExchangeError, Service
 from druks.services.meta import MetaError
+from druks.services.meta import client as meta_client
 from druks.settings import configure_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 
@@ -66,6 +69,7 @@ TOKENS = {PAGE: f"token-{PAGE}", OTHER_PAGE: f"token-{OTHER_PAGE}"}
 SUBSCRIBED = httpx.Response(200, json={"success": True})
 # 2026-12-18T09:05:02.431Z, in milliseconds.
 SENT = 1797584702431
+START = datetime(2026, 12, 1, tzinfo=UTC)
 
 
 def page(page_id: str, tasks: tuple[str, ...] = ("MANAGE",)) -> dict:
@@ -203,6 +207,20 @@ def meta(monkeypatch):
 
 
 @pytest.fixture
+async def poll(installed, facebook_pages, monkeypatch):
+    client = await facebook_pages.get_client()
+    clock = Mock(wraps=datetime)
+    monkeypatch.setattr(meta_client, "datetime", clock)
+
+    async def poll(position, at=0, **arguments):
+        clock.now.return_value = START + timedelta(hours=at)
+        position, results = await client.list_due_results(position, **arguments)
+        return json.loads(json.dumps(position)), results
+
+    return poll
+
+
+@pytest.fixture
 def published(monkeypatch):
     events = []
 
@@ -211,6 +229,122 @@ def published(monkeypatch):
 
     monkeypatch.setattr("druks.signals.publish", publish)
     return events
+
+
+async def test_the_first_poll_ignores_ages_that_a_post_already_reached(poll, meta):
+    start, results = await poll(None)
+    assert (results, meta.requests) == ([], [])
+    post = {"id": f"{PAGE}_{POST}", "created_time": (START - timedelta(hours=50)).isoformat()}
+    listing = [pages(post), pages()]
+    meta.answers = list(listing)
+
+    position, results = await poll(start, 1)
+    assert results == []
+
+    meta.answers = [*listing, httpx.Response(200, json={"id": post["id"]})]
+    _, [result] = await poll(position, 118)
+    assert result["hours"] == 168
+
+
+async def test_the_page_watcher_reads_each_age_once_with_the_token_of_the_page(poll, meta):
+    watcher = next(
+        file
+        for file in check_manifests([]).values()
+        if file.emits.name == "facebook_pages.result_due"
+    )
+    start, _ = await poll(None)
+    post = {"id": f"{OTHER_PAGE}_{POST}", "created_time": START.isoformat()}
+    figures = httpx.Response(
+        200,
+        json={
+            "insights": {"data": [{"name": "post_media_view", "values": [{"value": 82}]}]},
+            "reactions": {"summary": {"total_count": 0}},
+            "comments": {"summary": {"total_count": 3}},
+            "shares": {"count": 2},
+        },
+    )
+    listing = [pages(), pages(post)]
+    meta.answers = [*listing, figures]
+    first = read_answer(await poll(start, 48), watcher, failure=watcher.name)
+
+    assert first["events"] == [
+        {
+            "live_post": f"facebook:{POST}",
+            "hours": 48,
+            "observed_at": "2026-12-03T00:00:00Z",
+            "views": 82,
+            "likes": 0,
+            "comments": 3,
+            "shares": 2,
+        }
+    ]
+    assert [(request.url.path, request.headers["Authorization"]) for request in meta.requests] == [
+        (f"/v27.0/{PAGE}/published_posts", f"Bearer token-{PAGE}"),
+        (f"/v27.0/{OTHER_PAGE}/published_posts", f"Bearer token-{OTHER_PAGE}"),
+        (f"/v27.0/{OTHER_PAGE}_{POST}", f"Bearer token-{OTHER_PAGE}"),
+    ]
+    assert meta.requests[-1].url.params["fields"] == (
+        "insights.metric(post_media_view),reactions.type(LIKE).limit(0).summary(total_count),"
+        "comments.filter(stream).limit(0).summary(total_count),shares"
+    )
+    meta.answers = list(listing)
+    position, again = await poll(first["position"], 49)
+    meta.answers = [*listing, figures]
+    position, second = await poll(position, 168)
+    meta.answers = list(listing)
+    _, later = await poll(position, 169)
+
+    assert [result["hours"] for result in again + second + later] == [168]
+
+
+async def test_a_poll_reads_the_oldest_due_posts_first_across_pages(poll, meta):
+    limit = meta_client.RESULTS_PER_POLL
+    start, _ = await poll(None)
+    posts = [
+        {"id": f"{PAGE}_{number}", "created_time": START.isoformat()} for number in range(limit)
+    ]
+    oldest = {
+        "id": f"{OTHER_PAGE}_{POST}",
+        "created_time": (START - timedelta(hours=1)).isoformat(),
+    }
+    listing = [pages(*posts), pages(oldest)]
+    figures = httpx.Response(200, json={"shares": {"count": 1}})
+    meta.answers = [*listing, *[figures] * limit]
+
+    position, first = await poll(start, 169)
+    assert len(first) == limit
+    assert len(meta.requests) == len(listing) + limit
+    meta.answers = [*listing, figures]
+    _, second = await poll(position, 170)
+
+    assert first[0]["live_post"] == f"facebook:{POST}"
+    assert sorted(result["live_post"] for result in first[1:] + second) == sorted(
+        f"facebook:{number}" for number in range(limit)
+    )
+
+
+async def test_a_poll_follows_the_next_page_and_reads_only_the_requested_age(poll, meta):
+    start, _ = await poll(None)
+    post = {"id": f"{PAGE}_{POST}", "created_time": START.isoformat()}
+    next_page = f"{GRAPH}/{PAGE}/published_posts?until={int(START.timestamp())}"
+    meta.answers = [
+        httpx.Response(200, json={"data": [], "paging": {"next": next_page}}),
+        pages(post),
+        pages(),
+        httpx.Response(200, json={"comments": {"summary": {"total_count": 0}}}),
+    ]
+
+    _, [result] = await poll(start, 25, hours=[24])
+
+    assert meta.requests[0].url.params == httpx.QueryParams(
+        fields="id,created_time",
+        since=int((START - timedelta(hours=24)).timestamp()) - 1,
+        until=int((START + timedelta(hours=1)).timestamp()) + 1,
+    )
+    assert meta.requests[1].url.params["until"] == str(int(START.timestamp()))
+    assert result["hours"] == 24
+    assert result["comments"] == 0
+    assert result["views"] is result["likes"] is result["shares"] is None
 
 
 async def test_an_admin_installs_facebook_pages_for_each_page_that_the_person_manages(

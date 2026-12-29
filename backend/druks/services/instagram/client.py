@@ -10,11 +10,14 @@ class InstagramClient(MetaAccountsClient):
     the Facebook Page that the account is linked to."""
 
     name = "Instagram"
-    calls = ("send_private_reply", "reply_to_comment", "publish_post")
+    calls = ("send_private_reply", "reply_to_comment", "publish_post", "list_due_results")
     picture_types = ("image/jpeg",)
     uncovered_account_fix = (
         "Link the account to a Facebook Page that you manage, and install Instagram again."
     )
+    network = "instagram"
+    posts_edge = "media"
+    published_field = "timestamp"
 
     async def reply_to_comment(self, account: str, comment_id: str, text: str) -> dict:
         """Answer the comment ``comment_id`` on a post of the account ``account`` with the
@@ -76,3 +79,12 @@ class InstagramClient(MetaAccountsClient):
             "url": post["permalink"],
             "published_at": datetime.fromisoformat(post["timestamp"]).astimezone(UTC),
         }
+
+    async def _get_figures(self, account: str, post_id: str) -> dict:
+        insights = await self.request(
+            "GET",
+            f"/{quote(post_id, safe='')}/insights",
+            headers=self.get_headers(account),
+            params={"metric": "views,likes,comments,shares"},
+        )
+        return self._get_insight_totals(insights)

@@ -267,6 +267,19 @@ Druks keeps the ID of each comment and each message that a step sends.
 event of a message before it answers the step that sent the message. That
 event has `author_is_bot: false`.
 
+### Read the figures of an Instagram post
+
+The watcher checks the accounts each hour. It publishes `instagram.result_due`
+when a post reaches 48 hours and again at seven days. The install needs
+`instagram_manage_insights`, `instagram_basic` and `pages_read_engagement`.
+
+The event uses the same `live_post` as a comment on the post,
+`instagram:<media ID>`. `hours` gives the age (48 or 168). `observed_at` gives
+the time of the read. For photos, videos, carousels and Reels, the event gives
+`views`, `likes`, `comments` and `shares`. A figure is null when Meta does not
+give it. See
+[Instagram Media Insights](https://developers.facebook.com/documentation/instagram-platform/reference/instagram-media/insights).
+
 ### Answer a comment from a step
 
 A step of a workflow answers a comment with a call of the client, with the grant
@@ -452,6 +465,18 @@ with the `verb` `add`. Druks skips comments that the Page writes directly on
 a post or in reply to its own comments. A comment or a message with no text,
 such as a photo or a sticker alone, publishes nothing. See the
 [webhooks of Pages](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-pages/).
+
+### Read the figures of a Facebook Page post
+
+The watcher checks the Pages each hour. It publishes `facebook_pages.result_due`
+when a post reaches 48 hours and again at seven days. The install needs
+`read_insights`, `pages_read_engagement` and `pages_manage_engagement`.
+
+The event uses the same `live_post` as a comment on the post,
+`facebook:<post ID>` without the Page ID. `hours` gives the age (48 or 168).
+`observed_at` gives the time of the read. The event gives `views`, `likes`,
+`comments` and `shares`. A figure is null when Meta does not give it. See
+[Page Insights](https://developers.facebook.com/docs/graph-api/reference/insights/).
 
 ### Answer a Page comment from a step
 
