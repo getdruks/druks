@@ -27,7 +27,7 @@ from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.apps import App
 from druks.apps_box.calls import current_route_call
-from druks.apps_box.replay import get_box_call
+from druks.apps_box.replay import get_box_call, get_core_refusal
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.schemas import WorkflowStart
@@ -817,7 +817,7 @@ async def check_start(
     app = registry.get_app(listener.app) if listener.app else None
     try:
         values = listener._run_input_model.model_validate(given)
-        # The apps box has no users and no files. Core checks them when it does the start.
+        # The apps box has only copies. Core checks the users and the files at the start.
         if not get_box_call():
             await check_users_and_files(session, app, get_checked_inputs(listener), given)
         needs = await list_empty_needs(
@@ -839,22 +839,25 @@ async def check_start(
 
 
 def get_checked_inputs(listener: type[Workflow]) -> dict[str, str]:
-    """The type of each ``user`` input and each ``file`` input of ``listener``, the workflow
-    of a file, by the name of the input."""
+    """The type of each input of ``listener``, the workflow of a file, that names a user, a
+    file or a sign-in, by the name of the input."""
     manifest = listener.manifest
     fields = listener.records[manifest.record].fields if manifest.record else []
     types = {entry.name: spec.find_declaration(entry, fields).type for entry in manifest.inputs}
-    return {name: type_ for name, type_ in types.items() if type_ in ("user", "file")}
+    checked = {"user", "file"} | {service.slug for service in registry.service_registry.declared()}
+    return {name: type_ for name, type_ in types.items() if type_ in checked}
 
 
 async def check_users_and_files(
     session: AsyncSession, app: type[App] | None, types: dict[str, str], given: dict
 ) -> None:
     """Refuse ``given``, the inputs of a start, when one names a user who cannot use ``app``
-    or a file that ``app`` does not have. ``types`` is what ``get_checked_inputs`` gives."""
+    or a file that ``app`` does not have. ``types`` holds the type of each input to check, and
+    this leaves out each other type."""
+    checks = {"user": get_user, "file": get_file}
     for name, type_ in types.items():
-        if value := given.get(name):
-            check = get_user if type_ == "user" else get_file
+        check = checks.get(type_)
+        if check and (value := given.get(name)):
             await check(session, app, name, value)
 
 
@@ -1347,7 +1350,10 @@ async def get_user(
     session: AsyncSession, app: type[App] | None, name: str, username: str
 ) -> Account:
     """The account of the user ``username``, which the ``user`` value ``name`` gives. A
-    username of no account that signs in, and a user who cannot use ``app``, is a 422."""
+    username of no account that signs in, and a user who cannot use ``app``, is a 422. The
+    apps box has no teams. Core checked the user of a route or of a step before."""
+    if refusal := get_core_refusal("user", name, username):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, refusal)
     account = await Account.get_for_username(session, username)
     if not account or account.kind != AccountKind.OPERATOR:
         raise HTTPException(
@@ -1355,7 +1361,7 @@ async def get_user(
             f"'{name}' gives the username '{username}', and no user of Druks has it. Give "
             "the username of a user who can use the app.",
         )
-    if app and not await account.can_use_app(app):
+    if app and not get_box_call() and not await account.can_use_app(app):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"'{name}' gives the user '{account.username}', who cannot use the app "
@@ -1369,6 +1375,8 @@ async def get_file(session: AsyncSession, app: type[App], name: str, file_id: st
     """The file ``file_id``, which the ``file`` value ``name`` gives. A file of another app
     and a file that someone deleted are a 422, so a value names only a file that a person
     of ``app`` can open."""
+    if refusal := get_core_refusal("file", name, file_id):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, refusal)
     stored = await session.get(FileRecord, file_id)
     if not stored or stored.deleted_at or stored.app != app.name:
         raise HTTPException(
