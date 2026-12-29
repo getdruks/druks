@@ -22,33 +22,32 @@ from .exceptions import TableChangeError, TableMismatchError
 logger = logging.getLogger(__name__)
 
 
-def change_file_tables(connection: Connection) -> None:
-    """Bring the tables of each enabled App file to its file, and log each table and
-    each column that Druks keeps. The caller holds the transaction, so a refusal, or a
-    change that the rows do not fit, changes no table."""
-    for app in [app for app in iter_apps() if app.manifest]:
-        new_tables, changes, kept, _ = list_table_changes(connection, app)
-        for line in kept:
-            logger.info(line)
-        # The new tables come first, so a new link of an old table finds its table.
-        # create_all also makes two tables that link each other.
-        Base.metadata.create_all(connection, tables=new_tables)
-        operations = Operations(MigrationContext.configure(connection))
-        records = get_records(app)
-        for change in changes:
-            try:
-                operations.invoke(change)
-            except IntegrityError as error:
-                # PostgreSQL names the column, and a duplicate value in its detail.
-                diagnostic = error.orig.diag
-                reason = " ".join(
-                    filter(None, [f"{diagnostic.message_primary}.", diagnostic.message_detail])
-                )
-                raise TableChangeError(
-                    f"The rows of the record '{records[change.table_name]}' of the App file "
-                    f"'{app.name}' do not fit the file: {reason} Change the rows, or put the "
-                    "file back."
-                ) from error
+def change_file_tables(connection: Connection, app: type[App]) -> None:
+    """Bring the tables of the App file ``app`` to its file, and log each table and each
+    column that Druks keeps. The caller holds the transaction, so a refusal, or a change
+    that the rows do not fit, changes no table."""
+    new_tables, changes, kept, _ = list_table_changes(connection, app)
+    for line in kept:
+        logger.info(line)
+    # The new tables come first, so a new link of an old table finds its table.
+    # create_all also makes two tables that link each other.
+    Base.metadata.create_all(connection, tables=new_tables)
+    operations = Operations(MigrationContext.configure(connection))
+    records = get_records(app)
+    for change in changes:
+        try:
+            operations.invoke(change)
+        except IntegrityError as error:
+            # PostgreSQL names the column, and a duplicate value in its detail.
+            diagnostic = error.orig.diag
+            reason = " ".join(
+                filter(None, [f"{diagnostic.message_primary}.", diagnostic.message_detail])
+            )
+            raise TableChangeError(
+                f"The rows of the record '{records[change.table_name]}' of the App file "
+                f"'{app.name}' do not fit the file: {reason} Change the rows, or put the "
+                "file back."
+            ) from error
 
 
 def check_file_tables(connection: Connection) -> None:

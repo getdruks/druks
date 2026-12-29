@@ -93,9 +93,7 @@ async def save_copies(copies: schemas.Copies) -> None:
     """Save what core sent, in a transaction of its own. Each request takes the rows in one
     order, so two of them never block each other for good."""
     async with step_session() as session:
-        await _save(session, Account, copies.accounts)
-        await _save(session, VaultSecret, copies.sign_ins)
-        await _save(session, FileRecord, copies.files)
+        await add_copies(session, copies)
         if deleted := copies.deleted_files:
             statement = (
                 select(FileRecord)
@@ -105,6 +103,12 @@ async def save_copies(copies: schemas.Copies) -> None:
             )
             for record in await session.scalars(statement):
                 record.deleted_at = deleted[record.id]
+
+
+async def add_copies(session: AsyncSession, copies: schemas.Copies) -> None:
+    await _save(session, Account, copies.accounts)
+    await _save(session, VaultSecret, copies.sign_ins)
+    await _save(session, FileRecord, copies.files)
 
 
 async def _save(
