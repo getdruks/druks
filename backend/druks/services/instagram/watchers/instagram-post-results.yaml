@@ -1,0 +1,18 @@
+apiVersion: druks/v1
+kind: Watcher
+name: instagram-post-results
+watches: instagram
+runs:
+  onSchedule: "0 * * * *"
+emits:
+  name: instagram.result_due
+  label: The figures of an Instagram post are due
+  fields:
+    - live_post
+    - {name: hours, type: number}
+    - {name: observed_at, type: time}
+    - {name: views, type: number}
+    - {name: likes, type: number}
+    - {name: comments, type: number}
+    - {name: shares, type: number}
+call: instagram.list_due_results

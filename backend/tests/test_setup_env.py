@@ -568,6 +568,8 @@ def test_app_and_service_tables_pass_through_setup(tmp_path):
     _run(env_path, provider="docker")
     toml_path = tmp_path / "druks.toml"
     assert _read_toml(toml_path)["services"] == {
+        "facebook_pages": {"enabled": True},
+        "instagram": {"enabled": True},
         "gmail": {"enabled": True},
         "sentry": {"enabled": True},
         "notion": {"enabled": True},
@@ -582,6 +584,8 @@ def test_app_and_service_tables_pass_through_setup(tmp_path):
 
     toml_path.write_text(
         toml_path.read_text()
+        .replace("[services.facebook_pages]\nenabled = true\n", "")
+        .replace("[services.instagram]\nenabled = true\n", "")
         .replace("[services.gmail]\nenabled = true\n", "")
         .replace("[services.sentry]\nenabled = true\n", "")
         .replace("[services.notion]\nenabled = true\n", "")

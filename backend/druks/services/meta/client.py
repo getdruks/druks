@@ -1,5 +1,8 @@
+import logging
 from asyncio import sleep
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
+from datetime import UTC, datetime, timedelta
+from operator import itemgetter
 from typing import ClassVar
 from urllib.parse import quote
 
@@ -9,7 +12,11 @@ from druks.files import File
 from druks.services.client import ServiceClient
 
 from .constants import GRAPH_VERSION
-from .exceptions import MetaError
+from .exceptions import MetaError, MetaInvalidParameter
+
+logger = logging.getLogger(__name__)
+
+RESULTS_PER_POLL = 10
 
 
 class MetaClient(ServiceClient):
@@ -60,10 +67,20 @@ class MetaAccountsClient(MetaClient):
 
     uncovered_account_fix: ClassVar[str]
     picture_types: ClassVar[tuple[str, ...]]
+    network: ClassVar[str]
+    posts_edge: ClassVar[str]
+    published_field: ClassVar[str]
 
     def __init__(self, access_tokens: dict[str, str]) -> None:
         self.access_tokens = access_tokens
         self.headers = {}
+
+    def get_error(self, response: httpx.Response, message: str) -> MetaError:
+        try:
+            code = response.json()["error"]["code"]
+        except (ValueError, KeyError):
+            code = None
+        return (MetaInvalidParameter if code == 100 else MetaError)(message)
 
     async def get_comment(self, account: str, comment_id: str, *, fields: str) -> dict:
         """Read the comment ``comment_id`` on a post of the account ``account``.
@@ -121,3 +138,106 @@ class MetaAccountsClient(MetaClient):
             if attempt:
                 await sleep(60)
             yield await self.request("GET", path, headers=self.get_headers(account), params=params)
+
+    async def list_due_results(
+        self, position: dict | None, *, hours: Sequence[float] = (48, 168)
+    ) -> tuple[dict, list[dict]]:
+        """The results of the posts of each account that reached an age in ``hours`` after
+        ``position``, and the position after them. An age counts from the time when Meta
+        published the post. A post that reached more than one age gives one result, for the
+        newest age, because Meta has only the figures of now. A poll reads the figures of at
+        most ``RESULTS_PER_POLL`` posts, the posts that became due first, and the rest come
+        with the next position. Without a position, the position of now and no result, so a
+        post gives no result for an age that it reached before. A figure that Meta does not
+        give is ``None``.
+
+        The position holds ``since``: each age that a post reached before it is done. It is
+        the time of the poll when no post waits, and else the time when the first waiting
+        post became due. It also holds ``done``, the newest age done of each post that the
+        search of the poll found, so that no poll gives an age twice."""
+        now = datetime.now(UTC)
+        if not position:
+            return {"since": now.isoformat(), "done": {}}, []
+        ages = sorted(hours)
+        since = datetime.fromisoformat(position["since"])
+        posts = [
+            post
+            async for post in self._list_posts(
+                since - timedelta(hours=ages[-1]), now - timedelta(hours=ages[0])
+            )
+        ]
+        due = []
+        for post in posts:
+            published = datetime.fromisoformat(post[self.published_field])
+            reached = [
+                age
+                for age in ages
+                if age > position["done"].get(post["id"], 0)
+                and since <= published + timedelta(hours=age) <= now
+            ]
+            if reached:
+                due_at = published + timedelta(hours=reached[0])
+                due.append({**post, "hours": reached[-1], "due_at": due_at})
+        due.sort(key=itemgetter("due_at"))
+        sent, waiting = due[:RESULTS_PER_POLL], due[RESULTS_PER_POLL:]
+        results = []
+        for each in sent:
+            try:
+                figures = await self._get_figures(each["account"], each["id"])
+            except MetaInvalidParameter as error:
+                # One post without figures must not stop the results of the other posts.
+                logger.warning("Meta gave no figures of post %s: %s", each["id"], error)
+                figures = {}
+            results.append(
+                {
+                    "live_post": f"{self.network}:{each['id'].rpartition('_')[2]}",
+                    "hours": each["hours"],
+                    "observed_at": datetime.now(UTC),
+                    **{
+                        figure: figures.get(figure)
+                        for figure in ("views", "likes", "comments", "shares")
+                    },
+                }
+            )
+        done = {**position["done"], **{each["id"]: each["hours"] for each in sent}}
+        found = {post["id"] for post in posts}
+        position = {
+            "since": (waiting[0]["due_at"] if waiting else now).isoformat(),
+            "done": {post_id: age for post_id, age in done.items() if post_id in found},
+        }
+        return position, results
+
+    async def _list_posts(self, start: datetime, end: datetime) -> AsyncIterator[dict]:
+        for account in self.access_tokens:
+            params = {
+                "fields": f"id,{self.published_field}",
+                # Meta takes whole seconds. The caller checks the exact age of each post.
+                "since": int(start.timestamp()) - 1,
+                "until": int(end.timestamp()) + 1,
+            }
+            while True:
+                page = await self.request(
+                    "GET",
+                    f"/{account}/{self.posts_edge}",
+                    headers=self.get_headers(account),
+                    params=params,
+                )
+                for post in page["data"]:
+                    yield {**post, "account": account}
+                if "next" not in page.get("paging", {}):
+                    break
+                # The link of the next page holds a token. The header has the token.
+                params = dict(httpx.URL(page["paging"]["next"]).params)
+                params.pop("access_token", None)
+
+    async def _get_figures(self, account: str, post_id: str) -> dict:
+        """The ``views``, ``likes``, ``comments`` and ``shares`` that Meta has of a post."""
+        raise NotImplementedError
+
+    @staticmethod
+    def _get_insight_totals(insights: dict) -> dict:
+        return {
+            metric["name"]: metric["values"][0]["value"]
+            for metric in insights["data"]
+            if metric["values"]
+        }

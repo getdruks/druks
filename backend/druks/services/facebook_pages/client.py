@@ -11,9 +11,12 @@ class FacebookPagesClient(MetaAccountsClient):
     of a call is the ID of the Page."""
 
     name = "Facebook Pages"
-    calls = ("send_private_reply", "reply_to_comment", "publish_post")
+    calls = ("send_private_reply", "reply_to_comment", "publish_post", "list_due_results")
     picture_types = ("image/jpeg", "image/png", "image/bmp", "image/gif", "image/tiff")
     uncovered_account_fix = "Install Facebook Pages again as a person who manages the Page."
+    network = "facebook"
+    posts_edge = "published_posts"
+    published_field = "created_time"
 
     async def reply_to_comment(self, account: str, comment_id: str, text: str) -> dict:
         """Answer the comment ``comment_id`` on a post of the Page ``account`` with the
@@ -86,4 +89,23 @@ class FacebookPagesClient(MetaAccountsClient):
             "live_post": f"facebook:{post_id.rpartition('_')[2]}",
             "url": post["permalink_url"],
             "published_at": datetime.fromisoformat(post["created_time"]).astimezone(UTC),
+        }
+
+    async def _get_figures(self, account: str, post_id: str) -> dict:
+        post = await self.request(
+            "GET",
+            f"/{quote(post_id, safe='')}",
+            headers=self.get_headers(account),
+            params={
+                "fields": "insights.metric(post_media_view),"
+                "reactions.type(LIKE).limit(0).summary(total_count),"
+                "comments.filter(stream).limit(0).summary(total_count),shares"
+            },
+        )
+        insights = self._get_insight_totals(post.get("insights", {"data": []}))
+        return {
+            "views": insights.get("post_media_view"),
+            "likes": post.get("reactions", {}).get("summary", {}).get("total_count"),
+            "comments": post.get("comments", {}).get("summary", {}).get("total_count"),
+            "shares": post.get("shares", {}).get("count"),
         }

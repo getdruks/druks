@@ -56,6 +56,9 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   and the tool `browser_sign_in`, and the workflow waits while its person
   selects Allow or signs in. A workflow that a schedule of a chat or a watcher on
   a sign-in started has a person too, and so has each workflow that it starts.
+- Druks publishes `facebook_pages.result_due` and `instagram.result_due` after
+  48 hours and seven days. Each event gives the views, likes, comments and
+  shares of a post.
 
 ### Changed
 

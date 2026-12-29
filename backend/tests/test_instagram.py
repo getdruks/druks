@@ -2,10 +2,10 @@ import hashlib
 import hmac
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 from urllib.parse import parse_qsl, urlparse
 
 import httpx
@@ -15,11 +15,14 @@ from conftest import MANAGER_KEY, bind_ambient_session, connect_service
 from cryptography.hazmat.primitives.asymmetric import rsa
 from druks.db import db_session
 from druks.files import File
+from druks.manifests.check import check_manifests
+from druks.manifests.watchers import read_answer
 from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import OauthExchangeError, Service
 from druks.services.meta import MetaError
+from druks.services.meta import client as meta_client
 from druks.settings import configure_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 
@@ -62,6 +65,7 @@ TOKENS = {ACCOUNT: f"token-{PAGE}", OTHER_ACCOUNT: f"token-{OTHER_PAGE}"}
 SUBSCRIBED = httpx.Response(200, json={"success": True})
 # 2026-12-18T09:05:02.431Z, in milliseconds.
 SENT = 1797584702431
+START = datetime(2026, 12, 1, tzinfo=UTC)
 
 
 def page(page_id: str, account: str = "", tasks: tuple[str, ...] = ("MANAGE",)) -> dict:
@@ -203,6 +207,20 @@ def meta(monkeypatch):
 
 
 @pytest.fixture
+async def poll(installed, instagram, monkeypatch):
+    client = await instagram.get_client()
+    clock = Mock(wraps=datetime)
+    monkeypatch.setattr(meta_client, "datetime", clock)
+
+    async def poll(position, at=0):
+        clock.now.return_value = START + timedelta(hours=at)
+        position, results = await client.list_due_results(position)
+        return json.loads(json.dumps(position)), results
+
+    return poll
+
+
+@pytest.fixture
 def published(monkeypatch):
     events = []
 
@@ -211,6 +229,91 @@ def published(monkeypatch):
 
     monkeypatch.setattr("druks.signals.publish", publish)
     return events
+
+
+async def test_the_instagram_watcher_reads_each_age_with_the_token_of_the_linked_page(poll, meta):
+    watcher = next(
+        file for file in check_manifests([]).values() if file.emits.name == "instagram.result_due"
+    )
+    start, _ = await poll(None)
+    post = {"id": MEDIA, "timestamp": START.isoformat()}
+    figures = pages(
+        {"name": "views", "values": [{"value": 93}]},
+        {"name": "likes", "values": [{"value": 8}]},
+        {"name": "comments", "values": [{"value": 0}]},
+        {"name": "shares", "values": [{"value": 2}]},
+    )
+    meta.answers = [pages(), pages(post), figures]
+    first = read_answer(await poll(start, 48), watcher, failure=watcher.name)
+
+    assert first["events"] == [
+        {
+            "live_post": f"instagram:{MEDIA}",
+            "hours": 48,
+            "observed_at": "2026-12-03T00:00:00Z",
+            "views": 93,
+            "likes": 8,
+            "comments": 0,
+            "shares": 2,
+        }
+    ]
+    *listings, insights = meta.requests
+    assert {(request.url.path, request.headers["Authorization"]) for request in listings} == {
+        (f"/v27.0/{ACCOUNT}/media", f"Bearer token-{PAGE}"),
+        (f"/v27.0/{OTHER_ACCOUNT}/media", f"Bearer token-{OTHER_PAGE}"),
+    }
+    assert insights.headers["Authorization"] == listings[-1].headers["Authorization"]
+    assert insights.url.path == f"/v27.0/{MEDIA}/insights"
+    assert insights.url.params["metric"] == "views,likes,comments,shares"
+    meta.answers = [pages(), pages(post), figures]
+    _, [second] = await poll(first["position"], 168)
+    assert second["hours"] == 168
+
+
+async def test_a_post_that_reached_both_ages_gives_only_the_newest_result(poll, meta):
+    start, _ = await poll(None)
+    post = {"id": MEDIA, "timestamp": START.isoformat()}
+    meta.answers = [pages(post), pages(), pages({"name": "views", "values": [{"value": 7}]})]
+
+    position, [result] = await poll(start, 200)
+    meta.answers = [pages(post), pages()]
+    _, later = await poll(position, 201)
+
+    assert result["hours"] == 168
+    assert result["views"] == 7
+    assert result["likes"] is result["comments"] is result["shares"] is None
+    assert later == []
+
+
+async def test_a_refusal_for_one_post_leaves_its_figures_empty_and_the_poll_continues(poll, meta):
+    start, _ = await poll(None)
+    meta.answers = [
+        pages({"id": MEDIA, "timestamp": START.isoformat()}, after="QVFIUn"),
+        pages({"id": "17918195224117852", "timestamp": (START + timedelta(hours=1)).isoformat()}),
+        pages(),
+        refused(400, code=100, message="The media does not support insights."),
+        pages({"name": "likes", "values": [{"value": 4}]}),
+    ]
+
+    _, [first, second] = await poll(start, 50)
+
+    assert meta.requests[1].url.params["after"] == "QVFIUn"
+    assert first["live_post"] == f"instagram:{MEDIA}"
+    assert first["views"] is first["likes"] is first["comments"] is first["shares"] is None
+    assert second["likes"] == 4
+
+
+@pytest.mark.parametrize("code", [190, 10, 4])
+async def test_a_token_permission_or_rate_error_stops_the_poll(poll, meta, code):
+    start, _ = await poll(None)
+    meta.answers = [
+        pages({"id": MEDIA, "timestamp": START.isoformat()}),
+        pages(),
+        refused(400, code=code, message="Meta refused the request."),
+    ]
+
+    with pytest.raises(MetaError, match="Meta refused the request"):
+        await poll(start, 48)
 
 
 async def test_an_admin_installs_instagram_through_the_manager_for_the_installation(managed, meta):

@@ -1,0 +1,18 @@
+apiVersion: druks/v1
+kind: Watcher
+name: facebook-pages-post-results
+watches: facebook_pages
+runs:
+  onSchedule: "0 * * * *"
+emits:
+  name: facebook_pages.result_due
+  label: The figures of a Facebook Page post are due
+  fields:
+    - live_post
+    - {name: hours, type: number}
+    - {name: observed_at, type: time}
+    - {name: views, type: number}
+    - {name: likes, type: number}
+    - {name: comments, type: number}
+    - {name: shares, type: number}
+call: facebook_pages.list_due_results
