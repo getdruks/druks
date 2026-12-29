@@ -1529,12 +1529,11 @@ only the `editable` fields, and each one is optional. A field that the call
 leaves out keeps its value. A field given as null or as an empty text becomes
 empty, except a key. Druks writes only the columns of the fields that the call
 gives. A link field takes a key, as in the add, and the row moves to the list
-of the row that the key names. A key that a row of that list has is a 409. The
-tool drops an argument that is null, so an agent cannot empty a field with the
-tool. A field that is not `editable`, or a value that the add would refuse, is
-a 422. Druks asks GitHub about a `repository` value that the edit gives, as
-the add does. An `id` that names no row is a 404. A step can write the same
-field later, and the last write wins.
+of the row that the key names. A key that a row of that list has is a 409. A
+field that is not `editable`, or a value that the add would refuse, is a 422.
+Druks asks GitHub about a `repository` value that the edit gives, as the add
+does. An `id` that names no row is a 404. A step can write the same field
+later, and the last write wins.
 
 The edit writes only the fields whose value differs. A link that names the row
 that it names already, and a time that is the same instant in another offset,

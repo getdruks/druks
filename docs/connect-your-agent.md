@@ -126,7 +126,8 @@ These details apply to an operator's tools:
   `RUN_NOT_ACTIVE` are stable match values. A refusal without its own code
   has `HTTP_<status>`. A value that the route refuses has `VALIDATION_ERROR`,
   and the message names each field. A call with an argument that the tool
-  does not declare, without a required argument, or with a path value such as
-  `..` has `INVALID_TOOL_ARGUMENTS` and fails before Druks sends a request.
+  does not declare, without a required argument, with a null for an argument
+  whose schema does not accept null, or with a path value such as `..` has
+  `INVALID_TOOL_ARGUMENTS` and fails before Druks sends a request.
   `retryable` is `true` only when the agent can read the state again and
   retry.
