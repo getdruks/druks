@@ -3057,6 +3057,8 @@ shows the field as **Managed by configuration**. Your app needs no change to
 support it. `await NightWatch.settings()` returns the file's value. See
 [Secret files](configuration.md#secret-files).
 
+In a workflow, read a setting inside a step to get its newest value.
+
 A `Literal` field can give each value a label and description through
 `json_schema_extra`. `choice_details` maps each value to its `label` and `help`.
 Druks rejects a key outside the declared choices when it loads the declaration.
