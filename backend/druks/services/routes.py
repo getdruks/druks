@@ -103,7 +103,7 @@ async def list_service_responses(
             "has_install": auth.has_install(),
             "install_url": auth.get_install_url(row) or None,
             "callback_url": service.get_callback_url(),
-            "is_oauth": await service.signs_people_in(),
+            "is_oauth": await service.has_sign_in(),
             "scopes": service.scopes(),
             "scope_apps": {
                 scope: sorted({one.owner.name for one in declarations if scope in one.scopes})

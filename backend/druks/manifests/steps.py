@@ -1187,10 +1187,11 @@ def declare_step(
             async with step_session():
                 for slug, sign_in in held.items():
                     handle = getattr(declarer, slug)
-                    if not await handle.service.signs_people_in():
+                    if not await handle.service.has_sign_in():
+                        reason = constants.NO_SIGN_IN_CLIENT.format(title=handle.service.title)
                         raise FatalError(
                             f"The step '{workflow_step.name}' of the workflow '{self.kind}' "
-                            f"did not run: {service_errors.NoSignInError(handle.service)}"
+                            f"did not run: {reason}"
                         )
                     connection = await handle.get(sign_in)
                     failure = (
@@ -1997,8 +1998,9 @@ async def find_user_sign_ins(
     started_at = (await session.get(Run, run.workflow_id)).created_at
     for slug in sorted({entry.partition(".")[0] for entry in workflow_step.access}):
         service = getattr(app, slug).service
-        if not await service.signs_people_in():
-            raise FatalError(f"{failure}: {service_errors.NoSignInError(service)}")
+        if not await service.has_sign_in():
+            reason = constants.NO_SIGN_IN_CLIENT.format(title=service.title)
+            raise FatalError(f"{failure}: {reason}")
         connections = [
             Connection(service, row) for row in owned if row.audience == Audience.service(slug)
         ]

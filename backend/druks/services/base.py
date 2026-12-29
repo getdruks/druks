@@ -785,7 +785,7 @@ class Service:
             return cls.Authentication.get_connected_method(row, grant)
 
     @classmethod
-    async def signs_people_in(cls) -> bool:
+    async def has_sign_in(cls) -> bool:
         """Whether people sign in to this service on this Druks. A card that takes a key or a
         sign-in client signs people in only while it holds the client."""
         if cls.Authentication.has_key_or_sign_in():

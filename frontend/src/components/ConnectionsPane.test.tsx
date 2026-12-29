@@ -287,7 +287,7 @@ it('warns before replacing the client and shows the shared key after everyone si
   show({ ...signIn, peopleCount: 1, connections: [sam] })
   fireEvent.click(await screen.findByText('Change'))
   fireEvent.click(screen.getByText('Use an API key instead'))
-  expect(screen.getByText('Each person who signed in is signed out.')).toBeTruthy()
+  expect(screen.getByText('This signs out 1 person.')).toBeTruthy()
   expect(screen.queryByLabelText('Client ID')).toBeNull()
   type('API key', 'key')
   const signedOut = { ...sam, revokedAt: sam.connectedAt, revokedReason: 'client_replaced' }

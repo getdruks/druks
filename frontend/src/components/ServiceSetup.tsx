@@ -48,10 +48,13 @@ export function Credentials({ service, target, save, setupMethod, startMethod, o
   const newClient = values.client_id !== undefined && values.client_id.trim() !== facts.client_id
   const changed = fields.some(field => field.type !== 'secret' && values[field.name] !== undefined && values[field.name]?.trim() !== String(facts[field.name] ?? ''))
   const empty = !Object.values(values).some(value => value.trim())
+  const switchesMethod = Boolean(service.connectedMethod && service.connectedMethod !== method)
+  // A key in place of the sign-in client changes no field of the form.
+  const signsPeopleOut = changed || (switchesMethod && hasKeyOrSignIn && onlyKey)
   let warning: string | undefined
-  if (service.connectedMethod && service.connectedMethod !== method) {
+  if (switchesMethod) {
     if (onlyKey) {
-      warning = hasKeyOrSignIn ? 'Each person who signed in is signed out.' : 'When you save the key, the company’s account signs out.'
+      warning = hasKeyOrSignIn ? 'When you save the key, Druks deletes the sign-in client.' : 'When you save the key, the company’s account signs out.'
     } else {
       warning = hasKeyOrSignIn ? 'When you save the sign-in client, Druks deletes the key.' : 'When you approve the app, Druks deletes the key.'
     }
@@ -87,7 +90,7 @@ export function Credentials({ service, target, save, setupMethod, startMethod, o
       {otherLabel}
     </LinkButton>}
     {warning && <p>{warning}</p>}
-    {changed && (peopleCount > 0 || service.grant && !service.grant.revokedAt) && <div className="connection-warning service-caution">
+    {signsPeopleOut && (peopleCount > 0 || service.grant && !service.grant.revokedAt) && <div className="connection-warning service-caution">
       <TriangleAlert size={18} aria-hidden="true" />
       <span>{peopleCount > 0 && <><strong>This signs out {peopleCount === 1 ? '1 person' : `${peopleCount} people`}.</strong> {hasKeyOrSignIn ? 'Each person must sign in again.' : 'Each one must connect again.'} </>}
         {!peopleCount && <strong>This signs out {title}. </strong>}

@@ -109,7 +109,7 @@ class McpServer(Base, Uuid7Pk):
         for server in (await cls.list_merged(session)).values():
             service = get_host_service(server["url"])
             uses_service_sign_in = bool(
-                server["is_oauth"] and service and await service.signs_people_in()
+                server["is_oauth"] and service and await service.has_sign_in()
             )
             connection = None
             secret_headers = server["secret_headers"]
