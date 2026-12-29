@@ -15,9 +15,11 @@ class Web(BaseHTTPRequestHandler):
     """A web that refuses the first install, does the second one, and fails at the third."""
 
     bearers: list[str] = []
+    bodies: list[dict] = []
 
     def do_POST(self) -> None:
         self.bearers.append(self.headers["Authorization"])
+        self.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         if len(self.bearers) == 1:
             status, answer = 422, {"detail": "greet.yaml: 'nonsense' names no type."}
         elif len(self.bearers) == 2:
@@ -35,10 +37,10 @@ class Web(BaseHTTPRequestHandler):
         pass
 
 
-def run_command(tmp_path, port: int) -> subprocess.CompletedProcess:
+def run_command(tmp_path, port: int, *flags: str) -> subprocess.CompletedProcess:
     environment = os.environ | {"DRUKS_WEB_PORT": str(port), "DRUKS_DATA_DIR": str(tmp_path)}
     return subprocess.run(
-        [sys.executable, "-m", "druks.cli", "apps", "install"],
+        [sys.executable, "-m", "druks.cli", "apps", "install", *flags],
         env=environment,
         capture_output=True,
         text=True,
@@ -52,7 +54,7 @@ def test_the_command_asks_web_with_its_bearer_and_shows_the_refusal_or_the_resul
     threading.Thread(target=web.serve_forever, daemon=True).start()
     try:
         refused = run_command(tmp_path, web.server_port)
-        done = run_command(tmp_path, web.server_port)
+        done = run_command(tmp_path, web.server_port, "--confirm")
         failed = run_command(tmp_path, web.server_port)
     finally:
         web.shutdown()
@@ -63,6 +65,7 @@ def test_the_command_asks_web_with_its_bearer_and_shows_the_refusal_or_the_resul
         "druks apps install: greet.yaml: 'nonsense' names no type."
     )
     assert (done.returncode, json.loads(done.stdout)) == (0, {"apps": ["jotter"], "seconds": 5.1})
+    assert Web.bodies == [{"confirm": False}, {"confirm": True}, {"confirm": False}]
     # An error of web is no text of a refusal, and the log of web has it.
     assert failed.returncode == 1
     assert failed.stderr.strip().endswith(

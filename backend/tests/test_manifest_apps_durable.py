@@ -19,7 +19,7 @@ import httpx
 import psycopg
 import pytest
 import pytest_asyncio
-from blinker import signal
+from blinker import default_namespace, signal
 from conftest import (
     PINNED,
     Answer,
@@ -1901,6 +1901,10 @@ async def runtime(tmp_path_factory):
         await engine.dispose()
         configure_settings(original_settings)
         restore_webhooks()
+        # Else a watcher of a later module finds a file that takes its event.
+        for name, topic in default_namespace.items():
+            if steps.start_on_event in topic.receivers_for(name):
+                topic.disconnect(steps.start_on_event)
         app_registry._items.clear()
         app_registry._items.update(apps)
         service_registry._items.clear()

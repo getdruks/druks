@@ -500,6 +500,15 @@ The command prints the reason, and the apps run as before:
 - **"The App file … changes the type of the field …"**, and each other line
   about a table, is the refusal of
   [the tables of an App file](manifest-files.md#install-an-app-file).
+- **"Squawk found a risk in the changes of the tables"** is followed by a line
+  for each finding. Read them, then
+  [confirm the changes](deployment.md#confirm-a-change-of-a-table) or change the
+  App file. See also
+  [At a start of `web`](deployment.md#at-a-start-of-web).
+- **"Squawk, which examines each change of a table, does not start"** and
+  **"Squawk did not examine the changes of the tables"** mean that the program
+  `squawk` is missing or broken. It is a part of the Druks image, so run the
+  installer again. `--confirm` does not go around this refusal.
 - **"Druks cannot open the apps database with the login of the tables"** means
   that the login `druks_apps_tables` does not exist, or that `web` could not set
   its password. Run the installer again. On a

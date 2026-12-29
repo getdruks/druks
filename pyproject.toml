@@ -58,6 +58,8 @@ dependencies = [
     "opentelemetry-instrumentation-sqlalchemy>=0.66b2",
     "opentelemetry-instrumentation-httpx>=0.66b2",
     "pillow>=11",
+    # The linter of the SQL that an install runs in the apps database.
+    "squawk-cli>=2.77.0",
 ]
 
 [project.urls]

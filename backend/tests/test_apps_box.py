@@ -20,6 +20,7 @@ import pytest
 from alembic import command
 from druks.apps_box import client
 from druks.apps_box.answers import get_retry_position
+from druks.apps_box.constants import BACKUP_SCHEMA
 from druks.apps_box.database import (
     get_login_name,
     get_tables_login_name,
@@ -1909,7 +1910,9 @@ def apps_engine() -> Iterator[Engine]:
             ):
                 connection.execute(text(f"CREATE ROLE {login} LOGIN"))
         connection.execute(text(f"GRANT CONNECT ON DATABASE {name} TO {tables}"))
-        connection.execute(text(f"GRANT CREATE, USAGE ON SCHEMA public TO {tables}"))
+        connection.execute(text(f"CREATE SCHEMA {BACKUP_SCHEMA}"))
+        for schema in ("public", BACKUP_SCHEMA):
+            connection.execute(text(f"GRANT CREATE, USAGE ON SCHEMA {schema} TO {tables}"))
         set_tables_password(connection, settings)
     open_copies(engine)
     yield engine
