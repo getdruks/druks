@@ -355,14 +355,14 @@ async def list_watchers(
 ) -> list[schemas.WatcherRow]:
     """Each watcher of ``manifests``, and each watcher that Druks polls until its next
     start although ``manifests`` has it no more, so that an admin can pause it."""
-    installed = await events.list_events(manifests)
+    installed = await events.list_events(session, manifests)
     targets = workflow_map.list_event_targets(manifests)
     loaded = {
         workflow.kind: workflow for workflow in registry.workflow_registry.all() if workflow.watcher
     }
     names = {choice.watcher.name for choice in installed.values() if choice.watcher}
     removed = {name: workflow.watcher for name, workflow in loaded.items() if name not in names}
-    previous = await events.list_events(removed)
+    previous = await events.list_events(session, removed)
     polled = [
         (event, choice)
         for event, choice in [*installed.items(), *previous.items()]

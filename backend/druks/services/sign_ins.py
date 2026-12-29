@@ -23,7 +23,7 @@ async def list_sign_in_names(session: AsyncSession) -> set[str]:
     names = {
         service.slug
         for service in service_registry.all()
-        if service.host and await service.has_sign_in()
+        if service.host and await service.has_sign_in(session)
     }
     for server in await mcp_models.McpServer.list_enabled(session):
         service = get_host_service(server["url"])
@@ -53,7 +53,7 @@ async def list_sign_ins(
                 "profile": {},
             }
     for service in service_registry.all():
-        if service.host and await service.has_sign_in():
+        if service.host and await service.has_sign_in(session):
             rows = await VaultSecret.list_account_connections(
                 session, Audience.service(service.slug), account.id
             )
@@ -83,7 +83,7 @@ async def list_connections(
     for service in service_registry.all():
         # ast-grep-ignore: rule-2 -- An empty list reaches nothing; None reaches all, as the Bot.
         is_listed = services is None or service.slug in services
-        if service.host and is_listed and await service.has_sign_in():
+        if service.host and is_listed and await service.has_sign_in(session):
             rows = await VaultSecret.list_account_connections(
                 session, Audience.service(service.slug), account.id
             )

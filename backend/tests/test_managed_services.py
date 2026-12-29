@@ -95,20 +95,20 @@ def secrets(tmp_path, monkeypatch):
 async def test_the_card_offers_sign_ins_only_while_it_holds_a_client(ledger, druks_db):
     bind_ambient_session(druks_db)
     owner = await Account.get_or_create(druks_db, "owner@example.com")
-    assert not await ledger.has_sign_in()
+    assert not await ledger.has_sign_in(druks_db)
     await ledger.connect({"api_key": "key"})
-    assert await ledger.has_login()
-    assert not await ledger.has_sign_in()
+    assert await ledger.has_login(druks_db)
+    assert not await ledger.has_sign_in(druks_db)
     assert not await list_sign_ins(druks_db, owner, [ledger.slug])
 
     await ledger.connect({"client_id": "id", "client_secret": "secret"})
-    assert await ledger.has_sign_in()
-    assert not await ledger.has_login()
+    assert await ledger.has_sign_in(druks_db)
+    assert not await ledger.has_login(druks_db)
     [sign_in] = await list_sign_ins(druks_db, owner, [ledger.slug])
     assert not sign_in["connected"]
 
     await ledger.disconnect(druks_db)
-    assert not await ledger.has_sign_in()
+    assert not await ledger.has_sign_in(druks_db)
 
 
 @pytest.mark.parametrize(
@@ -180,7 +180,8 @@ async def test_mcp_uses_personal_sign_ins_only_with_a_client(ledger, druks_db):
     assert (await McpServer.get_access(druks_db, "ledger", owner.id)).uses_service_sign_in
 
 
-async def test_the_editor_offers_a_sign_in_for_an_event_only_with_a_client(ledger):
+async def test_the_editor_offers_a_sign_in_for_an_event_only_with_a_client(ledger, druks_db):
+    bind_ambient_session(druks_db)
     watcher = Watcher.model_validate(
         {
             "apiVersion": "druks/v1",
@@ -194,9 +195,9 @@ async def test_the_editor_offers_a_sign_in_for_an_event_only_with_a_client(ledge
     )
     files = {"new-entries.yaml": watcher}
     await ledger.connect({"api_key": "key"})
-    assert not (await list_events(files))["ledger.new_entry"].sign_in
+    assert not (await list_events(druks_db, files))["ledger.new_entry"].sign_in
     await ledger.connect({"client_id": "id", "client_secret": "secret"})
-    assert (await list_events(files))["ledger.new_entry"].sign_in.slug == ledger.slug
+    assert (await list_events(druks_db, files))["ledger.new_entry"].sign_in.slug == ledger.slug
 
 
 async def test_sync_discards_the_facts_of_the_other_method(
@@ -239,7 +240,7 @@ async def test_sync_requires_the_client_secret_only_without_a_manager(
     settings.manager.services = [ledger.slug]
     configure_settings(settings)
     await Service.sync_configuration(druks_db)
-    assert await ledger.has_sign_in()
+    assert await ledger.has_sign_in(druks_db)
     client = await ledger.get_oauth_client()
     assert client.token_endpoint == "https://manager.test/ledger/oauth/token"
 

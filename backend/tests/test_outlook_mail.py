@@ -16,8 +16,9 @@ from druks.db import db_session
 from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
-from druks.services import Connection, OauthRefreshError, ServiceConnectError
+from druks.services import Connection, OauthRefreshError, Service, ServiceConnectError
 from druks.services.microsoft import MicrosoftError
+from druks.settings import configure_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 
 TENANT = "0f3c5b2a-1111-4222-8333-444455556666"
@@ -126,6 +127,53 @@ async def test_the_people_of_the_tenant_sign_in_at_its_endpoints(
     }
     assert sorted(rows) == ["object-ana", "object-bo"]
     assert rows["object-ana"].scopes == ["Mail.ReadWrite", "Mail.Send", "openid"]
+
+
+async def test_a_manager_signs_in_the_people_of_every_tenant(
+    outlook_mail, druks_db, microsoft, tmp_path
+):
+    # The card of an operator refuses "common". A manager lends one client to many tenants.
+    relay = "https://manager.test/services/outlook_mail"
+    settings = make_settings(
+        tmp_path,
+        urls={"endpoint": "https://druks.example"},
+        manager={
+            "name": "Manager",
+            "jwks_url": "https://manager.test/.well-known/jwks.json",
+            "issuer": "https://manager.test",
+            "audience": "druks:instance-1",
+            "services": ["outlook_mail"],
+            "token": "manager-secret",
+        },
+        services={"outlook_mail": {"url": relay, "client_id": "client-1", "tenant_id": "common"}},
+    )
+    configure_settings(settings)
+    await Service.sync_configuration(druks_db)
+    microsoft.answers = [
+        httpx.Response(200, json={"access_token": "at-ana", "refresh_token": "rt-ana"}),
+        httpx.Response(200, json=ANA),
+    ]
+
+    async with asgi_client(configure_app_for_test(settings=settings)) as http:
+        consent = urlparse((await http.get("/api/oauth/outlook_mail/connect")).headers["location"])
+        query = dict(parse_qsl(consent.query))
+        callback = await http.get(
+            "/api/oauth/callback", params={"state": query["state"], "code": "code-1"}
+        )
+
+    assert callback.status_code == 200
+    assert (consent.netloc, consent.path) == (
+        "login.microsoftonline.com",
+        "/common/oauth2/v2.0/authorize",
+    )
+    assert query["redirect_uri"] == f"{relay}/oauth/callback"
+    exchange = microsoft.requests[0]
+    assert (str(exchange.url), exchange.headers["Authorization"]) == (
+        f"{relay}/oauth/token",
+        "Bearer manager-secret",
+    )
+    [row] = await VaultSecret.list_connections(db_session(), Audience.service("outlook_mail"))
+    assert row.identity["id"] == ANA["id"]
 
 
 async def test_entra_refusing_a_refresh_at_the_tenant_revokes_the_sign_in(

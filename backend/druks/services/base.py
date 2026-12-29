@@ -776,28 +776,28 @@ class Service:
         return cls.Authentication.is_connected(row, grant)
 
     @classmethod
-    async def _get_connected_method(cls) -> str | None:
+    async def _get_connected_method(cls, session: AsyncSession) -> str | None:
         """The method that the stored card is connected with, as
         ``Authentication.get_connected_method`` says. None with no card."""
-        row = await VaultSecret.lookup(db_session(), cls.secret_kind, Audience.service(cls.slug))
+        row = await VaultSecret.lookup(session, cls.secret_kind, Audience.service(cls.slug))
         if row:
             grant = await cls.get_grant() if cls.Authentication.oauth else None
             return cls.Authentication.get_connected_method(row, grant)
 
     @classmethod
-    async def has_sign_in(cls) -> bool:
+    async def has_sign_in(cls, session: AsyncSession) -> bool:
         """Whether people sign in to this service on this Druks. A card that takes a key or a
         sign-in client signs people in only while it holds the client."""
         if cls.Authentication.has_key_or_sign_in():
-            return await cls._get_connected_method() == "sign_in"
+            return await cls._get_connected_method(session) == "sign_in"
         return cls.Authentication.has_sign_in()
 
     @classmethod
-    async def has_login(cls) -> bool:
+    async def has_login(cls, session: AsyncSession) -> bool:
         """Whether the service holds a login of its own: a pasted key, or the installed app's
         grant. An App's private key is no login."""
         if cls.Authentication.api_key or cls.Authentication.oauth:
-            return await cls._get_connected_method() not in (None, "sign_in")
+            return await cls._get_connected_method(session) not in (None, "sign_in")
         return False
 
     @classmethod
