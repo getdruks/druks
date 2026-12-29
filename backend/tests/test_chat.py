@@ -3709,44 +3709,19 @@ async def test_a_button_of_the_tools_card_sends_its_label_as_the_person_s_messag
     start_workflow.assert_awaited_once_with(service.deliver, onboarding.id)
 
 
-@pytest.mark.parametrize(
-    ("sign_in", "start", "path", "body"),
-    [
-        (
-            "oauth",
-            "/api/providers/anthropic/connection/start",
-            "/api/providers/anthropic/connection/complete",
-            {"code": "the-code"},
-        ),
-        ("setup_token", "", "/api/providers/anthropic/sign-in/token", {"token": "sk-ant-oat01-x"}),
-        ("oauth", "", "/api/providers/anthropic/key", {"key": "sk-ant-api03-key"}),
-        (
-            "oauth",
-            "",
-            "/api/chat/onboarding/model/keys",
-            {"provider": "anthropic", "key": "sk-ant-api03-key"},
-        ),
-    ],
-    ids=["settings-sign-in", "settings-token", "settings-key", "card-key"],
-)
-async def test_each_connect_writes_the_model_message_and_starts_its_turn(
-    druks_db, tmp_path, monkeypatch, sign_in, start, path, body
+async def test_a_key_from_the_card_writes_the_model_message_and_starts_its_turn(
+    druks_db, tmp_path, monkeypatch
 ):
-    async def exchange(cls, *, code, verifier):
-        return {"claudeAiOauth": {"accessToken": code, "scopes": ["user:inference"]}}, "a@b.c", None
-
-    monkeypatch.setattr(AnthropicProvider, "exchange", classmethod(exchange))
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     monkeypatch.setattr(AnthropicProvider, "check_key", AsyncMock())
     start_workflow = AsyncMock()
     monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
-    headers = {IDENTITY_HEADER: "me@example.com"}
-    app = header_app(tmp_path, providers={"anthropic": {"sign_in": sign_in}})
-    async with asgi_client(app) as client:
-        if start:
-            flow = (await client.post(start, headers=headers)).json()
-            body = {**body, "connectionId": flow["connectionId"]}
-        response = await client.post(path, json=body, headers=headers)
+    async with asgi_client(header_app(tmp_path)) as client:
+        response = await client.post(
+            "/api/chat/onboarding/model/keys",
+            json={"provider": "anthropic", "key": "sk-ant-api03-key"},
+            headers={IDENTITY_HEADER: "me@example.com"},
+        )
 
     assert response.is_success, response.text
     account = await Account.get_for_username(druks_db, "me@example.com")
@@ -3758,6 +3733,73 @@ async def test_each_connect_writes_the_model_message_and_starts_its_turn(
         MODEL_MESSAGE.format(model="anthropic/claude-opus-4-7")
     ]
     start_workflow.assert_awaited_once_with(service.deliver, onboarding.id)
+
+
+async def test_a_connect_in_settings_starts_no_turn_and_the_card_offers_continue(
+    druks_db, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
+    start_workflow = AsyncMock()
+    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    headers = {IDENTITY_HEADER: "me@example.com"}
+    app = header_app(tmp_path, providers={"anthropic": {"sign_in": "setup_token"}})
+    async with asgi_client(app) as client:
+        response = await client.post(
+            "/api/providers/anthropic/sign-in/token",
+            json={"token": "sk-ant-oat01-x"},
+            headers=headers,
+        )
+        card = await read_model_card(client, "me@example.com")
+
+    assert response.is_success, response.text
+    account = await Account.get_for_username(druks_db, "me@example.com")
+    onboarding = await Conversation.get_onboarding(druks_db, account.id)
+    assert not [
+        message for message in await list_messages(druks_db, onboarding) if message.is_internal
+    ]
+    start_workflow.assert_not_awaited()
+    assert (
+        card["title"],
+        card["text"],
+        [(control["label"], control["operation"]) for control in card["controls"]],
+    ) == ("Connected", "Your Claude plan is connected.", [("Continue", "continue_onboarding")])
+
+
+async def test_a_teammates_connect_in_settings_leaves_the_choice_on_the_card(
+    druks_db, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
+    start_workflow = AsyncMock()
+    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    # The owner, the first account, added the installation's key that the Chat Bot runs on.
+    await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
+    await installation_key()
+    await druks_db.commit()
+    headers = {IDENTITY_HEADER: "member@example.com"}
+    app = header_app(tmp_path, providers={"anthropic": {"sign_in": "setup_token"}})
+    async with asgi_client(app) as client:
+        response = await client.post(
+            "/api/providers/anthropic/sign-in/token",
+            json={"token": "sk-ant-oat01-x"},
+            headers=headers,
+        )
+        card = await read_model_card(client, "member@example.com")
+
+    assert response.is_success, response.text
+    member = await Account.get_for_username(druks_db, "member@example.com")
+    onboarding = await Conversation.get_onboarding(druks_db, member.id)
+    assert not [
+        message for message in await list_messages(druks_db, onboarding) if message.is_internal
+    ]
+    start_workflow.assert_not_awaited()
+    assert [
+        (row["title"], [(control["label"], control["operation"]) for control in row["controls"]])
+        for row in card["cards"]
+    ] == [
+        ("Your team's Anthropic key", [("Use this", "continue_onboarding")]),
+        ("Your Claude plan", [("Use this", "continue_onboarding")]),
+        ("Your ChatGPT plan", [("Sign in with ChatGPT", "sign_in_with_chatgpt")]),
+    ]
 
 
 async def test_a_repeated_connect_writes_the_model_message_once(druks_db):

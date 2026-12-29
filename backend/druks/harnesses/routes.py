@@ -9,11 +9,10 @@ from druks.notifications.models import Notification
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
-from druks.signals import publish
 
 from . import directory
 from .connections import connect_key, connect_subscription, connect_token
-from .constants import CONNECTED_SIGNAL, MANAGED_KEY_MESSAGE
+from .constants import MANAGED_KEY_MESSAGE
 from .datastructures import CompletedConnect
 from .exceptions import ConnectError, KeyCheckError
 from .models import ProviderCatalog
@@ -168,7 +167,6 @@ async def sign_in_with_token(
         subscription = await connect_token(session, provider, account, token)
     except ConnectError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    await publish(CONNECTED_SIGNAL, provider=provider.id, account_id=account.id)
     return subscription
 
 
@@ -187,7 +185,6 @@ async def _store_connection(
         )
     response = AccountResponse.model_validate(account)
     await connect_subscription(session, provider, account, completed)
-    await publish(CONNECTED_SIGNAL, provider=provider.id, account_id=completed.account_id)
     return response
 
 
@@ -211,7 +208,6 @@ async def create_key(
         provider = get_provider(provider_id)
         if "api_key" in provider.billing_options:
             stored = await connect_key(session, provider, account, key)
-            await publish(CONNECTED_SIGNAL, provider=provider_id, account_id=account.id)
             return stored
         raise HTTPException(status_code=422, detail=f"{provider.label} does not accept API keys.")
     audience = Audience.provider(provider_id)

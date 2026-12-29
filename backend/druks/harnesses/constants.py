@@ -10,9 +10,6 @@ REFRESH_LOCK_PREFIX = "druks:harness:refresh:"
 # flow, so it can still say why the sign-in ended.
 SIGN_IN_PREFIX = "druks:harness:sign-in:"
 SIGN_IN_TTL = timedelta(days=1)
-# /api/providers publishes this once a connect stores its credential and sets the shared
-# defaults.
-CONNECTED_SIGNAL = "provider.connected"
 # How long before a subscription's login expires its account is warned.
 LOGIN_WARNING_MARGIN = timedelta(days=3)
 # What an account reads when its subscription disconnects, and before its login expires.

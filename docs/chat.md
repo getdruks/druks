@@ -93,13 +93,14 @@ in **Settings → Providers → Add provider**. An agent on that provider runs o
 a new one.
 
 When the Chat Bot has a credential for you, the card shows **Connected**. The header
-moves to the next step. After your connect, Druks writes a message for the agent that
-names the Chat Bot's model. Then the agent's first turn starts with no message from you.
-Druks writes this message once. A connect in **Settings → Providers** does the same.
+moves to the next step. After a connect on the card, Druks writes a message for the agent
+that names the Chat Bot's model. Then the agent's first turn starts with no message from you.
+Druks writes this message once.
 
-The credential can also come from another person: for example, another admin adds the
-key that the Chat Bot runs on. Then the card shows **Continue**, which starts the
-agent's first turn.
+The credential can also come from outside the card: you connect in **Settings →
+Providers**, or another admin adds the key that the Chat Bot runs on. Then the card
+shows **Continue**, which starts the agent's first turn. A teammate gets **Use this**
+instead: see [Set up Druks for a teammate](#set-up-druks-for-a-teammate).
 
 While the shared defaults run on no credential of the installation, the first model of
 an admin becomes the shared default:
