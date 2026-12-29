@@ -1058,6 +1058,7 @@ async def _emit_run_event(
                     result=result,
                     gate=gate,
                     approves=answered.get("approves") if answered else None,
+                    questions=answered.get("questions") if answered else None,
                 )
             if subject:
                 return {"kind": run.kind, "subject": subject, "payload": payload}
@@ -1096,6 +1097,7 @@ async def _log_run_event(
     result=None,
     gate: str | None = None,
     approves: str | None = None,
+    questions: list[dict] | None = None,
 ) -> dict:
     # One event for each recorded transition: the run-level granularity of the feed. It
     # reads the row that the step wrote, so that the gate and the failure are in the event
@@ -1119,10 +1121,13 @@ async def _log_run_event(
     elif isinstance(result, dict):  # ast-grep-ignore: rule-3
         facts["result"] = result
     payload = {"run": run.id, "kind": run.kind, **facts}
+    # The question is another event, so the answer keeps the approval that it asked for and
+    # the questions that it answers. Only the feed reads them, so the payload of a subscriber
+    # does not hold them.
     if approves:
-        # The question is another event, so the answer keeps the approval that it asked
-        # for. Only the feed reads it, so the payload of a subscriber does not hold it.
         facts["approves"] = approves
+    if questions:
+        facts["questions"] = questions
     await Event.emit(
         session,
         type=WorkflowEvent.for_state(state),

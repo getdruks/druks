@@ -85,6 +85,35 @@ async def test_valid_reply_records_the_request_round_before_current_fields_clear
     }
 
 
+async def test_the_answer_keeps_the_questions_that_it_answers(druks_db, direct_steps, monkeypatch):
+    note = await Note.create(body="A summary to place")
+    run = await seed_run(druks_db, kind=Summarize.kind, subject=note)
+    workflow = Summarize()
+    workflow._workflow_id = run.id
+    workflow._subject = note.identity
+    token = current_workflow.set(workflow)
+    questions = [
+        {
+            "id": "placement",
+            "prompt": "Where does the summary go?",
+            "options": [
+                {"id": "top", "label": "Above the note", "recommended": True},
+                {"id": "bottom", "label": "Below the note", "recommended": False},
+            ],
+        }
+    ]
+    reply = {"action": "approve", "answers": {"placement": "top"}}
+    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=reply))
+    try:
+        await OperatorReply.wait(input_request={**_ASK, "questions": questions})
+    finally:
+        current_workflow.reset(token)
+
+    druks_db.expunge_all()
+    answer = await druks_db.scalar(select(Event).where(Event.type == "workflow.running"))
+    assert answer.payload["questions"] == questions
+
+
 async def test_yes_no_parks_with_its_own_controls(druks_db, direct_steps, monkeypatch):
     note = await Note.create(body="A quote")
     run = await seed_run(druks_db, kind=Summarize.kind, subject=note)

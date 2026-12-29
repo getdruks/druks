@@ -1660,6 +1660,8 @@ export interface FeedItem {
     gate?: string | null
     input_requested_at?: string | null
     input_request?: InputRequest | null
+    // The questions that an answer answers. The request is another event.
+    questions?: AskQuestion[] | null
     result?: Record<string, unknown> | null
     summary?: string | null
     failure?: string | null
