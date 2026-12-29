@@ -1,25 +1,27 @@
-"""The move of the tables of an App file from the core database to the apps database."""
+"""The changes of the tables of an App file that a box lists and core runs, and the move of
+the tables from the core database to the apps database."""
 
 # A test takes a fixture of test_apps_box as a parameter of the same name.
 # ruff: noqa: F811
 
 import asyncio
+import os
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 from druks.accounts.models import Account
 from druks.apps_box import tables
-from druks.apps_box.tables import bring_file_tables
+from druks.apps_box.database import get_login_name, get_tables_url
 from druks.files import File
-from druks.manifests.exceptions import TableMismatchError
+from druks.manifests.exceptions import TableChangeError
 from druks.manifests.tables import list_table_changes
 from druks.registry import get_app
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
+from pydantic import SecretStr
 from sqlalchemy import NullPool, delete, inspect, text, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.schema import CreateTable
 from test_apps_box import apps_engine  # noqa: F401 -- a fixture
 from test_manifest_apps import add_row, load_records
 
@@ -46,8 +48,13 @@ records:
 
 @pytest_asyncio.fixture
 async def apps(apps_engine):
-    """A connection to the apps database, whose transaction ends with the test."""
-    engine = create_async_engine(apps_engine.url, poolclass=NullPool)
+    """A connection of the login of the tables to the apps database, as core opens it for the
+    SQL of a box. Its transaction ends with the test."""
+    settings = SimpleNamespace(
+        apps_database_url=SecretStr(apps_engine.url.render_as_string(hide_password=False)),
+        secrets_key=SecretStr(os.environ["DRUKS_SECRETS_KEY"]),
+    )
+    engine = create_async_engine(get_tables_url(settings), poolclass=NullPool)
     async with engine.connect() as connection:
         yield connection
         await connection.rollback()
@@ -111,6 +118,15 @@ async def read_tables(connection) -> dict:
     return found
 
 
+async def bring_tables(core, apps, app: str = "boards") -> list[dict]:
+    """List the changes of ``app`` as a box does, and run them as core does."""
+    listed = await apps.run_sync(tables.list_changes)
+    changes = [change for change in listed["changes"] if change["app"] == app]
+    tables.check_changes(changes, [app])
+    await tables.apply_changes(core, apps, changes)
+    return changes
+
+
 async def test_the_tables_of_an_app_file_move_with_their_rows(druks_db, apps, boards):
     core = await druks_db.connection()
     card = boards.Card.__table__
@@ -118,8 +134,9 @@ async def test_the_tables_of_an_app_file_move_with_their_rows(druks_db, apps, bo
     await druks_db.execute(delete(card).where(card.c.id == newest))
     before = await read_tables(core)
 
-    await bring_file_tables(core, apps, get_app("boards"))
+    changes = await bring_tables(core, apps)
 
+    assert {change["kind"] for change in changes} == {"create_table"}
     assert await read_tables(apps) == before
     assert len(before["boards_card"][0]) == 2
     assert await read_tables(core) == before
@@ -137,23 +154,46 @@ async def test_the_tables_of_an_app_file_move_with_their_rows(druks_db, apps, bo
     }
     # No row had this id, so it shows the runs of no other row.
     assert await add_row(apps, boards.Card, {"name": "Later"}) == newest + 1
-    # The process can make the table again, with its links.
-    assert "FOREIGN KEY" in str(CreateTable(boards.Mailbox.__table__))
+    # The login of the box can write the rows, and add one.
+    box = get_login_name(apps.engine.url.database)
+    rights = await apps.execute(
+        text(
+            "SELECT has_table_privilege(:box, 'boards_card', 'INSERT, UPDATE, DELETE'),"
+            " has_sequence_privilege(:box, 'boards_card_id_seq', 'USAGE'),"
+            " has_table_privilege(:box, 'boards_card', 'TRUNCATE')"
+        ),
+        {"box": box},
+    )
+    assert rights.one() == (True, True, False)
 
 
-async def test_a_later_call_changes_the_tables_and_copies_nothing(
+async def test_a_later_change_keeps_the_old_box_only_for_a_column_that_takes_no_value(
     manifests, druks_db, apps, boards
 ):
     core = await druks_db.connection()
-    await bring_file_tables(core, apps, get_app("boards"))
+    await bring_tables(core, apps)
     await apps.execute(text("DELETE FROM boards_mailbox"))
     file = BOARDS.replace("{name: due_at, type: time}", "{name: note, type: text}")
+    file = file.replace("{name: title, type: text, key: true}", "{name: title, type: text}")
+    file += "  - name: Label\n    fields:\n      - {name: name, type: text, key: true}\n"
     await load_records(manifests, druks_db, "boards", file, change_tables=False)
+    # A table of core with the name of the new record is no table of this app in web.
+    await druks_db.execute(text("CREATE TABLE boards_label (id serial, name varchar)"))
+    await druks_db.execute(text("INSERT INTO boards_label (name) VALUES ('of core')"))
 
-    await bring_file_tables(core, apps, get_app("boards"))
+    changes = await bring_tables(core, apps)
 
-    changes = await apps.run_sync(list_table_changes, get_app("boards"))
-    assert (changes[0], changes[1]) == ([], [])
+    kinds = {(change["table"], change["kind"]) for change in changes}
+    assert kinds == {
+        ("boards_card", "add_empty_column"),
+        ("boards_board", "change"),
+        ("boards_label", "create_table"),
+    }
+    # The app moved before, so its new table takes no row of core.
+    assert not await apps.scalar(text("SELECT count(*) FROM boards_label"))
+    listed = await apps.run_sync(list_table_changes, get_app("boards"))
+    assert (listed[0], listed[1]) == ([], [])
+    # The second call copies no row again.
     assert not await apps.scalar(text("SELECT count(*) FROM boards_mailbox"))
     assert await apps.scalar(text("SELECT count(*) FROM boards_board")) == 2
 
@@ -162,40 +202,39 @@ async def test_a_move_that_fails_changes_nothing_and_the_next_one_moves_the_rows
     druks_db, apps, boards, monkeypatch
 ):
     core = await druks_db.connection()
-    continue_ids = tables._continue_ids
+    copy_linked_rows = tables._copy_linked_rows
 
     async def fail(*args):
         raise ConnectionError
 
-    monkeypatch.setattr(tables, "_continue_ids", fail)
+    monkeypatch.setattr(tables, "_copy_linked_rows", fail)
     with pytest.raises(ConnectionError):
         async with apps.begin_nested():
-            await bring_file_tables(core, apps, get_app("boards"))
+            await bring_tables(core, apps)
     names = await apps.run_sync(lambda sync: inspect(sync).get_table_names())
     assert not [name for name in names if name.startswith("boards_")]
-    assert not await apps.scalar(text("SELECT count(*) FROM files"))
 
-    monkeypatch.setattr(tables, "_continue_ids", continue_ids)
+    monkeypatch.setattr(tables, "_copy_linked_rows", copy_linked_rows)
     async with apps.begin_nested():
-        await bring_file_tables(core, apps, get_app("boards"))
+        await bring_tables(core, apps)
 
     assert await read_tables(apps) == await read_tables(core)
 
 
-async def test_tables_that_do_not_match_the_file_do_not_move(manifests, druks_db, apps, boards):
+async def test_a_table_of_core_that_differs_from_the_file_moves_the_columns_of_both(
+    manifests, druks_db, apps, boards
+):
     file = BOARDS.replace("{name: due_at, type: time}", "{name: note, type: text}")
     await load_records(manifests, druks_db, "boards", file, change_tables=False)
+    core = await druks_db.connection()
 
-    with pytest.raises(TableMismatchError) as refused:
-        await bring_file_tables(await druks_db.connection(), apps, get_app("boards"))
+    await bring_tables(core, apps)
 
-    assert str(refused.value) == (
-        "Druks did not move the tables of the App file 'boards' to the apps database, because "
-        "they do not match the file. `druks init-db` would add the column 'note' to the table "
-        "'boards_card'. Run `druks init-db`, then move the tables again."
-    )
-    names = await apps.run_sync(lambda sync: inspect(sync).get_table_names())
-    assert not [name for name in names if name.startswith("boards_")]
+    cards = await apps.execute(text("SELECT name, note FROM boards_card ORDER BY id"))
+    assert cards.all() == [("Same", None), ("Same", None)]
+    columns = await core.run_sync(lambda sync: inspect(sync).get_columns("boards_card"))
+    # The table of core keeps the column that the file no longer has.
+    assert "due_at" in [column["name"] for column in columns]
 
 
 async def test_an_app_file_with_no_tables_gets_them_in_the_apps_database(
@@ -204,7 +243,7 @@ async def test_an_app_file_with_no_tables_gets_them_in_the_apps_database(
     await load_records(manifests, druks_db, "new_boards", BOARDS, change_tables=False)
     core = await druks_db.connection()
 
-    await bring_file_tables(core, apps, get_app("new_boards"))
+    await bring_tables(core, apps, "new_boards")
 
     assert await apps.run_sync(list_table_changes, get_app("new_boards")) == ([], [], [], [])
     names = await core.run_sync(lambda sync: inspect(sync).get_table_names())
@@ -218,22 +257,92 @@ async def test_of_two_moves_at_once_the_second_fails_and_changes_nothing(
     boards,
 ):
     core = await druks_db.connection()
-    other_engine = create_async_engine(apps_engine.url, poolclass=NullPool)
+    other_engine = create_async_engine(apps.engine.url, poolclass=NullPool)
     try:
         async with other_engine.connect() as other:
-            await bring_file_tables(core, apps, get_app("boards"))
-            second = asyncio.create_task(bring_file_tables(core, other, get_app("boards")))
+            await bring_tables(core, apps)
+            second = asyncio.create_task(bring_tables(core, other))
             # The second one waits for the end of the first one.
             _, waiting = await asyncio.wait([second], timeout=1)
             assert waiting
             await apps.commit()
-            with pytest.raises(IntegrityError, match="already exists"):
+            with pytest.raises(TableChangeError, match="already exists"):
                 await second
         assert await read_tables(apps) == await read_tables(core)
     finally:
         await apps.rollback()
-        for table in ("boards_board, boards_card, boards_mailbox", "accounts, vault, files"):
-            await apps.execute(text(f"TRUNCATE {table} CASCADE"))
-        await apps.execute(text("DROP TABLE boards_board, boards_card, boards_mailbox"))
-        await apps.commit()
         await other_engine.dispose()
+        with apps_engine.begin() as owner:
+            for table in ("boards_board, boards_card, boards_mailbox", "accounts, vault, files"):
+                owner.execute(text(f"TRUNCATE {table} CASCADE"))
+            owner.execute(text("DROP TABLE boards_board, boards_card, boards_mailbox"))
+
+
+@pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        (
+            {
+                "app": "boards",
+                "table": "accounts",
+                "sql": ["ALTER TABLE accounts ADD COLUMN x INT"],
+            },
+            "the table 'accounts', which is no table of the App file 'boards'",
+        ),
+        (
+            {"app": "chat", "table": "chat_notes", "sql": ["CREATE TABLE chat_notes ( id INT )"]},
+            "the table 'chat_notes', which is no table of the App file 'chat'",
+        ),
+        (
+            {"app": "boards", "table": "boards_card", "sql": ["DROP TABLE boards_card"]},
+            "that Druks does not run: DROP TABLE boards_card",
+        ),
+        (
+            {
+                "app": "boards",
+                "table": "boards_card",
+                "sql": ["ALTER TABLE boards_card ADD COLUMN x INT; DROP TABLE accounts"],
+            },
+            "that Druks does not run: ALTER TABLE boards_card ADD COLUMN x INT; DROP",
+        ),
+        (
+            {
+                "app": "boards",
+                "table": "boards_card",
+                "sql": ["CREATE TABLE boards_card ( id INT )"],
+                "links": [{"sql": "ALTER TABLE accounts ADD COLUMN x INT"}],
+            },
+            "that Druks does not run: ALTER TABLE accounts ADD COLUMN x INT",
+        ),
+    ],
+)
+def test_core_refuses_a_change_that_is_not_one_statement_on_a_table_of_its_app_file(
+    change, refusal
+):
+    with pytest.raises(TableChangeError) as refused:
+        tables.check_changes([{"kind": "change", **change}], ["boards"])
+
+    assert refusal in str(refused.value)
+
+
+async def test_the_sql_of_a_box_has_only_the_rights_of_the_login_of_the_tables(
+    druks_db, apps, boards
+):
+    core = await druks_db.connection()
+    await bring_tables(core, apps)
+    login = await core.scalar(text("SELECT current_user"))
+    change = {"app": "boards", "table": "boards_card", "kind": "change"}
+    # The check of core lets each of these through, and the login of core could do each.
+    refused = [
+        f"ALTER TABLE boards_card OWNER TO {login}",
+        # SQL can leave a role that its session took. The session has no other role to go to.
+        "UPDATE boards_card SET name = set_config('role', 'none', true) || pg_read_file('/etc/os')",
+    ]
+
+    for statement in refused:
+        tables.check_changes([change | {"sql": [statement]}], ["boards"])
+        with pytest.raises(TableChangeError, match="Druks did not change the tables"):
+            async with apps.begin_nested():
+                await tables.apply_changes(core, apps, [change | {"sql": [statement]}])
+
+    assert await apps.scalar(text("SELECT session_user")) != login

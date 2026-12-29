@@ -9,7 +9,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 
-from blinker import signal
+from blinker import default_namespace, signal
 from dbos import DBOS, EnqueueOptions, StepOptions
 from dbos import error as dbos_error
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,6 +50,15 @@ def connect_events(manifest: dict) -> None:
     for topic, owners in takers.items():
         # The receiver has no other reference.
         signal(topic).connect(_make_receiver(owners), weak=False)
+
+
+def disconnect_events() -> None:
+    """Stop listening to each event for the box. ``connect_events`` connects the receivers of
+    a new manifest."""
+    for topic, event in default_namespace.items():
+        for receiver in list(event.receivers_for(topic)):
+            if receiver.__module__ == __name__:
+                event.disconnect(receiver)
 
 
 def _make_receiver(owners: dict[tuple[str | None, str | None], list[dict]]):

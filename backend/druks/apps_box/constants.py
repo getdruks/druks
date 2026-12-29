@@ -14,3 +14,19 @@ EVENT_SEEN = timedelta(days=2)
 # and no other, from web. It is no path of druks.internal, because the proxy keeps one path
 # for each name, and that one is /mcp.
 SECRETS_URL = "https://apps.druks.internal/api/apps-box/secrets"
+# One install runs at a time, because each one starts a box and changes web.
+INSTALL_LOCK = "apps-install"
+# The file of the data directory that says which box web uses.
+BOX_FILE = "apps-box.json"
+# What a caller reads while web is not connected to its apps box yet, after a start, and
+# when to ask again.
+STARTING = "Druks is starting its apps. Try again in a moment."
+RETRY_SOON = {"Retry-After": "5"}
+# The route of web that answers each unknown path of the API. A route of an app must come
+# before it.
+UNKNOWN_API_PATH = "/api/{path:path}"
+# The kinds of change of a table that the box of before can live with, so it serves while
+# core runs them.
+SAFE_KINDS = ("create_table", "add_empty_column")
+# The name that the bearer of a box is for at the secrets proxy.
+SECRETS_HOST = "apps.druks.internal"

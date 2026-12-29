@@ -9,7 +9,7 @@ from sqlalchemy import MetaData, create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy_encrypted_field import configure
 
-from druks.apps_box.database import create_apps_database, protect_table
+from druks.apps_box.database import create_apps_database, open_copies, protect_table
 from druks.db import db_session
 from druks.models import Base
 from druks.registry import get_app, iter_apps
@@ -40,6 +40,10 @@ def run_migrations(database_url: str, apps_database_url: str) -> None:
         _, version_table, config = get_apps_box_history(apps_database_url)
         command.upgrade(config, "head")
         protect_table(apps, version_table)
+        open_copies(apps)
+    # With an apps box, an install makes and changes these tables in the apps database.
+    if get_settings().apps_box_image:
+        return
     with core.begin() as connection:
         for app in iter_apps():
             if app.manifest:
