@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
-import { ArrowLeft, BookOpen, Image, Info, Lock, Plug, Plus, Search, Sparkles, TriangleAlert, Upload, Users, X } from 'lucide-react'
+import { ArrowLeft, BookOpen, Hash, Image, Info, Lock, MessageCircle, Plug, Plus, Search, Sparkles, TriangleAlert, Upload, Users, X } from 'lucide-react'
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import { chatApi } from '../chat/api'
-import type { Account, Agent, AgentBilling, AgentDraft, AgentListEntry, AgentService, AgentUsage, SkillCollection } from '../api/types'
+import type { Account, Agent, AgentBilling, AgentChannelInput, AgentDraft, AgentListEntry, AgentService, AgentUsage, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { AgentPreview } from '../components/AgentPreview'
+import { Dialog } from '../components/ConnectionControls'
 import { Button, Select } from '../components/Control'
 import { Page } from '../components/Page'
 import { ModelChooser } from '../components/SettingsPanes'
@@ -24,9 +25,18 @@ const SKILL_NOT_ENABLED = 'Not enabled in Settings → Skills. Remove it to save
 const FIELD_LABELS: Record<keyof AgentDraft, string> = {
   name: 'name', description: 'description', parentId: 'shown under', picture: 'picture', instructions: 'instructions',
   skills: 'skills', services: 'services', harness: 'harness', model: 'model', isPrivate: 'who can use it',
-  ownerId: 'owner', channelId: 'Slack channel', numberId: 'WhatsApp number',
+  ownerId: 'owner', channels: 'channels',
 }
 const DRAFT_FIELDS = Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]
+
+const CHANNEL_SOURCES = [
+  { source: 'slack', name: 'Slack', icon: Hash, answers: 'Answers your team. It works as the person who asks, with their apps and sign-ins.' },
+  { source: 'whatsapp', name: 'WhatsApp', icon: MessageCircle, answers: 'Answers anyone who writes to this number.' },
+] as const
+
+function channelInput({ source, roomId, connectionId, instructions }: AgentChannelInput) {
+  return { source, roomId, connectionId, instructions }
+}
 
 function billingText(billing: AgentBilling, isPrivate: boolean, viewerId: string, becomesPrivate: boolean) {
   if (billing.method === 'api_key') return isPrivate ? `It runs on ${payerLabel(billing, viewerId)}.` : `Everyone can use it, so it runs on ${payerLabel(billing, viewerId)}.`
@@ -63,7 +73,7 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
     && catalog.modelsOf(defaultHarness, 'subscription').some((model) => model.id === defaultModel)
   const saved = agentQuery.data
   // Only a change to a field of the form starts the editor again. The agent read also has its activity.
-  const savedFields = saved && DRAFT_FIELDS.map((field) => saved[field])
+  const savedFields = saved && DRAFT_FIELDS.map((field) => field === 'channels' ? saved.channels.map(channelInput) : saved[field])
   return (
     <AgentEditor
       key={sourceId ? `${id ? 'edit' : 'copy'}:${JSON.stringify(savedFields)}` : 'new'}
@@ -93,7 +103,10 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   initialModel?: { harness: string; model: string }
   jobFromLink: string
 }) {
-  const [, navigate] = useLocation()
+  const [location, navigate] = useLocation()
+  const search = new URLSearchParams(useSearch())
+  const tabName = search.get('tab')
+  const isAgentTab = tabName !== 'skills' && tabName !== 'channels'
   const queryClient = useQueryClient()
   const storageKey = agentDraftKey(account.id, agent?.id, duplicate?.id)
   const [preview, setPreview] = useState<{ agentId: string | null; stored: boolean }>(() => {
@@ -108,12 +121,12 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const [original] = useState<AgentDraft>(() => agent ? {
     name: agent.name, description: agent.description, parentId: agent.parentId, instructions: agent.instructions,
     skills: agent.skills, services: agent.services, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
-    ownerId: agent.ownerId, channelId: agent.channelId, numberId: agent.numberId, picture: agent.picture,
+    ownerId: agent.ownerId, channels: agent.channels.map(channelInput), picture: agent.picture,
   } : duplicate ? {
     ...copyAgent(duplicate), ownerId: account.id, picture: null,
   } : {
     name: '', description: '', instructions: '', skills: [], services: [], harness: initialModel?.harness ?? '', model: initialModel?.model ?? '',
-    isPrivate: true, ownerId: account.id, parentId: null, channelId: null, numberId: null, picture: null,
+    isPrivate: true, ownerId: account.id, parentId: null, channels: [], picture: null,
   })
   const [savedDraft] = useState<{ original: AgentDraft; draft: AgentDraft; savedAt: string; job?: string; isDrafted?: boolean; lastFilled?: AgentDraft } | null>(() => {
     try {
@@ -147,6 +160,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const [error, setError] = useState<string | null>(null)
   const [storageError, setStorageError] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [channel, setChannel] = useState<AgentChannelInput | null>(null)
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [servicesOpen, setServicesOpen] = useState(false)
   const [modelsOpen, setModelsOpen] = useState(false)
@@ -169,10 +183,11 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const usageQuery = useQuery({
     queryKey: ['agentUsage', agent?.id], queryFn: () => api.agentUsage(agent!.id), enabled: becomesPrivate,
   })
-  const channelsQuery = useQuery({
-    queryKey: ['agentChannels'], queryFn: api.agentChannels, enabled: isAdmin && !draft.isPrivate, retry: false,
+  const canEditChannels = isAdmin && !draft.isPrivate
+  const roomsQuery = useQuery({
+    queryKey: ['agentRooms'], queryFn: api.agentRooms, enabled: canEditChannels, retry: false,
   })
-  const appsQuery = useQuery({ queryKey: ['appSettings'], queryFn: api.getAppSettings, enabled: isAdmin && !draft.isPrivate })
+  const appsQuery = useQuery({ queryKey: ['appSettings'], queryFn: api.getAppSettings, enabled: canEditChannels })
   const agentsQuery = useQuery({ queryKey: ['agents'], queryFn: api.agents })
   const agents = agentsQuery.data ?? []
   const childCount = agent ? agents.filter((other) => other.parentId === agent.id).length : 0
@@ -193,14 +208,32 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   }
   const sessionsQueries = useQueries({
     queries: (appsQuery.data?.apps ?? []).filter((app) => app.botAccess === 'public').map((app) => ({
-      queryKey: ['wahaSessions', app.name], queryFn: () => api.wahaSessions(app.name),
+      queryKey: ['wahaSessions', app.name], queryFn: () => api.wahaSessions(app.name), enabled: canEditChannels,
     })),
   })
   const numbersQueries = [appsQuery, agentsQuery, ...sessionsQueries]
-  const numbers = sessionsQueries.flatMap((query) => query.data ?? []).filter((number) => number.number && !number.revokedAt)
-  // Only an admin reads the numbers, so a member sees the field only when the agent has one.
-  const canChooseNumber = isAdmin && (numbers.length > 0 || numbersQueries.some((query) => query.isError))
-  const hasNumberField = Boolean(draft.numberId) || canChooseNumber
+  const numbers = agentsQuery.isSuccess ? sessionsQueries.flatMap((query) => query.data ?? []) : []
+  const addresses = {
+    slack: (roomsQuery.data ?? []).map((room) => ({
+      id: room.id, name: `#${room.name}`, label: `#${room.name}`,
+      holder: room.agentId !== agent?.id ? room.agentName : null,
+    })),
+    whatsapp: numbers.flatMap(({ id, number, name, revokedAt }) => {
+      if (!number || revokedAt) return []
+      const holder = agents.find((other) => other.id !== agent?.id && other.channels.some((entry) => entry.connectionId === id))
+      return [{ id, name: number, label: name ? `${number} · ${name}` : number, holder: holder?.name }]
+    }),
+  }
+  const channels = draft.isPrivate ? [] : draft.channels
+  const availableSources = canEditChannels ? CHANNEL_SOURCES.filter(({ source }) =>
+    !channels.some((entry) => entry.source === source) && addresses[source].some((address) => !address.holder)) : []
+  const sourceCount = channels.length + availableSources.length
+  const editing = channels.find((entry) => entry.source === channel?.source)
+  const isSlack = channel?.source === 'slack'
+  const addressId = channel?.roomId ?? channel?.connectionId
+  const originalAddressId = editing?.roomId ?? editing?.connectionId
+  const channelChoices = channel ? addresses[channel.source] : []
+  const selectedAddress = channelChoices.find((choice) => choice.id === addressId)
   const billingQuery = useQuery({
     queryKey: ['agentBilling', draft.harness, draft.model, draft.isPrivate, draft.ownerId],
     queryFn: () => api.agentBilling({ harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate, ownerId: draft.ownerId }), enabled: Boolean(draft.harness && draft.model), retry: false,
@@ -225,7 +258,20 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     : checkedChoices
   const hiddenReasons = [...new Set(checkedChoices.filter((choice) => !choices.includes(choice)).map((choice) => `${choice.providerLabel} models on ${choice.harnessLabel}: ${choice.unavailableReason}`))]
   const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
-  const changedFields = DRAFT_FIELDS.filter((field) => JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
+  const changedFields = DRAFT_FIELDS.filter((field) =>
+    JSON.stringify(field === 'channels' ? channels : draft[field]) !== JSON.stringify(original[field]))
+
+  function tab(name: string) {
+    const params = new URLSearchParams(search)
+    params.set('tab', name)
+    return `${location}?${params}`
+  }
+
+  function channelName(entry: AgentChannelInput) {
+    const saved = agent?.channels.find((item) => item.roomId === entry.roomId && item.connectionId === entry.connectionId)
+    const id = entry.roomId ?? entry.connectionId
+    return saved?.name ?? addresses[entry.source].find((address) => address.id === id)?.name ?? id
+  }
 
   function storeDraft(next: AgentDraft, nextJob = job, drafted = isDrafted, filled = lastFilled) {
     try {
@@ -344,7 +390,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     setSaving(true)
     setError(null)
     try {
-      const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null, channelId: draft.isPrivate ? null : draft.channelId, numberId: draft.isPrivate ? null : draft.numberId }
+      const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null, channels }
       const saved = agent ? await api.updateAgent(agent.id, { ...input, ownerId }) : await api.createAgent(input)
       if (!agent && preview.agentId) void chatApi.deletePreview(preview.agentId).catch(() => {})
       storeDraft(original, '', false)
@@ -356,7 +402,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
         queryClient.invalidateQueries({ queryKey: ['agents', saved.id] }),
         queryClient.invalidateQueries({ queryKey: ['agentSchedules', saved.id] }),
         queryClient.invalidateQueries({ queryKey: ['agentUsage', saved.id] }),
-        queryClient.invalidateQueries({ queryKey: ['agentChannels'] }),
+        queryClient.invalidateQueries({ queryKey: ['agentRooms'] }),
       ])
       navigate(canTalkToAgent(account, saved) ? `/agents/${saved.id}${agent ? '' : '?created=1'}` : '/agents')
     } catch (caught) {
@@ -370,13 +416,20 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
       <Link className="agents-crumb" href={agent ? `/agents/${agent.id}` : '/agents'}><ArrowLeft size={16} aria-hidden="true" />{agent?.name ?? 'Agents'}</Link>
       <div className="agents-title">
         <h1>{agent ? `Edit ${agent.name}` : 'New agent'}</h1>
-        {!agent && isDrafted && <>
+        <span className="druks-badge druks-badge--tinted">{draft.isPrivate ? <Lock size={16} aria-hidden="true" /> : <Users size={16} aria-hidden="true" />}{draft.isPrivate ? 'Only you' : 'Everyone'}</span>
+        {!agent && isDrafted && isAgentTab && <>
           <span className="druks-badge druks-badge--accent druks-badge--tinted"><Sparkles size={14} aria-hidden="true" />Drafted from your description</span>
           <button type="button" className="druks-action-link" disabled={busy} onClick={() => { setDescribeOpen(true); requestAnimationFrame(() => jobInput.current?.focus()) }}>Change the description</button>
         </>}
       </div>
+      <nav className="druks-tabs agents-tabs" aria-label="Edit agent">
+        <Link className="druks-tab" href={tab('agent')} aria-current={isAgentTab ? 'page' : undefined}>Agent</Link>
+        <Link className="druks-tab" href={tab('skills')} aria-current={tabName === 'skills' ? 'page' : undefined}>Skills and services</Link>
+        <Link className="druks-tab" href={tab('channels')} aria-current={tabName === 'channels' ? 'page' : undefined}>Channels</Link>
+      </nav>
       <div className="agents-editor">
       <form className="agents-form" id="agent-editor" aria-label={agent ? 'Edit agent' : 'New agent'} onSubmit={(event) => void save(event)}>
+        {isAgentTab && <>
         {!agent && describeOpen && <DescribeJob job={job} inputRef={jobInput} disabled={busy} isFilling={assistance === 'draft'} onDescribe={describe} onFill={() => {
           const fields = ['name', 'description', 'instructions', 'skills', 'services', 'harness', 'model', 'isPrivate'] as const
           if (fields.some((field) => JSON.stringify(draft[field]) !== JSON.stringify(lastFilled[field]))) replaceDialog.current!.showModal()
@@ -442,45 +495,6 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
             </label>
           </fieldset>
           {privateAccessHelp && <p className="druks-field-help" id="agent-access-help">{privateAccessHelp}</p>}
-          {!draft.isPrivate && (<>
-            <div className="druks-field-group agents-field">
-              <label htmlFor="agent-channel">Slack channel <span className="agents-optional">· optional, set by an admin</span></label>
-              {isAdmin ? (
-                <Select id="agent-channel" value={draft.channelId ?? ''} disabled={busy || channelsQuery.isPending || channelsQuery.isError} onChange={(event) => change({ channelId: event.target.value || null })}>
-                  <option value="">No channel</option>
-                  {draft.channelId && !channelsQuery.data?.some((channel) => channel.id === draft.channelId) && <option value={draft.channelId}>{draft.channelId}</option>}
-                  {channelsQuery.data?.map((channel) => (
-                    <option key={channel.id} value={channel.id} disabled={Boolean(channel.agentId && channel.agentId !== agent?.id)}>
-                      #{channel.name}{channel.agentId && channel.agentId !== agent?.id ? ` · ${channel.agentName} answers there` : ''}
-                    </option>
-                  ))}
-                </Select>
-              ) : <output id="agent-channel">{draft.channelId ? `#${agent?.channelName ?? draft.channelId}` : 'No channel'}</output>}
-              <span className="druks-field-help">In this channel, a message to @Druks that names no other agent goes to this agent.</span>
-              {channelsQuery.isError && <span role="alert">Could not load Slack channels. <Button size="compact" onClick={() => void channelsQuery.refetch()}>Try again</Button></span>}
-            </div>
-            {hasNumberField && (
-              <div className="druks-field-group agents-field">
-                <label htmlFor="agent-number">WhatsApp number <span className="agents-optional">· optional, set by an admin</span></label>
-                {isAdmin ? (
-                  <Select id="agent-number" value={draft.numberId ?? ''} disabled={busy || numbersQueries.some((query) => query.isPending || query.isError)} onChange={(event) => change({ numberId: event.target.value || null })}>
-                    <option value="">No number</option>
-                    {draft.numberId && !numbers.some((number) => number.id === draft.numberId) && <option value={draft.numberId}>{agent?.number ?? draft.numberId}</option>}
-                    {numbers.map((number) => {
-                      const holder = agents.find((other) => other.numberId === number.id && other.id !== agent?.id)
-                      return (
-                        <option key={number.id} value={number.id} disabled={Boolean(holder)}>
-                          {number.number}{number.name ? ` · ${number.name}` : ''}{holder ? ` · ${holder.name} answers there` : ''}
-                        </option>
-                      )
-                    })}
-                  </Select>
-                ) : <output id="agent-number">{agent?.number ?? draft.numberId}</output>}
-                <span className="druks-field-help">Each person who writes to this public Bot's number talks to this agent.</span>
-                {numbersQueries.some((query) => query.isError) && <span role="alert">Could not load numbers. <Button size="compact" onClick={() => numbersQueries.forEach((query) => void query.refetch())}>Try again</Button></span>}
-              </div>
-            )}
-          </>)}
           {becomesPrivate && draft.ownerId && <AccessWarning usage={usageQuery} billing={billingQuery} ownerId={draft.ownerId} account={account} />}
           {agent && (
             <div className="druks-field-group agents-field">
@@ -543,6 +557,9 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
           <div className="agents-md-foot" id="agent-instructions-help"><span>Type # for a heading or - for a list. Druks keeps it as Markdown.</span><span>{draft.instructions.length} characters</span></div>
           {improvement && <InstructionDiff instructions={draft.instructions} improved={improvement.instructions} disabled={busy} onDiscard={() => setImprovement(null)} onAccept={() => { change({ instructions: improvement.instructions }); setImprovement(null) }} />}
         </section>
+        {agent && <section className="druks-panel agents-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its runs and schedules stop, and its conversations are deleted.</p></div><Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete agent</Button></section>}
+        </>}
+        {tabName === 'skills' && <>
         <section className="druks-panel agents-section" aria-labelledby="s-skills">
           <div className="druks-section-header agents-section-head"><div><h2 id="s-skills">Skills <span className="agents-count">· {draft.skills.length} of {skills.length}</span></h2><p>Know-how the agent loads when a task needs it.</p></div><Button size="compact" onClick={() => setSkillsOpen(true)} disabled={busy}><Plus size={16} aria-hidden="true" />Add skills</Button></div>
           {draft.skills.length ? (
@@ -586,7 +603,48 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
           ) : <p className="agents-skill-empty">{agent ? 'No services yet. The agent reaches none.' : 'No services yet. Add some, or let Druks pick them from your description.'}</p>}
           <span className="druks-field-help">Each person connects a service of their own in Settings → Connections, or in Settings → MCP.</span>
         </section>
-        {agent && <section className="druks-panel agents-danger" aria-labelledby="s-delete"><div><h2 id="s-delete">Delete this agent</h2><p>Its runs and schedules stop, and its conversations are deleted.</p></div><Button variant="danger" disabled={busy} onClick={() => setDeleting(true)}>Delete agent</Button></section>}
+        </>}
+        {tabName === 'channels' && (
+          <section className="druks-panel agents-section" aria-labelledby="s-channels">
+            <div className="druks-section-header agents-section-head">
+              <div>
+                <h2 id="s-channels">Channels <span className="agents-count">· {channels.length}{isAdmin && sourceCount > 0 && ` of ${sourceCount}`}</span></h2>
+                <p>Where people reach this agent outside Druks. Each channel adds its own instructions to the agent's.</p>
+              </div>
+              {availableSources.length > 0 && (
+                <Button size="compact" disabled={busy} onClick={() => setChannel({ source: availableSources[0]!.source, roomId: null, connectionId: null, instructions: '' })}>
+                  <Plus size={16} aria-hidden="true" />Add channel
+                </Button>
+              )}
+            </div>
+            {draft.isPrivate ? (
+              <p className="agents-note">Only you can use this agent, so it has no channels. To add one, choose Everyone on the Agent tab.</p>
+            ) : channels.length ? (
+              <ul className="agents-channels">
+                {CHANNEL_SOURCES.map(({ source, name, icon: Icon, answers }) => {
+                  const entry = channels.find((item) => item.source === source)
+                  return entry && (
+                    <li key={source}>
+                      <Icon size={18} aria-hidden="true" />
+                      <div>
+                        <p><strong>{name}</strong> {channelName(entry)}</p>
+                        <p>{answers}</p>
+                        <p>{entry.instructions ? `“${entry.instructions}”` : 'No instructions for this channel.'}</p>
+                      </div>
+                      {isAdmin && <Button variant="quiet" size="compact" aria-label={`Edit ${name}`} disabled={busy} onClick={() => setChannel(entry)}>Edit</Button>}
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : <p className="agents-note">People reach this agent in Druks only.</p>}
+            {canEditChannels && sourceCount < CHANNEL_SOURCES.length && roomsQuery.isSuccess && numbersQueries.every((query) => query.isSuccess) && (
+              <p className="agents-note">No Slack channel or number is free. To add a channel, invite the bot to a Slack channel, or link a WhatsApp number to a public Bot.</p>
+            )}
+            {canEditChannels && roomsQuery.isError && <span role="alert">Could not load Slack channels. <Button size="compact" onClick={() => void roomsQuery.refetch()}>Try again</Button></span>}
+            {canEditChannels && numbersQueries.some((query) => query.isError) && <span role="alert">Could not load numbers. <Button size="compact" onClick={() => numbersQueries.forEach((query) => void query.refetch())}>Try again</Button></span>}
+            <span className="druks-field-help">An admin adds and changes channels.</span>
+          </section>
+        )}
       </form>
       <AgentPreview agent={agent} draft={draft} account={account} previewAgentId={preview.agentId} previewStored={preview.stored} disabled={saving} onPendingChange={setPreviewPending} onPreviewAgentId={storePreview} billing={billingQuery.data} billingError={billingQuery.error?.message ?? ''} />
       </div>
@@ -595,6 +653,59 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
         <footer className="agents-dialog-foot"><Button autoFocus onClick={() => replaceDialog.current!.close()}>Keep my changes</Button><Button variant="primary" onClick={() => { replaceDialog.current!.close(); void fillForm() }}>Replace</Button></footer>
       </dialog>
       {deleting && agent && <AgentDeleteDialog agent={agent} account={account} onClose={() => setDeleting(false)} onDeleted={() => navigate('/agents')} />}
+      {channel && (
+        <Dialog
+          title={editing ? isSlack ? 'Edit the Slack channel' : 'Edit the WhatsApp number' : 'Add a channel'}
+          submit={editing ? 'Done' : 'Add channel'}
+          busy={busy}
+          disabled={!addressId || (selectedAddress ? Boolean(selectedAddress.holder) : addressId !== originalAddressId)}
+          onClose={() => setChannel(null)}
+          onSubmit={() => {
+            const others = channels.filter((entry) => entry.source !== channel.source)
+            change({ channels: [...others, channel].sort((a, b) => a.source.localeCompare(b.source)) })
+            setChannel(null)
+          }}
+          extra={editing && (
+            <button type="button" className="druks-button druks-button--quiet druks-button--danger druks-button--compact" onClick={() => {
+              change({ channels: channels.filter((entry) => entry.source !== channel.source) })
+              setChannel(null)
+            }}>Remove channel</button>
+          )}
+        >
+          {!editing && (
+            <div className="druks-field-group agents-field">
+              <label htmlFor="agent-source">Channel</label>
+              <Select id="agent-source" value={channel.source} onChange={(event) => setChannel({
+                ...channel, source: event.target.value as AgentChannelInput['source'], roomId: null, connectionId: null,
+              })}>
+                {availableSources.map(({ source, name }) => <option key={source} value={source}>{name}</option>)}
+              </Select>
+            </div>
+          )}
+          <div className="druks-field-group agents-field">
+            <label htmlFor="agent-address">{isSlack ? 'Slack channel' : 'Number'}</label>
+            <Select id="agent-address" value={addressId ?? ''} onChange={(event) => setChannel({
+              ...channel, [isSlack ? 'roomId' : 'connectionId']: event.target.value,
+            })}>
+              <option value="" disabled>{isSlack ? 'Choose a Slack channel' : 'Choose a number'}</option>
+              {editing && originalAddressId && !channelChoices.some((choice) => choice.id === originalAddressId) && (
+                <option value={originalAddressId}>{channelName(editing)}</option>
+              )}
+              {channelChoices.map(({ id, label, holder }) => (
+                <option key={id} value={id} disabled={Boolean(holder)}>{label}{holder && ` · ${holder} answers there`}</option>
+              ))}
+            </Select>
+            <span className="druks-field-help">{isSlack
+              ? 'In this channel, a message to @Druks that names no other agent goes to this agent.'
+              : "Each person who writes to this public Bot's number talks to this agent."}</span>
+          </div>
+          <div className="druks-field-group agents-field">
+            <label htmlFor="agent-channel-instructions">Instructions for this channel <span className="agents-optional">· optional</span></label>
+            <span className="druks-field"><textarea id="agent-channel-instructions" rows={3} value={channel.instructions} onChange={(event) => setChannel({ ...channel, instructions: event.target.value })} /></span>
+            <span className="druks-field-help">The agent reads these after its own instructions, only on this channel.</span>
+          </div>
+        </Dialog>
+      )}
       {servicesOpen && <ServicesDialog services={services} chosen={draft.services} name={draft.name || 'The agent'} onChange={(chosen) => change({ services: chosen })} onClose={() => setServicesOpen(false)} />}
       {skillsOpen && <SkillsDialog collections={collections} chosen={draft.skills} name={draft.name || 'The agent'} onChange={(skills) => change({ skills })} onClose={() => setSkillsOpen(false)} />}
     </Page>

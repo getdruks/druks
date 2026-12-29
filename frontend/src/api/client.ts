@@ -17,7 +17,7 @@ import type {
   AgentListEntry,
   AgentInput,
   AgentBilling,
-  AgentChannel,
+  AgentRoom,
   AgentService,
   AgentUsage,
   AgentChat,
@@ -394,7 +394,7 @@ export const api = {
     if (ownerId) params.set('ownerId', ownerId)
     return getJSON<AgentBilling>(`/api/agents/billing?${params}`)
   },
-  agentChannels: () => getJSON<AgentChannel[]>('/api/agents/channels'),
+  agentRooms: () => getJSON<AgentRoom[]>('/api/agents/rooms'),
   agentServices: () => getJSON<AgentService[]>('/api/agents/services'),
   agentUsage: (agentId: string) =>
     getJSON<AgentUsage>(`/api/agents/${encodeURIComponent(agentId)}/usage`),
