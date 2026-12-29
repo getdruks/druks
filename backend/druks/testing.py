@@ -393,10 +393,14 @@ def druks_without_dispatch() -> Iterator[None]:
             .values(status="CANCELLED")
         )
 
+    async def _no_steps(*args, **kwargs):
+        return []
+
     with (
         mock.patch.object(Workflow, "start", classmethod(_noop)),
         mock.patch("druks.workflows.set_run_phase", _phase_noop),
         mock.patch("dbos.DBOS.cancel_workflow_async", _cancel),
+        mock.patch("dbos.DBOS.list_workflow_steps_async", _no_steps),
         mock.patch("dbos.DebouncerClient.debounce_async", _noop),
     ):
         yield

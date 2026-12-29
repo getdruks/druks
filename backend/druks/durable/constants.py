@@ -5,9 +5,9 @@ TASK_QUEUE = "druks_tasks"
 # The runs of a workflow whose runs on a subject wait in line. The queue runs one run of
 # each workflow and subject at a time: its partition key is the workflow and the subject.
 SUBJECT_RUN_QUEUE = "druks_subject_runs"
-# The end of the name of the checkpoint that checks the starts of one pass of a step
-# that starts one workflow for each item of a list. A retry keeps the starts after it.
-FOR_EACH_STEP_SUFFIX = ".for_each"
+# The key in the durable arguments of a run that marks a run whose starter waits for its
+# outputs. A body parameter must not use this reserved name.
+CALLED_INPUT_KEY = "__called__"
 # A pause holds a chat for hours, so it has its own queue, apart from runs.
 PAUSE_QUEUE = "druks_chat_pauses"
 # Delivery retries on its own schedule, fully decoupled from run lifecycles.
@@ -26,6 +26,12 @@ STALE_PARKED_FAILURE = "No worker continued this workflow after its question exp
 FILE_CHANGED_FAILURE = (
     "The file of the workflow changed while it worked, so it cannot go on. "
     "Start the workflow again."
+)
+# The failure of a run that Druks cancels with the run that called it, when the file of
+# a calling workflow changed. The file of this run did not change.
+CALLER_FILE_CHANGED_FAILURE = (
+    "The file of a workflow that called this workflow changed while it worked, so Druks "
+    "cancelled this workflow too. Start the calling workflow again."
 )
 # The failure of a run whose replay met a step that the code of its workflow no longer
 # has at that place: the code changed while the run went on.

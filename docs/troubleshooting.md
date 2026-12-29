@@ -326,6 +326,12 @@ before DBOS can recover it. The failure of the run is "The file of the workflow
 changed while it worked". Druks posts the cancel to the chat that started
 the run and updates the status message of the run. Start the workflow again.
 
+Druks also cancels each workflow that the run called with a `uses` step on a
+Workflow file and waits for, when that workflow has not ended. The file of such
+a workflow did not change, so its failure is "The file of a workflow that
+called this workflow changed while it worked". Start the calling workflow
+again, and it calls the workflow again.
+
 A run of a Python workflow, or the cron run of a file workflow with no record, has
 no such check. See [Update and redeploy](deployment.md#update-and-redeploy).
 

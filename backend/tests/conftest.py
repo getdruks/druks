@@ -275,11 +275,15 @@ def _no_durable_dispatch(request, monkeypatch):
             .values(status="CANCELLED")
         )
 
+    async def _no_steps(*args, **kwargs):
+        return []
+
     # monkeypatch, not mock.patch: when a test patches one of these too, monkeypatch
     # undoes both in reverse order and puts the real attribute back.
     monkeypatch.setattr(Workflow, "start", classmethod(_noop))
     monkeypatch.setattr("druks.workflows.set_run_phase", _phase_noop)
     monkeypatch.setattr("dbos.DBOS.cancel_workflow_async", _dbos_cancel)
+    monkeypatch.setattr("dbos.DBOS.list_workflow_steps_async", _no_steps)
     monkeypatch.setattr("dbos.DBOS.start_workflow_async", _noop)
     monkeypatch.setattr("dbos.DebouncerClient.debounce_async", _noop)
 

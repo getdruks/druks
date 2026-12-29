@@ -37,7 +37,9 @@ from druks.database import get_session
 from druks.durable.constants import (
     ANSWER_CLAIM_KEY,
     ANSWER_CLAIM_SECONDS,
-    FOR_EACH_STEP_SUFFIX,
+    CALLED_INPUT_KEY,
+    CALLER_FILE_CHANGED_FAILURE,
+    FILE_CHANGED_FAILURE,
     NOTIFICATIONS_QUEUE,
     RUN_QUEUE,
     STEP_CHANGED_WORKFLOW,
@@ -1089,7 +1091,9 @@ class Run(Base):
         is_operator_stop: bool = False,
     ) -> None:
         """Cancel the run with ``failure`` as its reason. Also record an operator stop
-        on the run's subject."""
+        on the run's subject. Then cancel, in the same way, each run that this run started
+        and waits for, when it has not ended, and the runs that those runs started so. A
+        run that DBOS cancelled already gets the rest."""
         # The flush below expires this computed column.
         key = self.subject_key if is_operator_stop else None
         # A parked run's question ends with it. The question's messages close.
@@ -1147,6 +1151,39 @@ class Run(Base):
                     facts={"failure": failure},
                     app=self.workflow.app if self.workflow else None,
                 )
+        steps = await DBOS.list_workflow_steps_async(self.id, load_output=False)
+        # A wait names its run too. Only a start says that this run started it.
+        started_ids = [
+            step["child_workflow_id"]
+            for step in steps
+            if step["child_workflow_id"] and step["function_name"] != "DBOS.getResult"
+        ]
+        called_runs = list(
+            await self.session.scalars(
+                select(Run)
+                .where(
+                    Run.id.in_(started_ids),
+                    Run.state.in_(ACTIVE_STATES),
+                    # Another start can join the run of a subject, so only a run with no
+                    # subject stops.
+                    subject_attribute_expression(Run.id, "subject_type").is_(None),
+                )
+                .execution_options(populate_existing=True)
+            )
+        )
+        inputs = await Run.list_inputs([run.id for run in called_runs])
+        called_failure = failure
+        # The file of a called run did not change.
+        if failure == FILE_CHANGED_FAILURE:
+            called_failure = CALLER_FILE_CHANGED_FAILURE
+        for called_run in called_runs:
+            # A start with no wait for its result, such as a listener, has no mark.
+            if inputs[called_run.id].get(CALLED_INPUT_KEY):
+                await called_run.cancel(
+                    failure=called_failure,
+                    from_conversation_id=from_conversation_id,
+                    is_operator_stop=is_operator_stop,
+                )
 
     async def retry(self) -> str:
         steps = await DBOS.list_workflow_steps_async(self.id)
@@ -1162,38 +1199,25 @@ class Run(Base):
             if step["error"] and finished_ids.get(step["function_name"], 0) < step["function_id"]
         ]
         own_steps = [step for step in steps if step["function_name"].startswith(f"{self.kind}.")]
-        # A wait for a run that failed names that run, as the step that started it does.
-        # The fork goes to that start, so the retry starts the run again and does not
-        # wait for the failed one.
-        start_ids = {}
-        for step in steps:
-            if step["child_workflow_id"]:
-                start_ids.setdefault(step["child_workflow_id"], step["function_id"])
-        start_step = max(
-            (
-                start_ids.get(step["child_workflow_id"], step["function_id"])
-                for step in failed_steps or own_steps
-            ),
-            default=1,
-        )
+        start_step = max((step["function_id"] for step in failed_steps or own_steps), default=1)
+        last_own_id = max((step["function_id"] for step in own_steps), default=0)
+        # The waits for the runs that this run started after its last own step.
+        waits = [
+            step
+            for step in steps
+            if step["function_id"] > last_own_id and step["function_name"] == "DBOS.getResult"
+        ]
         replacement_children = {}
         # A replay that met a changed step goes on from that step, on the new code. The
         # steps before it keep their results.
         if step_change := await self.get_step_change():
             start_step = step_change.inputs[1]
-        elif own_steps and own_steps[-1]["function_name"].endswith(FOR_EACH_STEP_SUFFIX):
-            # The run stopped in a step that waits for more than one called run. The fork
-            # goes to the first wait and keeps each start, so a called run that finished
-            # keeps its result. DBOS gives a kept start the id of another run only at the
-            # fork, so each called run that did not finish starts again before it.
-            waits = [
-                step
-                for step in steps
-                if step["function_id"] > own_steps[-1]["function_id"]
-                and step["function_name"] == "DBOS.getResult"
-            ]
-            if waits:
-                start_step = waits[0]["function_id"]
+        elif waits:
+            # The run stopped while it waited for runs that it started. The fork goes to
+            # the first wait and keeps each start, so a run that finished keeps its
+            # result. DBOS gives a kept start the id of another run only at the fork, so
+            # each run that did not finish starts again before it.
+            start_step = waits[0]["function_id"]
             for wait in waits:
                 if wait["error"]:
                     child = wait["child_workflow_id"]
@@ -1223,6 +1247,26 @@ class Run(Base):
                 schedule_id=self.schedule_id,
                 schedule_item=self.schedule_item,
             )
+            # A stop finds a run that waits in the queue only by its row.
+            for replaced_run in await session.scalars(
+                select(Run).where(Run.id.in_(list(replacement_children)))
+            ):
+                await Run.create_row(
+                    session,
+                    workflow_id=replacement_children[replaced_run.id],
+                    kind=replaced_run.kind,
+                    account_id=replaced_run.account_id,
+                    conversation_id=replaced_run.conversation_id,
+                )
+                # The new run takes no step from the old one, so it starts on the file that
+                # is loaded now. DBOS copied the fingerprint of the old file.
+                workflow = replaced_run.workflow
+                if workflow and workflow._fingerprint:
+                    await DBOS.update_workflow_attributes_async(
+                        replacement_children[replaced_run.id],
+                        {"fingerprint": workflow._fingerprint},
+                        merge=True,
+                    )
             # The fork reuses the steps that reported. It takes their status message.
             options: EnqueueOptions = {
                 "workflow_name": REFRESH_STATUS_WORKFLOW,

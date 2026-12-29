@@ -79,6 +79,7 @@ from druks.chat.service import (
 from druks.db import db_session
 from druks.durable.activity import set_run_phase
 from druks.durable.constants import (
+    CALLED_INPUT_KEY,
     NOTIFICATIONS_QUEUE,
     REPLACED_FAILURE,
     RUN_QUEUE,
@@ -271,7 +272,6 @@ _hooked_workspace: ContextVar[Workspace | None] = ContextVar("_hooked_workspace"
 # A body parameter must not use these reserved names.
 _ACCOUNT_INPUT_KEY = "__account_id__"
 _CONVERSATION_INPUT_KEY = "__conversation_id__"
-_CALLED_INPUT_KEY = "__called__"
 _UNATTENDED_INPUT_KEY = "__unattended__"
 
 # The DBOS event that names what a run waits on: a topic, or the reset of its quota.
@@ -2218,7 +2218,7 @@ class Workflow:
                     )
                 arguments[_CONVERSATION_INPUT_KEY] = conversation_id
             if is_called:
-                arguments[_CALLED_INPUT_KEY] = True
+                arguments[CALLED_INPUT_KEY] = True
             starter = current_workflow.get(None)
             is_unattended = starter._is_unattended if starter else is_fallback
             if is_unattended:
@@ -2469,7 +2469,7 @@ def _bind_instance(
     input_.pop(_ACCOUNT_INPUT_KEY, None)
     instance.account = account
     instance.account_id = account.id
-    instance._is_called = input_.pop(_CALLED_INPUT_KEY, False)
+    instance._is_called = input_.pop(CALLED_INPUT_KEY, False)
     instance._is_unattended = input_.pop(_UNATTENDED_INPUT_KEY, False)
     instance.conversation_id = input_.pop(_CONVERSATION_INPUT_KEY, None)
     # The body's input validates again from its wire dict. A cron fires with no input. A
