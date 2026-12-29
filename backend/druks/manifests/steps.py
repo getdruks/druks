@@ -2876,6 +2876,7 @@ async def save_row(
     try:
         values = body_model.model_validate(values).model_dump()
         await actions.check_agents(session, record, values)
+        await actions.check_accounts(record, values)
         identity = {key.name: values[key.name]}
 
         if owner:
@@ -3270,6 +3271,7 @@ async def save_rows(
                         "Leave out the field or give null to empty it."
                     )
             await actions.check_agents(session, listed, changes)
+            await actions.check_accounts(listed, changes)
             new_rows.append(
                 {name: value for name, value in changes.items() if name in table.c}
                 | await actions.get_link_columns(session, module, table, links, records, changes)

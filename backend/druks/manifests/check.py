@@ -410,8 +410,9 @@ class Installation:
             for service in registry.service_registry.declared()
             if not (service.host and service.secret_kind == SecretKind.STATIC)
         }
-        # A field typed with a service holds one sign-in. A box sends a sign-in only to
-        # the host of its service, so each one maps to that host.
+        self.account_services = spec.list_account_services()
+        # A field typed with one of these services holds one sign-in. A box sends a sign-in
+        # only to the host of its service, so each one maps to that host.
         self.sign_in_services = {
             service.slug: service.host
             for service in registry.service_registry.declared()
@@ -603,12 +604,19 @@ class Installation:
                 "no key, so no value names one of its rows. Give "
                 f"'{entry.type}' a field with 'key: true'.",
             )
+        elif entry.type in self.account_services:
+            if entry.choices:
+                yield (
+                    f"{key}.choices",
+                    f"The service '{entry.type}' lists the accounts for '{entry.name}'. "
+                    "Remove 'choices'.",
+                )
         elif entry.type in self.secret_fields and entry.type not in self.sign_in_services:
             yield (
                 f"{key}.type",
-                f"'{entry.type}' is a service that nobody signs in to, so it cannot type a "
-                "field. A field typed with a service holds one sign-in. Type the field with "
-                "a service that people sign in to.",
+                f"'{entry.type}' is a service that nobody signs in to and that lists no "
+                "accounts, so it cannot type a field. Type the field with a service that "
+                "people sign in to, or with one that lists accounts.",
             )
         elif entry.type in records and spec.holds_a_sign_in(records[entry.type], records):
             yield (
@@ -1326,6 +1334,7 @@ class Installation:
         fields = target.fields_by_name
         # A filter compares a text, a number, true or false, or a link to a row.
         kinds = dict.fromkeys(("text", "markdown", "slug", "repository", "agent"), "text")
+        kinds.update(dict.fromkeys(self.account_services, "text"))
         kinds |= {"number": "number", "boolean": "boolean"} | {name: name for name in records}
         for name in field.where:
             filter_key = f"{key}.where.{name}"
@@ -1502,8 +1511,7 @@ class Installation:
             yield (
                 key,
                 f"A record cannot take the name '{record.name}'. It is the name of a "
-                "service, and a field of that type holds one sign-in. Give the record "
-                "another name.",
+                "service. Give the record another name.",
             )
         if subject_type in self.python_subjects:
             yield (
@@ -1555,7 +1563,10 @@ class Installation:
                         f"{key}.of",
                         f"An approval cannot cover the user field '{name}'. Remove it from 'of'.",
                     )
-                elif covered_type not in constants.COVERABLE_TYPES:
+                elif (
+                    covered_type not in constants.COVERABLE_TYPES
+                    and covered_type not in self.account_services
+                ):
                     yield (
                         f"{key}.of",
                         f"'{name}' is no plain field of '{record.name}'. "

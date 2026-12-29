@@ -384,6 +384,12 @@ class Service:
         return {}
 
     @classmethod
+    async def list_accounts(cls) -> dict[str, str]:
+        """Return the names of the accounts of this install by ID, in a stable order.
+        Override this method to let a manifest field hold an account ID."""
+        return {}
+
+    @classmethod
     def connect_fields(cls) -> list[dict]:
         """The connect form's fields, read off ``Settings`` — what the card
         renders and the wire serves, in the settings-form field vocabulary."""

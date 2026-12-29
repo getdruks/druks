@@ -161,14 +161,14 @@ async def list_reconnects(
         for secret in await VaultSecret.list_owned_by(session, account.id)
         if not secret.is_live
     }
-    titles = {service.slug: service.title for service in registry.service_registry.declared()}
+    services = spec.list_sign_in_services()
     reconnects = {}
     for manifest in manifests:
         given = started.get(failed.get(manifest.name)) or {}
         for entry in manifest.inputs:
-            if entry.type in titles and revoked.get(given.get(entry.name)) == entry.type:
+            if entry.type in services and revoked.get(given.get(entry.name)) == entry.type:
                 reconnects.setdefault(
-                    manifest.name, {"slug": entry.type, "title": titles[entry.type]}
+                    manifest.name, {"slug": entry.type, "title": services[entry.type].title}
                 )
     return reconnects
 
@@ -255,7 +255,7 @@ async def get_workflow(
                 path=f"/api/workflows/{name}/start",
             )
         ]
-    titles = {service.slug: service.title for service in registry.service_registry.declared()}
+    sign_in_services = spec.list_sign_in_services()
     own_runs = await Run.list_latest_started_by(session, [name], account)
     last_inputs = None
     if manifest.inputs and (last_run := own_runs.get(name)):
@@ -280,7 +280,9 @@ async def get_workflow(
         start=start,
         operations=operations,
         sign_ins={
-            entry.type: titles[entry.type] for entry in manifest.inputs if entry.type in titles
+            entry.type: sign_in_services[entry.type].title
+            for entry in manifest.inputs
+            if entry.type in sign_in_services
         },
         last_inputs=last_inputs,
         **await describe_runs(session, manifest, row.runs),
@@ -435,7 +437,7 @@ def list_first_inputs(
 ) -> dict[str, pydantic.JsonValue]:
     """The value of the first input of each run of ``given``, by the id of the run. An input
     with ``fields`` and a sign-in, whose value is a vault id, name no run."""
-    services = {service.slug for service in registry.service_registry.declared()}
+    services = spec.list_sign_in_services()
     return {
         run_id: values[first.name]
         for first in manifest.inputs[:1]
@@ -450,7 +452,7 @@ async def get_form_values(
 ) -> dict[str, pydantic.JsonValue]:
     """The inputs ``given`` of a run as the form that starts the workflow takes them. The form
     takes the login of a sign-in, and the run holds its vault id."""
-    services = {service.slug: service for service in registry.service_registry.declared()}
+    services = spec.list_sign_in_services()
     values = {entry.name: given.get(entry.name) for entry in manifest.inputs}
     for entry in manifest.inputs:
         if entry.type in services:

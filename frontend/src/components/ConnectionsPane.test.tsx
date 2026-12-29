@@ -299,6 +299,11 @@ it('warns before replacing the client and shows the shared key after everyone si
   expect(screen.queryByText(/Signed out/)).toBeNull()
 })
 
+it('shows the accounts of a service by name', async () => {
+  show({ ...active, facts: { accounts: { '101': 'North', '102': 'South' } } })
+  expect(await screen.findByText('Accounts: North, South')).toBeTruthy()
+})
+
 it('moves to approval when the provider sends back the app', async () => {
   show(app, setup)
   await screen.findByText('Create it at Acme')

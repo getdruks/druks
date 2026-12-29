@@ -135,7 +135,7 @@ def declare_app(
             is_shared=service.slug in shared,
         )
         for service in registry.service_registry.declared()
-        if service.slug in typed
+        if service.slug in typed and service.Authentication.has_sign_in()
     }
     app = type(
         manifest.name,
@@ -399,7 +399,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
             if field.many and field.type in records:
                 owners.setdefault(field.type, []).append(record)
     plain_types = {"number": float, "boolean": bool, "time": datetime, "approval": dict}
-    services = {service.slug: service for service in registry.service_registry.declared()}
+    sign_in_services = spec.list_sign_in_services()
     for record in manifest.records:
         annotations = {}
         attributes = {}
@@ -452,7 +452,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                         f"{app.table_prefix}{models.snake_name(field.type)}.id", ondelete="SET NULL"
                     )
                 ]
-            elif field.type in services:
+            elif field.type in sign_in_services:
                 # A row with a sign-in goes when its sign-in goes.
                 column_type = [ForeignKey("vault.id", ondelete="CASCADE")]
             elif field.type == "user":
@@ -467,8 +467,8 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
             attributes[attribute] = mapped_column(
                 field.name, *column_type, default=default, unique=field.key and not owner_links
             )
-            if field.key and field.type in services:
-                # The check makes a field typed with a service the key, so the key names
+            if field.key and field.type in sign_in_services:
+                # The check makes a field that holds a sign-in the key, so the key names
                 # the owner of the row. The row shows itself by the login of the sign-in.
                 annotations["sign_in"] = Mapped[VaultSecret]
                 attributes["sign_in"] = relationship(lazy="joined")
@@ -477,7 +477,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                     .where(VaultSecret.id == attributes[attribute].column)
                     .scalar_subquery()
                 )
-                attributes["__str__"] = lambda self, service=services[field.type]: (
+                attributes["__str__"] = lambda self, service=sign_in_services[field.type]: (
                     Connection(service, self.sign_in).login or self.sign_in.id
                 )
             elif field.key:
@@ -578,11 +578,7 @@ def declare_workflows(
     module = f"{app.package}.manifest"
     records = {record.name: record for record in manifest.records}
     instructions = {instruction.name: instruction for instruction in manifest.instructions}
-    sign_in_services = {
-        service.slug
-        for service in registry.service_registry.declared()
-        if service.Authentication.has_sign_in()
-    }
+    sign_in_services = spec.list_sign_in_services()
     for workflow in manifest.workflows:
         attributes = {"__module__": module}
         if workflow.record:

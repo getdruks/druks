@@ -195,8 +195,10 @@ and the token of the Page. Without the subscription, Meta sends nothing. When
 no Page is left, or Meta refuses a subscription, the install fails, and Druks
 keeps no grant.
 
-The card shows the ID of each Instagram account that it covers. A new install
-replaces them. **Disconnect** on the card ends the grant in Druks, not in Meta.
+The card shows each Instagram username. A field of type `instagram` holds
+[one of these accounts](../manifest-files.md#a-service-that-lists-accounts).
+If the card shows an ID, install the service again to get the username.
+**Disconnect** on the card ends the grant in Druks, not in Meta.
 
 ### What the Instagram grant permits
 
@@ -418,7 +420,9 @@ and the token of the Page. Without the subscription, Meta sends nothing. When
 no Page is left, or Meta refuses a subscription, the install fails, and Druks
 keeps no grant.
 
-The card shows the ID of each Page that it covers. A new install replaces them.
+The card shows each Page name. A field of type `facebook_pages` holds
+[one of these Pages](../manifest-files.md#a-service-that-lists-accounts).
+If the card shows an ID, install the service again to get the name.
 **Disconnect** on the card ends the grant in Druks, not in Meta.
 
 ### What the Facebook Pages grant permits

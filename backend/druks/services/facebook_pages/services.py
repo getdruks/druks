@@ -33,6 +33,7 @@ class FacebookPages(MetaOauth):
                 "pages_messaging,pages_manage_posts,read_insights"
             },
         )
+        page_fields = ("name",)
         subscribed_fields = ("feed", "messages", "message_echoes")
         no_page_reason = (
             "the person manages no Facebook Page. Install Facebook Pages as a person who "
@@ -40,8 +41,8 @@ class FacebookPages(MetaOauth):
         )
 
         @classmethod
-        def get_account(cls, page: dict) -> str:
-            return page["id"]
+        def get_account(cls, page: dict) -> tuple[str, str]:
+            return page["id"], page["name"]
 
     @classmethod
     async def get_client(cls) -> FacebookPagesClient:

@@ -283,6 +283,7 @@ def declare_add(
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
         await check_agents(session, record, row)
+        await check_accounts(record, row)
         row |= await get_link_columns(session, module, table, links, records, row)
         row |= await get_user_columns(session, app, record, row)
         row |= await get_file_columns(session, app, record, row)
@@ -905,6 +906,7 @@ async def update_row(
     table = getattr(module, record.name).__table__
     links = [field for field in record.fields if field.type in records and not field.many]
     await check_agents(session, record, values)
+    await check_accounts(record, values)
     columns = values | await get_link_columns(session, module, table, links, records, values)
     app = registry.get_app_by_module(module.__name__)
     columns |= await get_user_columns(session, app, record, values)
@@ -1142,7 +1144,7 @@ async def check_sign_ins(
     ``declarations`` gives the part that types each name. A person gives the login of one
     of their own sign-ins, so nobody names the sign-in of another person.
     A value that names none is a 422 that lists the sign-ins of the caller."""
-    services = {service.slug: service for service in registry.service_registry.declared()}
+    services = spec.list_sign_in_services()
     checked = dict(values)
     for name, declaration in declarations.items():
         service = services.get(declaration.type)
@@ -1188,6 +1190,32 @@ async def get_row(
             "Give the id of a row.",
         )
     return row
+
+
+async def check_accounts(record: spec.Record, row: dict) -> None:
+    """Refuse ``row``, the values that a save gives a row of ``record``, when a field typed
+    with a service that lists accounts holds a value that is not the ID of one of them."""
+    services = spec.list_account_services()
+    for field in record.fields:
+        # Null empties the field, and an empty text is the ID of no account.
+        # ast-grep-ignore: rule-2
+        if field.type in services and (value := row.get(field.name)) is not None:
+            service = services[field.type]
+            accounts = await service.list_accounts()
+            # A ``forEach`` step gives null for a call that left the output out.
+            # ast-grep-ignore: rule-2
+            ids = [each for each in (value if field.many else [value]) if each is not None]
+            unknown = [each for each in ids if each not in accounts]
+            if unknown:
+                fix = f"Install {service.title} in Settings → Connections."
+                if accounts:
+                    listed = ", ".join(f"{name} ({key})" for key, name in accounts.items())
+                    fix = f"Give the ID of one of these accounts: {listed}."
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    f"'{field.name}' names '{unknown[0]}', which is no account of "
+                    f"{service.title}. {fix}",
+                )
 
 
 async def check_agents(session: AsyncSession, record: spec.Record, row: dict) -> None:

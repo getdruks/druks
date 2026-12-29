@@ -85,7 +85,7 @@ async def get_overview_page(app: type[App]) -> ui.Page:
         cards = await get_workflow_cards(module, workflows, records)
         form_starts = list_form_starts(workflows, records)
         start_entries = [entry for _, entries in form_starts for entry in entries]
-        services = {service.slug: service for service in registry.service_registry.declared()}
+        services = spec.list_sign_in_services()
         links = list_sign_in_links(app, start_entries, services)
         sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
     if metrics := await get_app_metrics(app, account):
@@ -615,7 +615,7 @@ async def get_workflow_cards(
     the ``label`` of the workflow. A form cannot give rows inside a row, so the card
     of a workflow whose start takes them says so.
     ``module`` holds the tables of the records of an App file."""
-    services = {service.slug: service for service in registry.service_registry.declared()}
+    services = spec.list_sign_in_services()
     cards = []
     for workflow in workflows:
         blocks = []
@@ -665,7 +665,7 @@ async def get_add_blocks(
     ]
     if holds_rows_in_a_row(entries):
         return []
-    services = {service.slug: service for service in registry.service_registry.declared()}
+    services = spec.list_sign_in_services()
     title = f"Add {record.get_label().lower()}"
     fields = [await get_form_field(module, entry, records, services) for entry in entries]
     operation = actions.get_record_operation("add", record)
@@ -703,9 +703,10 @@ async def get_form_field(
     ``link`` opens the page of the row that it starts with.
     A user is a select of the usernames of
     ``actions.list_users``, a sign-in is a select of the sign-ins of the
-    caller, as ``get_sign_in_field`` says, a file is an upload, a list
+    caller, as ``get_sign_in_field`` says, a service that lists accounts is a select of the
+    names of its accounts, a file is an upload, a list
     holds one value on each line, and a value with ``fields`` is a table of rows, as
-    ``get_rows_field`` says. ``services`` gives each declared service by its slug."""
+    ``get_rows_field`` says. ``services`` gives each sign-in service by its slug."""
     declaration = entry.declaration
     default = entry.default
     shared = {
@@ -718,6 +719,14 @@ async def get_form_field(
         return await get_rows_field(module, entry, records, services, shared)
     if declaration.type in services:
         return await get_sign_in_field(services[declaration.type], shared, default or "")
+    if service := spec.list_account_services().get(declaration.type):
+        accounts = await service.list_accounts()
+        options = [ui.Option(name, value=key) for key, name in accounts.items()]
+        if not options:
+            shared["help_text"] = f"Install {service.title} in Settings → Connections."
+        if declaration.many:
+            return ui.MultiSelectField(**shared, options=options, value=default or [])
+        return ui.SelectField(**shared, options=options, value=default or "")
     if declaration.type == "agent":
         agents = await Agent.list_public(db_session())
         if declaration.choices:
@@ -1294,7 +1303,8 @@ async def get_lookups(
 ) -> dict:
     """What the cells of ``rows`` in ``names`` read from another table, by the name of the
     column. A link gives the linked rows that ``account`` sees by their ids, a ``user``
-    field the usernames by the ids of the accounts, and a ``file`` field the ids of the
+    field the usernames by the ids of the accounts, a field typed with a service that lists
+    accounts the names of its accounts by their ids, and a ``file`` field the ids of the
     files that someone deleted. A field that lists rows holds no column. It gives the cell of
     each row by its id: the number of the listed rows that ``account`` sees, or with
     ``has_chips`` a chip for each of them. A path through such a field gives the different
@@ -1304,11 +1314,15 @@ async def get_lookups(
     fields = record.fields_by_name
     ids = [row.id for row in rows]
     lookups = {}
+    account_services = spec.list_account_services()
     for name in names:
         first, _, last = name.partition(".")
         if first == "status":
             continue
         field = fields[first]
+        if service := account_services.get(field.type):
+            lookups[name] = await service.list_accounts()
+            continue
         if field.type == "file":
             file_ids = [file.id for row in rows if (file := row.read_value(name))]
             lookups[name] = await FileRecord.list_deleted_ids(session, file_ids)
@@ -1335,7 +1349,11 @@ async def get_lookups(
 
         owner_id = visible.c[record.link_column]
         if last:
-            value = listed.get_field_value(listed.record.fields_by_name[last], visible, account)
+            column = listed.record.fields_by_name[last]
+            value = listed.get_field_value(column, visible, account)
+            accounts = {}
+            if service := account_services.get(column.type):
+                accounts = await service.list_accounts()
             statement = (
                 select(owner_id, value)
                 .where(owner_id.in_(ids), value.is_not(None))
@@ -1344,7 +1362,7 @@ async def get_lookups(
             )
             lookups[name] = {}
             for row_id, value in await session.execute(statement):
-                lookups[name].setdefault(row_id, []).append(value)
+                lookups[name].setdefault(row_id, []).append(accounts.get(value) or value)
         elif has_chips:
             statement = (
                 select(owner_id, listed_row)
@@ -1568,6 +1586,13 @@ def get_cells(
                 cells[name] = ui.TextValue(file.name, link=ui.Link(url=file.url))
         elif field.is_counted:
             cells[name] = get_value_cell(field, values[name], zone, day)
+        elif name in lookups:
+            # An account that the service no longer covers shows the ID that the row holds.
+            value = row.read_value(name)
+            ids = (value or []) if field.many else [value]
+            cells[name] = ui.TextValue(
+                ", ".join(lookups[name].get(each) or each for each in ids if each)
+            )
         else:
             cells[name] = get_value_cell(field, row.read_value(name), zone, day, now)
     return cells
@@ -1941,7 +1966,7 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
     records = row.records
     entries = actions.list_edit_entries(record, records)
     arguments = {"row_id": str(row.id)}
-    services = {service.slug: service for service in registry.service_registry.declared()}
+    services = spec.list_sign_in_services()
     form_starts = list_form_starts(manifest.list_start_workflows(record), records)
     starts = await list_start_actions(module, record, form_starts, records, services, row)
     start_entries = [entry for _, start_inputs in form_starts for entry in start_inputs]
@@ -2136,7 +2161,7 @@ async def list_start_actions(
     single workflow with no label gets "Start" before its name.
     Each input has a field, as ``get_form_field`` says. An input named like a
     field takes the value of the row when the form leaves it empty. ``services`` gives
-    each declared service by its slug."""
+    each sign-in service by its slug."""
     field_names = {field.name for field in record.fields}
     starts = []
     for workflow, entries in form_starts:
