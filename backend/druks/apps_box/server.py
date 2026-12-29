@@ -9,6 +9,7 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import StringConstraints
 
+from druks.apps.exceptions import InvalidSettingsError
 from druks.database import configure_session, create_async_engine_from_url
 from druks.durable.engine import configure_engine
 from druks.manifests.steps import list_held_timers, list_timer_starts, read_tick_rows
@@ -190,14 +191,19 @@ def create_app(release_name: str) -> SignatureMiddleware:
         return await read_tick_rows(workflow(), workflow.manifest, workflow.records)
 
     @app.post("/_druks/settings")
-    async def post_setting(request: schemas.SettingRequest) -> dict:
-        """The value that core saves, or why the workflow does not take it."""
+    async def post_settings(request: schemas.SettingsRequest) -> dict:
+        """The answer to a question about settings, or why they do not take the value."""
+        if request.app:
+            release.check_app(request.app, request.release)
+            return await requests.answer_settings(request)
         workflow = release.get_workflow(request.kind, request.release)
         try:
             value = workflow._check_setting(request.overrides, request.field, request.value)
+        except InvalidSettingsError as error:
+            return {"refused_fields": error.problems}
         except ValueError as error:
             return {"refusal": str(error)}
-        return {"value": value}
+        return {"answer": value}
 
     @app.post("/_druks/watchers/{name}/poll")
     async def post_poll(name: str, request: schemas.PollRequest) -> dict:

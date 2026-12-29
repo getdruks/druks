@@ -20,7 +20,7 @@ from druks.schemas import InstructionOutput
 from druks.services.base import ScopedService, ServiceField
 from druks.workspaces import RepoWorkspace, Workspace
 
-from .copies import read_run_copies
+from .copies import read_current
 from .errors import load_error
 from .exceptions import RunFailedError
 from .schemas import SavedFile
@@ -83,7 +83,7 @@ async def ask_box(
     the box answered with the operation."""
     question = {"op": operation["op"], "name": operation["name"], "asks": asks, **facts}
     answer = await run.box.take_step(
-        run.workflow_id, call | {"question": question}, partial(read_run_copies, run, call)
+        run.workflow_id, call | {"question": question}, partial(read_current, run, call)
     )
     if answer["op"] in ("failed", "mismatch"):
         raise get_end_error(answer)

@@ -14,6 +14,7 @@ from druks.models import Base
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services import Connection
+from druks.user_settings.models import SettingsOverride
 from druks.workflows import Workflow
 
 from . import schemas
@@ -51,7 +52,16 @@ async def read_copies(
     return copies.model_dump(mode="json")
 
 
-async def read_run_copies(run: Workflow, call: dict) -> dict:
+async def read_current(run: Workflow, call: dict) -> dict:
+    """The fields of ``call``, a ``StepCall`` of ``run``, that core reads again at each try."""
+    async with step_session() as session:
+        return {
+            "copies": await read_run_copies(session, run, call),
+            "overrides": await SettingsOverride.get_app_overrides(session, run.app),
+        }
+
+
+async def read_run_copies(session: AsyncSession, run: Workflow, call: dict) -> dict:
     """The ``Copies`` for ``call``, a ``StepCall`` of ``run``: its account, the sign-in that it
     is about, and what its input and the last answer of core name. An earlier call of the run
     brought what each answer before that names."""
@@ -74,8 +84,7 @@ async def read_run_copies(run: Workflow, call: dict) -> dict:
                 if not entry["refusal"]:
                     kind = "usernames" if entry["type"] == "user" else "files"
                     names[kind].append(entry["value"])
-    async with step_session() as session:
-        return await read_copies(session, accounts=[run.account_id], **names)
+    return await read_copies(session, accounts=[run.account_id], **names)
 
 
 def find_names(types: dict[str, str], values: dict) -> dict[str, list[str]]:

@@ -23,7 +23,7 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.apps.exceptions import InvalidSettingsError
-from druks.apps.settings import field_kind, validate_setting_override
+from druks.apps_box.routes import refuse_settings_without_box
 from druks.durable.reads import list_active_runs_for_conversation
 from druks.durable.schemas import ActiveRunResponse
 from druks.harnesses.connections import connect_key, connect_subscription, connect_token
@@ -37,6 +37,8 @@ from druks.sandbox.exceptions import SandboxUploadError
 from druks.services.exceptions import OauthPageError
 from druks.services.microsoft import MicrosoftError
 from druks.settings import get_settings
+from druks.user_settings.models import SettingsOverride
+from druks.user_settings.reads import list_app_setting_fields
 
 from .blocks import parse_blocks
 from .channels.whatsapp.exceptions import NumberNotOnWhatsAppError, WahaError
@@ -524,6 +526,7 @@ async def show(
 
 @router.put("/onboarding/tools", operation_id="connect", tags=["agent"])
 async def connect(
+    session: SessionDep,
     services: Annotated[
         list[TaskService],
         Body(
@@ -564,14 +567,11 @@ async def connect(
             f"These slugs name no service: {', '.join(unknown_slugs)}. Name each service by its "
             "slug in your instruction.",
         )
+    overrides = await SettingsOverride.list_by_key(session)
     for setting in settings:
         app = app_registry.get(setting.app)
-        model = app and app.settings_model
-        if (
-            not model
-            or setting.field not in model.model_fields
-            or field_kind(model.model_fields[setting.field]) == "secret"
-        ):
+        fields = await list_app_setting_fields(session, app, overrides=overrides) if app else []
+        if setting.field not in [field.name for field in fields if field.type != "secret"]:
             raise HTTPException(
                 422,
                 f"The app {setting.app} has no setting {setting.field} that the tools card "
@@ -579,10 +579,17 @@ async def connect(
                 "it. The card shows no secret.",
             )
         try:
-            current = (await app.settings()).model_dump()
-            validate_setting_override(app.name, model, current, setting.field, setting.value)
+            with refuse_settings_without_box(app.name):
+                checked = await app.check_setting(setting.field, setting.value, is_saving=False)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
+        # The card compares its own value with the saved one.
+        if checked != setting.value:
+            raise HTTPException(
+                422,
+                f"The setting {setting.field} takes {checked!r}, and not {setting.value!r}. "
+                "Give the value in the type of the field.",
+            )
     return [
         {
             "slug": service.slug,
@@ -924,9 +931,10 @@ async def save_task_setting(
             404, f"The tools card of this message shows no setting {field} of the app {app}."
         )
     try:
-        await named_app.override_setting(field, task_setting.value)
-        if problems := (await named_app.settings()).clean():
-            raise InvalidSettingsError(app, problems)
+        with refuse_settings_without_box(app):
+            await named_app.override_setting(field, task_setting.value)
+            if problems := await named_app.list_settings_problems():
+                raise InvalidSettingsError(app, problems)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
 

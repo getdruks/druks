@@ -27,6 +27,7 @@ from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep, commit_before_response
 from druks.api.errors import add_error_handlers
 from druks.apps import App
+from druks.apps.exceptions import InvalidSettingsError, SettingRefusedError
 from druks.durable.engine import step_session
 from druks.exceptions import PermissionDenied
 from druks.manifests import steps
@@ -238,6 +239,36 @@ async def list_summaries(request: schemas.SummariesRequest) -> list[dict]:
             422,
             "board_failed",
             f"The board {request.subject_type} of the app failed: {_get_reason(error)}",
+        ) from error
+
+
+async def answer_settings(request: schemas.SettingsRequest) -> dict:
+    """The answer of the code of the app, or why the settings do not take the value."""
+    calls.current_route_call.set(calls.SettingsCall(request))
+    app = registry.get_app(request.app)
+    try:
+        # The code of the app can read its rows.
+        async with step_session():
+            match request.asks:
+                case "value":
+                    answer = await app.check_setting(
+                        request.field, request.value, is_saving=request.is_saving
+                    )
+                case "problems":
+                    answer = await app.list_settings_problems()
+                case "choices":
+                    answer = await app.list_setting_choices()
+        return {"answer": calls.to_json_value(answer)}
+    except InvalidSettingsError as error:
+        return {"refused_fields": error.problems}
+    except SettingRefusedError as error:
+        return {"refusal": str(error)}
+    except Exception as error:
+        logger.exception("The settings of the app %s failed.", app.name)
+        raise CallRefusedError(
+            422,
+            "settings_failed",
+            f"The settings of the app {app.name} failed: {_get_reason(error)}",
         ) from error
 
 
