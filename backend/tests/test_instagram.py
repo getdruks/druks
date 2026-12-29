@@ -59,7 +59,7 @@ url = "{PORTAL}"
 client_id = "{CLIENT_ID}"
 """
 FACTS = {"url": PORTAL, "client_id": CLIENT_ID}
-COVERAGE = {"accounts": [ACCOUNT, OTHER_ACCOUNT]}
+COVERAGE = {"accounts": {ACCOUNT: "north", OTHER_ACCOUNT: "south"}}
 # The access token of the Page of each account.
 TOKENS = {ACCOUNT: f"token-{PAGE}", OTHER_ACCOUNT: f"token-{OTHER_PAGE}"}
 SUBSCRIBED = httpx.Response(200, json={"success": True})
@@ -73,7 +73,10 @@ def page(page_id: str, account: str = "", tasks: tuple[str, ...] = ("MANAGE",)) 
     the Instagram account ``account`` that is linked to it."""
     listed = {"id": page_id, "access_token": f"token-{page_id}", "tasks": list(tasks)}
     if account:
-        listed["instagram_business_account"] = {"id": account}
+        listed["instagram_business_account"] = {
+            "id": account,
+            "username": "north" if account == ACCOUNT else "south",
+        }
     return listed
 
 
@@ -337,13 +340,14 @@ async def test_an_admin_installs_instagram_through_the_manager_for_the_installat
     assert (waiting["connected"], waiting["installUrl"]) == (False, "/api/oauth/instagram/install")
     assert (consent.netloc, consent.path) == ("www.facebook.com", "/v27.0/dialog/oauth")
     assert callback.status_code == 200
-    exchange, _, _ = meta.requests
+    exchange, listed, _ = meta.requests
+    assert "instagram_business_account{id,username}" in listed.url.params["fields"]
     assert (str(exchange.url), exchange.headers["Authorization"]) == (
         f"{PORTAL}/oauth/token",
         f"Bearer {MANAGER_TOKEN}",
     )
     assert entry["connected"]
-    assert entry["facts"] == {**FACTS, "accounts": [ACCOUNT]}
+    assert entry["facts"] == {**FACTS, "accounts": {ACCOUNT: "north"}}
     db_session().expunge_all()
     [grant] = await VaultSecret.list_connections(db_session(), Audience.service("instagram"))
     # The grant keeps the token of the Page, and no token of the person.
@@ -434,7 +438,7 @@ async def test_a_new_install_replaces_the_accounts_of_the_card(
     await instagram.install(druks_db, {"access_token": "EAAnew"})
 
     assert card.updated_at > previous_install
-    assert (await instagram.get()).identity == {**FACTS, "accounts": [OTHER_ACCOUNT]}
+    assert (await instagram.get()).identity == {**FACTS, "accounts": {OTHER_ACCOUNT: "south"}}
     assert (await instagram.get_client()).access_tokens == {OTHER_ACCOUNT: f"token-{OTHER_PAGE}"}
 
 
@@ -624,7 +628,7 @@ async def test_a_delivery_of_meta_publishes_the_entries_of_the_accounts_of_the_c
 ):
     await connect_service(
         "instagram",
-        identity={"client_id": CLIENT_ID, "accounts": [ACCOUNT]},
+        identity={"client_id": CLIENT_ID, "accounts": {ACCOUNT: "north"}},
         secrets={"client_secret": APP_SECRET, "verify_token": "a-verify-token"},
     )
     await grant_tokens({ACCOUNT: f"token-{PAGE}"})

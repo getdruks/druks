@@ -301,13 +301,16 @@ function Company({ service, isAdmin, change, connect, consent }: Row & { isAdmin
   const timezone = useTimezone()
   const { company, grant, title, peopleCount, managed, connectedAt, peopleOnly } = service
   const people = peopleCount === 1 ? '1 person is signed in' : `${peopleCount} people are signed in`
-  const facts = Object.entries(service.facts).filter(([key, value]) => value?.length && !/(^|_)id$/i.test(key) && !service.fields.some(field => field.name === key))
+  // A fact is a text, a list of texts, or texts by their IDs.
+  const facts = Object.entries(service.facts)
+    .map(([key, value]) => ({ key, text: typeof value === 'string' ? value : Object.values(value ?? {}).join(', ') }))
+    .filter(({ key, text }) => text && !/(^|_)id$/i.test(key) && !service.fields.some(field => field.name === key))
   return <Setting title={company} description={peopleOnly ? `The app at ${title} that people sign in through. An admin set it up once.` : 'Everyone uses it, and so do workflows that no person starts.'}>
     {peopleOnly && service.isSetUp && people}
     {grant && !grant.revokedAt && connectionIdentity(grant)}
     {!service.connected && !peopleOnly && 'Not connected'}
     {isAdmin && !peopleOnly && service.isOauth && service.isSetUp && <small>{people}</small>}
-    {facts.length > 0 && <small>{facts.map(([key, value]) => `${workflowLabel(key)}: ${Array.isArray(value) ? value.join(', ') : value}`).join(' · ')}</small>}
+    {facts.length > 0 && <small>{facts.map(({ key, text }) => `${workflowLabel(key)}: ${text}`).join(' · ')}</small>}
     {managed && <small>{service.managedBy || 'An admin'} set this up</small>}
     {!managed && connectedAt && <small>{peopleOnly || !service.connected ? 'Set up' : 'Connected'} on {connectionDate(connectedAt, timezone)}</small>}
     {!service.isSetUp && !service.canSetup && service.left}

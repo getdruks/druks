@@ -33,7 +33,7 @@ class Instagram(MetaOauth):
                 "business_management,pages_read_engagement,pages_manage_metadata"
             },
         )
-        page_fields = ("instagram_business_account",)
+        page_fields = ("instagram_business_account{id,username}",)
         subscribed_fields = ("feed",)
         no_page_reason = (
             "the person manages no Facebook Page with a linked Instagram account. Link the "
@@ -41,8 +41,9 @@ class Instagram(MetaOauth):
         )
 
         @classmethod
-        def get_account(cls, page: dict) -> str:
-            return page.get("instagram_business_account", {}).get("id", "")
+        def get_account(cls, page: dict) -> tuple[str, str] | None:
+            if account := page.get("instagram_business_account"):
+                return account["id"], account["username"]
 
     @classmethod
     async def get_client(cls) -> InstagramClient:

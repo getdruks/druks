@@ -30,16 +30,17 @@ class MetaOauth(Service):
         no_page_reason: ClassVar[str]
 
         @classmethod
-        def get_account(cls, page: dict) -> str:
-            """The account of the Page ``page``, or an empty string when it has none."""
+        def get_account(cls, page: dict) -> tuple[str, str] | None:
+            """The ID and the name of the account of the Page ``page``, or nothing when it
+            has none."""
             raise NotImplementedError
 
         @classmethod
         async def complete_install(cls, tokens: dict) -> dict:
             """Subscribe the Meta app to each Page that the person manages and that gives an
-            account. Keep the ID of each account on the card, and return the access token of
-            the Page of each account for the grant. The token of a Page does not end, and the
-            token of the person ends after about 60 days."""
+            account. Keep the name of each account by its ID on the card, and return the
+            access token of the Page of each account for the grant. The token of a Page does
+            not end, and the token of the person ends after about 60 days."""
             try:
                 pages = [
                     page
@@ -60,10 +61,23 @@ class MetaOauth(Service):
                 ) from error
             if not pages:
                 raise OauthExchangeError(cls.service.slug, cls.no_page_reason, context={})
-            access_tokens = {cls.get_account(page): page["access_token"] for page in pages}
+            access_tokens = {cls.get_account(page)[0]: page["access_token"] for page in pages}
             row = await cls.service.get()
-            row.identity = {**row.identity, "accounts": list(access_tokens)}
+            row.identity = {
+                **row.identity,
+                "accounts": dict(cls.get_account(page) for page in pages),
+            }
             return {"access_tokens": access_tokens}
+
+    @classmethod
+    async def list_accounts(cls) -> dict[str, str]:
+        """The name of each account of the card by its ID, while the grant of the install
+        holds the tokens."""
+        accounts = {}
+        if await cls.get_grant():
+            row = await cls.get()
+            accounts = dict(sorted(row.identity["accounts"].items()))
+        return accounts
 
     @classmethod
     async def get_access_tokens(cls) -> dict[str, str]:

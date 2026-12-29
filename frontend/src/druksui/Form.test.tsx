@@ -546,6 +546,19 @@ describe('one in-place form for reading and editing', () => {
     expect(container.querySelector('input, select')).toBeNull()
   })
 
+  it('shows the saved ID when a select no longer offers the account', async () => {
+    const options = [{ label: 'North', value: '101' }]
+    readPage.mockResolvedValue(noteWithForm([
+      { ...BODY, field: 'select', options, value: '102' },
+      { ...REPOS, field: 'multi_select', options, value: ['101', '103'] },
+    ]))
+    const { container } = renderPage()
+
+    await screen.findByText('North, 103')
+    expect(Array.from(container.querySelectorAll('dd'), (cell) => cell.textContent))
+      .toEqual(['102', 'North, 103'])
+  })
+
   it('folds Markdown and plain text in separate cards and keeps plain line breaks', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockReturnValue(new DOMRect(0, 0, 500, 300))

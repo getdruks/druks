@@ -73,7 +73,12 @@ START = datetime(2026, 12, 1, tzinfo=UTC)
 
 
 def page(page_id: str, tasks: tuple[str, ...] = ("MANAGE",)) -> dict:
-    return {"id": page_id, "access_token": f"token-{page_id}", "tasks": list(tasks)}
+    return {
+        "id": page_id,
+        "name": "North" if page_id == PAGE else "South",
+        "access_token": f"token-{page_id}",
+        "tasks": list(tasks),
+    }
 
 
 def pages(*listed: dict, after: str = "") -> httpx.Response:
@@ -177,7 +182,9 @@ async def managed(facebook_pages, tmp_path, monkeypatch, druks_db):
 @pytest.fixture
 async def installed(managed):
     await connect_service(
-        "facebook_pages", identity={**FACTS, "accounts": list(TOKENS)}, secrets={}
+        "facebook_pages",
+        identity={**FACTS, "accounts": {PAGE: "North", OTHER_PAGE: "South"}},
+        secrets={},
     )
     await VaultSecret.connect(
         db_session(),
@@ -382,7 +389,8 @@ async def test_an_admin_installs_facebook_pages_for_each_page_that_the_person_ma
         "pages_manage_posts",
         "read_insights",
     ]
-    _, _, listed_next, *subscriptions = meta.requests
+    _, listed, listed_next, *subscriptions = meta.requests
+    assert "name" in listed.url.params["fields"].split(",")
     assert listed_next.url.params["after"] == "QVFIUn"
     assert [
         (request.method, str(request.url), request.headers["Authorization"])
@@ -395,7 +403,7 @@ async def test_an_admin_installs_facebook_pages_for_each_page_that_the_person_ma
         )
         for page_id in (PAGE, OTHER_PAGE)
     ]
-    assert entry["facts"] == {**FACTS, "accounts": [PAGE, OTHER_PAGE]}
+    assert entry["facts"] == {**FACTS, "accounts": {PAGE: "North", OTHER_PAGE: "South"}}
     db_session().expunge_all()
     [grant] = await VaultSecret.list_connections(db_session(), Audience.service("facebook_pages"))
     assert grant.secrets == {"access_tokens": TOKENS, "refresh_token": ""}
@@ -649,7 +657,7 @@ async def test_a_delivery_of_meta_publishes_the_entries_of_the_pages_of_the_card
 ):
     await connect_service(
         "facebook_pages",
-        identity={"client_id": CLIENT_ID, "accounts": [PAGE]},
+        identity={"client_id": CLIENT_ID, "accounts": {PAGE: "North"}},
         secrets={"client_secret": APP_SECRET, "verify_token": "a-verify-token"},
     )
     await VaultSecret.connect(

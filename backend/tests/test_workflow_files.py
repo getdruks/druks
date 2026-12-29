@@ -868,6 +868,32 @@ async def test_the_page_of_a_workflow_gives_the_first_input_of_each_run_that_has
     assert page["lastInputs"] == {"depth": 3}
 
 
+async def test_a_workflow_form_keeps_service_accounts_from_the_last_run(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    service_registry.register(import_module("druks.services.instagram").Instagram)
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "osv-scan-deps.yaml").write_text(
+        SCAN.replace("steps:", "inputs:\n  - {name: profiles, type: instagram, many: true}\nsteps:")
+    )
+    loader.load_installed_apps()
+    run = await seed_run(druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished")
+    inputs = {"profiles": ["201", "202"]}
+    monkeypatch.setattr(
+        DBOS,
+        "list_workflows_async",
+        AsyncMock(
+            return_value=[SimpleNamespace(workflow_id=run.id, input={"args": [None, inputs]})]
+        ),
+    )
+
+    async with read_page_as(admin) as client:
+        page = (await client.get("/api/workflows/osv-scan-deps")).json()
+
+    assert page["lastInputs"] == inputs
+    assert page["signIns"] == {}
+
+
 async def test_the_page_says_what_started_each_run_that_no_person_started(manifests, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "sweep.yaml").write_text(SWEEP)

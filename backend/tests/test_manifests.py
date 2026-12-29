@@ -2430,6 +2430,18 @@ def test_the_check_lets_a_box_hold_the_token_of_the_app_that_a_service_installed
     check_manifests(paths)
 
 
+def test_the_check_refuses_choices_for_a_service_that_lists_accounts(tmp_path):
+    service_registry.register(importlib.import_module("druks.services.instagram").Instagram)
+    paths = write_installation(
+        tmp_path,
+        "peer-tracker.yaml",
+        lambda manifest: fields(manifest)[3].update(type="instagram", choices=["studio"]),
+    )
+
+    with pytest.raises(ManifestError, match="Remove 'choices'"):
+        check_manifests(paths)
+
+
 def test_the_check_refuses_a_sign_in_in_a_box_of_a_service_that_declares_no_host(tmp_path):
     class Outlook(Service):
         class Authentication(auth.Authentication):
@@ -3890,8 +3902,8 @@ def rank_two_records_with_one_instruction(manifest):
         (
             lambda manifest: add_a_record(manifest, "gmail"),
             "records.2.name",
-            "A record cannot take the name 'gmail'. It is the name of a service, and a "
-            "field of that type holds one sign-in. Give the record another name.",
+            "A record cannot take the name 'gmail'. It is the name of a service. Give the "
+            "record another name.",
         ),
         (
             lambda manifest: fields(manifest).append({"name": "first name", "type": "text"}),

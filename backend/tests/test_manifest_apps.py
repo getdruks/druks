@@ -5,6 +5,7 @@ import sys
 import textwrap
 import traceback
 from datetime import UTC, datetime
+from importlib import import_module
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -13,7 +14,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from conftest import connect_service, snapshot_webhooks
+from conftest import connect_service, install_service, snapshot_webhooks
 from dbos import DBOS
 from druks import cli, ui
 from druks.accounts.context import current_account_id
@@ -27,6 +28,7 @@ from druks.apps import loader
 from druks.browser import BrowserClient
 from druks.chat.models import Conversation
 from druks.durable.dbos_state import workflow_status
+from druks.durable.exceptions import FatalError
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound, PermissionDenied
@@ -2365,6 +2367,132 @@ async def test_the_add_form_of_a_record_whose_key_is_a_sign_in_lists_the_sign_in
     table = sys.modules["druks_manifest_mail_form.manifest"].Mailbox.__table__
     assert added.status_code == 201
     assert await druks_db.scalar(select(table.c.account)) == second.id
+
+
+SERVICE_ACCOUNTS = """
+records:
+  - name: Channel
+    fields:
+      - {name: label, type: text, key: true}
+      - {name: facebook_pages, type: facebook_pages, many: true, editable: true}
+      - {name: instagram, type: instagram, many: true, editable: true}
+      - {name: source, type: facebook_pages}
+"""
+
+
+@pytest.fixture
+async def service_accounts(declared_services, druks_db):
+    service_registry.register(import_module("druks.services.facebook_pages").FacebookPages)
+    service_registry.register(import_module("druks.services.instagram").Instagram)
+    await install_service(
+        "facebook_pages",
+        identity={"accounts": {"102": "South", "101": "North"}},
+        access_token="token",
+    )
+    await install_service(
+        "instagram", identity={"accounts": {"201": "studio", "202": "garden"}}, access_token="token"
+    )
+
+
+async def test_the_edit_form_offers_each_service_account_by_name(
+    manifests, service_accounts, druks_db
+):
+    records = await load_records(manifests, druks_db, "channel_form", SERVICE_ACCOUNTS)
+    row = await add_row(druks_db, records.Channel, {"label": "news"})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/channel_form/pages/channel/{row}")).json()
+
+    _, fields = read_row_form(page)
+    pages, profiles = fields["facebook_pages"], fields["instagram"]
+    assert pages["field"] == profiles["field"] == "multi_select"
+    assert [(item["label"], item["value"]) for item in pages["options"]] == [
+        ("North", "101"),
+        ("South", "102"),
+    ]
+    assert [(item["label"], item["value"]) for item in profiles["options"]] == [
+        ("studio", "201"),
+        ("garden", "202"),
+    ]
+    assert not read_links(page)
+
+
+async def test_the_form_asks_for_an_install_when_the_grant_ends(
+    manifests, service_accounts, druks_db
+):
+    records = await load_records(manifests, druks_db, "channel_install", SERVICE_ACCOUNTS)
+    row = await add_row(druks_db, records.Channel, {"label": "news"})
+    grant = await service_registry.get("instagram").get_grant()
+    await grant.revoke()
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/channel_install/pages/channel/{row}")).json()
+
+    _, fields = read_row_form(page)
+    assert fields["instagram"]["options"] == []
+    assert "Install Instagram in Settings → Connections" in fields["instagram"]["helpText"]
+
+
+async def test_an_edit_refuses_a_value_that_is_no_account_and_lists_the_accounts(
+    manifests, service_accounts, druks_db
+):
+    records = await load_records(manifests, druks_db, "channel_edit", SERVICE_ACCOUNTS)
+    row = await add_row(druks_db, records.Channel, {"label": "news"})
+    path = f"/api/channel_edit/actions/records/channel/{row}/edit"
+    async with asgi_client(mount_app_files()) as client:
+        saved = await client.patch(path, json={"facebook_pages": ["102", "101"]})
+        refused = await client.patch(path, json={"facebook_pages": ["101", "North"]})
+
+    assert saved.status_code == 200
+    assert refused.status_code == 422
+    assert "North (101), South (102)" in refused.json()["detail"]
+    model = records.Channel
+    stored = await read_record(druks_db, records, model.record, model.records, row)
+    assert stored["facebook_pages"] == ["102", "101"]
+
+
+async def test_the_list_and_the_row_show_service_account_names_and_keep_missing_ids(
+    manifests, service_accounts, druks_db
+):
+    records = await load_records(manifests, druks_db, "channel_list", SERVICE_ACCOUNTS)
+    row = await add_row(
+        druks_db,
+        records.Channel,
+        {"label": "news", "facebook_pages": ["102", "103"], "source": "101"},
+    )
+    async with asgi_client(mount_app_files()) as client:
+        listing = (await client.get("/api/channel_list/pages/channel")).json()
+        page = (await client.get(f"/api/channel_list/pages/channel/{row}")).json()
+
+    _, [cells] = read_table(listing, "channel")
+    assert cells[1] == "South, 103"
+    form, fields = read_row_form(page)
+    assert fields["facebook_pages"]["value"] == ["102", "103"]
+    assert form["fields"][-1]["value"]["text"] == "North"
+
+
+async def test_a_step_saves_no_listed_row_with_a_value_that_is_no_account(
+    manifests, service_accounts, druks_db
+):
+    sightings = SIGHTINGS.replace("tags, type: text", "tags, type: instagram")
+    records = await load_records(manifests, druks_db, "profile_sightings", sightings)
+    squad = records.Squad
+    squad_id = await add_row(druks_db, squad, {"name": "core"})
+
+    with pytest.raises(FatalError, match="'tags' names 'studio', which is no account"):
+        await save_rows(
+            druks_db,
+            records,
+            [],
+            squad.record.fields_by_name["sightings"],
+            squad.records,
+            owner=squad.record,
+            owner_id=squad_id,
+            rows=[{"place": "Oslo", "tags": ["202", "studio"]}],
+            original=[],
+            changed={},
+            failure="The step 'look'",
+        )
 
 
 INPUT_SIGN_IN = """

@@ -161,11 +161,10 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   is above 63 characters, because Postgres cuts a longer name.
 - No two `many` fields of one record list the same record. A listed row names
   only the row that lists it, so the two fields would hold the same rows.
-- A type that is a name is a record of the app or a service. A field typed
-  with a service holds one sign-in, so only a service that people sign in to
-  can type a field. A Service file cannot. See
-  [A row that holds a sign-in](#a-row-that-holds-a-sign-in) for the rules of
-  such a field.
+- A type that is a name is a record of the app or a service. A service can
+  supply [a sign-in](#a-row-that-holds-a-sign-in) or
+  [an account of the install](#a-service-that-lists-accounts).
+  A Service file supplies neither.
 - The `record` of a workflow and each record in `onRecordChange` belong to the app.
 - The `instruction` of a step is an instruction of the file. The `uses` of a
   step is a Step file or a Workflow file. The `call` of a step is a step call
@@ -310,8 +309,7 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   start at a time give no inputs, so the need is always empty, and none of them
   starts the workflow. The rule holds also when the workflow runs `onDemand`. A
   need on `started_at` or `since` stays.
-- A workflow on a record whose rows hold a sign-in has no `onEvent`. A row
-  holds a sign-in when the key of its record is typed with a service. An event
+- A workflow on a record whose rows hold a sign-in has no `onEvent`. An event
   starts its runs as the person of the delivery or the default account, and a
   run on a sign-in must belong to the person who signed in.
 - A workflow with no record does not run `onWorkflowFinished` after a workflow
@@ -400,13 +398,13 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   It also refuses records that list each other in a circle of any length,
   and names them.
 - A `key` field is not typed with a record, because a key is a value of the
-  row itself. A field typed with a service is the `key` of its record, so a
+  row itself. A field that holds a sign-in is the `key` of its record, so a
   record holds at most one sign-in. No field, input or output is typed with a
   record whose key is a sign-in, and no `many` field lists it. Such a record
   lists no record, and a workflow on it names only its own record in
   `onRecordChange`.
-- No output is typed with a service, and no output of a step has the name of
-  a key that is a sign-in. An input typed with a service has no `default` and
+- No output holds a sign-in, and no output of a step has the name of
+  a key that is a sign-in. An input that holds a sign-in has no `default` and
   no `many`. Only the person who signed in names a sign-in.
 - A service in the `access` of a step declares a `host`, and the key of the
   record of the workflow is typed with it, or the input of a
@@ -427,8 +425,7 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   those names for its own routes.
 - A record does not take a reserved name: `pages`, `uploads` or `actions`,
   in any case. Druks keeps these names for its own routes of
-  each app. A record also does not take the name of a service, because a
-  field of that type holds one sign-in.
+  each app. A record also does not take the name of a service.
 - A field does not take the name `id`, `key`, `status`, `created_at` or
   `updated_at`. Druks keeps these names for its own values of a record. `key`
   identifies a row. Its [title](#the-page-of-a-row) names it on screen.
@@ -1411,7 +1408,8 @@ table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 | `file` | The id of one stored file, which links the file. See [A file in a row](#a-file-in-a-row). |
 | `approval` | One JSON column holds the username, the time and the values that the person saw. See [An approval in a row](#an-approval-in-a-row). |
 | A record | The id of one row of that record. |
-| A service | The id of one sign-in to that service, which links the sign-in. See [A row that holds a sign-in](#a-row-that-holds-a-sign-in). |
+| A service that people sign in to | The id of one sign-in to that service, which links the sign-in. See [A row that holds a sign-in](#a-row-that-holds-a-sign-in). |
+| [A service that lists accounts](#a-service-that-lists-accounts) | Text that holds the ID of one account. With `many`, a list of IDs. |
 | `many` with a plain type | One JSON column that holds the list. A field with no items holds an empty list, never null. A list of times holds each time as its text in UTC, and Python reads each one back as a time. |
 | `many` with a record | No column. The listed record has one column `_<record>_id` for each record that lists it, and each row names the row that holds it in one of them. |
 
@@ -2096,7 +2094,8 @@ field of its type:
 | `file` | An upload of one file of at most 25 MB. In an edit, it shows the file that the row holds. |
 | A record | A select that shows the title of each row and sends its key. |
 | `many` with a plain type or `choices` | A text box with one value on each line. |
-| A service | A select of your own sign-ins to the service. |
+| A service that people sign in to | A select of your own sign-ins to the service. |
+| A service that lists accounts | A select that shows account names and sends IDs. With `many`, you can select more than one account. |
 | An input with `fields` | A table of rows, with a column for each field. With `many`, "Add row" adds a row up to `maxItems`. With no `many`, the table holds one row at most. An empty cell is null. |
 
 An option of a sign-in shows and sends its login. When you have
@@ -2115,7 +2114,7 @@ On Overview, a part "Workflows" holds each workflow of the file with no
 `record` that runs `onDemand`, in the order of the file. Each shows a form
 that starts it, with one field for each input, as the add form has. Each field
 starts with the `default` of its input. Its button is the `label` of the
-workflow, or "Start" and its name. A link connects a sign-in for each service
+workflow, or "Start" and its name. A link lets you connect each sign-in
 that the form asks for. When the inputs hold rows inside a row, the part says
 "Start it from Chat: a form cannot hold its inputs." in place of the form.
 
@@ -2442,12 +2441,35 @@ The address of the file is `/api/files/<id>`. Each person who can use the app
 opens the file there, and nobody else. A cell and the page of a row whose file
 someone deleted say "The file is gone."
 
+### A service that lists accounts
+
+An admin installs some services one time for everyone, and the install covers
+one or more accounts. `facebook_pages` and `instagram` are such services. A
+field, an input or an output typed with the slug of the service holds the ID
+of one of these accounts, and with `many` a list of IDs:
+
+```yaml
+records:
+  - name: Brand
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: instagram, type: instagram, many: true, editable: true}
+```
+
+The service gives the accounts, so the field has no `choices`. The field
+gives the row no owner, and each person who can use the app selects from the
+same accounts. A form shows a select with the name of each account. When the
+select is empty, an admin installs the service in **Settings → Connections**.
+
+A template reads the ID. A list and the page of a row show the name, or the
+ID when the service no longer covers the account. A
+save refuses a value that is not the ID of an account of the install.
+
 ### A row that holds a sign-in
 
-A field typed with a service holds one person's sign-in to that service, such
-as `gmail`. Only a service that people sign in to can type a field. The field
-is the `key` of its record, so each row holds one sign-in and belongs to the
-person who signed in:
+A field typed with a service that people sign in to holds one person's
+sign-in to that service. The field is the `key` of its record, so each row
+holds one sign-in and belongs to the person who signed in.
 
 ```yaml
 records:
@@ -2457,7 +2479,7 @@ records:
       - {name: label, type: text, editable: true}
 ```
 
-The check refuses each other shape: a field typed with a service that is no
+The check refuses each other shape: a field that holds a sign-in and is no
 key, a field, an input or an output typed with such a record, also in a `many`
 field, and a `many` field of such a record that lists another record. A row
 with a sign-in is shared with nobody, so no other row names it, and it lists no
@@ -2504,8 +2526,8 @@ run page, where the owner answers. A workflow with no record does not
 run after a workflow on such a record, because its run would show the values
 of the owner to each person who can use the app.
 
-Only a person names a sign-in, so no output is typed with a service, and no
-output of a step has the name of the key. An input typed with a service has no
+Only a person names a sign-in, so no output holds a sign-in, and no
+output of a step has the name of the key. An input that holds a sign-in has no
 `default` and no `many`. A workflow on such a record has no `onEvent`, its
 `onRecordChange` names only its own record, and the record has no `saves`,
 because these starts do not run as the owner. A change of the row, a time and
@@ -3704,7 +3726,7 @@ shares the items of the sign-in with those people. A step with `actor: host` the
 acts with the sign-ins of that person; see
 [A step that acts as a user](#a-step-that-acts-as-a-user). The check refuses this
 `saves` in a record with no field typed `user` or with two or more. A record whose
-key is typed with a service saves no event.
+key holds a sign-in saves no event.
 
 A new row starts one run of each workflow that runs `onRecordAdd` on the record,
 in the order of the file. A new row in a list starts no `onRecordAdd` run,
