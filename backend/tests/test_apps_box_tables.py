@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 from druks.accounts.models import Account
-from druks.apps_box import tables
+from druks.apps_box import constants, tables
 from druks.apps_box.database import get_login_name, get_tables_url
 from druks.files import File
 from druks.manifests.exceptions import TableChangeError
@@ -309,10 +309,85 @@ async def test_of_two_moves_at_once_the_second_fails_and_changes_nothing(
             {
                 "app": "boards",
                 "table": "boards_card",
+                "kind": "create_table",
                 "sql": ["CREATE TABLE boards_card ( id INT )"],
                 "links": [{"sql": "ALTER TABLE accounts ADD COLUMN x INT"}],
             },
             "that Druks does not run: ALTER TABLE accounts ADD COLUMN x INT",
+        ),
+        # Squawk gets no SQL of a new table, and core makes no backup for an empty column.
+        (
+            {
+                "app": "boards",
+                "table": "boards_card",
+                "kind": "create_table",
+                "sql": ["ALTER TABLE boards_card DROP COLUMN name"],
+            },
+            "that Druks does not run: ALTER TABLE boards_card DROP COLUMN name",
+        ),
+        (
+            {
+                "app": "boards",
+                "table": "boards_card",
+                "kind": "add_empty_column",
+                "sql": ["UPDATE boards_card SET name = ''"],
+            },
+            "that Druks does not run: UPDATE boards_card SET name = ''",
+        ),
+        # The table can be an old one when no statement makes it.
+        (
+            {
+                "app": "boards",
+                "table": "boards_card",
+                "kind": "create_table",
+                "sql": [],
+                "links": [{"sql": "ALTER TABLE boards_card ADD x INT, DROP COLUMN name"}],
+            },
+            "the new table 'boards_card' with 0 statements in place of one",
+        ),
+        (
+            {
+                "app": "boards",
+                "table": "boards_new",
+                "kind": "create_table",
+                "sql": ["CREATE TABLE boards_new ( id INT ) PARTITION BY LIST (id)"],
+                "links": [{"sql": "ALTER TABLE boards_new ATTACH PARTITION boards_card DEFAULT"}],
+            },
+            "that Druks does not run: ALTER TABLE boards_new ATTACH PARTITION",
+        ),
+        (
+            {
+                "app": "boards",
+                "table": "boards_card",
+                "sql": ["ALTER TABLE boards_card \rDROP COLUMN name"],
+            },
+            "that Druks does not run: ALTER TABLE boards_card \rDROP COLUMN name",
+        ),
+        (
+            {
+                "app": "boards",
+                "table": "boards_card",
+                "kind": "of_a_newer_box",
+                "sql": ["ALTER TABLE boards_card ADD COLUMN x INT"],
+            },
+            "that Druks does not run: ALTER TABLE boards_card ADD COLUMN x INT",
+        ),
+        # A comment can turn off the rules of Squawk.
+        (
+            {
+                "app": "boards",
+                "table": "boards_card",
+                "sql": ["ALTER TABLE boards_card /* squawk-ignore-file */ DROP COLUMN name"],
+            },
+            "that Druks does not run: ALTER TABLE boards_card /* squawk-ignore-file */",
+        ),
+        (
+            {
+                "app": "boards",
+                "table": "boards_card",
+                "sql": ["ALTER TABLE boards_card DROP COLUMN name -- squawk-ignore-file"],
+            },
+            "that Druks does not run: ALTER TABLE boards_card DROP COLUMN name --",
         ),
     ],
 )
@@ -346,3 +421,100 @@ async def test_the_sql_of_a_box_has_only_the_rights_of_the_login_of_the_tables(
                 await tables.apply_changes(core, apps, [change | {"sql": [statement]}])
 
     assert await apps.scalar(text("SELECT session_user")) != login
+
+
+async def test_squawk_finds_the_risk_of_each_change_but_of_a_new_table_and_an_empty_column():
+    changes = [
+        {"kind": "create_table", "sql": ["CREATE TABLE boards_label (id SERIAL NOT NULL)"]},
+        {"kind": "add_empty_column", "sql": ["ALTER TABLE boards_card ADD COLUMN note VARCHAR"]},
+        {
+            "kind": "change",
+            "sql": [
+                "UPDATE boards_card SET name=now()",
+                "ALTER TABLE boards_card DROP CONSTRAINT boards_card_name_key",
+            ],
+        },
+        {"kind": "change", "sql": ["ALTER TABLE boards_card ALTER COLUMN name SET NOT NULL"]},
+    ]
+
+    assert not await tables.examine_changes(changes[:2])
+    findings = await tables.examine_changes(changes)
+
+    assert [finding.rpartition(": ")[0] for finding in findings] == [
+        "ALTER TABLE boards_card DROP CONSTRAINT boards_card_name_key: ban-drop-constraint",
+        "ALTER TABLE boards_card ALTER COLUMN name SET NOT NULL: adding-not-nullable-field",
+    ]
+
+
+async def test_a_finding_makes_an_empty_column_a_change_that_core_backs_up():
+    changes = [
+        {"kind": "add_empty_column", "sql": [f"ALTER TABLE boards_card ADD COLUMN {action}"]}
+        for action in ("note VARCHAR", "size FLOAT, DROP COLUMN name")
+    ]
+
+    [finding] = await tables.examine_changes(changes)
+
+    assert "ban-drop-column" in finding
+    assert [change["kind"] for change in changes] == ["add_empty_column", "change"]
+
+
+@pytest.mark.parametrize(
+    ("command", "refusal"),
+    [
+        (("no-such-squawk",), "Squawk, which examines each change of a table, does not start"),
+        (("squawk", "--no-such-flag"), "Squawk did not examine the changes of the tables"),
+    ],
+)
+async def test_core_refuses_the_changes_that_squawk_did_not_examine(command, refusal, monkeypatch):
+    monkeypatch.setattr(constants, "SQUAWK", command)
+    sql = ["ALTER TABLE boards_card ADD COLUMN note VARCHAR"]
+
+    with pytest.raises(TableChangeError, match=refusal):
+        await tables.examine_changes([{"kind": "add_empty_column", "sql": sql}])
+
+
+async def list_backups(apps) -> list[str]:
+    names = await apps.run_sync(
+        lambda sync: inspect(sync).get_table_names(schema=constants.BACKUP_SCHEMA)
+    )
+    return [f"druks_backup.{name}" for name in sorted(names)]
+
+
+async def test_core_keeps_the_three_newest_backups_of_each_table_that_changes(
+    druks_db, apps, boards
+):
+    core = await druks_db.connection()
+    await bring_tables(core, apps)
+    # The name of a backup holds only the start of these two names.
+    long_names = [f"boards_{'x' * 50}_{end}" for end in ("one", "two")]
+    for name in long_names:
+        await apps.execute(text(f"CREATE TABLE {name} (name varchar)"))
+    changes = [
+        {"table": table, "kind": "change", "sql": [f"UPDATE {table} SET name = name || '!'"]}
+        for table in ("boards_card", *long_names)
+    ]
+
+    made = [await tables.apply_changes(core, apps, changes) for _ in range(4)]
+
+    assert await list_backups(apps) == sorted(backup for backups in made[1:] for backup in backups)
+    # The oldest backup that stays has the rows of after the first change.
+    names = await apps.scalars(text(f"SELECT name FROM {made[1][0]}"))
+    assert names.all() == ["Same!", "Same!"]
+
+    empty_column = ["ALTER TABLE boards_card ADD COLUMN note VARCHAR"]
+    added = [{"table": "boards_card", "kind": "add_empty_column", "sql": empty_column}]
+    assert not await tables.apply_changes(core, apps, added)
+
+
+async def test_changes_that_fail_leave_no_backup(druks_db, apps, boards):
+    core = await druks_db.connection()
+    await bring_tables(core, apps)
+    unique = ["ALTER TABLE boards_card ADD UNIQUE (name)"]
+
+    with pytest.raises(TableChangeError, match="could not create unique index"):
+        async with apps.begin_nested():
+            await tables.apply_changes(
+                core, apps, [{"table": "boards_card", "kind": "change", "sql": unique}]
+            )
+
+    assert not await list_backups(apps)
