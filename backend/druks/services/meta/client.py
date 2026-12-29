@@ -12,7 +12,7 @@ from druks.files import File
 from druks.services.client import ServiceClient
 
 from .constants import GRAPH_VERSION
-from .exceptions import MetaError, MetaInvalidParameter
+from .exceptions import MetaError, MetaInvalidParameterError
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,16 @@ class MetaClient(ServiceClient):
         if details := error.get("error_data", {}).get("details"):
             message = f"{message}: {details}"
         return message
+
+    def get_error(self, response: httpx.Response, message: str) -> MetaError:
+        # A proxy in front of Meta answers some failures with no JSON.
+        try:
+            code = response.json()["error"]["code"]
+        except (ValueError, KeyError):
+            return MetaError(message)
+        if code == 100:
+            return MetaInvalidParameterError(message)
+        return MetaError(message)
 
     async def list_pages(self, fields: tuple[str, ...]) -> list[dict]:
         """Each Page that the person of the access token granted to the Meta app, with its
@@ -74,13 +84,6 @@ class MetaAccountsClient(MetaClient):
     def __init__(self, access_tokens: dict[str, str]) -> None:
         self.access_tokens = access_tokens
         self.headers = {}
-
-    def get_error(self, response: httpx.Response, message: str) -> MetaError:
-        try:
-            code = response.json()["error"]["code"]
-        except (ValueError, KeyError):
-            code = None
-        return (MetaInvalidParameter if code == 100 else MetaError)(message)
 
     async def get_comment(self, account: str, comment_id: str, *, fields: str) -> dict:
         """Read the comment ``comment_id`` on a post of the account ``account``.
@@ -161,9 +164,12 @@ class MetaAccountsClient(MetaClient):
         ages = sorted(hours)
         since = datetime.fromisoformat(position["since"])
         posts = [
-            post
-            async for post in self._list_posts(
-                since - timedelta(hours=ages[-1]), now - timedelta(hours=ages[0])
+            {**post, "account": account}
+            for account in self.access_tokens
+            for post in await self.list_posts(
+                account,
+                since=since - timedelta(hours=ages[-1]),
+                until=now - timedelta(hours=ages[0]),
             )
         ]
         due = []
@@ -181,17 +187,17 @@ class MetaAccountsClient(MetaClient):
         due.sort(key=itemgetter("due_at"))
         sent, waiting = due[:RESULTS_PER_POLL], due[RESULTS_PER_POLL:]
         results = []
-        for each in sent:
+        for post in sent:
             try:
-                figures = await self._get_figures(each["account"], each["id"])
-            except MetaInvalidParameter as error:
+                figures = await self._get_figures(post["account"], post["id"])
+            except MetaInvalidParameterError as error:
                 # One post without figures must not stop the results of the other posts.
-                logger.warning("Meta gave no figures of post %s: %s", each["id"], error)
+                logger.warning("Meta gave no figures of post %s: %s", post["id"], error)
                 figures = {}
             results.append(
                 {
-                    "live_post": f"{self.network}:{each['id'].rpartition('_')[2]}",
-                    "hours": each["hours"],
+                    "live_post": f"{self.network}:{post['id'].rpartition('_')[2]}",
+                    "hours": post["hours"],
                     "observed_at": datetime.now(UTC),
                     **{
                         figure: figures.get(figure)
@@ -199,7 +205,7 @@ class MetaAccountsClient(MetaClient):
                     },
                 }
             )
-        done = {**position["done"], **{each["id"]: each["hours"] for each in sent}}
+        done = {**position["done"], **{post["id"]: post["hours"] for post in sent}}
         found = {post["id"] for post in posts}
         position = {
             "since": (waiting[0]["due_at"] if waiting else now).isoformat(),
@@ -207,28 +213,29 @@ class MetaAccountsClient(MetaClient):
         }
         return position, results
 
-    async def _list_posts(self, start: datetime, end: datetime) -> AsyncIterator[dict]:
-        for account in self.access_tokens:
-            params = {
-                "fields": f"id,{self.published_field}",
-                # Meta takes whole seconds. The caller checks the exact age of each post.
-                "since": int(start.timestamp()) - 1,
-                "until": int(end.timestamp()) + 1,
-            }
-            while True:
-                page = await self.request(
-                    "GET",
-                    f"/{account}/{self.posts_edge}",
-                    headers=self.get_headers(account),
-                    params=params,
-                )
-                for post in page["data"]:
-                    yield {**post, "account": account}
-                if "next" not in page.get("paging", {}):
-                    break
-                # The link of the next page holds a token. The header has the token.
-                params = dict(httpx.URL(page["paging"]["next"]).params)
-                params.pop("access_token", None)
+    async def list_posts(self, account: str, *, since: datetime, until: datetime) -> list[dict]:
+        """The ID and the time of each post that Meta published on the account from ``since``
+        to ``until``. Meta takes whole seconds, so a post up to a second outside is in the
+        answer too."""
+        posts = []
+        params = {
+            "fields": f"id,{self.published_field}",
+            "since": int(since.timestamp()) - 1,
+            "until": int(until.timestamp()) + 1,
+        }
+        while True:
+            answer = await self.request(
+                "GET",
+                f"/{account}/{self.posts_edge}",
+                headers=self.get_headers(account),
+                params=params,
+            )
+            posts += answer["data"]
+            if "next" not in answer.get("paging", {}):
+                return posts
+            # The link of the next page holds a token. The header has the token.
+            params = dict(httpx.URL(answer["paging"]["next"]).params)
+            params.pop("access_token", None)
 
     async def _get_figures(self, account: str, post_id: str) -> dict:
         """The ``views``, ``likes``, ``comments`` and ``shares`` that Meta has of a post."""

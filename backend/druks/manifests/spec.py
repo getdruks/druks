@@ -344,8 +344,6 @@ class Field(Entry):
     def holds_one_plain_value(self) -> bool:
         """Whether the field holds one text, number, true or false, or time. The line
         under a number of ``metrics`` reads such a field by its name."""
-        if not self.many and self.type in list_account_services():
-            return True
         return not self.many and (self.type or "text") in (
             "text",
             "markdown",
@@ -355,6 +353,7 @@ class Field(Entry):
             "number",
             "boolean",
             "time",
+            *list_account_services(),
         )
 
     @property
