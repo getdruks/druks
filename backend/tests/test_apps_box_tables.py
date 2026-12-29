@@ -10,7 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from druks import alembic_support
 from druks.accounts.models import Account
+from druks.apps.loader import load_app
 from druks.apps_box import constants, tables
 from druks.apps_box.database import get_login_name, get_tables_url
 from druks.files import File
@@ -446,6 +448,17 @@ async def test_squawk_finds_the_risk_of_each_change_but_of_a_new_table_and_an_em
     ]
 
 
+async def test_a_comment_of_a_migration_turns_off_no_rule():
+    changes = [
+        {"kind": "change", "sql": ["ALTER TABLE boards_card DROP COLUMN name"]},
+        {"kind": "migration", "sql": ["-- squawk-ignore-file\nUPDATE x_y SET z = 1"]},
+    ]
+
+    [finding] = await tables.examine_changes(changes)
+
+    assert "ban-drop-column" in finding
+
+
 async def test_a_finding_makes_an_empty_column_a_change_that_core_backs_up():
     changes = [
         {"kind": "add_empty_column", "sql": [f"ALTER TABLE boards_card ADD COLUMN {action}"]}
@@ -518,3 +531,21 @@ async def test_changes_that_fail_leave_no_backup(druks_db, apps, boards):
             )
 
     assert not await list_backups(apps)
+
+
+async def test_the_box_writes_migrations_with_no_settings_in_its_environment(apps, monkeypatch):
+    load_app("field_notes")
+    monkeypatch.setattr(alembic_support, "load_settings", None)
+
+    listed = await apps.run_sync(
+        tables.list_migrations, ["field_notes"], {"field_notes": "field_notes_0002"}
+    )
+
+    assert not listed["refusals"]
+    [migration] = listed["migrations"]
+    assert migration["is_moved"]
+    assert any("CREATE TABLE field_notes_note" in sql for sql in migration["new"])
+    assert [sql.split(" SET ")[0] for sql in migration["changes"]] == [
+        "ALTER TABLE field_notes_note ADD COLUMN written_by VARCHAR",
+        "UPDATE alembic_version_field_notes",
+    ]

@@ -2339,6 +2339,9 @@ the revisions `night_watch_0001`, `night_watch_0002`, and so on. It writes the v
 that Alembic does not detect is a new member of an enum. That change needs one
 `drop_constraint` and one `create_check_constraint`.
 
+With an apps box, a migration must work as plain SQL. See
+[the tables of a Python app](deployment.md#the-tables-of-a-python-app).
+
 Druks supports Postgres 16 and newer. A model or revision uses only what 16
 has. For example, do not use the SQL function `uuidv7()`, virtual generated
 columns, or `RETURNING OLD/NEW`. Make a UUIDv7 in Python, as Druks does.

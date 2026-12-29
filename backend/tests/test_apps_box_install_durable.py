@@ -6,8 +6,11 @@ and moves the running web to the box. The boxes of these tests are processes."""
 
 import asyncio
 import os
+import re
+import shutil
 import subprocess
 import sys
+import sysconfig
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -16,6 +19,8 @@ from types import SimpleNamespace
 import httpx
 import psycopg
 import pytest
+from alembic import command
+from alembic.config import Config
 from conftest import (
     IDENTITY_HEADER,
     connect_provider,
@@ -28,12 +33,13 @@ from dbos._dbos import _get_or_create_dbos_registry
 from druks import workflows
 from druks.accounts.models import Account
 from druks.api import server
-from druks.apps_box import actions, boxes, constants, events, install, secrets
+from druks.apps_box import actions, boxes, constants, events, install, packages, secrets
 from druks.apps_box.client import BoxClient
 from druks.apps_box.constants import STARTING
+from druks.apps_box.database import get_login_name
 from druks.apps_box.exceptions import BoxDownError, InstallError
 from druks.apps_box.routes import join_openapi
-from druks.database import configure_session, get_session, session_scope
+from druks.database import _ALEMBIC_INI, configure_session, get_session, session_scope
 from druks.durable import Run, RunState
 from druks.durable import engine as durable_engine
 from druks.durable.constants import FILE_CHANGED_FAILURE
@@ -48,6 +54,7 @@ from druks.durable.engine import (
 from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import watchers
 from druks.manifests.exceptions import ManifestError
+from druks.manifests.folder import read_folder
 from druks.mcp.server import create_mcp_app
 from druks.registry import (
     app_registry,
@@ -62,8 +69,15 @@ from druks.testing import TEST_REDIS_URL, asgi_client, init_db, worker_name
 from fastapi import HTTPException
 from sqlalchemy import NullPool, create_engine, inspect, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy_encrypted_field.utils import encrypt
 from test_apps_box import apps_engine, get_environment, get_free_port  # noqa: F401
 from test_apps_box_durable import run_to_end, start, wait_for
+from test_apps_box_packages import (
+    ORDERS_SERVICE,
+    ORDERS_WATCHER,
+    commit_files,
+    commit_package,
+)
 from web_pages import make_api
 
 PG_BASE = os.environ.get("DRUKS_TEST_PG", "postgresql://druks:druks@localhost:5432")
@@ -113,33 +127,6 @@ records:
       - {name: title, type: text, key: true}
       - {name: body, type: text}
 """
-# The example of the docs of a Service file and its watcher, with the cron of a test.
-ORDERS_SERVICE = """\
-apiVersion: druks/v1
-kind: Service
-name: acme_orders
-host: orders.acme.example
-secrets:
-  - name: api_key
-    label: API key
-    header: X-Api-Key
-"""
-ORDERS_WATCHER = """\
-apiVersion: druks/v1
-kind: Watcher
-name: acme-new-orders
-watches: acme_orders
-runs:
-  onSchedule: "0 0 1 1 *"
-emits:
-  name: acme_orders.order_created
-  label: A new order arrives
-  fields: [order_id, customer, url]
-run: |
-  async def poll(orders, position):
-      page = await orders.request("GET", "/orders", params={"after": position} if position else {})
-      return page["cursor"], page["orders"]
-"""
 NOTE_ORDERS = """\
 apiVersion: druks/v1
 kind: Workflow
@@ -183,6 +170,7 @@ class Boxes:
         self.config = folder / "druks.toml"
         self.config.write_text(WITHOUT_PROOF_APP)
         self.processes: dict[str, subprocess.Popen] = {}
+        self.has_own_python = False
         (folder / "site").mkdir()
 
     async def start(self, settings: Settings, box_id: str, release: str) -> dict:
@@ -191,15 +179,37 @@ class Boxes:
         environment = get_environment(self.folder, self.database_url) | {
             "DRUKS_APPS_BOX_SECRET": secrets.get_box_secret(settings, box_id),
             "DRUKS_CONFIG": str(self.config),
+            "DRUKS_SECRETS_KEY": secrets.get_encryption_keys(settings),
         }
+        python = sys.executable
+        if self.has_own_python:
+            python = str(self._make_python(self.folder / box_id))
+            environment["UV_OFFLINE"] = "1"
         with (self.folder / f"{box_id}.log").open("w") as log:
             self.processes[box_id] = subprocess.Popen(
-                [sys.executable, "-m", "druks.cli", *serve],
+                [python, "-m", "druks.cli", *serve],
                 env=environment,
                 stdout=log,
                 stderr=subprocess.STDOUT,
             )
         return {"url": f"http://127.0.0.1:{port}", "host_id": box_id}
+
+    def _make_python(self, folder: Path) -> Path:
+        """A Python with the packages of the suite, in which a box can install others."""
+        packages_folder = Path(sysconfig.get_path("purelib"))
+        own_folder = folder / packages_folder.relative_to(sys.prefix)
+        own_folder.mkdir(parents=True)
+        for path in packages_folder.iterdir():
+            if path.suffix == ".dist-info":
+                # uv does not see a package whose folder is a link.
+                shutil.copytree(path, own_folder / path.name, copy_function=os.symlink)
+            else:
+                (own_folder / path.name).symlink_to(path)
+        (folder / "bin").mkdir()
+        python = folder / "bin" / "python"
+        python.symlink_to(Path(sys.prefix) / "bin" / "python")
+        shutil.copy(Path(sys.prefix) / "pyvenv.cfg", folder)
+        return python
 
     async def stop(self, settings: Settings, box: dict) -> None:
         process = self.processes.pop(box["host_id"])
@@ -320,6 +330,9 @@ async def folder(installation):
         path.unlink()
     for name, file in files.items():
         (installation.settings.manifests_dir / name).write_text(file)
+    # A test that failed can leave a package, which a box with the Python of the suite would
+    # install there.
+    shutil.rmtree(installation.settings.data_dir / constants.PACKAGES_FOLDER, ignore_errors=True)
     if (await install._client.get_health())["files"] != install.get_digest(files):
         await install.install(installation.web, is_confirmed=True)
 
@@ -527,14 +540,18 @@ async def test_the_first_move_that_fails_gives_its_own_error(installation, monke
     try:
         with pytest.raises(RuntimeError, match="no watcher declares"):
             install.switch_to_box(
-                installation.web, install.read_box(installation.settings), declared["manifest"], {}
+                installation.web,
+                install.read_box(installation.settings),
+                declared["manifest"],
+                {},
+                [],
             )
         assert not install._client
     finally:
         monkeypatch.undo()
         install._client = client
         install.switch_to_box(
-            installation.web, install.read_box(installation.settings), declared["manifest"], {}
+            installation.web, install.read_box(installation.settings), declared["manifest"], {}, []
         )
     assert await greet(installation) == {"greeting": "Hello Ada"}
 
@@ -643,7 +660,7 @@ async def test_before_web_has_its_box_a_run_answers_that_druks_starts_its_apps(
     assert waiting.headers["retry-after"] == "5"
 
     install.switch_to_box(
-        installation.web, install.read_box(installation.settings), declared["manifest"], {}
+        installation.web, install.read_box(installation.settings), declared["manifest"], {}, []
     )
     await answer(client, run_id)
     finished = await wait_for(installation.engine, run_id, RunState.FINISHED, RunState.FAILED)
@@ -680,8 +697,8 @@ async def test_a_run_waits_for_the_box_that_declares_its_workflow(installation, 
 async def test_the_route_of_the_command_takes_only_its_bearer(installation, client, monkeypatch):
     calls = []
 
-    async def run_install(api, *, is_confirmed):
-        calls.append(is_confirmed)
+    async def run_install(api, **options):
+        calls.append(options)
         if len(calls) == 2:
             raise InstallError("The new apps box did not answer.")
         return {"apps": ["jotter"]}
@@ -699,9 +716,30 @@ async def test_the_route_of_the_command_takes_only_its_bearer(installation, clie
     failed = await client.post(
         "/api/apps-box/install",
         headers={"Authorization": f"Bearer {token}"},
-        json={"confirm": True},
+        json={
+            "confirm": True,
+            "repository": "https://git.example/guests",
+            "commit": "c0",
+            "token": "key",
+            "remove": "acme-old",
+        },
     )
-    assert calls == [False, True]
+    assert calls == [
+        {
+            "is_confirmed": False,
+            "repository": "",
+            "commit": "",
+            "token": "",
+            "removed_package": "",
+        },
+        {
+            "is_confirmed": True,
+            "repository": "https://git.example/guests",
+            "commit": "c0",
+            "token": "key",
+            "removed_package": "acme-old",
+        },
+    ]
     assert (failed.status_code, failed.json()["detail"]) == (
         422,
         "The new apps box did not answer.",
@@ -793,3 +831,314 @@ async def test_an_install_puts_a_service_file_and_its_watcher_in_place_with_no_r
     (folder / "note-new-orders.yaml").unlink()
     await install.install(installation.web)
     assert not get_workflow("acme-new-orders")
+
+
+GUESTS = """\
+apiVersion: druks/v1
+kind: App
+name: guests
+description: Greets the guests.
+python: acme_guests
+"""
+
+
+async def test_an_install_takes_the_python_package_of_an_app_from_a_repository(
+    installation, client, folder, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(installation.boxes, "has_own_python", True)
+    data_dir = installation.settings.data_dir
+    repository = tmp_path / "guests"
+    address = f"file://{repository}"
+    first = commit_package(repository, "Hello")
+    (folder / "guests.yaml").write_text(GUESTS)
+
+    async def read_greeting() -> object:
+        return (await client.get("/api/guests/greeting")).json()
+
+    done = await install.install(installation.web, repository=address, commit=first)
+
+    assert done["packages"] == [{"name": "acme-guests", "repository": address, "commit": first}]
+    assert await read_greeting() == "Hello"
+    _, problems = await asyncio.to_thread(read_folder)
+    assert not problems
+
+    # A new box, here for one that is gone, installs the saved wheel and needs no repository.
+    repository.rename(tmp_path / "away")
+    box = install.read_box(installation.settings)
+    installation.boxes.processes[box["host_id"]].kill()
+    installation.boxes.processes[box["host_id"]].wait(timeout=30)
+    await install.ensure_box(installation.web)
+    again = install.read_box(installation.settings)
+    assert (again["box_id"] != box["box_id"], again["release"]) == (True, box["release"])
+    assert await read_greeting() == "Hello"
+    (tmp_path / "away").rename(repository)
+
+    second = commit_package(repository, "Welcome")
+    await install.install(installation.web, repository=address, commit=second)
+
+    assert await read_greeting() == "Welcome"
+    changed = install.read_box(installation.settings)
+    assert changed["release"] != box["release"]
+    # The start of web reads the same release, so it keeps the box.
+    await install.ensure_box(installation.web)
+    assert install.read_box(installation.settings) == changed
+    [wheel] = [path for path in (data_dir / constants.PACKAGES_FOLDER).iterdir() if path.is_dir()]
+    record = packages.read_record(data_dir)
+    assert list(record["wheels"]) == [wheel.name]
+
+    # Druks keeps the versions of its own dependencies.
+    unfit = commit_package(repository, "Hi", dependencies=["pydantic<2"])
+    with pytest.raises(InstallError, match="pydantic<2"):
+        await install.install(installation.web, repository=address, commit=unfit)
+    with pytest.raises(ManifestError, match="'acme_guests' names no installed package"):
+        await install.install(installation.web, removed_package="acme_guests")
+    assert await read_greeting() == "Welcome"
+    assert packages.read_record(data_dir) == record
+
+    (folder / "guests.yaml").unlink()
+    removed = await install.install(installation.web, removed_package="acme_guests")
+
+    assert (removed["apps"], removed["packages"]) == (["jotter"], [])
+    assert not packages.read_record(data_dir)["wheels"]
+
+
+LEDGER = {
+    "__init__.py": "",
+    "app.py": """\
+from druks.apps import App, AppSettings
+
+
+class Ledger(App):
+    name = "ledger"
+
+    class Settings(AppSettings):
+        page_size: int = 20
+""",
+    "models.py": """\
+from druks.db import Model
+from druks.db.fields import EncryptedTextField, Secret
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import Mapped, mapped_column
+
+
+class Book(Model):
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner: Mapped[str] = mapped_column(ForeignKey("accounts.id"))
+    token: Mapped[Secret] = EncryptedTextField(default="")
+
+
+class Entry(Model):
+    code: Mapped[str] = mapped_column(primary_key=True)
+    book_id: Mapped[int] = mapped_column(ForeignKey("ledger_book.id"))
+""",
+    "routes.py": """\
+from druks.accounts import Account, current_account
+from fastapi import APIRouter, Depends
+
+from acme_ledger.models import Book, Entry
+
+router = APIRouter(prefix="/books")
+
+
+@router.get("")
+async def list_books() -> list[dict]:
+    return [
+        {"id": book.id, "token": book.token.decrypt(), "entries": len(entries)}
+        for book in await Book.all()
+        for entries in [await Entry.filter(book_id=book.id)]
+    ]
+
+
+@router.post("")
+async def add_book(account: Account = Depends(current_account)) -> int:
+    return (await Book.create(owner=account.id, token="new")).id
+""",
+    "dist/entry.js": "export default 1;",
+    "migrations/versions/ledger_0001.py": """\
+import sqlalchemy as sa
+from alembic import op
+
+revision = "ledger_0001"
+down_revision = None
+
+
+def upgrade():
+    op.create_table(
+        "ledger_book",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("owner", sa.String(), sa.ForeignKey("accounts.id"), nullable=False),
+        sa.Column("token", sa.LargeBinary(), nullable=False),
+        sa.Column("writes", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("next_id", sa.Integer(), sa.Computed("id + 1", persisted=True)),
+    )
+    op.create_table(
+        "ledger_entry",
+        sa.Column("code", sa.String(), primary_key=True),
+        sa.Column("book_id", sa.Integer(), sa.ForeignKey("ledger_book.id"), nullable=False),
+    )
+    op.create_table("ledger_kind", sa.Column("name", sa.String(), primary_key=True))
+    op.execute("INSERT INTO ledger_kind VALUES ('a; 100%')")
+    op.execute(
+        "CREATE FUNCTION ledger_count() RETURNS trigger LANGUAGE plpgsql AS "
+        "'BEGIN NEW.writes = NEW.writes + 1; RETURN NEW; END'"
+    )
+    op.execute(
+        "CREATE TRIGGER ledger_count BEFORE INSERT OR UPDATE ON ledger_book "
+        "FOR EACH ROW EXECUTE FUNCTION ledger_count()"
+    )
+    op.execute("commit;")
+""",
+}
+
+
+def make_migration(number: int, body: str) -> dict[str, str]:
+    name = f"ledger_{number:04d}"
+    lines = [
+        "import sqlalchemy as sa",
+        "from alembic import op",
+        f"revision = {name!r}",
+        f"down_revision = 'ledger_{number - 1:04d}'",
+        "def upgrade():",
+        f"    {body}",
+    ]
+    return {f"migrations/versions/{name}.py": "\n".join(lines) + "\n"}
+
+
+async def test_an_install_moves_the_tables_of_a_python_app_and_runs_its_migrations(
+    installation, client, folder, tmp_path, monkeypatch, apps_engine
+):
+    monkeypatch.setattr(installation.boxes, "has_own_python", True)
+    repository = tmp_path / "ledger"
+    files = dict(LEDGER)
+
+    def commit(**changes: str) -> dict[str, str]:
+        files.update(changes)
+        entry = "[druks.apps]\nledger = acme_ledger.app:Ledger\n"
+        made = commit_files(repository, "acme_ledger", files, entry_points=entry)
+        return {"repository": f"file://{repository}", "commit": made}
+
+    first = commit()
+    # The app ran in web before, at its first revision.
+    history = Config(str(_ALEMBIC_INI))
+    history.set_main_option(
+        "version_locations", str(repository / "acme_ledger" / "migrations" / "versions")
+    )
+    history.set_main_option("sqlalchemy.url", URL)
+    history.attributes["version_table"] = "alembic_version_ledger"
+    await asyncio.to_thread(command.upgrade, history, "head")
+    async with installation.engine.begin() as core:
+        owner = await core.scalar(text("SELECT id FROM accounts LIMIT 1"))
+        sealed = encrypt(b"of core", "ledger_book.token")
+        add = text("INSERT INTO ledger_book (owner, token) VALUES (:owner, :token)")
+        await core.execute(add, [{"owner": owner, "token": token} for token in (sealed, b"")])
+        await core.execute(text("DELETE FROM ledger_book WHERE id = 2"))
+        await core.execute(text("INSERT INTO ledger_entry VALUES ('one', 1), ('two', 1)"))
+
+    second = commit(
+        **make_migration(
+            2, "op.execute(\"INSERT INTO ledger_kind\\nSELECT 'b' WHERE 'a' LIKE '%a'\")"
+        )
+    )
+    done = await install.install(installation.web, **second)
+
+    assert (done["apps"], done["table_backups"]) == (["jotter", "ledger"], [])
+    books = "/api/ledger/books"
+    assert (await client.get(books)).json() == [{"id": 1, "token": "of core", "entries": 2}]
+    # The next id is the one that it would be in core.
+    assert (await client.post(books)).json() == 3
+    assert (await client.get("/app/ledger/entry.js")).text == "export default 1;"
+    listed = {app["name"]: app for app in (await client.get("/api/apps")).json()}
+    assert listed["ledger"]["hasFrontend"]
+
+    # A command of druks has no code of the app. It asks the box.
+    config = tmp_path / "druks.toml"
+    config.write_text(f"{WITHOUT_PROOF_APP}\n[apps.ledger]\nenabled = true\n")
+    settings = installation.settings
+    doctor = await asyncio.create_subprocess_exec(
+        *(sys.executable, "-m", "druks.cli", "doctor"),
+        env=os.environ
+        | {
+            "DRUKS_CONFIG": str(config),
+            "DRUKS_DATA_DIR": str(settings.data_dir),
+            "DRUKS_DATABASE_URL": URL,
+            "DRUKS_APPS_DATABASE_URL": settings.apps_database_url.get_secret_value(),
+            "DRUKS_APPS_BOX_IMAGE": settings.apps_box_image,
+        },
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    report, _ = await doctor.communicate()
+    assert re.search(r"✓  ledger:settings +coherent", report.decode()), report.decode()
+
+    def read_kinds() -> list[str]:
+        with apps_engine.connect() as connection:
+            return sorted(connection.scalars(text("SELECT name FROM ledger_kind")))
+
+    assert read_kinds() == ["a; 100%", "b"]
+    with apps_engine.connect() as connection:
+        # The trigger of the app ran in core, and not again for the move.
+        writes = connection.execute(text("SELECT writes, next_id FROM ledger_book ORDER BY id"))
+        assert writes.all() == [(1, 2), (1, 4)]
+    async with installation.engine.connect() as core:
+        assert await core.scalar(text("SELECT token FROM ledger_book")) == sealed
+    with apps_engine.connect() as connection:
+        rights = "SELECT has_table_privilege(:login, 'alembic_version_ledger', :right)"
+        login = get_login_name(apps_engine.url.database)
+        assert [
+            connection.scalar(text(rights), {"login": login, "right": right})
+            for right in ("SELECT", "UPDATE")
+        ] == [True, False]
+
+    third = commit(
+        **make_migration(3, "op.execute('ALTER TABLE ledger_kind\\nRENAME name TO title')")
+    )
+    with pytest.raises(InstallError, match="RENAME name TO title: renaming-column"):
+        await install.install(installation.web, **third)
+    assert read_kinds() == ["a; 100%", "b"]
+
+    def fail(manifests) -> None:
+        raise RuntimeError("no switch")
+
+    with monkeypatch.context() as broken, pytest.raises(RuntimeError, match="no switch"):
+        broken.setattr(install, "declare_watchers", fail)
+        await install.install(installation.web, is_confirmed=True, **third)
+    # The tables go back too, so the box of before still fits them.
+    assert read_kinds() == ["a; 100%", "b"]
+    assert len((await client.get(books)).json()) == 2
+
+    changed = await install.install(installation.web, is_confirmed=True, **third)
+
+    backups = [name.split("_2")[0] for name in changed["table_backups"]]
+    assert backups == [
+        "druks_backup.ledger_book",
+        "druks_backup.ledger_entry",
+        "druks_backup.ledger_kind",
+    ]
+    # The migrations ran, so the same commit again changes no table.
+    again = await install.install(installation.web, **third)
+    assert (again["table_changes"], again["table_backups"]) == ([], [])
+
+    with pytest.raises(InstallError, match="ledger do not fit its tables.*ledger_0003"):
+        await install.install(installation.web, **first)
+    reads = commit(**make_migration(4, "op.get_bind().execute(sa.text('SELECT 1')).all()"))
+    with pytest.raises(InstallError, match="ledger cannot become SQL"):
+        await install.install(installation.web, **reads)
+    assert len((await client.get(books)).json()) == 2
+
+    # A restart of web finds the box that runs.
+    manifest = install._declared["manifest"]
+    install._remove_declared(installation.web)
+    assert (await client.get("/app/ledger/entry.js")).status_code == 404
+    box = install.read_box(settings)
+    install.connect_running_box(installation.web, settings, box, manifest)
+    assert (await client.get("/app/ledger/entry.js")).status_code == 200
+
+    with monkeypatch.context() as named:
+        named.setitem(settings.apps, "ledger", {})
+        with pytest.raises(InstallError, match=r"Remove \[apps.ledger\]"):
+            await install.install(installation.web, removed_package="acme_ledger")
+    removed = await install.install(installation.web, removed_package="acme_ledger")
+
+    assert removed["apps"] == ["jotter"]
+    assert (await client.get("/app/ledger/entry.js")).status_code == 404
+    assert "ledger_book" in inspect(apps_engine).get_table_names()

@@ -2630,11 +2630,11 @@ records:
 def test_a_box_lists_the_changes_of_its_tables_and_makes_none(tmp_path, apps_engine):
     database_url = apps_engine.url.render_as_string(hide_password=False)
     with serve(tmp_path, database_url) as box:
-        before = box.call("POST", "/_druks/tables", b"{}")
+        before = box.call("POST", "/_druks/tables", b'{"core_revisions": {}}')
         assert (before.status_code, before.json()["code"]) == (409, "no_files")
         assert box.put_files({"ledger.yaml": LEDGER}).status_code == 200
 
-        listed = box.call("POST", "/_druks/tables", b"{}")
+        listed = box.call("POST", "/_druks/tables", b'{"core_revisions": {}}')
 
     assert listed.status_code == 200, listed.text
     [change] = [change for change in listed.json()["changes"] if change["app"] == "ledger"]
