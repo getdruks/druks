@@ -2655,11 +2655,14 @@ async def test_a_route_that_uses_what_only_core_has_says_so(client, box):
         ("open", "The apps box has no runs, so get_status()"),
         ("operators", "The apps box has only the accounts and the sign-ins that a request names"),
         ("sign-ins", "The apps box has only the accounts and the sign-ins that a request names"),
+        ("grant", "The apps box has only the accounts and the sign-ins that a request names"),
         ("stored", "The apps box has no content of a file"),
+        ("signed", "The apps box has no content of a file"),
     ):
+        logged = len(box.log.read_text())
         answer = await client.get(f"/api/probe/reads/{name}")
         assert (answer.status_code, answer.json()["error"]) == (500, "INTERNAL_ERROR")
-        assert f"NotInAppsBoxError: {reason}" in box.log.read_text()
+        assert f"NotInAppsBoxError: {reason}" in box.log.read_text()[logged:]
 
     streamed = await client.get("/api/probe/reads/stream")
     assert (streamed.status_code, "streams its answer" in streamed.json()["detail"]) == (502, True)
