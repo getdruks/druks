@@ -621,6 +621,16 @@ async def read_sign_ins(account: Account = Depends(current_account)) -> int:
     return len(await Github.list_for_account(account))
 
 
+@router.get("/grant")
+async def read_grant() -> bool:
+    return bool(await Github.get_grant())
+
+
+@router.get("/signed")
+async def sign_file() -> str:
+    return File(id="a", name="a.txt").get_signed_url()
+
+
 @router.get("/stored")
 async def store_file() -> None:
     await File(name="a.txt", content_type="text/plain", content=b"a").save(app="probe")
