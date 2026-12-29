@@ -425,16 +425,23 @@ describe('Inbox', () => {
     vi.mocked(api.inboxUpdates).mockResolvedValue([
       { file: 'rotate.yaml', kind: 'Workflow', at: parkedAt, title: 'Rotate keys', problems: ['Missing name.', 'Missing steps.'] },
       { file: 'incident.yaml', kind: 'Watcher', at: parkedAt, title: 'Incidents', problems: [] },
+      { file: 'reviewer.md', kind: 'Agent', at: parkedAt, title: 'Reviewer', problems: ['Missing label.'] },
       { collection: 'shared', at: parkedAt, title: 'Shared', syncFailure: 'Offline.' },
     ])
     renderApp('/')
-    fireEvent.click(await screen.findByRole('tab', { name: 'Updates 3' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Updates 4' }))
     expect(screen.getByText('Not valid. rotate.yaml has 2 problems.')).toBeTruthy()
     const file = screen.getByRole('heading', { name: 'The file is not valid' }).closest('section')!
     expect(within(file).getAllByRole('listitem').map(item => item.textContent)).toEqual(['Missing name.', 'Missing steps.'])
     expect(screen.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?file=rotate.yaml')
     fireEvent.click(screen.getByText('Does not run. Nothing takes its event.'))
     expect(screen.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?file=incident.yaml')
+    fireEvent.click(screen.getByText('reviewer.md has 1 problem.'))
+    expect(screen.getByRole('heading', { name: 'Problems in the Agent file' })).toBeTruthy()
+    const path = within(screen.getByRole('navigation', { name: 'Breadcrumb' }))
+    expect(path.getByRole('link', { name: 'Agents' }).getAttribute('href')).toBe('/agents')
+    expect(path.getByText('reviewer.md')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Open the file' })).toBeNull()
     fireEvent.click(screen.getByText('Did not sync. Offline.'))
     expect(screen.getByText('Druks could not sync Shared, so its skills stay as they were. Offline.')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Open Skills' }).getAttribute('href')).toBe('/settings/skills')

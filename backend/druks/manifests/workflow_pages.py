@@ -51,7 +51,8 @@ def list_names_with_page(account: Account) -> set[str]:
 
 async def list_files_to_fix(session: AsyncSession, account: Account) -> list[dict]:
     """Each file of the folder that an admin has to look at: an invalid file with its
-    problems, and the file of a watcher whose event nothing takes."""
+    problems, the file of a watcher whose event nothing takes, and an Agent file with a
+    problem."""
     manifests, problems = await asyncio.to_thread(folder.read_folder)
     identities = await asyncio.to_thread(folder.get_identities, problems)
     files = [
@@ -73,7 +74,19 @@ async def list_files_to_fix(session: AsyncSession, account: Account) -> list[dic
             # A file with a problem is in the list already.
             if part.is_idle and not part.problems
         )
-    return [{**file, "at": folder.get_changed_at(file["file"])} for file in files]
+    files = [{**file, "at": folder.get_changed_at(file["file"])} for file in files]
+    agent_problems = await Agent.list_file_problems(session)
+    files.extend(
+        {
+            "file": file,
+            "kind": "Agent",
+            "title": spec.make_label(file.removesuffix(".md")),
+            "problems": file_problems,
+            "at": datetime.fromtimestamp(folder.get_agent_file(file).lstat().st_mtime, UTC),
+        }
+        for file, file_problems in agent_problems.items()
+    )
+    return files
 
 
 # The runs that a workflow's page lists at once.

@@ -1660,8 +1660,21 @@ async def test_a_notice_that_another_delivery_claimed_is_not_shown_twice(
 
 
 async def test_move_adds_the_lessons_text_to_the_end_of_the_instructions(
-    tmp_path: Path, druks_db, agent, owner
+    tmp_path: Path, manifests, druks_db, agent, owner
 ):
+    path = manifests / "release.md"
+    path.write_text("""\
+---
+apiVersion: druks/v1
+kind: Agent
+name: release-manager
+label: Release manager
+description: Releases apps.
+---
+
+Open the release pull request.
+""")
+    await Agent.load_files(druks_db)
     owner.role = "member"
     member = await Account.get_or_create(druks_db, "member@example.com")
     tags = await _add_lesson(druks_db, agent, member, "Tag the release.")
@@ -1704,6 +1717,7 @@ async def test_move_adds_the_lessons_text_to_the_end_of_the_instructions(
     await druks_db.refresh(agent)
     tags, elsewhere = await _read(druks_db, tags), await _read(druks_db, elsewhere)
     assert agent.instructions == "Open the release pull request.\n\nTag the release."
+    assert path.read_text().endswith(f"---\n\n{agent.instructions}\n")
     assert (tags.state, tags.retired_by, tags.decided_by, tags.corrected_by) == (
         LessonState.MOVED,
         owner.id,

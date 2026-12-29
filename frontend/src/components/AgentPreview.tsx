@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { RotateCcw } from 'lucide-react'
 
-import type { Account, Agent, AgentBilling } from '../api/types'
+import type { Account, Agent, AgentBilling, AgentDraft } from '../api/types'
 import { chatApi } from '../chat/api'
 import type { Conversation } from '../chat/state'
 import { canTalkToAgent } from '../lib/agents'
@@ -13,7 +13,7 @@ import { Button } from './Control'
 
 export function AgentPreview({ agent, draft, account, previewAgentId, previewStored, billing, billingError, disabled, onPendingChange, onPreviewAgentId }: {
   agent?: Agent
-  draft: Omit<Agent, 'id' | 'slug'>
+  draft: AgentDraft
   account: Account
   previewAgentId: string | null
   previewStored: boolean

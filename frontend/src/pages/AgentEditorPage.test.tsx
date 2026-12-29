@@ -15,7 +15,7 @@ import { AgentEditorPage } from './AgentEditorPage'
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const member: Account = { id: 'member', username: 'member@example.com', isDefault: false, role: 'member' }
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
-const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', numberId: null, parentId: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', number: null, workflows: [] }
+const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', numberId: null, parentId: null, fileName: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', number: null, workflows: [] }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600 }
 
@@ -437,6 +437,16 @@ it('keeps checkbox focus when a skill moves into or out of Chosen', async () => 
   expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: /testing/ }))
   fireEvent.click(document.activeElement!)
   expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: /testing/ }))
+})
+
+it('keeps an agent from a file available to Everyone', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, fileName: 'reviewer.md' })
+  renderEditor(member, agent.id)
+  const onlyYou = await screen.findByRole('radio', { name: /^Only you/ })
+  expect(onlyYou).toHaveProperty('disabled', true)
+  expect(screen.getByRole('radio', { name: /^Everyone/ })).toHaveProperty('checked', true)
+  const help = screen.getByText('This agent comes from a file on the server, so it is for Everyone.')
+  expect(onlyYou.getAttribute('aria-describedby')).toBe(help.id)
 })
 
 it('marks taken channels and warns the member before a private save clears the channel', async () => {

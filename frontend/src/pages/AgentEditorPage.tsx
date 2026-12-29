@@ -5,7 +5,7 @@ import { Link, useLocation, useSearch } from 'wouter'
 
 import { api } from '../api/client'
 import { chatApi } from '../chat/api'
-import type { Account, Agent, AgentBilling, AgentListEntry, AgentService, AgentUsage, SkillCollection } from '../api/types'
+import type { Account, Agent, AgentBilling, AgentDraft, AgentListEntry, AgentService, AgentUsage, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { AgentPreview } from '../components/AgentPreview'
 import { Button, Select } from '../components/Control'
@@ -18,8 +18,6 @@ import { scheduleCadence } from '../lib/cron'
 import { initials } from '../lib/format'
 import { harnessLabel, payerLabel, subscriptionPlan } from '../lib/harnessDisplay'
 import '../agents.css'
-
-type AgentDraft = Omit<Agent, 'id' | 'slug'>
 
 const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif']
 const SKILL_NOT_ENABLED = 'Not enabled in Settings → Skills. Remove it to save.'
@@ -134,7 +132,9 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   })
   // A kept draft takes the parent of the read, unless the person chose another one.
   const keptParentId = savedDraft && savedDraft.draft.parentId !== savedDraft.original.parentId ? savedDraft.draft.parentId : original.parentId
-  const [draft, setDraft] = useState<AgentDraft>({ ...original, ...savedDraft?.draft, parentId: keptParentId })
+  // A kept draft cannot make the agent of a file private.
+  const keptIsPrivate = agent?.fileName ? false : (savedDraft?.draft ?? original).isPrivate
+  const [draft, setDraft] = useState<AgentDraft>({ ...original, ...savedDraft?.draft, parentId: keptParentId, isPrivate: keptIsPrivate })
   const [lastFilled, setLastFilled] = useState(savedDraft?.lastFilled ?? original)
   const [savedAt, setSavedAt] = useState<string | null>(savedDraft?.savedAt ?? null)
   const [saving, setSaving] = useState(false)
@@ -423,7 +423,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
           <fieldset className="agents-choices" disabled={busy}>
             <legend className="mcp-sr-only">Who can use it</legend>
             <label className="druks-choice-card">
-              <input type="radio" name="access" value="private" checked={draft.isPrivate} onChange={() => change({ isPrivate: true })} />
+              <input type="radio" name="access" value="private" checked={draft.isPrivate} disabled={Boolean(agent?.fileName)} aria-describedby={agent?.fileName ? 'agent-access-help' : undefined} onChange={() => change({ isPrivate: true })} />
               <Lock aria-hidden="true" />
               <span className="druks-choice-card__title">Only {draft.ownerId === account.id ? 'you' : 'the owner'}</span>
               <span className="druks-choice-card__text">{draft.ownerId === account.id ? 'Only you can see it. It runs on your own Claude or ChatGPT plan, or on the shared API key for a tool that takes no plan.' : "Only the owner can see it. It runs on the owner's Claude or ChatGPT plan, or on the shared API key for a tool that takes no plan."}</span>
@@ -435,6 +435,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               <span className="druks-choice-card__text">Everyone can find it and chat with it, in Druks and in Slack. It runs on the shared API key.</span>
             </label>
           </fieldset>
+          {agent?.fileName && <p className="druks-field-help" id="agent-access-help">This agent comes from a file on the server, so it is for Everyone.</p>}
           {!draft.isPrivate && (<>
             <div className="druks-field-group agents-field">
               <label htmlFor="agent-channel">Slack channel <span className="agents-optional">· optional, set by an admin</span></label>

@@ -15,6 +15,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from druks.accounts.dependencies import current_account, resolve_single_operator
 from druks.accounts.exceptions import AuthConfigurationError
 from druks.accounts.routes import router as auth_router
+from druks.agents.models import Agent
 from druks.agents.routes import media_router as agents_media_router
 from druks.agents.routes import router as agents_router
 from druks.api.artifacts import router as artifacts_router
@@ -126,6 +127,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # match its App file. web changes no table; only druks init-db does.
         async with app.state.engine.connect() as connection:
             await connection.run_sync(check_file_tables)
+        async with session_scope(app.state.engine) as session:
+            await Agent.load_files(session)
         # DBOS runs embedded here. This process serves HTTP and also executes
         # durable workflows. Tests pre-populate app.state.engine and never reach
         # here. They drive DBOS through their own fixtures.

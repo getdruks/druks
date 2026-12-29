@@ -1,4 +1,4 @@
-"""The shape of the five kinds of manifest file: App, Workflow, Step, Service and
+"""The shape of the six kinds of manifest file: Agent, App, Workflow, Step, Service and
 Watcher. A model decides only what one file can decide by itself. It does not resolve
 a name that points to another part."""
 
@@ -89,6 +89,10 @@ def refuse_a_name_twice(parts: list) -> list:
     return parts
 
 
+def keep_each_once(names: list[str]) -> list[str]:
+    return list(dict.fromkeys(names))
+
+
 def make_label(name: str) -> str:
     """The label that Druks shows for ``name`` when the file gives none: ``compared_at``
     is "Compared at", and the Workflow file ``osv-scan`` is "Osv scan"."""
@@ -127,10 +131,15 @@ Slug = Annotated[
         "is not a slug. Use lowercase letters, digits and underscores, such as cloudflare.",
     ),
 ]
+AGENT_SLUG_PATTERN = r"[a-z0-9]+(-[a-z0-9]+)*"
+AgentSlug = Annotated[
+    str,
+    named(AGENT_SLUG_PATTERN, "is not the slug of an agent. Give a slug such as release-manager."),
+]
 WorkflowAgent = Annotated[
     str,
     named(
-        r"[a-z0-9]+(-[a-z0-9]+)*|\{\{\s*(workflow|record)\.[a-z][a-z0-9_]*\s*\}\}",
+        AGENT_SLUG_PATTERN + r"|\{\{\s*(workflow|record)\.[a-z][a-z0-9_]*\s*\}\}",
         "is not the slug of an agent or a single read. Give a slug such as release-manager, "
         "or read one agent as {{ workflow.<input> }} or {{ record.<field> }}.",
     ),
@@ -1480,6 +1489,30 @@ def list_declarations(
 
 class Manifest(Part):
     api_version: Literal["druks/v1"]
+
+
+class Agent(Manifest):
+    """The keys of an Agent file, and the text below them as ``instructions``. As in the
+    other kinds, ``name`` is the slug and ``label`` is the name that people read."""
+
+    kind: Literal["Agent"]
+    name: AgentSlug
+    label: Annotated[str, pydantic.StringConstraints(strip_whitespace=True, min_length=1)]
+    description: str
+    skills: Annotated[list[str], AfterValidator(keep_each_once)] = []
+    services: Annotated[list[str], AfterValidator(keep_each_once)] = []
+    parent: AgentSlug | None = None
+    instructions: str
+
+    @field_validator("parent")
+    @classmethod
+    def refuse_itself_as_parent(cls, parent: str | None, info: ValidationInfo) -> str | None:
+        if parent and parent == info.data.get("name"):
+            raise PydanticCustomError(
+                "own_parent",
+                "An agent cannot be its own parent. Give another slug, or remove parent.",
+            )
+        return parent
 
 
 class App(Manifest):

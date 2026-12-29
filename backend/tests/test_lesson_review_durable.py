@@ -145,14 +145,15 @@ async def test_a_reply_gets_one_review_once_the_agent_answered_and_the_chat_went
     # An earlier delivery of the same reply waits for its review already, and its wait
     # would end during the next turn.
     await service.queue_review(conversation.id)
-    await asyncio.sleep(QUIET_SECONDS * 0.5)
+    # The wait of the delivery is much longer than the turn. A slow machine must not end it.
+    monkeypatch.setattr(constants, "LESSON_REVIEW_QUIET_SECONDS", QUIET_SECONDS * 3)
     answers = []
 
     async def acknowledge_messages(conversation_id):
         return True
 
     async def deliver_turns(conversation_id):
-        await asyncio.sleep(QUIET_SECONDS * 0.75)
+        await asyncio.sleep(QUIET_SECONDS * 1.25)
         answers.append(
             await _write(engine, conversation, "Here they are in English.", MessageRole.ASSISTANT)
         )

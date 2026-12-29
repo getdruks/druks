@@ -111,7 +111,8 @@ def main() -> None:
         "manifest",
         help=(
             "Check the shape, the names and the scripts of each manifest file: an App, "
-            "a Workflow, a Step, a Service or a Watcher. Needs no database, except --step."
+            "a Workflow, a Step, a Service or a Watcher. Check only the shape of an Agent "
+            "file. Needs no database, except --step."
         ),
     )
     manifest_parser.add_argument("files", nargs="+", metavar="file", help="A manifest file.")

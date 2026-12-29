@@ -1,8 +1,10 @@
-"""The files of the manifests folder, as an admin reads and changes them on the Workflows
-page. Druks loads a file only when it starts, so the folder can differ from what this
-process runs."""
+"""The files of the manifests folder, as the Workflows page and the Agents page read and
+change them. Druks loads a file only when it starts, so the folder can differ from what
+this process runs."""
 
 import asyncio
+import contextlib
+import hashlib
 import os
 import re
 import tempfile
@@ -14,15 +16,86 @@ import pydantic
 import yaml
 
 from druks import registry
-from druks.exceptions import ObjectNotFound
+from druks.exceptions import ObjectNotFound, ValidationError
 from druks.locks import lock
 from druks.settings import get_settings
 
 from . import check, spec
+from .constants import FOLDER_LOCK
 from .exceptions import ManifestError
 
-# A save and a remove each check the folder and then change it, so one runs at a time.
-FOLDER_LOCK = "manifests"
+
+def get_agent_file(file_name: str) -> Path:
+    """The path of the Agent file ``file_name``. The name comes from a file that
+    ``read_agent_files`` read, and never from a browser."""
+    return get_settings().manifests_dir / file_name
+
+
+def read_agent_files(
+    loaded_file_names: set[str],
+) -> tuple[dict[str, tuple[spec.Agent, str]], dict[str, list[str]]]:
+    """Each Agent file of the folder by file name, with the hash of its bytes. Then the
+    problems of each Agent file that is not valid, by file name. A Markdown file is an
+    Agent file when its keys give ``kind: Agent``. A file of ``loaded_file_names`` is the
+    file of an agent, so it is not valid when Druks cannot read it as an Agent file. Two
+    files that name one agent are both not valid, because neither is the file of the
+    agent."""
+    files = {}
+    problems: dict[str, list[str]] = {}
+    for path in sorted(get_settings().manifests_dir.glob("*.md")):
+        text = ""
+        if path.is_file() and not path.is_symlink():
+            # A file that Druks cannot open, or that is no UTF-8 text, has no text here.
+            with contextlib.suppress(OSError, UnicodeDecodeError):
+                data = path.read_bytes()
+                text = data.decode().replace("\r\n", "\n")
+        kind, _ = get_identity(text.partition("\n---\n")[0])
+        if text.startswith("---\n") and kind == "Agent":
+            try:
+                files[path.name] = check.parse_agent(text), hashlib.sha256(data).hexdigest()
+            except ManifestError as error:
+                problems[path.name] = str(error).splitlines()
+        elif path.name in loaded_file_names:
+            problems[path.name] = [
+                "Druks cannot read this file as an Agent file. Save it as a file of UTF-8 "
+                "text that starts with a line of three hyphens and gives kind: Agent."
+            ]
+    manifests = {file_name: manifest for file_name, (manifest, _) in files.items()}
+    for file_name, refusal in check.list_agents_of_two_files(manifests).items():
+        del files[file_name]
+        problems[file_name] = [refusal]
+    return files, problems
+
+
+def read_agent_file(file_name: str, file_hash: str) -> spec.Agent:
+    """The agent that the Agent file ``file_name`` declares. Raise ``ValidationError`` when
+    the folder does not hold the bytes with ``file_hash``, which Druks loaded or wrote, so
+    that a save keeps a change that someone made on the server."""
+    path = get_agent_file(file_name)
+    data = path.read_bytes() if path.is_file() else b""
+    if hashlib.sha256(data).hexdigest() != file_hash:
+        raise ValidationError(
+            f"The file {file_name} changed on the server. Druks loads it at its next start. "
+            "Then make your change again."
+        )
+    return check.parse_agent(data.decode().replace("\r\n", "\n"))
+
+
+def write_agent_file(file_name: str, manifest: spec.Agent) -> str:
+    """Replace the Agent file ``file_name`` with ``manifest`` and return the hash of the
+    new bytes. The caller holds the lock of the folder, and ``read_agent_file`` found the
+    bytes that Druks knows."""
+    fields = manifest.model_dump(by_alias=True, exclude_defaults=True, exclude={"instructions"})
+    frontmatter = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True)
+    text = f"---\n{frontmatter}---\n\n{manifest.instructions}\n"
+    write_file(get_agent_file(file_name), text)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def remove_agent_file(file_name: str) -> None:
+    """Remove the Agent file ``file_name`` from the folder, when the folder has it. The
+    deleted agent keeps the text. The caller holds the lock of the folder."""
+    get_agent_file(file_name).unlink(missing_ok=True)
 
 
 def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, list[str]]]:

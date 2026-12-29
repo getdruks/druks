@@ -347,17 +347,19 @@ class Lesson(Model, Uuid7Pk):
 
     async def move(self, session: AsyncSession, *, moved_by: Account) -> None:
         """Add the lesson's text to the end of the agent's instructions."""
-        await self._lock_accepted(session)
-        if self.state != LessonState.ACCEPTED:
-            raise ValidationError(
-                f"The lesson is {self.state}. Only an accepted lesson moves to the instructions."
-            )
-        agent = await session.get(Agent, self.agent_id)
-        agent.instructions = "\n\n".join(filter(None, (agent.instructions.rstrip(), self.text)))
-        self.state = LessonState.MOVED
-        self.retired_by = moved_by.id
-        self.retired_at = self.utc_now()
-        await session.flush()
+        async with Agent.lock_with_folder(session, self.agent_id) as agent:
+            await self._lock_accepted(session)
+            if self.state != LessonState.ACCEPTED:
+                raise ValidationError(
+                    f"The lesson is {self.state}. Only an accepted lesson moves to the "
+                    "instructions."
+                )
+            agent.instructions = "\n\n".join(filter(None, (agent.instructions.rstrip(), self.text)))
+            await agent.write_file(session)
+            self.state = LessonState.MOVED
+            self.retired_by = moved_by.id
+            self.retired_at = self.utc_now()
+            await session.flush()
         logger.info(
             "Lesson %s of agent %s is moved to the instructions by %s.",
             self.id,

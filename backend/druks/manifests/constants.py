@@ -2,6 +2,8 @@ import re
 
 from jinja2 import TemplateError
 
+# A save and a remove each check the folder and then change it, so one runs at a time.
+FOLDER_LOCK = "manifests"
 # A length or a count that Postgres and Python both hold.
 LARGEST_LIMIT = 2**31 - 1
 TYPES = (
