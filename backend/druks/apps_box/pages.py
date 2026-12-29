@@ -26,11 +26,13 @@ from druks.durable.enums import RunState
 from druks.durable.exceptions import FatalError
 from druks.durable.models import Run
 from druks.durable.schemas import SubjectSummary
+from druks.files.models import FileRecord
 from druks.manifests import pages as file_pages
 from druks.ui.blocks import Follows
 from druks.ui.page import PageRoute
 
 from . import routes as box_routes
+from .copies import read_copies
 from .exceptions import BoxDownError
 from .schemas import PageNeeds, RowRun, RowStatus
 
@@ -90,7 +92,11 @@ def make_page_router(form_types: list[str], app: type[App]) -> APIRouter:
         account: Account = Depends(current_account),
         conversation: Conversation | None = Depends(current_conversation),
     ) -> Response:
-        call = box_routes.describe_request(app.box, app, request, account, conversation)
+        copies = await read_copies(session, accounts=[account.id])
+        copies["deleted_files"] = await FileRecord.get_deletion_times(session, app.name)
+        call = box_routes.describe_request(
+            app.box, app, request, account, conversation, copies=copies
+        )
         if app.has_app_file:
             needs = await _read_needs(session, app, form_types, account)
             call["needs"] = needs.model_dump(mode="json")
@@ -188,6 +194,7 @@ async def _list_summaries(
     *,
     subject_id: str | None = None,
 ) -> list[BoxSummary]:
+    copies = await read_copies(session, accounts=[account.id] if account else [])
     # The box can take long.
     await session.commit()
     request = {
@@ -200,7 +207,7 @@ async def _list_summaries(
         "headers": [],
         "body": "",
         "account_id": account and account.id,
-        "account": box_routes.dump_caller(account) if account else None,
+        "copies": copies,
         # A read starts nothing.
         "refuses_starts": True,
         "caller": {},
@@ -237,7 +244,10 @@ async def read_box(app: type[App], reading: Awaitable[T]) -> T:
 
 
 async def count_pages(
-    apps: Sequence[type[App]], waiting: dict[str, list[dict]], account: Account
+    session: AsyncSession,
+    apps: Sequence[type[App]],
+    waiting: dict[str, list[dict]],
+    account: Account,
 ) -> dict[str, dict[str, int]]:
     """The number beside each page of ``apps``, by the name of the app and the address of the
     page. ``waiting`` holds the subject of each question for the account, by app. An app whose
@@ -247,7 +257,8 @@ async def count_pages(
         request = {
             "app": app.name,
             "release": app.box.release,
-            "account": box_routes.dump_caller(account),
+            "account_id": account.id,
+            "copies": copies,
             "waiting": waiting[app.name],
         }
         try:
@@ -256,6 +267,9 @@ async def count_pages(
             logger.warning("The app %s shows no page counts. %s", app.name, error)
             return {}
 
+    copies = await read_copies(session, accounts=[account.id])
+    # A box can take seconds to answer.
+    await session.commit()
     asked = [app for app in apps if waiting.get(app.name)]
     counts = await asyncio.gather(*(count(app) for app in asked))
     return {app.name: pages for app, pages in zip(asked, counts, strict=True)}

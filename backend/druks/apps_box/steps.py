@@ -84,7 +84,8 @@ def find_workflow(kind: str) -> type[Workflow]:
 async def check_start_input(workflow: type[Workflow], input_: dict) -> None:
     """Refuse a start that names a user or a file that ``workflow`` cannot take. The box
     checked the rest of ``input_``."""
-    if any(input_.get(name) for name in workflow._checked_inputs):
+    types = workflow._checked_inputs
+    if any(input_.get(name) for name, type_ in types.items() if type_ in ("user", "file")):
         await DBOS.run_step_async(
             StepOptions(name=f"{workflow.kind}.check_input", **CHECK_RETRIES),
             check_input,
@@ -103,6 +104,24 @@ async def check_input(kind: str, input_: dict) -> None:
             await actions.check_users_and_files(session, app, workflow._checked_inputs, input_)
     except HTTPException as error:
         raise FatalError(error.detail) from error
+
+
+async def check_values(run: Workflow, values: list[dict]) -> list[dict]:
+    """``values``, the users and the files that a step writes, each with the ``refusal`` of
+    web, or None for a value that the app of ``run`` can take."""
+    app = registry.get_app(run.app)
+    checked = []
+    async with step_session() as session:
+        for entry in values:
+            name, refusal = entry["name"], None
+            try:
+                await actions.check_users_and_files(
+                    session, app, {name: entry["type"]}, {name: entry["value"]}
+                )
+            except HTTPException as error:
+                refusal = error.detail
+            checked.append(entry | {"refusal": refusal})
+    return checked
 
 
 def get_step_name(operation: dict) -> str:

@@ -7,7 +7,6 @@ import logging
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from functools import cache
-from typing import NoReturn
 from urllib.parse import unquote
 
 from blinker import default_namespace
@@ -341,10 +340,9 @@ def describe_subscriptions(owner: type[App] | type[Workflow]) -> list[dict]:
 
 async def count_pages(request: schemas.CountsRequest) -> dict[str, int]:
     """The number beside each page of an App file, by the address of the page."""
-    async with step_session():
-        return await count_waiting_rows(
-            registry.get_app(request.app), request.waiting, Account(**request.account.model_dump())
-        )
+    async with step_session() as session:
+        account = await session.get_one(Account, request.account_id)
+        return await count_waiting_rows(registry.get_app(request.app), request.waiting, account)
 
 
 @cache
@@ -355,7 +353,7 @@ def get_api(app: type[App] | None) -> FastAPI:
         openapi_url=None, dependencies=[Depends(commit_before_response, scope="function")]
     )
     add_error_handlers(api)
-    api.dependency_overrides[current_account] = refuse_account
+    api.dependency_overrides[current_account] = get_caller
     if not app:
         api.include_router(get_workflow_routes())
         return api
@@ -374,10 +372,9 @@ def list_own_routers(app: type[App]) -> list[APIRouter]:
     ]
 
 
-async def refuse_account() -> NoReturn:
-    raise NotInAppsBoxError(
-        "A route in the apps box has no current_account. Read current_account_id."
-    )
+async def get_caller(session: SessionDep) -> Account | None:
+    """The ``current_account`` of a route. Core let the caller through."""
+    return await Account.get_current(session)
 
 
 def list_header_names(dependant: Dependant) -> list[str]:

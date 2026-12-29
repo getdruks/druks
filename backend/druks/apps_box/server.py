@@ -17,6 +17,7 @@ from druks.settings import get_settings
 from druks.workflows import Workflow
 
 from . import requests, schemas
+from .copies import save_copies
 from .exceptions import CallRefusedError, FilesRefusedError
 from .loader import load_files
 from .polls import poll
@@ -134,6 +135,7 @@ def create_app(release_name: str) -> SignatureMiddleware:
     @app.post("/_druks/requests")
     async def post_request(request: schemas.RouteRequest) -> dict:
         release.check_app(request.app, request.release)
+        await save_copies(request.copies)
         return await requests.run_route(request)
 
     @app.post("/_druks/webhooks")
@@ -144,21 +146,25 @@ def create_app(release_name: str) -> SignatureMiddleware:
     @app.post("/_druks/events")
     async def post_event(request: schemas.EventRequest) -> dict:
         release.check_app(request.app, request.release)
+        await save_copies(request.copies)
         return await requests.run_event(request)
 
     @app.post("/_druks/pages")
     async def post_page(request: schemas.RouteRequest) -> dict:
         release.check_app(request.app, request.release)
+        await save_copies(request.copies)
         return await requests.run_route(request)
 
     @app.post("/_druks/summaries")
     async def post_summaries(request: schemas.SummariesRequest) -> dict:
         release.check_app(request.app, request.release)
+        await save_copies(request.copies)
         return {"summaries": await requests.list_summaries(request)}
 
     @app.post("/_druks/counts")
     async def post_counts(request: schemas.CountsRequest) -> dict:
         release.check_app(request.app, request.release)
+        await save_copies(request.copies)
         return {"counts": await requests.count_pages(request)}
 
     @app.post("/_druks/timers")
@@ -204,6 +210,7 @@ def create_app(release_name: str) -> SignatureMiddleware:
     @app.post("/_druks/runs/{run_id}/step")
     async def post_step(run_id: str, call: schemas.StepCall, request: Request) -> dict:
         workflow = release.get_workflow(call.run.kind, call.run.release)
+        await save_copies(call.copies)
         # Core lost the connection of a call that still runs, and calls again. Two copies of
         # one step must not run together.
         while running := steps.get(run_id):

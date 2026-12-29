@@ -14,6 +14,7 @@ import httpx
 import httpx2
 import pytest
 from conftest import (
+    change_app_file_tables,
     connect_service,
     finish_agent_run,
     make_test_note,
@@ -43,7 +44,6 @@ from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.models import Artifact, Run
-from druks.manifests.tables import change_file_tables
 from druks.mcp import server
 from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import InvalidAgentToolError
@@ -1441,7 +1441,7 @@ async def test_an_agent_lists_the_rows_of_a_record_with_the_arguments_of_its_too
     (manifests / "vendor-lists.yaml").write_text(vendors.replace("vendor_review", "vendor_lists"))
     shutil.copy(Path(__file__).parent / "mailgun.yaml", manifests)
     loader.load_installed_apps()
-    await (await druks_db.connection()).run_sync(change_file_tables)
+    await (await druks_db.connection()).run_sync(change_app_file_tables)
     table = sys.modules["druks_manifest_vendor_lists.manifest"].Vendor.__table__
     billing, search = [
         await druks_db.scalar(

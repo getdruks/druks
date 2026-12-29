@@ -13,14 +13,16 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from alembic import command
 from druks.apps_box import client
 from druks.apps_box.answers import get_retry_position
-from druks.apps_box.models import AppsBase, Receipt
+from druks.apps_box.models import Receipt
 from druks.apps_box.signature import is_signed, sign
-from druks.database import create_engine_from_url
+from druks.database import create_engine_from_url, get_apps_box_history
 from druks.durable.exceptions import FatalError
 from druks.testing import TEST_DATABASE_URL, worker_name
 from sqlalchemy import Engine, make_url, select, text
@@ -39,6 +41,15 @@ runs:
 steps:
   - {name: hello, run: echo hello}
 """
+
+
+ACCOUNT = {
+    "id": "account-1",
+    "username": "one@example.com",
+    "kind": "operator",
+    "role": "member",
+    "timezone": "Asia/Kolkata",
+}
 
 
 def write_app(
@@ -107,6 +118,7 @@ class Box:
         call = {
             "run": {"id": run_id, "kind": kind, "release": release, "attempt": 1},
             "account_id": "account-1",
+            "copies": {"accounts": [ACCOUNT]},
             "started_at": "2026-03-01T10:00:00Z",
             "timezone": "Asia/Kolkata",
             "history": list(history),
@@ -425,7 +437,7 @@ load_files(json.load(sys.stdin))
 tables = [
     table
     for name, table in Base.metadata.tables.items()
-    if name.startswith(("bulletin_", "probe_", "diary_", "errands_", "inbox_"))
+    if name.startswith(("bulletin_", "probe_", "diary_", "errands_", "guests_", "inbox_"))
 ]
 Base.metadata.create_all(
     create_engine_from_url(settings.database_url.get_secret_value()), tables=tables
@@ -513,6 +525,9 @@ PROBE_PROMPTS = {
 }
 PROBE_ROUTES = """\
 from druks.accounts import Account, current_account
+from druks.db import db_session
+from druks.files import File
+from druks.services.github import Github
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import StreamingResponse
 
@@ -557,8 +572,24 @@ async def read_open() -> dict:
 
 
 @router.get("/account")
-async def read_account(account: Account = Depends(current_account)) -> str:
-    return account.username
+async def read_account(account: Account = Depends(current_account)) -> dict:
+    current = await Account.get_current(db_session())
+    return {"username": account.username, "role": current.role}
+
+
+@router.get("/operators")
+async def read_operators() -> int:
+    return len(await Account.list_operators(db_session()))
+
+
+@router.get("/sign-ins")
+async def read_sign_ins(account: Account = Depends(current_account)) -> int:
+    return len(await Github.list_for_account(account))
+
+
+@router.get("/stored")
+async def store_file() -> None:
+    await File(name="a.txt", content_type="text/plain", content=b"a").save(app="probe")
 
 
 @router.get("/stream")
@@ -632,6 +663,7 @@ class Pings(Webhook):
 PROBE_SUBSCRIBERS = """\
 from datetime import datetime
 
+from druks.services import Connection
 from druks.signals import subscribe
 
 from probe_code.models import Counter
@@ -680,8 +712,9 @@ async def book(booking_uid: str, starts_at: datetime, **facts) -> None:
 
 
 @subscribe("gmail.email_received", sender="bo@example.com")
-async def count_mail(**facts) -> None:
-    await Counter.create(count=555)
+async def count_mail(sign_in: str, **facts) -> None:
+    if (await Connection.get_or_none(sign_in)).login:
+        await Counter.create(count=555)
 
 
 @subscribe("postiz.order_read")
@@ -755,10 +788,12 @@ from datetime import datetime
 from itertools import chain, repeat
 from typing import Literal
 
+from druks.accounts import Account
 from druks.chat.workflows import ImproveInstructions
 from druks.exceptions import PermissionDenied
-from druks.db import atomic
+from druks.db import atomic, db_session
 from druks.sandbox import Sandbox, SandboxSecret
+from druks.services import Connection
 from druks.signals import publish
 from druks.ui import Markdown
 from druks.workflows import (
@@ -946,8 +981,23 @@ class ReadSubject(Probe):
 
 
 class ReadAccount(Probe):
-    async def run_multistep(self) -> None:
-        self.account
+    async def run_multistep(self) -> dict:
+        return {"run": self.account.username, "step": await self.read_current()}
+
+    @step
+    async def read_current(self) -> str:
+        return (await Account.get_current(db_session())).username
+
+
+class ReadSignIn(Workflow):
+    subject = Connection
+
+    async def run_multistep(self) -> str:
+        return await self.read_login()
+
+    @step
+    async def read_login(self) -> str:
+        return (await self.subject).login
 
 
 class Together(Probe):
@@ -1428,6 +1478,82 @@ instructions:
     prompt: "Advise {{ workflow.host }}."
     outputs: [{name: advice, type: text}]
 """
+GUESTS = """\
+apiVersion: druks/v1
+kind: App
+name: guests
+records:
+  - name: Guest
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: host, type: user}
+      - {name: photo, type: file}
+  - name: Mailbox
+    fields:
+      - {name: mailbox, type: gmail, key: true}
+      - {name: note, type: text}
+  - name: Party
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: seats, type: Seat, many: true}
+  - name: Seat
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: host, type: user}
+      - {name: note, type: text}
+workflows:
+  - name: welcome
+    record: Guest
+    runs: {onRecordAdd: true}
+    inputs: [{name: host}, {name: photo}]
+    steps:
+      - {name: welcome, outputs: [{name: line, type: text, value: "Hi {{ record.host }}"}]}
+    outputs: [{name: line}]
+  - name: draw
+    record: Guest
+    steps:
+      - {name: draw, run: draw, outputs: [{name: photo}]}
+  - name: open
+    record: Mailbox
+    runs: {onDemand: true}
+    steps:
+      - {name: open, outputs: [{name: note, value: open}]}
+  - name: invite
+    record: Guest
+    steps:
+      - {name: invite, run: invite, outputs: [{name: host}, {name: photo, optional: true}]}
+  - name: suggest
+    record: Guest
+    steps:
+      - {name: suggest, instruction: suggest}
+  - name: grade
+    steps:
+      - {name: grade, instruction: grade}
+  - name: borrow
+    record: Guest
+    steps:
+      - {name: borrow, uses: find-a-host}
+  - name: seat
+    record: Party
+    steps:
+      - {name: seat, run: seat, outputs: [{name: seats}]}
+instructions:
+  - name: suggest
+    prompt: "Suggest a host."
+    outputs: [{name: person, type: text}, {name: host, value: "{{ workflow.person }}"}]
+  - name: grade
+    prompt: "Grade the host."
+    outputs: [{name: mark, type: text}, {name: points, type: number, value: "{{ workflow.mark }}"}]
+"""
+FIND_A_HOST = """\
+apiVersion: druks/v1
+kind: Workflow
+name: find-a-host
+runs: {onDemand: true}
+steps:
+  - {name: find, outputs: [{name: host, type: user, value: "bo@example.com"}]}
+outputs: [{name: host}]
+"""
 INBOX = """\
 apiVersion: druks/v1
 kind: App
@@ -1566,6 +1692,8 @@ outputs: [{name: grade}]
 FILES = BULLETIN | {
     "ask-for-a-test.yaml": ASK_FOR_A_TEST,
     "errands.yaml": ERRANDS,
+    "guests.yaml": GUESTS,
+    "find-a-host.yaml": FIND_A_HOST,
     "inbox.yaml": INBOX,
     "sort.yaml": SORT,
     "watch.yaml": WATCH,
@@ -1586,7 +1714,7 @@ FILES = BULLETIN | {
 
 @pytest.fixture(scope="module")
 def apps_engine() -> Iterator[Engine]:
-    """A database with no table of core."""
+    """An apps database, as ``druks init-db`` makes it."""
     server = create_engine_from_url(TEST_DATABASE_URL).execution_options(
         isolation_level="AUTOCOMMIT"
     )
@@ -1597,7 +1725,8 @@ def apps_engine() -> Iterator[Engine]:
     engine = create_engine_from_url(
         make_url(TEST_DATABASE_URL).set(database=name).render_as_string(hide_password=False)
     )
-    AppsBase.metadata.create_all(engine)
+    _, _, history = get_apps_box_history(engine.url.render_as_string(hide_password=False))
+    command.upgrade(history, "head")
     yield engine
     engine.dispose()
     with server.connect() as connection:
@@ -1612,9 +1741,6 @@ def box(tmp_path_factory, apps_engine) -> Iterator[Box]:
     write_probe(folder / "site")
     write_app(folder / "site", "broken_import", workflows=BROKEN_WORKFLOWS)
     database_url = apps_engine.url.render_as_string(hide_password=False)
-    with apps_engine.begin() as connection:
-        # A ``user`` field needs the table. Nothing puts the accounts of core here yet.
-        connection.execute(text("CREATE TABLE accounts (id VARCHAR PRIMARY KEY, username VARCHAR)"))
     subprocess.run(
         [sys.executable, "-c", MAKE_TABLES],
         env=get_environment(folder, database_url),
@@ -1882,7 +2008,6 @@ def test_the_return_type_reads_a_saved_result(box, counter):
     ("kind", "error"),
     [
         ("probe.read_subject", "No database session is bound"),
-        ("probe.read_account", "Use self.account_id"),
         ("probe.read_other_settings", "only those of probe.read_other_settings"),
         ("probe.together", "one operation at a time"),
     ],
@@ -1910,14 +2035,19 @@ def test_the_box_runs_only_the_workflows_of_its_release(box, empty_box):
     assert get_refusal(empty_box.post_step("r", "probe.raise")) == (409, "no_files")
 
 
+read_copies = AsyncMock(return_value={})
+
+
 async def test_web_calls_again_after_an_error_of_a_proxy_and_takes_no_unsigned_answer(receiver):
     receiver.failures = 1
     box_client = client.BoxClient(receiver.url, release="r1", secret=SECRET)
+    read_rows = AsyncMock(return_value={})
 
     with pytest.raises(FatalError, match="no right signature: HTTP 200"):
-        await box_client.take_step("r", {"text": "any"})
+        await box_client.take_step("r", {"text": "any"}, read_rows)
 
-    assert len(receiver.requests) == 2
+    # The second try sends the rows as they are then.
+    assert len(receiver.requests) == read_rows.await_count == 2
 
 
 async def test_a_long_call_starts_the_time_to_give_up_again(receiver, monkeypatch):
@@ -1928,14 +2058,14 @@ async def test_a_long_call_starts_the_time_to_give_up_again(receiver, monkeypatc
 
     # The third answer has no signature, so the call got past the second failure.
     with pytest.raises(FatalError, match="HTTP 200"):
-        await box_client.take_step("r", {"text": "any"})
+        await box_client.take_step("r", {"text": "any"}, read_copies)
 
 
 async def test_a_box_with_another_secret_fails_the_run_at_once(box):
     box_client = client.BoxClient(box.url, release="r1", secret=b"another")
 
     with pytest.raises(FatalError, match="HTTP 401 .* DRUKS_APPS_BOX_SECRET"):
-        await box_client.take_step("r", {})
+        await box_client.take_step("r", {}, read_copies)
 
 
 @pytest.mark.parametrize("kind", ["probe.draw_in_step", "probe.ask_in_step", "probe.ask_in_run"])
@@ -1976,6 +2106,7 @@ GATE = {"op": "gate", "name": "review"}
 DRAWN = {"op": "instruction", "name": "step.draw"}
 FETCHED = {"op": "step", "name": "step.fetch"}
 FETCH = {"op": "run", "name": "step.fetch"}
+VALUES = {"op": "values", "name": "step.fetch"}
 
 
 @pytest.mark.parametrize(
@@ -2000,6 +2131,8 @@ FETCH = {"op": "run", "name": "step.fetch"}
         ([READ, FETCHED, FETCH | {"op": "call"}], set(), 1),
         # The step that saves the answer failed. The script does not run again.
         ([FETCHED, FETCH, ERROR, FAILED], set(), 2),
+        # Core refused a user that the step writes. The retry asks core again.
+        ([FETCHED, FETCH, VALUES, ERROR, FAILED], set(), 2),
         # The agent finished, and the body failed after it.
         ([READ, DRAWN, ANNOUNCED, FAILED], set(), 1),
     ],
@@ -2017,7 +2150,7 @@ async def test_a_box_that_cannot_reach_its_receipts_runs_no_step(tmp_path, recei
 
         with pytest.raises(FatalError, match="does not answer: the box had an error"):
             await client.BoxClient(box.url, release="r1", secret=SECRET).take_step(
-                "r", json.loads(answer.request.content)
+                "r", json.loads(answer.request.content), read_copies
             )
 
     assert answer.status_code == 500
@@ -2265,7 +2398,7 @@ def test_the_manifest_has_the_pages_of_an_app_and_the_texts_of_its_files(box):
     ]
     assert apps["probe"]["pages"][1]["subject_type"] == "counter"
     assert {each["id"] for each in apps["probe"]["operations"]} >= {"add_one", "announce_diary"}
-    assert apps["probe"]["subject_types"] == ["counter", "diary"]
+    assert apps["probe"]["subject_types"] == ["connection", "counter", "diary"]
     # Only the pages of an App file need values that core sends.
     assert (apps["probe"]["has_app_file"], apps["probe"]["form_types"]) == (False, [])
     assert "gmail" in apps["errands"]["form_types"] or "user" in apps["errands"]["form_types"]

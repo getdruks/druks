@@ -81,9 +81,8 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
             select(waiting).where(waiting.c.app.in_(subjects))
         ):
             subjects[app_name].append({"subject_type": subject_type, "subject_id": subject_id})
-        # A box can take seconds to answer.
-        await session.commit()
-        for app_name, page_counts in (await count_pages(boxed, subjects, account)).items():
+        counted = await count_pages(session, boxed, subjects, account)
+        for app_name, page_counts in counted.items():
             by_page.update(page_counts)
             by_app[app_name] += sum(page_counts.values())
 

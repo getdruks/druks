@@ -856,6 +856,8 @@ def declare_step(
     answer of the agent. An output that the agent answers with a null is an output that
     the step leaves out, but a null empties a ``file`` field. Druks fills each ``value``
     output after the answer, so its template reads the answer as ``workflow.<name>``.
+    In the apps box, ``step.<name>.fill`` gives the outputs before the write, so that core
+    checks what the write saves.
 
     A step with ``ask`` has the method ``step.<name>.read``. The body asks the person
     with what the method returns. With ``approves``, ``step.<name>.write`` saves the
@@ -1187,7 +1189,7 @@ def declare_step(
                 "workflow": facts | checked.model_dump(mode="json"),
                 "now": given["now"],
             }
-        # The apps box has no sign-ins. Core checks them when it does the operation.
+        # The apps box has only copies. Core checks the sign-ins when it does the operation.
         if not current_replay.get():
             # A sign-in can change while a run waits, so each step reads it again before
             # it uses it.
@@ -1549,9 +1551,10 @@ def declare_step(
             result["by"] = approval["by"]
         return result
 
-    async def write_agent_answer(
+    async def read_agent_answer(
         self: Workflow, given: dict, agent_answer: dict, fallbacks: dict
-    ) -> dict:
+    ) -> list[pydantic.BaseModel]:
+        """The outputs that the agent gave, and those that the step fills after it."""
         # The contract of an agent has no default, so the agent answers an optional
         # output that it leaves out with a null. False, 0 and an empty list are answers.
         # A null of a file empties the field.
@@ -1564,7 +1567,30 @@ def declare_step(
         # The template of a ``value`` output reads the new answer in place of the earlier one.
         replaced = {name: value for name, value in fallbacks.items() if name in agent_answer}
         given = {**given, "workflow": given["workflow"] | replaced | answered}
-        checked = [printed_model.model_validate(answered), *await fill(self, given)]
+        return [printed_model.model_validate(answered), *await fill(self, given)]
+
+    async def fill_agent_answer(
+        self: Workflow, given: dict, agent_answer: dict, fallbacks: dict
+    ) -> list[dict]:
+        """For the apps box, where core checks the outputs before the write. A checkpoint
+        keeps them, so the write saves what core checked."""
+        checked = await read_agent_answer(self, given, agent_answer, fallbacks)
+        return [each.model_dump(mode="json", exclude_unset=True) for each in checked]
+
+    async def write_agent_answer(
+        self: Workflow,
+        given: dict,
+        agent_answer: dict,
+        fallbacks: dict,
+        filled: list[dict] | None = None,
+    ) -> dict:
+        if filled:
+            models = [printed_model, *([filled_model] if templates else [])]
+            checked = [
+                model.model_validate(dumped) for model, dumped in zip(models, filled, strict=True)
+            ]
+        else:
+            checked = await read_agent_answer(self, given, agent_answer, fallbacks)
         return await write(self, checked, fallbacks=fallbacks, original=given["record"])
 
     async def write_left_out(self: Workflow, fallbacks: dict) -> dict:
@@ -1584,6 +1610,24 @@ def declare_step(
                 summary += f" by {person}"
             await self._announce("fields.written", {"summary": summary}, is_feed_only=True)
         await start_from_run(self, result["starts"])
+
+    async def check_in_core(self: Workflow, answers: list[dict]) -> None:
+        """In the apps box, let core check each user and each file that ``answers`` give a
+        row. The write is a step, which cannot ask core, so the body asks before it. The
+        write refuses a value that core refused, and only when it changes the row."""
+        replay = current_replay.get()
+        if replay and record:
+            named = [
+                entry
+                for answer in answers
+                for entry in list_users_and_files(record, records, answer)
+            ]
+            if named:
+                values = [
+                    {"type": type_, "name": name, "value": value}
+                    for type_, name, value in dict.fromkeys(named)
+                ]
+                await replay.ask_core("values", attribute, values=values)
 
     async def save_answer(self: Workflow, *args) -> dict:
         result = await getattr(self, f"{attribute}.write")(*args)
@@ -1614,6 +1658,8 @@ def declare_step(
                 return
             if work := ran.get("work"):
                 ran["answers"] += await ask_core(self, work)
+            if not workflow_step.remove:
+                await check_in_core(self, ran["answers"])
             result = await save_answer(self, ran, values, fallbacks)
             answer |= result["answer"]
 
@@ -1653,7 +1699,11 @@ def declare_step(
                 _grants=grants if in_apps_box else None,
                 **given,
             )
-            return await save_answer(self, given, agent_answer, fallbacks)
+            filled = None
+            if in_apps_box:
+                filled = await getattr(self, f"{attribute}.fill")(given, agent_answer, fallbacks)
+                await check_in_core(self, filled)
+            return await save_answer(self, given, agent_answer, fallbacks, filled)
 
     async def read_call(self: Workflow, values: dict) -> list[dict] | None:
         given = await read_given(self, values)
@@ -1731,6 +1781,7 @@ def declare_step(
                 called_outputs = await replay.ask_core("uses", attribute, start=start)
             else:
                 called_outputs = await run_workflow_file(self, workflow_step.name, start)
+            await check_in_core(self, [called_outputs])
             return await save_answer(self, called_outputs, fallbacks)
 
         # One pass checks and starts each item that has no run. The first pass takes all
@@ -1827,6 +1878,7 @@ def declare_step(
         run, try_answer = run_called, try_called
     elif instruction or (step_file and step_file.prompt):
         methods |= {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
+        methods[f"{attribute}.fill"] = fill_agent_answer
         methods[f"{attribute}.github"] = read_github_token
         run, try_answer = run_agent, try_agent
     else:
@@ -1837,6 +1889,27 @@ def declare_step(
         run = run_as_user(run)
     methods[f"{attribute}.left_out"] = write_left_out
     return methods, empty_when_skipped(run), get_skip_reason, shape, try_answer
+
+
+def list_users_and_files(
+    record: spec.Record, records: dict[str, spec.Record], values: dict
+) -> list[tuple[str, str, str]]:
+    """The type, the name and the value of each ``user`` and each ``file`` field that
+    ``values``, as a step answers them, give a row of ``record``, also in the rows that it
+    lists. A user is a username, and a file is its id."""
+    named = []
+    for field in record.fields:
+        value = values.get(field.name)
+        if not value:
+            continue
+        if field.type == "user":
+            named.append(("user", field.name, value))
+        elif field.type == "file":
+            named.append(("file", field.name, value["id"]))
+        elif field.type in records and field.many:
+            for row in value:
+                named += list_users_and_files(records[field.type], records, row)
+    return named
 
 
 async def read_run_times(session: AsyncSession, run: Workflow) -> dict[str, str | None]:
@@ -3528,7 +3601,7 @@ async def list_timer_starts(
 
 async def name_accounts(starts: list[dict]) -> list[dict]:
     """``starts`` of a timer, each with the default account when it has none. The apps box
-    has no accounts, so core does this after the box lists them."""
+    does not know the default account, so core does this after the box lists them."""
     async with step_session() as session:
         for start in starts:
             start["account"] = (await Account.get_for_run(session, start["account"])).id

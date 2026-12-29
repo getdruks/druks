@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from conftest import connect_service, install_service, snapshot_webhooks
+from conftest import change_app_file_tables, connect_service, install_service, snapshot_webhooks
 from dbos import DBOS
 from druks import cli, ui
 from druks.accounts.context import current_account_id
@@ -52,7 +52,7 @@ from druks.manifests.steps import (
     save_rows,
     take_event,
 )
-from druks.manifests.tables import change_file_tables, check_file_tables, list_table_changes
+from druks.manifests.tables import check_file_tables, list_table_changes
 from druks.mcp.gateway import routes as gateway
 from druks.models import Base
 from druks.notifications import routes as notification_routes
@@ -325,7 +325,7 @@ async def load_records(manifests, session, name, records=RECORDS, change_tables=
     loader.load_installed_apps()
     if change_tables:
         connection = await session.connection()
-        await connection.run_sync(change_file_tables)
+        await connection.run_sync(change_app_file_tables)
     return sys.modules[f"druks_manifest_{name}.manifest"]
 
 
@@ -635,7 +635,7 @@ async def test_init_db_reads_no_module_named_manifest_of_a_python_app(
     own.version = "1"
     monkeypatch.setitem(sys.modules, f"{package}.manifest", own)
 
-    await (await druks_db.connection()).run_sync(change_file_tables)
+    await (await druks_db.connection()).run_sync(change_app_file_tables)
 
 
 def test_a_wrong_file_stops_init_db_before_any_table_changes(manifests, monkeypatch):
@@ -662,7 +662,7 @@ async def test_init_db_makes_the_tables_of_the_app_file_that_druks_test_app_file
     loader.load_installed_apps()
     connection = await druks_db.connection()
 
-    await connection.run_sync(change_file_tables)
+    await connection.run_sync(change_app_file_tables)
 
     for app in app_registry.all():
         if app.has_app_file:
@@ -789,7 +789,7 @@ async def test_init_db_gives_an_empty_list_to_each_row_whose_many_field_holds_nu
 
     with pytest.raises(TableMismatchError) as refused:
         await connection.run_sync(check_file_tables)
-    await connection.run_sync(change_file_tables)
+    await connection.run_sync(change_app_file_tables)
 
     assert str(refused.value) == (
         "The tables of the App file 'null_lists' do not match the file. `druks init-db` "
@@ -1609,7 +1609,7 @@ async def test_an_add_makes_one_row_and_a_second_add_of_its_key_is_refused(
     shutil.copy(Path(__file__).parent / "mailgun.yaml", manifests)
     loader.load_installed_apps()
     connection = await druks_db.connection()
-    await connection.run_sync(change_file_tables)
+    await connection.run_sync(change_app_file_tables)
     vendor = {"repo": "getdruks/druks", "subject": "tools"}
 
     async with asgi_client(mount_app_files()) as client:
@@ -4329,7 +4329,7 @@ async def test_a_peer_added_with_its_product_shows_among_the_peers_of_the_produc
     shutil.copy(os.environ["DRUKS_TEST_APP_FILE"], manifests)
     loader.load_installed_apps()
     connection = await druks_db.connection()
-    await connection.run_sync(change_file_tables)
+    await connection.run_sync(change_app_file_tables)
     [app] = [app for app in app_registry.all() if app.has_app_file]
 
     async with asgi_client(mount_app_files()) as client:
@@ -5755,7 +5755,7 @@ async def test_the_package_page_at_the_list_path_replaces_the_list(
     with load_plan_app(manifests, tmp_path, monkeypatch, "plan_list", pages) as app:
         [listing] = app.navigation_pages()
         connection = await druks_db.connection()
-        await connection.run_sync(change_file_tables)
+        await connection.run_sync(change_app_file_tables)
         async with asgi_client(mount_app_files()) as client:
             home = (await client.get("/api/plan_list/pages")).json()
             page = (await client.get(f"/api/plan_list/pages{listing.route}")).json()
@@ -5785,7 +5785,7 @@ async def test_the_list_opens_the_package_page_at_the_add_path(
     with load_plan_app(manifests, tmp_path, monkeypatch, "plan_add", pages) as app:
         routes = {page.name: page.route for page in app.pages()}
         connection = await druks_db.connection()
-        await connection.run_sync(change_file_tables)
+        await connection.run_sync(change_app_file_tables)
         async with asgi_client(mount_app_files()) as client:
             listing = (await client.get("/api/plan_add/pages/plan")).json()
             [add] = listing["controls"]

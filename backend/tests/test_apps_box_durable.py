@@ -46,6 +46,7 @@ from druks.apps_box import actions, events, routes, steps
 from druks.apps_box import client as box_client
 from druks.apps_box.apps import connect_box
 from druks.apps_box.client import BoxClient
+from druks.apps_box.copies import read_run_copies
 from druks.apps_box.exceptions import BoxDownError
 from druks.apps_box.models import Action, Receipt
 from druks.chat.constants import CONVERSATION_HEADER
@@ -2424,7 +2425,9 @@ async def test_a_route_that_uses_what_only_core_has_says_so(client, box):
     for name, reason in (
         ("status", "The apps box has no runs, so get_status()"),
         ("open", "The apps box has no runs, so get_status()"),
-        ("account", "A route in the apps box has no current_account"),
+        ("operators", "The apps box has only the accounts and the sign-ins that a request names"),
+        ("sign-ins", "The apps box has only the accounts and the sign-ins that a request names"),
+        ("stored", "The apps box has no content of a file"),
     ):
         answer = await client.get(f"/api/probe/reads/{name}")
         assert (answer.status_code, answer.json()["error"]) == (500, "INTERNAL_ERROR")
@@ -2432,6 +2435,252 @@ async def test_a_route_that_uses_what_only_core_has_says_so(client, box):
 
     streamed = await client.get("/api/probe/reads/stream")
     assert (streamed.status_code, "streams its answer" in streamed.json()["detail"]) == (502, True)
+
+
+async def test_a_route_reads_its_account_as_core_has_it_now(engine, client):
+    client.headers[IDENTITY_HEADER] = "changed@example.com"
+    found = []
+
+    for role in (Role.MEMBER, Role.ADMIN):
+        async with session_scope(engine) as session:
+            (await Account.get_or_create(session, "changed@example.com")).role = role
+        answer = await client.get("/api/probe/reads/account")
+        found.append(answer.json())
+
+    assert found == [
+        {"username": "changed@example.com", "role": "member"},
+        {"username": "changed@example.com", "role": "admin"},
+    ]
+
+
+async def test_a_run_reads_its_account_and_its_sign_in(engine, counter, ana):
+    run = await run_to_end(engine, "probe.read_account", counter.subject)
+    assert await get_output(run) == {"run": "op@example.com", "step": "op@example.com"}
+
+    subject = {"type": Connection.subject_type, "id": ana.sign_in}
+    run = await run_to_end(engine, "probe.read_sign_in", subject)
+    assert await get_output(run) == "ana@example.com"
+
+
+async def test_core_sends_what_its_last_answer_names(engine, ana, account_id):
+    async with session_scope(engine):
+        photo = await File.create(
+            name="a.png", content_type="image/png", content=b"a", app="errands", uploaded_by=None
+        )
+    run = get_workflow("errands.read_mail")()
+    run.account_id = account_id
+    found = []
+
+    for answer in (
+        {"op": "sign_ins", "result": {"username": "ANA@example.com", "sign_ins": {}}},
+        {"op": "sign_ins", "result": {"username": "", "sign_ins": {"gmail": ana.sign_in}}},
+        {"op": "call", "result": {"id": photo.id, "name": "a.png"}},
+        {"op": "call", "result": None},
+    ):
+        call = {"subject": None, "input": {}, "history": [answer]}
+        copies = await read_run_copies(run, call)
+        found.append(
+            (
+                {account["username"] for account in copies["accounts"]},
+                [sign_in["id"] for sign_in in copies["sign_ins"]],
+                [file["id"] for file in copies["files"]],
+            )
+        )
+
+    owner, ana_name = "op@example.com", "ana@example.com"
+    assert found == [
+        ({owner, ana_name}, [], []),
+        ({owner, ana_name}, [ana.sign_in], []),
+        ({owner}, [], [photo.id]),
+        ({owner}, [], []),
+    ]
+
+
+ADD_GUEST = "/api/guests/actions/records/guest/add"
+
+
+async def test_a_row_holds_a_user_a_file_and_a_sign_in_of_core(
+    engine, client, apps_engine, hosts, ana
+):
+    client.headers[IDENTITY_HEADER] = "ana@example.com"
+    async with session_scope(engine):
+        photo = await File.create(
+            name="ana.png",
+            content_type="image/png",
+            content=b"png",
+            app="guests",
+            uploaded_by=None,
+        )
+
+    # The second person never called the box before.
+    async with session_scope(engine) as session:
+        host = await Account.get_or_create(session, "Host@example.com")
+    body = {"title": "Ana", "host": "host@example.com", "photo": photo.id}
+    added = await client.post(ADD_GUEST, json=body)
+    assert added.status_code == 201, added.text
+    [started] = added.json()["started"]
+    run = await wait_for(engine, started["run"], RunState.FINISHED, RunState.FAILED)
+    assert run.state == RunState.FINISHED, run.failure
+    assert await get_output(run) == {"line": "Hi Host@example.com"}
+    mailbox = await client.post(
+        "/api/guests/actions/records/mailbox/add", json={"mailbox": "ana@example.com"}
+    )
+    assert mailbox.status_code == 201, mailbox.text
+
+    path = f"/api/guests/pages/guest/{added.json()['id']}"
+    page = await client.get(path)
+    assert "Host@example.com" in page.text and "ana.png" in page.text, page.text
+    assert "ana@example.com" in (await client.get("/api/guests/pages/mailbox")).text
+
+    # The file that a step saves is new to the box.
+    hosts.outputs["/work/new.png"] = b"new"
+    hosts.script = printing({"photo": "/work/new.png"})
+    subject = {"type": "guest", "id": str(added.json()["id"])}
+    run = await run_to_end(engine, "guests.draw", subject)
+    assert run.state == RunState.FINISHED, run.failure
+    assert "new.png" in (await client.get(path)).text
+
+    with apps_engine.connect() as connection:
+        host_id, photo_id = connection.execute(
+            text("SELECT host, photo FROM guests_guest WHERE title = 'Ana'")
+        ).one()
+        [(sign_in_id, secrets)] = connection.execute(
+            text(
+                "SELECT id, secrets FROM vault WHERE identity ->> 'email' = 'ana@example.com' "
+                "AND id = :id"
+            ),
+            {"id": ana.sign_in},
+        ).all()
+    assert (host_id, sign_in_id) == (host.id, ana.sign_in)
+    # Core has a refresh token in this row.
+    assert bytes(secrets) == b""
+
+    async with session_scope(engine):
+        await File(id=photo_id).delete()
+    assert "The file is gone." in (await client.get(path)).text
+
+
+@pytest_asyncio.fixture
+async def guest(engine, apps_engine, account_id):
+    """A row for a guest and one for a party, and Bo, who cannot use the app."""
+    async with session_scope(engine) as session:
+        await Account.get_or_create(session, "bo@example.com")
+        cy = await Account.get_or_create(session, "cy@example.com")
+        # The runs have the account ``account_id``.
+        members = [account_id, cy.id]
+        team = await Team.create(session, name="Hosts", member_ids=members, apps=["guests"])
+    subjects = {}
+    with apps_engine.begin() as connection:
+        for kind in ("guest", "party"):
+            row_id = connection.scalar(
+                text(
+                    f"INSERT INTO guests_{kind} (title, created_at, updated_at) "
+                    "VALUES ('Bo', now(), now()) RETURNING id"
+                )
+            )
+            subjects[kind] = {"type": kind, "id": str(row_id)}
+
+    def read(query: str) -> list:
+        with apps_engine.connect() as connection:
+            return [tuple(row) for row in connection.execute(text(query))]
+
+    async def allow(*usernames: str) -> None:
+        async with session_scope(engine) as session:
+            accounts = [await Account.get_for_username(session, name) for name in usernames]
+            await (await session.get(Team, team.id)).replace(
+                session,
+                name=team.name,
+                member_ids=[account_id, *(account.id for account in accounts)],
+                apps=team.apps,
+            )
+
+    yield SimpleNamespace(**subjects, read=read, allow=allow)
+    with apps_engine.begin() as connection:
+        for table in ("seat", "party", "guest"):
+            connection.execute(text(f"DELETE FROM guests_{table}"))
+    async with session_scope(engine) as session:
+        await session.delete(await session.get(Team, team.id))
+
+
+BO_IS_REFUSED = (
+    "'host' gives the user 'bo@example.com', who cannot use the app 'guests'. Ask an admin to "
+    "add the account to a team that lists the app, or give another user."
+)
+READ_HOST = (
+    "SELECT username FROM guests_guest JOIN accounts ON accounts.id = host WHERE title = 'Bo'"
+)
+
+
+@pytest.mark.parametrize("name", ["invite", "suggest", "borrow"])
+async def test_a_step_writes_a_user_only_when_core_lets_the_user_use_the_app(
+    engine, hosts, guest, name
+):
+    hosts.script = printing({"host": "bo@example.com"})
+    hosts.run_agent = answering({"person": "bo@example.com"})
+
+    run = await run_to_end(engine, f"guests.{name}", guest.guest)
+
+    assert run.state == RunState.FAILED
+    assert run.failure.endswith(f"wrote no field: {BO_IS_REFUSED}")
+    assert guest.read(READ_HOST) == []
+
+    # A retry asks core again.
+    await guest.allow("bo@example.com")
+    retried = await retry(engine, run)
+    assert retried.state == RunState.FINISHED, retried.failure
+    assert guest.read(READ_HOST) == [("bo@example.com",)]
+
+
+async def test_a_retry_after_an_output_that_does_not_fill_keeps_the_answer_of_the_agent(
+    engine, hosts
+):
+    hosts.run_agent = answering({"mark": "high"})
+
+    run = await run_to_end(engine, "guests.grade")
+    assert "filled a value that does not fit its output: points" in run.failure
+    retried = await retry(engine, run)
+
+    assert retried.failure == run.failure
+    assert hosts.run_agent.await_count == 1
+
+
+async def test_a_row_of_a_list_keeps_a_user_who_lost_the_app(engine, hosts, guest):
+    seats = "SELECT name, username, note FROM guests_seat JOIN accounts ON accounts.id = host"
+    hosts.script = printing({"seats": [{"name": "A", "host": "cy@example.com"}]})
+    run = await run_to_end(engine, "guests.seat", guest.party)
+    assert run.state == RunState.FINISHED, run.failure
+
+    await guest.allow()
+    hosts.script = printing({"seats": [{"name": "A", "host": "cy@example.com", "note": "late"}]})
+    run = await run_to_end(engine, "guests.seat", guest.party)
+    assert run.state == RunState.FINISHED, run.failure
+    assert guest.read(seats) == [("A", "cy@example.com", "late")]
+
+    hosts.script = printing({"seats": [{"name": "B", "host": "bo@example.com"}]})
+    run = await run_to_end(engine, "guests.seat", guest.party)
+    assert run.failure.endswith(f"saved no row of 'seats': {BO_IS_REFUSED}")
+    assert guest.read(seats) == [("A", "cy@example.com", "late")]
+
+
+async def test_a_step_does_not_write_a_file_that_someone_deleted(engine, apps_engine, hosts, guest):
+    async with session_scope(engine):
+        photo = await File.create(
+            name="a.png", content_type="image/png", content=b"a", app="guests", uploaded_by=None
+        )
+    stored = {"id": photo.id, "name": "a.png", "size": 1, "content_type": "image/png"}
+    hosts.script = printing({"host": "cy@example.com", "photo": stored})
+    run = await run_to_end(engine, "guests.invite", guest.guest)
+    assert run.state == RunState.FINISHED, run.failure
+
+    # The copy in the box is older than the delete.
+    async with session_scope(engine):
+        await photo.delete()
+    with apps_engine.begin() as connection:
+        connection.execute(text("UPDATE guests_guest SET photo = NULL WHERE title = 'Bo'"))
+    run = await run_to_end(engine, "guests.invite", guest.guest)
+
+    assert f"'photo' gives the file '{photo.id}', and the app 'guests' has no such" in run.failure
+    assert guest.read("SELECT photo FROM guests_guest WHERE title = 'Bo'") == [(None,)]
 
 
 async def add_rows(apps_engine, account_id: str) -> SimpleNamespace:
@@ -3339,8 +3588,6 @@ async def test_a_watcher_polls_only_a_sign_in_that_lists_an_app_of_the_box(
 ):
     async with get_session(engine) as session:
         ana_id = (await session.get(VaultSecret, ana.sign_in)).account_id
-    with apps_engine.begin() as connection:
-        connection.execute(text("INSERT INTO accounts VALUES (:id)"), {"id": ana_id})
     assert await poll_gmail(engine) == []
 
     # An app that does not take the event gets the watcher no work.
