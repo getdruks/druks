@@ -382,7 +382,7 @@ async def test_a_save_cannot_link_a_number_twice(druks_client, twilio, phone_age
     assert not twilio
 
 
-@pytest.mark.parametrize("change", ["remove", "delete", "private"])
+@pytest.mark.parametrize("change", ["remove", "delete"])
 async def test_losing_the_phone_channel_frees_the_number(
     druks_db, druks_client, twilio, phone_agent, change
 ):
@@ -390,9 +390,7 @@ async def test_losing_the_phone_channel_frees_the_number(
     if change == "delete":
         response = await druks_client.delete(url)
     else:
-        response = await druks_client.put(
-            url, json={**phone_agent, "isPrivate": change == "private", "channels": []}
-        )
+        response = await druks_client.put(url, json={**phone_agent, "channels": []})
 
     assert response.is_success
     assert not await Twilio.list_linked_sids(druks_db)

@@ -267,7 +267,7 @@ async def test_only_an_admin_can_link_a_free_number_to_a_public_agent(tmp_path: 
 
 
 @pytest.mark.parametrize("editor", ["owner", "admin"])
-async def test_private_save_stops_other_accounts_schedules_and_clears_the_channel(
+async def test_private_save_needs_no_channel_and_stops_other_accounts_schedules(
     tmp_path: Path, druks_db, monkeypatch, editor: str
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
@@ -316,6 +316,9 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
         headers = {IDENTITY_HEADER: owner.username if editor == "owner" else admin.username}
         usage = client.get(f"{url}/usage", headers=headers)
         forbidden = client.get(f"{url}/usage", headers={IDENTITY_HEADER: other.username})
+        refused = client.put(url, json={**update, "isPrivate": True}, headers=headers)
+        update["channels"] = []
+        client.put(url, json=update, headers={IDENTITY_HEADER: admin.username})
         result = client.put(url, json={**update, "isPrivate": True}, headers=headers)
         remaining = client.get(f"{url}/usage", headers={IDENTITY_HEADER: owner.username})
 
@@ -330,8 +333,9 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
         schedule.id for schedule in schedules
     }
     assert forbidden.status_code == 403
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "Only an agent for Everyone can have a Slack channel."
     assert result.status_code == 200
-    assert not result.json()["channels"]
     stopped.assert_awaited_once_with(schedules[1].schedule_name)
     assert [row["id"] for row in remaining.json()["schedules"]] == [schedules[0].id]
     assert remaining.json()["conversations"] == usage.json()["conversations"]

@@ -403,6 +403,7 @@ it('lists every model with its reason when none can run the agent', async () => 
 })
 
 it('lets an admin remove the owner only for Everyone', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [] })
   const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, ownerId: null })
   renderEditor(admin, agent.id)
   const owner = await screen.findByLabelText('Owner')
@@ -418,6 +419,7 @@ it('lets an admin remove the owner only for Everyone', async () => {
 })
 
 it('leaves the agent when an admin makes it private for its new owner', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [] })
   const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, isPrivate: true, channels: [], ownerId: other.id })
   const { location } = renderEditor(admin, agent.id)
   fireEvent.click(await screen.findByRole('radio', { name: /^Only the owner/ }))
@@ -462,13 +464,16 @@ it('keeps checkbox focus when a skill moves into or out of Chosen', async () => 
   expect(document.activeElement).toBe(screen.getByRole('checkbox', { name: /testing/ }))
 })
 
-it('keeps an agent from a file available to Everyone', async () => {
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, fileName: 'reviewer.md' })
+it.each([
+  [{ fileName: 'reviewer.md', channels: [] }, 'This agent comes from a file on the server, so it is for Everyone.'],
+  [{}, 'An agent with a channel is for Everyone. An admin removes its channels on the Channels tab.'],
+])('keeps an agent from a file or with a channel available to Everyone', async (fields, reason) => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, ...fields })
   renderEditor(member, agent.id)
   const onlyYou = await screen.findByRole('radio', { name: /^Only you/ })
   expect(onlyYou).toHaveProperty('disabled', true)
   expect(screen.getByRole('radio', { name: /^Everyone/ })).toHaveProperty('checked', true)
-  const help = screen.getByText('This agent comes from a file on the server, so it is for Everyone.')
+  const help = screen.getByText(reason)
   expect(onlyYou.getAttribute('aria-describedby')).toBe(help.id)
 })
 
@@ -525,7 +530,8 @@ it('shows members the channels without admin controls', async () => {
   expect(api.getAppSettings).not.toHaveBeenCalled()
 })
 
-it('warns the owner before a private save clears the channels and updates the badge', async () => {
+it('warns the owner before a private save and updates the badge', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [] })
   const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, isPrivate: true, channels: [] })
   renderEditor(member, agent.id)
   await screen.findByLabelText('Name')
@@ -536,12 +542,10 @@ it('warns the owner before a private save clears the channels and updates the ba
   expect(screen.getByText(/ana@example.com's daily schedule with it stops/)).toBeTruthy()
   expect(screen.getByText('(daily_review, Every day at 08:00)')).toBeTruthy()
   expect(screen.queryByText(/own_review/)).toBeNull()
-  expect(screen.getByText(/In #security, @Druks answers as plain Druks again/)).toBeTruthy()
   fireEvent.click(screen.getByRole('link', { name: 'Channels' }))
   expect(screen.getByText('Only you', { selector: '.druks-badge' })).toBeTruthy()
   expect(screen.getByText(/Only you can use this agent, so it has no channels/)).toBeTruthy()
-  expect(screen.getByText('Unsaved changes: who can use it, channels')).toBeTruthy()
-  expect(screen.queryByText('#security')).toBeNull()
+  expect(screen.getByText('Unsaved change: who can use it')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ isPrivate: true, channels: [] })))
 })
@@ -675,6 +679,7 @@ it('keeps unsaved fields through a remount and clears the draft on discard', asy
 })
 
 it('keeps a failed save and refuses to save before the warning loads', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [] })
   vi.spyOn(api, 'updateAgent').mockRejectedValue(new Error('The name is taken.'))
   renderEditor(member, agent.id)
   fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Taken name' } })
@@ -689,6 +694,7 @@ it('keeps a failed save and refuses to save before the warning loads', async () 
 })
 
 it.each(['private', 'rename'])('saves a %s change when the billing read fails', async (change) => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [] })
   vi.mocked(api.agentBilling).mockRejectedValue(new Error('Connect your Claude subscription.'))
   const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
   renderEditor(member, agent.id)

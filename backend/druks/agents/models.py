@@ -533,8 +533,9 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         channels: Sequence[dict],
         picture: str | None,
     ) -> None:
-        """Set every field. Making an agent private removes its channels, and stops other
-        accounts' schedules. Only an admin assigns an owner or changes a channel."""
+        """Set every field. Making an agent private stops other accounts' schedules, and an
+        agent with a channel stays for Everyone. Only an admin assigns an owner or changes
+        a channel."""
         async with Agent.lock_with_folder(session, self.id):
             if self.file_name and is_private:
                 raise ValidationError(
@@ -569,11 +570,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                     await asyncio.to_thread(
                         folder.read_agent_file, agent.file_name, agent.file_hash
                     )
-            if becomes_private:
-                await self.unlink_phone_number(session)
-                self.channels.clear()
-            else:
-                await self.set_channels(session, editor=editor, channels=channels)
+            await self.set_channels(session, editor=editor, channels=channels)
             await self.write_file(session)
             if freed_ancestor:
                 await freed_ancestor.write_file(session)

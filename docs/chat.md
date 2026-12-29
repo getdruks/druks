@@ -664,11 +664,12 @@ Everyone talks to a public agent. Only the owner of a private agent talks to
 it. The conversation keeps its agent. Once a private agent has another owner,
 or a public agent turns private, the next turn of everyone but its current owner
 fails.
+An agent with a channel stays for **Everyone**. The editor disables **Only you**
+until an admin removes its channels.
 Before a change from **Everyone** to **Only you**, the editor lists the other
-accounts with conversations or schedules. It also lists the schedules that stop, the
-Slack channel that Save removes, and who pays after the change. Save removes all
-channels and stops the schedules of accounts other than the owner. The owner or an
-admin can make this change. An admin who makes another person's agent private no longer
+accounts with conversations or schedules. It also lists the schedules that stop and
+who pays after the change. Save stops the schedules of accounts other than the
+owner. The owner or an admin can make this change. An admin who makes another person's agent private no longer
 sees it. The conversations stay.
 Each turn adds the agent's instructions to the Chat prompt. The turn runs on
 the agent's harness and model. Its sandbox holds the sign-ins of the person who
@@ -1652,7 +1653,7 @@ skills, harness, and model take the place of the Bot's. A change to the agent
 shows in its next reply. A person's chat with the agent is not their chat with
 the Bot, so the agent does not read their earlier messages. A number has one
 agent at most. To return the number to the Bot, select **Edit**, then **Remove
-channel**, and save. A private or deleted agent also returns it.
+channel**, and save. A deleted agent also returns it.
 
 All pending messages of a WhatsApp conversation go into one turn. Druks saves
 media as a Druks file on its message. An image reaches the agent with its

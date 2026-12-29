@@ -217,8 +217,8 @@ For WhatsApp and Phone, an admin chooses the
 `GET /api/agents/guest-apps` lists their names and titles. The dialog reads
 their descriptions from app settings. The agent read gives the address,
 instructions and selected app names (`guestApps`) of each channel to the owner
-too. Save sends the full `channels` list. A private
-agent sends an empty list. Try it uses no channels. The skill dialog reads
+too. Save sends the full `channels` list. The form disables Only you while
+the list has a channel. Try it uses no channels. The skill dialog reads
 `api.skillCollections`. Its choices are the skills enabled in Settings → Skills.
 
 When an agent changes from Everyone to Only you, `/api/agents/:id/usage`
