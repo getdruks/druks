@@ -124,6 +124,7 @@ async def test_the_box_changes_rows_of_the_apps_database_and_nothing_else(tmp_pa
         for statement in (
             "CREATE TABLE of_the_box (id int)",
             "UPDATE alembic_version_apps_box SET version_num = 'x'",
+            "SELECT * FROM druks_backup.notes_note_1",
         ):
             with pytest.raises(ProgrammingError, match="permission denied"):
                 box.exec_driver_sql(statement)
@@ -282,6 +283,8 @@ async def test_the_login_of_the_tables_makes_tables_and_has_no_other_right(
         connection.exec_driver_sql(
             "CREATE TABLE notes_note (id serial PRIMARY KEY, owner varchar REFERENCES accounts)"
         )
+        # An install backs up a table before it changes it.
+        connection.exec_driver_sql("CREATE TABLE druks_backup.notes_note_1 AS TABLE notes_note")
         # The move of an App file writes the copies that its rows link.
         assert connection.exec_driver_sql(
             "SELECT has_table_privilege('accounts', 'INSERT'),"

@@ -28,5 +28,20 @@ UNKNOWN_API_PATH = "/api/{path:path}"
 # The kinds of change of a table that the box of before can live with, so it serves while
 # core runs them.
 SAFE_KINDS = ("create_table", "add_empty_column")
+# The schema of the apps database that holds the backups of the tables that installs
+# changed, and how many backups of one table core keeps.
+BACKUP_SCHEMA = "druks_backup"
+BACKUPS_KEPT = 3
+# These rules of Squawk do not fit how core changes a table. Core runs all changes in one
+# transaction, so none of them runs a second time. Core sets the lock timeout itself. And
+# Druks chooses the type of the ids of its records.
+_RULES_LEFT_OUT = (
+    "prefer-robust-stmts",
+    "require-lock-timeout",
+    "require-statement-timeout",
+    "prefer-bigint-over-int",
+    "prefer-identity",
+)
+SQUAWK = ("squawk", "--reporter=json", f"--exclude={','.join(_RULES_LEFT_OUT)}")
 # The name that the bearer of a box is for at the secrets proxy.
 SECRETS_HOST = "apps.druks.internal"
