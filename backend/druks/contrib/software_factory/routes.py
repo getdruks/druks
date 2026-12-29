@@ -3,6 +3,7 @@ from contextlib import suppress
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Response, status
+from pydantic import MISSING
 from sqlalchemy import delete, select
 
 from druks.accounts import Account, current_account
@@ -207,13 +208,13 @@ async def add_project_repo(
 async def update_project_repo(
     project_id: int,
     repo_id: int,
-    purpose: str | None = Body(default=None, embed=True),
+    purpose: str | None | MISSING = Body(default=MISSING, embed=True),
 ) -> ProjectRepoSummary:
     row = await ProjectRepo.get_in_project(project_id=project_id, repo_id=repo_id)
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "repo not found")
-    if purpose is not None:
-        row.purpose = purpose.strip() or None
+    if purpose is not MISSING:
+        row.purpose = (purpose or "").strip() or None
         await db_session().flush()
     return ProjectRepoSummary.model_validate(row)
 
