@@ -1,12 +1,14 @@
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.apps_box import install
+from druks.apps_box.constants import RETRY_SOON, STARTING
 from druks.browser.models import BrowserEntry, BrowserRecording
 from druks.chat.bots.service import get_bot_connection
 from druks.chat.models import Conversation
@@ -38,7 +40,12 @@ async def check_run(account: Account, run: Run, not_found_error: ObjectNotFound)
     the account cannot see the run, as ``Run.is_visible_to`` says, and when no installed
     app and no Workflow file has the workflow."""
     workflow = run.workflow
-    if not workflow or await run.is_hidden_from(account):
+    if await run.is_hidden_from(account):
+        raise not_found_error
+    if not workflow and install.is_starting():
+        # The apps box declares the workflow of the run in a moment.
+        raise HTTPException(status_code=503, detail=STARTING, headers=RETRY_SOON)
+    if not workflow:
         raise not_found_error
     if workflow.app:
         await check_app(account, workflow.app, not_found_error)

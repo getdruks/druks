@@ -41,6 +41,43 @@ class BoxClient:
         self.url = url
         self.release = release
         self.secret = secret
+        # How many requests go on, by the address of the box that they went to.
+        self.requests_in_flight: dict[str, int] = {}
+        self._is_open = asyncio.Event()
+        self._is_open.set()
+
+    def switch_to(self, url: str, *, release: str, secret: bytes) -> None:
+        """Send each later request to the box at ``url``. Each class of web keeps this
+        client, so a run that goes on calls the new box at its next try."""
+        self.url = url
+        self.release = release
+        self.secret = secret
+
+    async def put_files(self, files: dict[str, str]) -> dict:
+        """Give the box its files, and return its manifest."""
+        return await self._request("/_druks/files", {"files": files}, method="PUT", timeout=120)
+
+    async def list_table_changes(self) -> dict:
+        """What the tables of the App files of the box need, as
+        ``tables.list_changes`` gives it."""
+        return await self._request("/_druks/tables", None, timeout=READ_SECONDS)
+
+    def hold_requests(self) -> None:
+        """Let each later request wait, while core changes a table in a way that the box of
+        before cannot live with."""
+        self._is_open.clear()
+
+    def release_requests(self) -> None:
+        """Send the requests that wait, and each later one."""
+        self._is_open.set()
+
+    async def get_manifest(self) -> dict:
+        """What the box declares, as it answered to its files."""
+        return await self._request("/_druks/manifest", None, method="GET", timeout=READ_SECONDS)
+
+    async def get_health(self) -> dict:
+        """The signed health of the box: its release, the digest of its files, its apps."""
+        return await self._request("/_druks/health", None, method="GET", timeout=10)
 
     async def take_step(
         self, run_id: str, call: dict, read_current: Callable[[], Awaitable[dict]]
@@ -97,7 +134,7 @@ class BoxClient:
         return await self._ask_settings(request)
 
     async def _ask_settings(self, request: dict) -> object:
-        answer = await self._post("/_druks/settings", request, timeout=READ_SECONDS)
+        answer = await self._request("/_druks/settings", request, timeout=READ_SECONDS)
         if refusal := answer.get("refusal"):
             raise ValueError(refusal)
         return answer["answer"]
@@ -106,13 +143,13 @@ class BoxClient:
         """The next call of the client that the ``poll`` of the file ``watcher`` makes after
         ``answers``, or its end. The poll has a limit of its own."""
         request = {"release": self.release, "position": position, "answers": answers}
-        return await self._post(f"/_druks/watchers/{watcher}/poll", request)
+        return await self._request(f"/_druks/watchers/{watcher}/poll", request)
 
     async def list_held_timers(self, app: str) -> dict[str, list[dict]]:
         """The timers of the rows of ``app`` that hold a time ahead, by workflow. This calls
         one time, because the start of web waits for it."""
         request = {"release": self.release, "app": app}
-        return (await self._post("/_druks/timers", request, timeout=READ_SECONDS))["timers"]
+        return (await self._request("/_druks/timers", request, timeout=READ_SECONDS))["timers"]
 
     async def _post_until_answered(
         self,
@@ -134,7 +171,7 @@ class BoxClient:
                 call = call | await read_current()
             started = time.monotonic()
             try:
-                return await self._post(path, call, timeout=timeout)
+                return await self._request(path, call, timeout=timeout)
             except BoxDownError as error:
                 logger.warning("The apps box did not answer %s. %s", path, error)
                 now = time.monotonic()
@@ -149,39 +186,44 @@ class BoxClient:
     async def send_request(self, request: dict) -> dict:
         """The answer of the box to ``request``, a ``RouteRequest``. This calls one time: the
         route can have saved its writes also when no answer comes."""
-        return await self._post("/_druks/requests", request)
+        return await self._request("/_druks/requests", request)
 
     async def ask_webhook(self, request: dict) -> dict:
         """The answer of the box to ``request``, a ``WebhookRequest``. This calls one time,
         because the sender of a delivery sends it again."""
-        return await self._post("/_druks/webhooks", request)
+        return await self._request("/_druks/webhooks", request)
 
     async def send_event(self, request: dict) -> dict:
         """The answer of the box to ``request``, an ``EventRequest``. This calls one time."""
-        return await self._post("/_druks/events", request)
+        return await self._request("/_druks/events", request)
 
     async def read_page(self, request: dict) -> dict:
         """The answer of the box to ``request``, a ``RouteRequest`` for a page."""
-        return await self._post("/_druks/pages", request, timeout=READ_SECONDS)
+        return await self._request("/_druks/pages", request, timeout=READ_SECONDS)
 
     async def list_summaries(self, request: dict) -> list[dict]:
         """The subjects that ``request``, a ``SummariesRequest``, asks for."""
-        answer = await self._post("/_druks/summaries", request, timeout=READ_SECONDS)
+        answer = await self._request("/_druks/summaries", request, timeout=READ_SECONDS)
         return answer["summaries"]
 
     async def count_pages(self, request: dict) -> dict[str, int]:
         """The number beside each page, for ``request``, a ``CountsRequest``."""
-        return (await self._post("/_druks/counts", request, timeout=COUNT_SECONDS))["counts"]
+        return (await self._request("/_druks/counts", request, timeout=COUNT_SECONDS))["counts"]
 
-    async def _post(self, path: str, call: dict, *, timeout: float | None = None) -> dict:
+    async def _request(
+        self, path: str, call: dict | None, *, timeout: float | None = None, method: str = "POST"
+    ) -> dict:
         """The answer of the box to ``call``. The whole call can take ``timeout`` seconds. With
         none, a step and a route take as long as they need."""
-        body = json.dumps(call).encode()
+        body = json.dumps(call).encode() if call else b""
+        await self._is_open.wait()
+        url, secret = self.url, self.secret
         headers = {
             "Content-Type": "application/json",
             signature.PROTOCOL_HEADER: signature.PROTOCOL,
-            signature.SIGNATURE_HEADER: signature.sign(self.secret, "POST", path, body),
+            signature.SIGNATURE_HEADER: signature.sign(secret, method, path, body),
         }
+        self.requests_in_flight[url] = self.requests_in_flight.get(url, 0) + 1
         try:
             async with (
                 asyncio.timeout(timeout),
@@ -190,15 +232,17 @@ class BoxClient:
                     transport=httpx.AsyncHTTPTransport(socket_options=KEEPALIVE),
                 ) as http,
             ):
-                response = await http.post(f"{self.url}{path}", content=body, headers=headers)
+                response = await http.request(method, f"{url}{path}", content=body, headers=headers)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             raise BoxNotReachedError(f"{type(error).__name__} {error}".strip()) from error
         except TimeoutError as error:
             raise BoxDownError(f"no answer in {timeout} seconds") from error
         except httpx.TransportError as error:
             raise BoxDownError(f"{type(error).__name__} {error}".strip()) from error
+        finally:
+            self.requests_in_flight[url] -= 1
         signed = response.headers.get(signature.SIGNATURE_HEADER, "")
-        if not signature.is_signed(signed, self.secret, "POST", path, response.content):
+        if not signature.is_signed(signed, secret, method, path, response.content):
             # A proxy before the box answers a 5xx, and the box a 401.
             if response.status_code >= 500:
                 raise BoxDownError(f"HTTP {response.status_code}")

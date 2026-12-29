@@ -9,13 +9,21 @@ from types import SimpleNamespace
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
+from druks import database as druks_database
 from druks import doctor
 from druks.apps_box import database
-from druks.apps_box.database import create_apps_database, get_login_password, set_login_password
+from druks.apps_box.database import (
+    create_apps_database,
+    get_login_password,
+    get_tables_url,
+    set_login_password,
+    set_tables_password,
+)
 from druks.apps_box.exceptions import AppsDatabaseError
 from druks.apps_box.models import AppsBase
 from druks.apps_box.secrets import open_apps_database
 from druks.database import create_engine_from_url, run_migrations
+from druks.manifests import tables
 from druks.settings import Settings
 from druks.testing import TEST_DATABASE_URL, make_settings, worker_name
 from sqlalchemy import NullPool, inspect, make_url, text
@@ -40,6 +48,8 @@ def server(monkeypatch) -> Iterator[SimpleNamespace]:
         f"DROP DATABASE IF EXISTS {APPS} WITH (FORCE)",
         f"DROP DATABASE IF EXISTS {CORE} WITH (FORCE)",
         f"DROP ROLE IF EXISTS {BOX}",
+        # The role of the tables of the apps, which the login of core makes.
+        f"DROP ROLE IF EXISTS {APPS}_tables",
         f"DROP ROLE IF EXISTS {CORE}",
     ]
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as admin:
@@ -87,6 +97,7 @@ async def _start_web(settings: Settings) -> None:
     core = create_async_engine(settings.database_url.get_secret_value(), poolclass=NullPool)
     async with core.begin() as connection:
         await connection.run_sync(set_login_password, settings)
+        await connection.run_sync(set_tables_password, settings)
 
 
 def _connect_box(server: SimpleNamespace, settings: Settings, name: str = APPS):
@@ -255,3 +266,61 @@ def test_the_box_gets_no_apps_database_of_another_owner(tmp_path, server) -> Non
     with core.connect() as connection, pytest.raises(AppsDatabaseError, match="installer again"):
         open_apps_database(connection, settings)
     core.dispose()
+
+
+async def test_the_login_of_the_tables_makes_tables_and_has_no_other_right(
+    tmp_path, server
+) -> None:
+    settings = _settings(tmp_path, server)
+    # An upgrade runs druks init-db again.
+    for _ in range(2):
+        _migrate(settings)
+    await _start_web(settings)
+
+    tables = create_engine_from_url(get_tables_url(settings).render_as_string(False))
+    with tables.connect() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE notes_note (id serial PRIMARY KEY, owner varchar REFERENCES accounts)"
+        )
+        # The move of an App file writes the copies that its rows link.
+        assert connection.exec_driver_sql(
+            "SELECT has_table_privilege('accounts', 'INSERT'),"
+            " has_table_privilege('vault', 'UPDATE'), has_table_privilege('files', 'INSERT')"
+        ).one() == (True, True, True)
+        connection.commit()
+        for statement in (
+            "SELECT run_id FROM druks_receipts",
+            "DROP TABLE accounts",
+            "UPDATE alembic_version_apps_box SET version_num = 'x'",
+            f"COPY notes_note TO PROGRAM 'cat > {tmp_path / 'rows'}'",
+        ):
+            with pytest.raises(ProgrammingError, match="permission denied|must be owner"):
+                connection.exec_driver_sql(statement)
+            connection.rollback()
+    tables.dispose()
+    login = get_tables_url(settings).username
+    with pytest.raises(OperationalError, match="permission denied for database"):
+        create_engine_from_url(
+            server.url.set(username=login, password=get_tables_url(settings).password)
+        ).connect()
+    assert server.admin.exec_driver_sql(
+        f"SELECT rolsuper, rolcreaterole FROM pg_roles WHERE rolname = '{login}'"
+    ).one() == (False, False)
+
+
+def test_init_db_leaves_the_tables_of_the_app_files_to_the_install_of_an_apps_box(
+    tmp_path, server, monkeypatch
+) -> None:
+    settings = _settings(tmp_path, server, DRUKS_APPS_BOX_IMAGE="the image of Druks")
+    changed = []
+    monkeypatch.setattr(tables, "change_file_tables", lambda *args: changed.append(args))
+    app = SimpleNamespace(manifest="an App file", migrations_dir=lambda: None)
+    monkeypatch.setattr(druks_database, "iter_apps", lambda: [app])
+
+    monkeypatch.setattr(druks_database, "get_settings", lambda: settings)
+    _migrate(settings)
+    assert not changed
+
+    monkeypatch.setattr(druks_database, "get_settings", lambda: _settings(tmp_path, server))
+    _migrate(settings)
+    assert len(changed) == 1

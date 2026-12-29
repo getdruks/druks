@@ -23,6 +23,7 @@ from .loader import load_files
 from .polls import poll
 from .runs import take_step
 from .signature import HEALTH_PATH, PROTOCOL, SignatureMiddleware
+from .tables import list_changes
 
 # The box writes each file in a folder, so a name holds no path.
 FileName = Annotated[str, StringConstraints(pattern=r"^[^/\x00]+\.yaml$")]
@@ -131,6 +132,13 @@ def create_app(release_name: str) -> SignatureMiddleware:
     @app.get("/_druks/manifest")
     async def get_manifest() -> dict:
         return release.get_manifest()
+
+    @app.post("/_druks/tables")
+    async def post_tables() -> dict:
+        """What the tables of the App files need. Core runs the changes."""
+        release.get_manifest()
+        async with engine.connect() as connection:
+            return await connection.run_sync(list_changes)
 
     @app.post("/_druks/requests")
     async def post_request(request: schemas.RouteRequest) -> dict:

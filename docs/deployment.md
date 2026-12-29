@@ -57,12 +57,19 @@ One Postgres holds three databases:
 | --- | --- |
 | `druks` | The state of Druks and DBOS |
 | `drukbox` | The state of Drukbox |
-| `druks_apps` | The tables for the apps box, a container that will run the code of apps apart from `web`. No app uses it yet |
+| `druks_apps` | The tables of the apps that run in [the apps box](#the-apps-box) |
 
 `druks init-db` makes `druks_apps`, its tables, and the login `druks_apps_box`.
 The login can read, add, change, and delete rows of `druks_apps`. It cannot
 make a table or connect to another database of Druks. `web` sets its password at
 each start. Druks derives the password from the first `secrets_key`.
+
+`druks init-db` also makes the login `druks_apps_tables`, which owns the tables
+of the apps. An apps box writes the SQL that changes those tables, and Druks runs
+that SQL with a connection of this login. The login is no superuser. It cannot
+connect to another database of Druks. In `druks_apps` it can make tables, and it
+can read and write the copies of accounts, sign-ins and files, as the box can.
+`web` sets its password at each start, as it does for `druks_apps_box`.
 
 Postgres listens on port 5432 of two addresses: `127.0.0.1`, and the address of
 the host on the Docker network `bridge`, by default `172.17.0.1`. The file
@@ -100,6 +107,80 @@ If a `druks_apps` database exists already, make the same login its owner.
 
 When two installations share one server, give each its own
 [`DRUKS_APPS_DATABASE_URL`](configuration.md#core-process-settings).
+
+## The apps box
+
+Without an apps box, `web` runs each app, and a new or changed manifest file
+needs `druks init-db` and a restart. With an apps box, Druks changes its apps
+with no restart.
+
+The apps box is one container that Drukbox runs from the Druks image, with the
+command `druks apps serve`. It runs the App files, the Workflow files, the Step
+files and the Python apps that do not ship with Druks. `web` keeps the apps that
+ship with Druks, the Service files, the Watcher files, each run, and each call
+of a service. The box holds no credential: it gets a placeholder for each one,
+and the [secrets proxy](#the-secrets-exchange-and-the-secrets-proxy) puts in
+the value.
+
+An installation has an apps box when
+[`DRUKS_APPS_BOX_IMAGE`](configuration.md#core-process-settings) names the Druks
+image. To turn it on, run the installer one time with `DRUKS_APPS_BOX=1`. Each
+later run keeps it and moves the variable to the new image. The apps box needs
+the secrets proxy, so the `docker-sbx` provider has none.
+
+The installer does not turn the apps box on by itself, because the box does not
+run each kind of app that `web` runs.
+
+### Install the folder
+
+```bash
+docker compose exec web druks apps install
+```
+
+The command installs `<DRUKS_DATA_DIR>/manifests/` as it is:
+
+1. `web` checks every file of the folder. A refusal changes nothing.
+2. `web` starts a new box and sends it the files. The box of before serves in
+   that time. A refusal of the box changes nothing.
+3. `web` changes the tables in `druks_apps`, in one transaction. The box of
+   before serves while `web` adds a table or a column that takes an empty value.
+   For each other change, the requests to the box wait until step 4 ends. A
+   refusal of the database changes nothing.
+4. `web` moves to the new box: its routes, its tools for agents, its schedules
+   and its watchers follow the files. It cancels each live run of a workflow
+   whose file changed. Each other run goes on in the new box. When this step
+   fails, `web` stays on the box of before, and the tables keep the change of
+   step 3.
+5. `web` deletes the box of before, at most 30 seconds after the move. A step
+   that still runs there starts again from its beginning in the new box, as after
+   a restart.
+
+The command prints what it did, or the reason of the refusal. An install takes
+about as long as the start of a box. Installs run one at a time.
+
+The first install of an App file moves its tables and their rows from `druks` to
+`druks_apps`. The tables in `druks` stay as they are, so they use the disk a
+second time. With an apps box, `druks init-db` does not change the tables of App
+files.
+
+### At a start of `web`
+
+`web` asks the box what it runs, and uses it when the box serves the files of the
+folder in the version of `web`. Else `web` starts a new box right after its own
+start: when no box exists yet, when the box is gone, when a file of the folder
+changed while `web` was down, when Druks has a new version, and when the first
+`secrets_key` changed.
+
+Until the box is connected, `web` does not know the apps of the box. A request
+to one of them, and to a run of one of them, gets a `503` with "Druks is
+starting its apps. Try again in a moment." A run that wakes in that time waits
+for the box, for up to ten minutes.
+
+### What the box runs as
+
+Drukbox starts the box as `root`, because the image installs the certificate of
+the secrets proxy at its start. The code of the apps runs as that user, in the
+container. `web` runs as the deploy user.
 
 ## First-time setup on a fresh box
 
@@ -327,7 +408,8 @@ The proxy writes its CA into the `secrets_proxy_ca` volume at its first start.
 The Drukbox API mounts the volume read-only and reads the public certificate
 at `SECRETS_PROXY_CA_FILE`. Only the proxy user can read the key file. A
 sandbox with secrets installs the certificate at boot and trusts the proxy for
-the hosts with a registered secret. No service in the deployment uses that CA.
+the hosts with a registered secret. [The apps box](#the-apps-box) installs it
+too. No other service in the deployment uses that CA.
 The exchange fetches an issuer value from the Druks web process at
 `[sandbox].issuer_url`, `http://127.0.0.1:8001` on every shape, over plain
 HTTP on the host loopback. The API and the exchange trust no extra CA. A
@@ -407,7 +489,8 @@ migrate without the installer, run `docker compose run --rm web druks init-db`.
 A new or changed App file in `<DRUKS_DATA_DIR>/manifests/` needs
 `docker compose run --rm web druks init-db`, then `docker compose restart web`.
 Until `druks init-db` has run for the new or changed file, `web` does not start.
-See [Install an App file](manifest-files.md#install-an-app-file).
+See [Install an App file](manifest-files.md#install-an-app-file). An installation
+with [the apps box](#the-apps-box) runs `druks apps install` in place of both.
 
 After a deploy without the installer, such as a rollback, build the sandbox
 images:

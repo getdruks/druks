@@ -7,6 +7,7 @@ from functools import cache
 from typing import TYPE_CHECKING
 
 from dbos import DBOS, DBOSClient, DBOSConfig, EnqueueOptions
+from dbos._dbos import _get_or_create_dbos_registry
 from dbos._error import DBOSQueueDeduplicatedError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +43,8 @@ _QUEUES = {
 
 _workflow_schedules: list[tuple["type[Workflow]", Callable]] = []
 _task_schedules: list[tuple[str, str, Callable]] = []
+# The DBOS workflow that the schedule of each kind fires.
+_ticks: dict[str, Callable] = {}
 
 _initialized = False
 _engine = None
@@ -90,12 +93,32 @@ def init_dbos() -> None:
 
 
 def register_schedule(workflow: "type[Workflow]", run: Callable[[dict], Awaitable[object]]) -> None:
-    # DBOS requires the scheduled time and context in this signature.
-    @DBOS.workflow(name=f"{workflow.kind}.scheduled")
-    async def scheduled_workflow(_scheduled_at: datetime, context: dict | None = None) -> None:
-        await run(context or {})
+    """File the schedule of ``workflow``. A kind has one schedule, and its tick registers
+    with DBOS one time: a class that takes the place of another of its kind takes its row."""
+    kind = workflow.kind
+    name = f"{kind}.scheduled"
+    # A test can build a new DBOS registry, which knows no tick.
+    if kind not in _ticks or name not in _get_or_create_dbos_registry().workflow_info_map:
+        # DBOS requires the scheduled time and context in this signature.
+        @DBOS.workflow(name=name)
+        async def scheduled_workflow(_scheduled_at: datetime, context: dict | None = None) -> None:
+            await run(context or {})
 
-    _workflow_schedules.append((workflow, scheduled_workflow))
+        _ticks[kind] = scheduled_workflow
+    remove_schedule(kind)
+    _workflow_schedules.append((workflow, _ticks[kind]))
+
+
+def has_schedule(workflow: "type[Workflow]") -> bool:
+    """Whether the schedule of its kind is the one of ``workflow``, and not of a class that
+    took its place."""
+    return any(filed is workflow for filed, _ in _workflow_schedules)
+
+
+def remove_schedule(kind: str) -> None:
+    """Take out the schedule of the workflow ``kind``. ``apply_schedules`` then deletes it
+    in DBOS."""
+    _workflow_schedules[:] = [row for row in _workflow_schedules if row[0].kind != kind]
 
 
 def register_task_schedule(name: str, cron: str, entry: Callable) -> None:

@@ -542,7 +542,9 @@ the workflow step, such as `--step deploy_site.deploy`.
 ## Install an App file
 
 Put the App file in `<DRUKS_DATA_DIR>/manifests/`, run `druks init-db`, and
-restart Druks. Druks reads
+restart Druks. An installation with
+[the apps box](deployment.md#the-apps-box) runs `druks apps install` in place of
+both, with no restart. Druks reads
 every `*.yaml` file of the folder when it starts, and makes one app for each
 App file. The app has the `name`, the `icon` and the `description` of the file.
 A Step file runs only through a `uses` step. A Watcher file runs on its cron; see
@@ -644,7 +646,8 @@ refuses when another file of the folder names it, in a `uses` step or in
 `onWorkflowFinished`. The refusal names that file and the key.
 
 Druks loads a file when it starts. So a new workflow, an edit and a delete
-take effect at the next start of Druks. Until then, the workflow shows that it
+take effect at the next start of Druks, or at the next `druks apps install` of
+an installation with [the apps box](deployment.md#the-apps-box). Until then, the workflow shows that it
 is new, changed or removed. The next start cancels the live runs
 of a changed workflow and of a removed workflow, as the fingerprint above
 decides. A change that changes no key, such as a comment, changes no
