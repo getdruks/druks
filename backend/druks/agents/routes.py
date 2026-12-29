@@ -196,6 +196,7 @@ async def list_agent_responses(session: AsyncSession, agents: list[Agent]) -> li
                     "room_id": channel.room_id,
                     "connection_id": channel.connection_id,
                     "instructions": channel.instructions,
+                    "guest_apps": [app.name for app in channel.installed_guest_apps],
                     "name": name,
                 }
             )
@@ -318,6 +319,16 @@ async def list_agent_services(
 ) -> list[dict]:
     """Each service and MCP server that an agent can list, with the caller's sign-in."""
     return await list_sign_ins(session, account)
+
+
+@router.get(
+    "/guest-apps",
+    response_model=list[schemas.GuestAppResponse],
+    response_model_by_alias=True,
+    dependencies=[Depends(current_admin_account)],
+)
+async def list_guest_apps() -> list[dict]:
+    return [{"name": app.name, "title": app.title} for app in AgentChannel.list_guest_apps()]
 
 
 @router.get(

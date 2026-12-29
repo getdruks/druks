@@ -34,10 +34,13 @@ class AgentChannelRequest(BaseModel):
     connection_id: NonBlank | None = Field(default=None, alias="connectionId")
     sid: NonBlank | None = Field(default=None, exclude_if=lambda sid: not sid)
     instructions: str = ""
+    guest_apps: list[NonBlank] = Field(default_factory=list, alias="guestApps")
 
     @model_validator(mode="after")
     def check_address(self) -> Self:
         if self.source == ConversationSource.SLACK:
+            if self.guest_apps:
+                raise ValueError("Slack answers the team. Remove the guest apps.")
             if not self.room_id or self.connection_id or self.sid:
                 raise ValueError("A Slack channel needs only a `roomId`. Select a Slack channel.")
         elif self.source == ConversationSource.CALL:
@@ -101,6 +104,7 @@ class AgentChannelResponse(Schema):
     room_id: str | None
     connection_id: str | None
     instructions: str
+    guest_apps: list[str]
     name: str
 
 
@@ -192,6 +196,11 @@ class AgentServiceResponse(Schema):
     credential: str
     connected: bool
     profile: dict[str, object]
+
+
+class GuestAppResponse(Schema):
+    name: str
+    title: str
 
 
 class AgentRoomResponse(Schema):

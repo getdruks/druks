@@ -17,6 +17,7 @@ import type {
   AgentListEntry,
   AgentInput,
   AgentBilling,
+  GuestApp,
   AgentRoom,
   AgentService,
   AgentUsage,
@@ -395,6 +396,7 @@ export const api = {
     return getJSON<AgentBilling>(`/api/agents/billing?${params}`)
   },
   agentRooms: () => getJSON<AgentRoom[]>('/api/agents/rooms'),
+  guestApps: () => getJSON<GuestApp[]>('/api/agents/guest-apps'),
   agentServices: () => getJSON<AgentService[]>('/api/agents/services'),
   agentUsage: (agentId: string) =>
     getJSON<AgentUsage>(`/api/agents/${encodeURIComponent(agentId)}/usage`),

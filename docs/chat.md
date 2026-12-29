@@ -336,6 +336,24 @@ Druks drops an unknown skill from the draft. An unavailable model falls back to 
 form's model and access when they can run, or to the first available choice.
 Only **Create agent** or **Save changes** saves the form, with the usual validation.
 
+### Apps a guest can use
+
+On **Channels**, add or edit a WhatsApp number or a phone number. Under
+**Apps a guest can use**, select the apps for that number. Save the agent.
+Only an admin can change this list. Slack uses the apps and sign-ins of the
+team member who asks.
+
+The list shows each App file that has a record with a
+[guest field](manifest-files.md#a-guest-in-a-row). For each such record in
+an app you select, the agent can list the guest's rows. It can add, edit or
+remove a row when the record has that action. It can also start a workflow
+that runs on demand on one of those rows. If you remove the app or its last
+guest field, the agent gets no tools from that app.
+
+The agent works as the number's own account, with no sign-ins. On WhatsApp,
+it also keeps the public Bot's tools for guests. On a phone number with no
+apps selected, the agent can talk to the caller but has no Druks tools.
+
 ### Lessons
 
 A lesson is a short rule that a person taught the agent, with one clause of why.
@@ -878,8 +896,7 @@ The agent can ask you a question with two to four short choices, or with a
 one line that says what the choice means. The agent calls `chat_ask` during its turn.
 The call returns at once. The agent does not wait for your answer. `chat_ask` is a tool of
 the Druks toolkit. The agent of an operator has it, on the web and on each
-channel. The agents of a public WhatsApp number have only the tools that their Bot
-names. They do not have it.
+channel. The agents of a public WhatsApp number do not have `chat_ask`.
 
 When the turn ends, Druks sends the question after the agent's reply:
 
@@ -1615,7 +1632,7 @@ message to a conversation by its sender:
 | --- | --- | --- | --- |
 | An operator's paired phone, on a private number | The operator's account | The Bot's `prompt` | The whole Druks toolkit |
 | The number's admin, on a public number | The number's bot admin account | Druks's admin prompt | The Bot's `admin_tools`, `get_gate`, `answer_gate`, `chat_resume_conversation`, the [reminder](#reminders) tools |
-| A test phone, or anyone else after the number opens, on a public number | The number's bot account | The Bot's `prompt` | The Bot's `user_tools` |
+| A test phone, or anyone else after the number opens, on a public number | The number's bot account | The Bot's `prompt` | The Bot's `user_tools` and the [apps the agent's channel names](#apps-a-guest-can-use) |
 
 The agents of a public number have no shell, file, or web tools. Their harness,
 model, billing, effort, and timeout come from the Bot's row in the app's
@@ -1628,9 +1645,9 @@ it and a subscription belongs to one person.
 To give a public agent a WhatsApp number, open **Channels** in the agent editor.
 Select **Add channel**, then **WhatsApp**. Choose a **Number**. A number that
 another agent has shows as taken. Each person that the number answers, except
-its admin, talks to that agent. The chat reads the Bot's `prompt`, the agent's
-name, description, and instructions, then the WhatsApp instructions.
-It keeps the Bot's `user_tools`. The agent's
+its admin, talks to that agent. The chat reads the Bot's `prompt`, the
+[apps a guest can use](#apps-a-guest-can-use), the agent's name, description,
+and instructions, then the WhatsApp instructions. The agent's
 skills, harness, and model take the place of the Bot's. A change to the agent
 shows in its next reply. A person's chat with the agent is not their chat with
 the Bot, so the agent does not read their earlier messages. A number has one
@@ -2076,9 +2093,10 @@ to the number's account and does not appear in the Inbox.
 Druks rejects a call if no agent or app answers the number or if the Voice
 card is disconnected.
 
-On an agent's number, the voice model first reads the rules for guests.
-It then reads the agent's instructions, the instructions for **Phone**, and
-the rules for calls. It gets no lessons or Druks tools.
+On an agent's number, the voice model first reads the rules for guests and the
+[apps a guest can use](#apps-a-guest-can-use). It then reads the agent's
+instructions, the instructions for **Phone**, and the rules for calls.
+It gets no lessons.
 
 On an app's number, the voice model uses the Bot's prompt and the tools in
 the Bot's `user_tools`. It offers only what those tools can do.

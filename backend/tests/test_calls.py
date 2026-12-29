@@ -13,15 +13,20 @@ from druks import registry
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
-from druks.apps import App
+from druks.apps import App, loader
 from druks.chat import Bot, service
 from druks.chat.bots import service as bot_service
 from druks.chat.channels.calls import webhooks
 from druks.chat.channels.calls.channel import CallsChannel
 from druks.chat.channels.calls.constants import CALL_PROMPT
-from druks.chat.constants import INTERNAL_MESSAGES_PROMPT, PARKED_FOR_REVIEW_MESSAGE
+from druks.chat.constants import (
+    CONVERSATION_HEADER,
+    INTERNAL_MESSAGES_PROMPT,
+    PARKED_FOR_REVIEW_MESSAGE,
+)
 from druks.chat.enums import MessageState
 from druks.chat.models import Conversation
+from druks.mcp.server import create_mcp_app
 from druks.notifications.services import validate_in_app_answer
 from druks.prompts import render_prompt
 from druks.secrets.models import VaultSecret
@@ -31,9 +36,15 @@ from druks.settings import Sandbox
 from druks.teams.models import Team
 from druks.testing import seed_run
 from druks_field_notes.workflows import Summarize
+from fastapi import FastAPI
 from sqlalchemy import func, select
+from starlette.routing import Route
 from test_agent_files import RELEASE
 from test_agents import AGENT
+from test_manifest_apps import APP_FILE, GUEST_SHELVES, load_records
+from test_mcp_endpoint import _client
+from test_whatsapp import ANA, user
+from test_whatsapp import link as link_whatsapp
 
 CALLER = "+15550199"
 CALLS_URL = "https://hooks.test/_external/twilio/calls/"
@@ -206,6 +217,143 @@ async def test_a_save_keeps_the_link_when_only_the_instructions_change(
     assert not twilio
 
 
+async def save_guest_app(druks_client, phone_agent, name):
+    [channel] = phone_agent["channels"]
+    channel["guestApps"] = [name]
+    response = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
+    assert response.is_success
+    return channel["name"]
+
+
+async def test_a_save_keeps_the_apps_of_the_phone_channel(
+    manifests, declared_services, druks_db, druks_client, phone_agent
+):
+    await load_records(manifests, druks_db, "phone_books", GUEST_SHELVES)
+    await save_guest_app(druks_client, phone_agent, "phone_books")
+    agent = await druks_client.get(f"/api/agents/{phone_agent['id']}")
+    assert agent.json()["channels"][0]["guestApps"] == ["phone_books"]
+
+
+async def test_a_number_skips_removed_apps_and_apps_that_lost_their_guest_fields(
+    manifests, declared_services, druks_db, druks_client, phone_agent
+):
+    await load_records(manifests, druks_db, "team_books")
+    agent = await druks_db.get(Agent, phone_agent["id"])
+    [channel] = agent.channels
+    channel.guest_apps = ["removed", "team_books"]
+    await druks_db.flush()
+    number = await druks_db.get(VaultSecret, channel.connection_id)
+    caller = await call(druks_db, number)
+    caller.agent = agent
+
+    _, prompt, tools = await service.get_agent(druks_db, caller)
+    assert tools == ()
+    assert "You have no tool for this person's requests." in prompt
+    response = await druks_client.put(f"/api/agents/{agent.id}", json=phone_agent)
+    assert response.json()["channels"][0]["guestApps"] == []
+    assert channel.guest_apps == ["removed", "team_books"]
+
+
+async def test_each_number_gives_only_its_guest_actions_and_its_bots_tools(
+    manifests, declared_services, druks_db, druks_client, phone_agent
+):
+    requests = """
+records:
+  - name: Request
+    fields:
+      - {name: sender, type: guest}
+      - {name: subject, type: text, key: true}
+workflows:
+  - name: note_request
+    record: Request
+    steps: [{name: note, run: "true"}]
+"""
+    (manifests / "requests.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "requests") + requests
+    )
+    await load_records(manifests, druks_db, "library", GUEST_SHELVES)
+    owner = await Account.create_for_bot(druks_db, AccountKind.BOT)
+    whatsapp = await link_whatsapp(druks_db, owner, app="field_notes")
+    [phone] = phone_agent["channels"]
+    phone["guestApps"] = ["library"]
+    phone_agent["channels"].append(
+        {"source": "whatsapp", "connectionId": whatsapp.id, "guestApps": ["requests"]}
+    )
+    saved = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
+    assert saved.is_success
+    number = await druks_db.get(VaultSecret, phone["connectionId"])
+    caller = await call(druks_db, number)
+    caller.agent = await druks_db.get(Agent, phone_agent["id"])
+    chat = await Conversation.get_or_create_for_user(
+        druks_db, whatsapp, owner.id, agent_id=caller.agent.id, **user(ANA)
+    )
+
+    assert set(service.get_agent_tools(caller)) == {
+        "library_add_shelf",
+        "library_remove_shelf",
+        "library_list_shelf",
+        "library_add_book",
+        "library_edit_book",
+        "library_remove_book",
+        "library_list_book",
+        "library_start_read_book",
+        "library_start_sort_shelf",
+    }
+    _, prompt, tools = await service.get_agent(druks_db, chat)
+    assert set(tools) == {
+        "field_notes_jot_note",
+        "requests_add_request",
+        "requests_remove_request",
+        "requests_list_request",
+    }
+    assert prompt.startswith(await render_prompt("field_notes/bot.md"))
+    assert "requests — Follows what each peer ships." in prompt
+    assert "library" not in prompt
+
+
+async def test_the_guest_prompt_names_the_apps_and_the_rows_a_caller_can_use(
+    manifests, declared_services, druks_db, druks_client, phone_agent, voice
+):
+    await load_records(manifests, druks_db, "reading_room", GUEST_SHELVES)
+    guest_number = await save_guest_app(druks_client, phone_agent, "reading_room")
+    answer = await ring(druks_client, CallSid="CA1", From=CALLER, To=guest_number)
+    token = answer.text.partition("/_calls/")[2].partition('"')[0]
+    prompt = (await pick_up(druks_client, token)).json()["prompt"]
+
+    assert "reading_room" in prompt
+    assert "Follows what each peer ships." in prompt
+    assert "only this person's rows" in prompt
+
+
+async def test_the_key_of_a_number_reaches_only_the_rows_of_the_caller(
+    manifests, declared_services, druks_db, druks_client, phone_agent, voice
+):
+    await load_records(manifests, druks_db, "book_room", GUEST_SHELVES)
+    guest_number = await save_guest_app(druks_client, phone_agent, "book_room")
+    api = FastAPI()
+    loader.load(api)
+    mcp = create_mcp_app(api)
+    api.router.routes.append(
+        Route("/mcp", mcp, methods=["POST", "DELETE"], include_in_schema=False)
+    )
+
+    async def caller_client(caller, sid):
+        answer = await ring(druks_client, CallSid=sid, From=caller, To=guest_number)
+        token = answer.text.partition("/_calls/")[2].partition('"')[0]
+        key = (await pick_up(druks_client, token)).json()["mcp"]
+        return _client(api, key["bearer"], headers={CONVERSATION_HEADER: key["conversation"]})
+
+    async with mcp.lifespan(api):
+        async with await caller_client(CALLER, "CA1") as first:
+            await first.call_tool("book_room_add_shelf", {"code": "top"})
+            own = await first.call_tool("book_room_list_shelf", {})
+        async with await caller_client("+15550198", "CA2") as second:
+            other = await second.call_tool("book_room_list_shelf", {})
+
+    assert [row["key"] for row in own.structured_content["rows"]] == ["top"]
+    assert other.structured_content["rows"] == []
+
+
 async def test_replacing_the_phone_number_frees_the_first_number(
     druks_db, druks_client, twilio, phone_agent
 ):
@@ -289,7 +437,8 @@ async def test_an_agents_number_answers_with_the_guest_agent_and_channel_instruc
     pickup = (await pick_up(druks_client, token)).json()
 
     prompt = pickup["prompt"]
-    assert prompt.startswith(await render_prompt("chat/bots/guest.md"))
+    assert prompt.startswith(await render_prompt("chat/bots/guest.md", apps=[]))
+    assert "You have no tool for this person's requests." in prompt
     assert prompt.index(conversation.agent.prompt) < prompt.index(channel["instructions"])
     assert prompt.endswith(f"{INTERNAL_MESSAGES_PROMPT}\n\n{CALL_PROMPT}")
     key = await PersonalAccessToken.authenticate(druks_db, pickup["mcp"]["bearer"])

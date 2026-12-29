@@ -26,6 +26,7 @@ from druks.accounts.context import current_key_scope, current_start_confirmed
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
+from druks.apps import App
 from druks.browser.constants import SIGN_IN_TOOL
 from druks.browser.exceptions import BrowserCardAnsweredError
 from druks.browser.models import BrowserPermission, BrowserProfile
@@ -229,6 +230,7 @@ async def get_agent(
         template = ADMIN_PROMPT
     is_shared_thread = bool(conversation.thread_id) and conversation.channel.has_readable_threads
     usable_apps = await conversation.account.list_usable_apps()
+    guest_apps = _list_guest_apps(conversation)
     browser_profiles = []
     # A bot's turn cannot open a browser profile.
     if account_type == AccountKind.OPERATOR:
@@ -245,7 +247,11 @@ async def get_agent(
     }
     if conversation.connection:
         context.update(await conversation.channel.get_prompt_context(session, conversation))
+    if not bot:
+        context["apps"] = guest_apps
     prompt = await render_prompt(template, **context)
+    if bot and guest_apps:
+        prompt = f"{prompt}\n\n{await render_prompt(GUEST_PROMPT, apps=guest_apps)}"
     if context["is_shared_thread"] and account_type in (AccountKind.BOT, AccountKind.BOT_ADMIN):
         prompt = f"{prompt}\n\n{THREAD_PROMPT}"
     if conversation.agent:
@@ -275,11 +281,17 @@ def get_agent_tools(conversation: Conversation) -> AllowedTools:
     """The tools that the key of the conversation's agent allows."""
     account_type = conversation.account.kind
     bot = _get_bot(conversation)
+    guest_tools = tuple(
+        get_tool_name(name, [app.name], {app.name})
+        for app in _list_guest_apps(conversation)
+        for name in app.guest_operations
+    )
     if not bot:
-        return ()
+        return guest_tools
     tools = Toolkit.ALL
     if account_type == AccountKind.BOT:
-        tools = tuple(get_tool_name(name, [bot.app], {bot.app}) for name in bot.user_tools)
+        user_tools = (get_tool_name(name, [bot.app], {bot.app}) for name in bot.user_tools)
+        tools = (*user_tools, *guest_tools)
     if account_type == AccountKind.BOT_ADMIN:
         admin_tools = (get_tool_name(name, [bot.app], {bot.app}) for name in bot.admin_tools)
         tools = (*admin_tools, *ADMIN_TOOLS)
@@ -287,6 +299,16 @@ def get_agent_tools(conversation: Conversation) -> AllowedTools:
     if is_shared_thread and account_type in (AccountKind.BOT, AccountKind.BOT_ADMIN):
         tools = (*tools, *THREAD_TOOLS)
     return tools
+
+
+def _list_guest_apps(conversation: Conversation) -> list[type[App]]:
+    """The apps that the guest of the conversation can use: those of the channel of its
+    agent, when the conversation came on that channel's number."""
+    if conversation.account.kind == AccountKind.BOT and conversation.agent:
+        channel = conversation.agent.get_channel(conversation.source)
+        if channel and channel.connection_id == conversation.connection_id:
+            return channel.installed_guest_apps
+    return []
 
 
 def _get_bot(conversation: Conversation) -> Bot | None:

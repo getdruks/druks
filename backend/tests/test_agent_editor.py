@@ -12,6 +12,7 @@ from druks.schedules.models import Schedule
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
+from test_manifest_apps import APP_FILE, GUEST_SHELVES, RECORDS, load_records
 
 AGENT = {
     "name": "Reviewer",
@@ -200,6 +201,40 @@ async def test_create_accepts_a_picture_and_an_admin_channel(tmp_path: Path, dru
         {"id": "C1", "name": "security", "agentId": created.json()["id"], "agentName": "Reviewer"}
     ]
     assert forbidden.status_code == 403
+
+
+async def test_only_an_admin_can_list_apps_with_guest_records(
+    tmp_path, manifests, declared_services, druks_db
+):
+    (manifests / "team.yaml").write_text(APP_FILE.replace("peer_tracker", "team") + RECORDS)
+    await load_records(manifests, druks_db, "guest_books", GUEST_SHELVES)
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+
+    with header_client(tmp_path) as client:
+        apps = client.get("/api/agents/guest-apps", headers={IDENTITY_HEADER: admin.username})
+        denied = client.get("/api/agents/guest-apps", headers={IDENTITY_HEADER: member.username})
+
+    assert apps.json() == [{"name": "guest_books", "title": "Guest Books"}]
+    assert denied.status_code == 403
+
+
+async def test_a_slack_channel_refuses_guest_apps(druks_client):
+    channel = {"source": "slack", "roomId": "C1", "guestApps": ["books"]}
+    response = await druks_client.post("/api/agents", json={**AGENT, "channels": [channel]})
+
+    assert response.status_code == 422
+    assert "Slack answers the team. Remove the guest apps." in response.text
+
+
+async def test_a_number_refuses_an_app_without_guest_records(druks_client):
+    channel = {"source": "call", "sid": "PN1", "guestApps": ["field_notes"]}
+    response = await druks_client.post("/api/agents", json={**AGENT, "channels": [channel]})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "Guests cannot use 'field_notes'. Choose an app with a guest field."
+    )
 
 
 async def test_a_phone_channel_cannot_take_a_connection_from_outside_the_agent(

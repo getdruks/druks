@@ -212,8 +212,12 @@ reads the WhatsApp numbers of public Bots and the free phone numbers from
 `GET /api/chat/services/twilio/numbers/unlinked`. **Phone** offers the agent's
 own number and the free numbers. Save sends `connectionId` to keep the number
 or `sid` to link a free one. The Save bar shows a refusal from Twilio.
-The agent read gives the address and instructions
-of each channel to the owner too. Save sends the full `channels` list. A private
+For WhatsApp and Phone, an admin chooses the
+[apps a guest can use](../docs/chat.md#apps-a-guest-can-use).
+`GET /api/agents/guest-apps` lists their names and titles. The dialog reads
+their descriptions from app settings. The agent read gives the address,
+instructions and selected app names (`guestApps`) of each channel to the owner
+too. Save sends the full `channels` list. A private
 agent sends an empty list. Try it uses no channels. The skill dialog reads
 `api.skillCollections`. Its choices are the skills enabled in Settings → Skills.
 
