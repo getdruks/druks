@@ -260,7 +260,7 @@ async def get_agent(
             channel = conversation.agent.get_channel(conversation.source)
             if channel and channel.instructions:
                 prompt = (
-                    f"{prompt}\n\nIn this conversation, follow these instructions too.\n"
+                    f"{prompt}\n\nOn this channel, also follow these instructions:\n"
                     f"{channel.instructions}"
                 )
     if conversation.kind == ConversationKind.ONBOARDING:
