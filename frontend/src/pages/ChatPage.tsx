@@ -56,6 +56,7 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
   }
   const [search, setSearch] = useState('')
   const [now, setNow] = useState(() => new Date())
+  const [snapshot, setSnapshot] = useState<Conversation>()
   const list = useQuery({ queryKey: conversationListKey, queryFn: chatApi.list, refetchInterval: 10_000 })
   const openingAgent = !id && Boolean(agentId)
   useEffect(() => {
@@ -82,6 +83,8 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
     ['Pinned', []], ['Today', []], ['Yesterday', []], ['Earlier', []],
   ])
   const openConversation = list.data?.find((conversation) => conversation.id === conversationId)
+  const shownConversation = openConversation
+    ?? (snapshot && snapshot.id === conversationId && !snapshot.deletedAt ? snapshot : undefined)
   const matches = [...list.data ?? []]
     .filter((conversation) => conversationTitle(conversation).toLowerCase().includes(search.trim().toLowerCase()))
     .sort(compareConversations)
@@ -108,14 +111,14 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
     return <Page inset><p role="alert">Conversation not found.</p><Link href="/chat">Back to conversations</Link></Page>
   }
 
-  const headerLink = openConversation?.agentId ? (
+  const headerLink = shownConversation?.agentId ? (
     <Link
-      href={`/agents/${openConversation.agentId}`}
+      href={`/agents/${shownConversation.agentId}`}
       className="druks-button druks-button--compact"
       title="Open this agent's page"
     >
       <Bot size={16} aria-hidden="true" />
-      {openConversation.agentName}
+      {shownConversation.agentName}
     </Link>
   ) : (
     <Link
@@ -194,6 +197,7 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
         key={draftKey}
         id={conversationId}
         summary={openConversation}
+        onSnapshot={setSnapshot}
         onPin={togglePinned}
         pinPending={pin.isPending}
         draft={drafts[draftKey] ?? ''}
@@ -235,9 +239,10 @@ function OnboardingProgress({ steps, stepsDone }: { steps: string[]; stepsDone: 
   </div>
 }
 
-export function ConversationThread({ id, summary, onPin, pinPending = false, draft, onDraft, agentId = '', onAgent, onCreated, preview }: {
+export function ConversationThread({ id, summary, onSnapshot, onPin, pinPending = false, draft, onDraft, agentId = '', onAgent, onCreated, preview }: {
   id?: string
   summary?: ConversationSummary
+  onSnapshot?: (conversation: Conversation) => void
   onPin?: (conversation: ConversationSummary) => void
   pinPending?: boolean
   draft: string
@@ -311,6 +316,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
       if (!active) return
       dispatch(action)
       if (action.type === 'snapshot' && action.kind !== 'preview') {
+        onSnapshot?.(action)
         const summary: ConversationSummary = {
           id: action.id, title: action.title, source: action.source, userId: action.userId,
           userName: action.userName, createdAt: action.createdAt,
@@ -318,8 +324,10 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
           messageCount: action.messageCount, activeMessageId: action.activeMessageId,
           agentId: action.agentId, agentName: action.agentName,
         }
+        const isListed = !action.deletedAt && (action.kind !== 'workflow'
+          || action.messages.some((message) => message.role === 'user' && !message.isInternal))
         queryClient.setQueryData<ConversationSummary[]>(conversationListKey, (current = []) =>
-          [...current.filter((item) => item.id !== summary.id), ...(action.deletedAt ? [] : [summary])].sort(compareConversations),
+          [...current.filter((item) => item.id !== summary.id), ...(isListed ? [summary] : [])].sort(compareConversations),
         )
         if (summary.kind === 'onboarding') {
           // The identity counts the steps of Set up Druks, and a new message can follow a run that it started.
@@ -376,7 +384,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
       clearTimeout(timer)
       socket?.close()
     }
-  }, [id, queryClient])
+  }, [id, onSnapshot, queryClient])
 
   const isPreview = Boolean(preview)
   useEffect(() => {
@@ -483,7 +491,7 @@ export function ConversationThread({ id, summary, onPin, pinPending = false, dra
       </div>
       {conversation?.kind === 'onboarding' && identity.data && <OnboardingProgress steps={steps} stepsDone={identity.data.onboardingStepsDone!} />}
       {id && connection === 'reconnecting' && <span className="chat-connection" role="status">Reconnecting…</span>}
-      {conversation && onPin && <PinButton conversation={summary ?? conversation} onPin={onPin} disabled={pinPending} />}
+      {conversation && summary && onPin && <PinButton conversation={summary} onPin={onPin} disabled={pinPending} />}
     </header>}
     {preview && id && connection === 'reconnecting' && <p className="chat-notice" role="status">Reconnecting…</p>}
     {!id && !preview && <div className="chat-intro">

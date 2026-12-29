@@ -9,7 +9,8 @@ from druks.accounts.models import Account
 from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
 from druks.browser.models import BrowserProfile
-from druks.chat.models import Message
+from druks.chat.enums import ConversationKind, ConversationSource
+from druks.chat.models import Conversation, Message
 from druks.durable.enums import RunState
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.harnesses.providers import get_providers, provider_label
@@ -94,8 +95,22 @@ async def list_workflow_questions(
             current.c.subject_id,
             current.c.subject_key,
             unread.label("unread_notification"),
+            Conversation.id.label("conversation_id"),
         )
+        .join(Run, Run.id == current.c.run_id)
         .outerjoin(Artifact, Artifact.agent_call_id == current.c.latest_call_id)
+        # An approver can answer the question of a run whose chat is another person's.
+        .outerjoin(
+            Conversation,
+            and_(
+                Conversation.id == Run.conversation_id,
+                Conversation.kind == ConversationKind.WORKFLOW,
+                Conversation.source == ConversationSource.WEB,
+                Conversation.is_active,
+                Conversation.is_visible_to(account),
+                Conversation.in_current_scope(),
+            ),
+        )
         .where(current.c.state == RunState.PARKED)
         .order_by(current.c.run_id.desc())
     )
@@ -112,6 +127,7 @@ async def list_workflow_questions(
                     "app": workflow.app,
                     "asked_at": run.input_requested_at,
                     "unread_notification": run.unread_notification,
+                    "conversation_id": run.conversation_id,
                     "title": subject["title"] or workflow.get_label(),
                     "question": run.question,
                     "subject_label": (

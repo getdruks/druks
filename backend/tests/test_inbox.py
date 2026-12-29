@@ -7,7 +7,7 @@ from conftest import connect_provider
 from dbos import DBOS
 from druks.accounts.models import Account
 from druks.apps import loader
-from druks.chat.enums import ConversationKind, MessageRole
+from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.models import Conversation
 from druks.chat.workflows import RunTask
 from druks.contrib.software_factory.workflows import Build
@@ -578,6 +578,37 @@ async def test_a_waiting_review_that_names_an_approver_needs_the_approver_alone(
         )
     assert [item["run"] for item in needs_you(client)] == [for_me.id]
     assert waiting(client) == {"total": 1, "byPage": {}, "byApp": {"field_notes": 1}}
+
+
+async def test_a_workflow_question_names_only_its_web_chat_that_the_caller_can_open(
+    client, druks_db
+):
+    operator = await Account.get_or_create(druks_db, "op@example.com")
+    other = await Account.get_or_create(druks_db, "another@example.invalid")
+    chats = []
+    for owner in (operator, operator, operator, operator, other):
+        chat = await Conversation.create(druks_db, account_id=owner.id)
+        chat.kind = ConversationKind.WORKFLOW
+        chats.append(chat)
+    web, slack_thread, started_by_a_person, deleted, of_another_person = chats
+    slack_thread.source = ConversationSource.SLACK
+    started_by_a_person.kind = ConversationKind.DEFAULT
+    deleted.deleted_at = Base.utc_now()
+    expected = {}
+    for chat in (*chats, None):
+        run = await seed_run(
+            druks_db,
+            kind=Summarize.kind,
+            state="parked",
+            input_gate="review",
+            input_request={"presentation": "in_app", "approver": operator.username},
+            account_id=chat.account_id if chat else operator.id,
+        )
+        run.conversation_id = chat.id if chat else None
+        expected[run.id] = web.id if chat is web else None
+    await druks_db.flush()
+
+    assert {item["run"]: item["conversationId"] for item in needs_you(client)} == expected
 
 
 async def test_an_open_question_of_a_web_chat_waits_until_the_person_writes(client, druks_db):

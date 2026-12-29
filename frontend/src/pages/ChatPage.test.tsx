@@ -123,6 +123,36 @@ describe('Chat page', () => {
     expect(screen.queryByRole('link', { name: 'Chat Settings' })).toBeNull()
   })
 
+  it('lists a chat that Druks made for a workflow, with its pin, only after its person writes in it', async () => {
+    const title = 'Write the mails'
+    const messages: Message[] = [
+      { ...message, id: '20', role: 'assistant', body: title, state: null },
+      { ...message, id: '21', body: '[Internal: The run ended.]', state: 'replied', isInternal: true },
+      { ...message, id: '22', role: 'assistant', body: 'The mails are ready.', state: null, replyTo: '21' },
+    ]
+    const chat: Conversation = {
+      ...conversation, kind: 'workflow', title, activeMessageId: null, agentId: reviewer.id, agentName: reviewer.name,
+      messageCount: 1, messages: messages.slice(0, 1),
+    }
+    vi.mocked(chatApi.list).mockResolvedValue([])
+    vi.mocked(chatApi.get).mockResolvedValue(chat)
+    mount()
+    const socket = await connected()
+    const list = within(screen.getByRole('complementary', { name: 'Conversations' }))
+    const thread = within(screen.getByRole('region', { name: 'Conversation' }))
+    expect(screen.getByRole('link', { name: 'Reviewer' }).getAttribute('href')).toBe('/agents/agent-1')
+
+    socket.receive({ type: 'snapshot', ...chat, messageCount: 3, messages })
+    expect(thread.getByText('The mails are ready.')).toBeTruthy()
+    expect(list.queryByRole('link', { name: /Write the mails/ })).toBeNull()
+    expect(thread.queryByRole('button', { name: `Pin ${title}` })).toBeNull()
+
+    socket.receive({ type: 'snapshot', ...chat, messageCount: 4, messages: [...messages, { ...message, id: '23', state: 'pending' }] })
+    expect(list.getAllByRole('link', { name: /Write the mails/ })).toHaveLength(1)
+    expect(thread.getByRole('button', { name: `Pin ${title}` })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Reviewer' })).toBeTruthy()
+  })
+
   it('tells Druks that the person sees each new message, but not while the page is hidden', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     mount()

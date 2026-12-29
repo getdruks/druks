@@ -186,6 +186,8 @@ Answer a workflow question on its card. You can also open the row in
 the app or open the workflow if it has no row page. The link identifies
 the workflow and the time it asked the question. Druks checks that time
 when you answer. If the question changed, open the new one in the Inbox.
+When the workflow has a web chat that Druks made for you, **Open the chat**
+opens [that chat](chat.md#start-a-workflow-from-a-chat).
 If someone else answers the open question, its card stays, with your draft,
 until you select another item.
 For an external question, follow the link to answer at the source.

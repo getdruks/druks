@@ -5101,8 +5101,13 @@ async def test_an_event_reports_in_a_slack_thread_and_its_agent_takes_the_reply(
         card = await Slack.get()
         if room:
             assert not await SlackChannel.route_message(session, card, reply | {"user": "U2"})
+        person = await session.get(Account, run.account_id)
+        assert run.conversation_id not in {
+            chat.id for chat in await Conversation.list_for_account(session, person)
+        }
         conversation = await SlackChannel.route_message(session, card, reply)
         assert conversation.id == run.conversation_id
+        assert conversation in await Conversation.list_for_account(session, person)
         assert turns[1:] == [(scout.id, "Why?")]
         _, prompt, _ = await chat.get_agent(session, conversation)
         assert ("This is a thread in a room." in prompt) == bool(room)
