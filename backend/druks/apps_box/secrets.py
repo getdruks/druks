@@ -21,6 +21,7 @@ from .exceptions import AppsDatabaseError
 _TOKEN_LABEL = "druks-apps-box-token-v1"
 _SIGNING_LABEL = "druks-apps-box-signing-v1"
 _ENCRYPTION_LABEL = b"druks-apps-box-encryption-v1"
+_INSTALL_LABEL = b"druks-apps-install-v1"
 
 _LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 
@@ -39,6 +40,12 @@ def get_token(settings: Settings, box_id: str) -> str:
 def get_box_secret(settings: Settings, box_id: str) -> str:
     """The secret that signs each message between core and the box ``box_id``."""
     return database.derive_secret(settings, f"{_SIGNING_LABEL}:{box_id}".encode())
+
+
+def get_install_token(settings: Settings) -> str:
+    """The bearer of ``druks apps install``. Each process of the installation derives it,
+    and no other caller can."""
+    return database.derive_secret(settings, _INSTALL_LABEL)
 
 
 def get_encryption_keys(settings: Settings) -> str:

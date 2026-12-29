@@ -58,8 +58,7 @@ def make_router(box: BoxClient, routes: list[dict], app: type[App] | None) -> AP
 def join_openapi(api: FastAPI, documents: dict[str, dict]) -> None:
     """Put each of ``documents``, which the manifest gives for the routes of an app, in the
     OpenAPI document of ``api``. The routes of web take any body, and the tools for agents get
-    their arguments from the document."""
-    generate = api.openapi
+    their arguments from the document. A second call replaces the documents of the first."""
     paths = {}
     schemas = {}
     for owner, document in documents.items():
@@ -69,15 +68,22 @@ def join_openapi(api: FastAPI, documents: dict[str, dict]) -> None:
         document = json.loads(renamed)
         schemas |= {f"{owner}__{name}": schema for name, schema in document["schemas"].items()}
         paths |= document["paths"]
+    is_joined = hasattr(api.state, "box_openapi")
+    api.state.box_openapi = (paths, schemas)
+    api.openapi_schema = None
+    if is_joined:
+        return
+    generate = api.openapi
 
     def join() -> dict:
         document = generate()
+        paths, schemas = api.state.box_openapi
         for path, operations in paths.items():
             served = document["paths"].setdefault(path, {})
             for method, operation in operations.items():
                 # The gates of a route are in web, and its operation there names them.
                 served[method] = served.get(method, {}) | operation
-        document["components"]["schemas"].update(schemas)
+        document.setdefault("components", {}).setdefault("schemas", {}).update(schemas)
         return document
 
     api.openapi = join

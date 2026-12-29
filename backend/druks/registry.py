@@ -57,6 +57,10 @@ class Registry:
         self._items[key] = item
         return item
 
+    def remove(self, item) -> None:
+        """Take out ``item``, which the registry has."""
+        del self._items[self._key(item)]
+
     def clear(self) -> None:
         self._items.clear()
 
@@ -177,6 +181,12 @@ def register_app(app: "type[App]") -> None:
                 )
         _app_packages[package] = app
     _app_classes[app.name] = app
+
+
+def forget_app(app: "type[App]") -> None:
+    """Take out the App class that ``register_app`` filed, with its package."""
+    del _app_classes[app.name]
+    del _app_packages[app.package]
 
 
 def get_app_by_module(module: str) -> "type[App]":
