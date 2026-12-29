@@ -8,6 +8,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from druks.accounts.exceptions import AuthConfigurationError
 from druks.api.exceptions import AgentApiError
+from druks.apps_box.exceptions import InstallError
 from druks.browser.exceptions import BrowserApiError
 from druks.chat.channels.calls.exceptions import CallsLinkError
 from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError
@@ -62,6 +63,11 @@ async def validation_error_handler(request: Request, error: ValidationError) -> 
 async def manifest_error_handler(request: Request, error: ManifestError) -> JSONResponse:
     refusals = str(error).replace(f"{get_settings().manifests_dir}/", "")
     return await http_exception_handler(request, HTTPException(422, refusals))
+
+
+# Why an install did not take a change of the Workflows page.
+async def install_error_handler(request: Request, error: InstallError) -> JSONResponse:
+    return await http_exception_handler(request, HTTPException(422, str(error)))
 
 
 async def permission_denied_handler(request: Request, error: PermissionDenied) -> JSONResponse:
@@ -187,6 +193,7 @@ def add_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ObjectNotFound, object_not_found_handler)
     app.add_exception_handler(ValidationError, validation_error_handler)
     app.add_exception_handler(ManifestError, manifest_error_handler)
+    app.add_exception_handler(InstallError, install_error_handler)
     app.add_exception_handler(PermissionDenied, permission_denied_handler)
     app.add_exception_handler(PageReadError, page_read_error_handler)
     app.add_exception_handler(AuthConfigurationError, auth_configuration_handler)

@@ -299,6 +299,28 @@ before you install it.
 - `--remove` keeps the tables of the app and their rows. A later install of the app
   uses them again.
 
+### A change on the Workflows page
+
+With an apps box, **Save** and **Delete** in
+[Studio](manifest-files.md#install-an-app-file) run the same install for an
+admin. `web` writes the change to the folder and installs the folder as it is. So
+the install also takes each other file that someone changed on the server, and
+the page names those files first. When the install refuses, `web` puts the file
+back as it was, and the page shows the reason.
+
+Two things differ from the command:
+
+- The page confirms no [change of a table](#confirm-a-change-of-a-table). The
+  page changes no App file, so a finding comes from an App file that someone
+  changed on the server. Run `druks apps install --confirm` then.
+- An app that did not load in the box of before does not refuse the install,
+  because no change on the page repairs it. An app that loaded before and does
+  not load now refuses it.
+
+When no install can pass, because another file of the folder is not valid, a
+delete of a file that is not valid only removes the file. The next install
+takes the folder without it.
+
 ### At a start of `web`
 
 `web` asks the box what it runs, and uses it when the box serves the files of the

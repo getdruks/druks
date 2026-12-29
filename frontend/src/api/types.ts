@@ -916,6 +916,8 @@ export interface WorkflowDetail extends WorkflowRow {
   currentSteps: Record<string, string>
   /** The Step files that its steps use, by name. */
   stepFiles: string[]
+  /** As in ``WorkflowCheck``, for a delete of the file. */
+  otherChangedFiles: ChangedFile[] | null
   results: Record<string, string>
   changedAt: string | null
   nextRuns: string[]
@@ -1028,7 +1030,14 @@ export interface WorkflowCheck {
   timezone?: string
   // Each watcher of a service that the file replaces, because it has its name or its event.
   replacedWatchers: string[]
+  // With an apps box, a save installs the folder at once: the other changed files that it
+  // puts in use too. Without one, a save waits for the next start of Druks.
+  otherChangedFiles?: ChangedFile[] | null
 }
+
+/** A file of the manifests folder that the apps box does not run as the folder holds it.
+ * ``kind`` is null for a file that is gone. */
+export interface ChangedFile { file: string, kind: string | null }
 
 // The open gate of a parked run. ``parkedAt`` names the exact question. The answer
 // sends it back unchanged.

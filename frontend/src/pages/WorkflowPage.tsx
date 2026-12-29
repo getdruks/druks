@@ -13,7 +13,7 @@ import { useAction, useFieldState } from '../druksui/Form'
 import { Page } from '../components/Page'
 import { StepList } from '../components/WorkflowParts'
 import { connectionIdentity, toggleApp } from '../lib/connections'
-import { connectPath, editPath, eventWords, isFailed, LOOKS, STATE_NOTES, workflowEventsQuery, workflowLabel } from '../lib/workflows'
+import { connectPath, editPath, eventWords, isFailed, LIVE_NOTES, LOOKS, otherFilesNote, STATE_NOTES, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 import { Blocks } from '../druksui/Blocks'
 import { GateControls } from '../druksui/GateControls'
 import { PagesContext } from '../druksui/pages'
@@ -48,6 +48,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
   const closeMenu = () => setMenu(null)
   const [shown, setShown] = useState(5)
   const [busy, setBusy] = useState(false)
+  const [isDeleting, setIsDeleting] = useState(false)
   const [error, setError] = useState('')
   const labels = useQuery({ ...workflowEventsQuery, enabled: isAdmin && Boolean(workflow.manifest.runs?.onEvent) })
   const { manifest, runs } = workflow
@@ -119,6 +120,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
         )}
       </header>
       {error && <p className="mcp-error" role="alert">{error}</p>}
+      {isDeleting && <p role="status">Deleting the workflow. This takes a moment…</p>}
       {workflow.question && (
         <section className="druks-panel wf-ask" aria-labelledby="question">
           <header>
@@ -222,7 +224,8 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
           <div className="agents-dialog-body">
             <ul className="wf-delete">
               <li>Its file is deleted: <code>{workflow.file}</code></li>
-              {isLoaded && <li>{STATE_NOTES.removed}</li>}
+              {isLoaded && <li>{(workflow.otherChangedFiles ? LIVE_NOTES : STATE_NOTES).removed}</li>}
+              {workflow.otherChangedFiles?.length ? <li>{otherFilesNote(workflow.otherChangedFiles)}</li> : null}
               <li>Its past runs are kept.</li>
             </ul>
           </div>
@@ -232,7 +235,12 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
               <Button autoFocus onClick={() => remove.current!.close()}>Cancel</Button>
               <Button variant="danger" disabled={busy} onClick={() => void act(
                 // The dialog closes first, so that the page shows an error of the delete.
-                () => { remove.current!.close(); return api.deleteWorkflowFile(workflow.file!) },
+                () => {
+                  remove.current!.close()
+                  // With an apps box, the delete installs the folder, which takes seconds.
+                  setIsDeleting(true)
+                  return api.deleteWorkflowFile(workflow.file!).finally(() => setIsDeleting(false))
+                },
                 async () => { await queryClient.invalidateQueries({ queryKey: ['page', ''] }); navigate('/workflows') },
               )}>Delete workflow</Button>
             </div>
