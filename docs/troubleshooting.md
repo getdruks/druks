@@ -83,7 +83,8 @@ passes and names the revision. A [rollback](deployment.md#rollback) to an older
 image leaves the database in this state.
 
 The `apps_box:migrations` check covers the database for the apps box. `no apps
-database` is not a failure: no app uses this database yet. See
+database` is not a failure for an installation without
+[the apps box](deployment.md#the-apps-box). See
 [A Postgres that Compose does not run](deployment.md#a-postgres-that-compose-does-not-run).
 
 ### The tables of an App file do not match the file
@@ -475,6 +476,46 @@ names, so it reads the configuration of the install. The command finds
 it on the host of the install, in the folder of `druks.toml`, or set
 `DRUKS_CONFIG` to its path. A check without `--step` needs no install. See
 [Try one step](manifest-files.md#try-one-step).
+
+## The apps box
+
+These apply to an installation with [the apps box](deployment.md#the-apps-box).
+
+### "Druks is starting its apps. Try again in a moment."
+
+`web` started and is not connected to its apps box yet. It connects in the first
+seconds, or starts a new box, which takes about as long as `druks apps install`.
+If the answer stays, read the log of `web`:
+
+```bash
+docker compose logs web | grep "apps box"
+```
+
+"Druks could not connect an apps box" is followed by the reason. Fix it, then
+run `docker compose exec web druks apps install`.
+
+### `druks apps install` refuses
+
+The command prints the reason, and the apps run as before:
+
+- **A line that starts with a file name** is a refusal of the check. Fix the
+  file. `druks check manifest` shows the same lines.
+- **"The app … does not load in the apps box"** names an app whose code or files
+  the box cannot load, with the error. An app with a `@task` is one such case:
+  the box runs no task. Use a `Workflow`.
+- **"The App file … changes the type of the field …"**, and each other line
+  about a table, is the refusal of
+  [the tables of an App file](manifest-files.md#install-an-app-file).
+- **"Druks cannot open the apps database with the login of the tables"** means
+  that the login `druks_apps_tables` does not exist, or that `web` could not set
+  its password. Run the installer again. On a
+  [Postgres that Compose does not run](deployment.md#a-postgres-that-compose-does-not-run),
+  the log of `druks init-db` gives the SQL for an administrator.
+- **"The new apps box did not answer in 90 seconds"** means that Drukbox started
+  no box, or that the box stopped. `docker compose logs drukbox` shows the end of
+  the log of the box.
+- **"This installation has no apps box"** means that `DRUKS_APPS_BOX_IMAGE` is
+  empty. See [The apps box](deployment.md#the-apps-box).
 
 ## An app does not load
 

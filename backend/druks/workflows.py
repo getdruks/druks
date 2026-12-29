@@ -6,6 +6,7 @@ import json
 import logging
 import random
 import subprocess
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
@@ -101,6 +102,7 @@ from druks.durable.engine import (
     bound_session,
     enqueue_in_transaction,
     get_dbos_client,
+    has_schedule,
     is_dbos_initialized,
     register_schedule,
     register_task_schedule,
@@ -2880,27 +2882,87 @@ async def _run_scheduled_instance(cls: type[Workflow], _context: dict):
     )
 
 
-def _register_entry(cls: type[Workflow]) -> None:
-    # The closure binds cls outside the durable arguments. The NAME of the DBOS workflow,
-    # the kind, says which class this is. Recovery then binds the class again by name. No
-    # checkpoint ever holds a class object. The workflow's output is the run's result, which
-    # a caller that waits for the run reads with DBOS.get_result_async.
-    @DBOS.workflow(name=cls.kind)
-    async def _entry(subject: dict | None, input_: dict):
-        return await _run_instance(cls, subject=subject, input_=input_)
+# The DBOS workflow of each kind. A kind registers with DBOS one time. Its workflow asks the
+# registry for the workflow of the kind when a run starts. So a class that takes the place of
+# another of its kind registers nothing with DBOS.
+_entries: dict[str, Callable] = {}
+# How long a run waits for the workflow of its kind. The apps box declares it when it
+# connects.
+_WORKFLOW_WAIT_SECONDS = 10 * 60
 
-    cls._entry = staticmethod(_entry)  # type: ignore[assignment]
+
+async def _wait_for_workflow(kind: str) -> type[Workflow]:
+    """The workflow that runs as ``kind``. A run that wakes before the apps box is connected
+    waits for it, as a step waits for a box that is down."""
+    deadline = time.monotonic() + _WORKFLOW_WAIT_SECONDS
+    while not (workflow := get_workflow(kind)):
+        if time.monotonic() > deadline:
+            raise FatalError(
+                f"Druks has no workflow {kind}. The apps box did not declare it in "
+                f"{_WORKFLOW_WAIT_SECONDS // 60} minutes. Run `druks apps install`, then retry "
+                "the run."
+            )
+        await asyncio.sleep(0.5)
+    return workflow
+
+
+def _ensure_entry(kind: str) -> Callable:
+    """The DBOS workflow of ``kind``. It needs no workflow of that kind when it registers."""
+    # A test can build a new DBOS registry, which knows no kind.
+    if kind not in _entries or kind not in _get_or_create_dbos_registry().workflow_info_map:
+
+        @DBOS.workflow(name=kind)
+        async def _entry(subject: dict | None, input_: dict):
+            try:
+                cls = await _wait_for_workflow(kind)
+            except FatalError as error:
+                # No instance of the workflow exists, which records each other failure.
+                await _record_failure(
+                    DBOS.workflow_id,
+                    subject=subject,
+                    conversation_id=None,
+                    failure=str(error),
+                    code="",
+                )
+                raise
+            return await _run_instance(cls, subject=subject, input_=input_)
+
+        _entries[kind] = _entry
+    return _entries[kind]
+
+
+def register_live_kinds(kinds: list[str]) -> None:
+    """Register the DBOS workflow of each of ``kinds``, the kinds of the live runs, when no
+    workflow of this process has it. Else DBOS finds no workflow for such a run and leaves
+    it where it is."""
+    for kind in kinds:
+        if kind not in _get_or_create_dbos_registry().workflow_info_map:
+            _ensure_entry(kind)
+
+
+def _register_entry(cls: type[Workflow]) -> None:
+    # The NAME of the DBOS workflow, the kind, says which class this is. Recovery then finds
+    # the class again by name. No checkpoint ever holds a class object. The workflow's output
+    # is the run's result, which a caller that waits for the run reads with
+    # DBOS.get_result_async.
+    cls._entry = staticmethod(_ensure_entry(cls.kind))  # type: ignore[assignment]
 
     if cls.every:
-        fire = _dispatch_instance if cls.dispatch else _run_scheduled_instance
-        register_schedule(cls, partial(fire, cls))
+        register_schedule(cls, partial(_fire_schedule, cls.kind))
+
+
+async def _fire_schedule(kind: str, context: dict):
+    cls = get_workflow(kind)
+    fire = _dispatch_instance if cls.dispatch else _run_scheduled_instance
+    return await fire(cls, context)
 
 
 def register_workflows() -> None:
     """Register each declared workflow with DBOS, which runs it in this process. A second
-    call registers only the workflows that Python defined after the first."""
+    call registers only the workflows that Python defined after the first. It also files the
+    schedule of a workflow again when another class of its kind took it."""
     for workflow in iter_workflows():
-        if "_entry" not in vars(workflow):
+        if "_entry" not in vars(workflow) or (workflow.every and not has_schedule(workflow)):
             _register_entry(workflow)
 
 

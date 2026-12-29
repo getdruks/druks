@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import json
 import logging
 import os
 from datetime import date
@@ -167,6 +168,13 @@ def main() -> None:
     serve_parser.add_argument("--host", required=True, help="The address to listen on.")
     serve_parser.add_argument("--port", required=True, type=int, help="The port to listen on.")
     serve_parser.add_argument("--release", required=True, help="The release that the box serves.")
+    apps_subparsers.add_parser(
+        "install",
+        help=(
+            "Install the manifests folder as it is: Druks checks it, starts a new apps box, "
+            "changes the tables and moves to the new box, with no restart."
+        ),
+    )
     args = parser.parse_args()
 
     # Doctor must run before any shared setup that could itself crash
@@ -223,7 +231,6 @@ def main() -> None:
 
     # An author checks a manifest file with no configured install. Only --step needs one.
     if args.command == "check" and args.artifact == "manifest":
-        import json
         from pathlib import Path
 
         from .apps import loader
@@ -295,6 +302,36 @@ def main() -> None:
     druks.settings.configure_settings(settings)
     druks.settings.setup_logging(settings)
     druks.settings.ensure_data_dirs(settings)
+
+    if args.command == "apps" and args.action == "install":
+        import httpx
+
+        from .apps_box.secrets import get_install_token
+
+        # The install changes the running web, so web runs it. The command is on the
+        # machine of web, or in its container.
+        url = f"http://127.0.0.1:{os.environ.get('DRUKS_WEB_PORT', '8001')}"
+        try:
+            answer = httpx.post(
+                f"{url}/api/apps-box/install",
+                headers={"Authorization": f"Bearer {get_install_token(settings)}"},
+                # A box can take a minute and a half to start.
+                timeout=600,
+            )
+        except httpx.TransportError as error:
+            raise SystemExit(
+                f"druks apps install: Druks does not answer at {url}: {error}. Start Druks, "
+                "then run the command again."
+            ) from error
+        if answer.is_success:
+            print(json.dumps(answer.json(), indent=2))
+            return
+        if answer.status_code == 422:
+            raise SystemExit(f"druks apps install: {answer.json()['detail']}")
+        raise SystemExit(
+            f"druks apps install: Druks answered {answer.status_code}. Read its log for the "
+            "error: docker compose logs web"
+        )
 
     # The box loads its apps when core sends the manifest files.
     if args.command == "apps":
