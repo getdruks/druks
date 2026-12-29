@@ -1149,7 +1149,7 @@ async def check_sign_ins(
         # The edit leaves out the fields that it does not change.
         if not (service and values.get(name)):
             continue
-        if not await service.has_sign_in():
+        if not await service.has_sign_in(session):
             raise ServiceNotConnectedError(
                 service.slug, constants.NO_SIGN_IN_CLIENT.format(title=service.title)
             )

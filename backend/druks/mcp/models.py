@@ -109,7 +109,7 @@ class McpServer(Base, Uuid7Pk):
         for server in (await cls.list_merged(session)).values():
             service = get_host_service(server["url"])
             uses_service_sign_in = bool(
-                server["is_oauth"] and service and await service.has_sign_in()
+                server["is_oauth"] and service and await service.has_sign_in(session)
             )
             connection = None
             secret_headers = server["secret_headers"]
@@ -135,7 +135,7 @@ class McpServer(Base, Uuid7Pk):
             secret = None
             if connection and connection.is_live:
                 secret = connection
-            elif server["is_oauth"] and is_default and service and await service.has_login():
+            elif server["is_oauth"] and is_default and service and await service.has_login(session):
                 # Only the default account, which runs with no person to act as, falls back
                 # to the service's login. Everyone else connects their own grant.
                 credential = Credential.SERVICE_LOGIN

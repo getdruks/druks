@@ -1184,10 +1184,10 @@ def declare_step(
             # The app, or the workflow of a Workflow file, declares the service.
             declarer = registry.get_app(self.app) if self.app else type(self)
             owner = acting["username"] if actor else "this row"
-            async with step_session():
+            async with step_session() as session:
                 for slug, sign_in in held.items():
                     handle = getattr(declarer, slug)
-                    if not await handle.service.has_sign_in():
+                    if not await handle.service.has_sign_in(session):
                         reason = constants.NO_SIGN_IN_CLIENT.format(title=handle.service.title)
                         raise FatalError(
                             f"The step '{workflow_step.name}' of the workflow '{self.kind}' "
@@ -1998,7 +1998,7 @@ async def find_user_sign_ins(
     started_at = (await session.get(Run, run.workflow_id)).created_at
     for slug in sorted({entry.partition(".")[0] for entry in workflow_step.access}):
         service = getattr(app, slug).service
-        if not await service.has_sign_in():
+        if not await service.has_sign_in(session):
             reason = constants.NO_SIGN_IN_CLIENT.format(title=service.title)
             raise FatalError(f"{failure}: {reason}")
         connections = [

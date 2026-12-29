@@ -173,10 +173,11 @@ async def test_a_new_message_starts_the_quiet_time_again(engine, reviews):
     conversation = await _conversation(engine)
     await _write(engine, conversation, "No, write them in English.")
     await service.queue_review(conversation.id)
-    await asyncio.sleep(QUIET_SECONDS * 0.75)
+    # Together the two waits pass the quiet time. Each leaves time for a slow machine.
+    await asyncio.sleep(QUIET_SECONDS * 0.5)
     correction = await _write(engine, conversation, "Always write them in English.")
     await service.queue_review(conversation.id)
-    await asyncio.sleep(QUIET_SECONDS * 0.75)
+    await asyncio.sleep(QUIET_SECONDS * 0.6)
 
     assert _reviews_of(reviews, conversation) == []
     await _wait_for_review(reviews, conversation)

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import jwt as pyjwt
 import pytest
+from blinker import default_namespace, signal
 from cryptography.hazmat.primitives.asymmetric import rsa
 from dbos import DBOS
 from druks import tracing, workflows
@@ -22,9 +23,10 @@ from druks.apps import App
 from druks.database import create_engine_from_url
 from druks.db import db_session
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
-from druks.durable.engine import _QUEUES
+from druks.durable.engine import _QUEUES, _workflow_schedules
 from druks.durable.enums import AgentCallStatus
 from druks.harnesses.providers import AnthropicProvider
+from druks.manifests import steps
 from druks.mcp.catalog import mcp_server_registry
 from druks.models import Base
 from druks.registry import (
@@ -348,6 +350,14 @@ def declared_apps():
     restore()
 
 
+def list_events_with_manifest_receiver() -> set[str]:
+    return {
+        name
+        for name, event in default_namespace.items()
+        if steps.start_on_event in event.receivers_for(name)
+    }
+
+
 @pytest.fixture
 def manifests(tmp_path, tmp_data_dir, registered_apps):
     """The manifests folder of an installation whose data directory is the test's."""
@@ -356,8 +366,15 @@ def manifests(tmp_path, tmp_data_dir, registered_apps):
     restore_apps = snapshot_apps()
     tables = set(Base.metadata.tables)
     events = set(event_registry)
+    received = list_events_with_manifest_receiver()
+    schedules = list(_workflow_schedules)
     yield folder
     restore_apps()
+    # A later test that launches DBOS runs each schedule of the process.
+    _workflow_schedules[:] = schedules
+    # Druks runs the watcher of a service in each later test while its event has a receiver.
+    for name in list_events_with_manifest_receiver() - received:
+        signal(name).disconnect(steps.start_on_event)
     # Python keeps the module of a webhook, so only the event of a Watcher file goes.
     for name in set(event_registry) - events:
         if not issubclass(event_registry[name], WebhookEvent):

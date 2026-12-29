@@ -2524,7 +2524,6 @@ card: the key that everyone shares, or the client that each person signs in
 through. A pasted key signs each person out, and a pasted client deletes the
 key. Give such a service `get_client(cls, connection=None)`. It makes the
 client of the sign-in `connection`, or of the key when it gets none.
-`await Service.has_sign_in()` says whether the card holds the client now.
 
 `Authentication` also carries what the provider does differently, as
 classmethods. See [Connect provider accounts](#connect-provider-accounts-oauth).

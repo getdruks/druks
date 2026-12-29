@@ -33,8 +33,8 @@ async def read_workflow_map(
 
 
 @router.get("/events", dependencies=[Depends(current_admin_account)])
-async def list_workflow_events() -> dict[str, schemas.WorkflowEventChoice]:
-    return await events.list_events(await folder.read_manifests())
+async def list_workflow_events(session: SessionDep) -> dict[str, schemas.WorkflowEventChoice]:
+    return await events.list_events(session, await folder.read_manifests())
 
 
 @router.get("/watchers", dependencies=[Depends(current_admin_account)])

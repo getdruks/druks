@@ -67,12 +67,12 @@ async def list_mcp_servers(session: SessionDep) -> list[McpServerResponse]:
 
 
 @router.get("/directory", response_model=list[McpServerDirectoryResponse])
-async def list_mcp_server_directory() -> list[dict]:
+async def list_mcp_server_directory(session: SessionDep) -> list[dict]:
     directory = json.loads(get_settings().mcp_directory_path.read_text())
     entries = []
     for name, entry in directory.items():
         service = get_host_service(entry["url"])
-        uses_service_sign_in = bool(service and await service.has_sign_in())
+        uses_service_sign_in = bool(service and await service.has_sign_in(session))
         entries.append({"name": name, **entry, "uses_service_sign_in": uses_service_sign_in})
     return entries
 
