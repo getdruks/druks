@@ -410,6 +410,7 @@ _OWN_DATABASE_MODULES = {
     "test_sandbox_refresh_durable",
     "test_manifest_apps_durable",
     "test_apps_box_durable",
+    "test_apps_box_install_durable",
     "test_apps_box_database",
     "test_app_migrations",
     "test_proof_app_migration",

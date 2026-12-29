@@ -91,3 +91,7 @@ class RunFailedError(FatalError):
         self.code = code
         self.broadcast_topic = broadcast_topic
         self.broadcast_facts = broadcast_facts or {}
+
+
+class InstallError(DruksError):
+    """An install that changed nothing. The message says why, and what a person must do."""

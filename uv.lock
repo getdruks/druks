@@ -897,13 +897,9 @@ wheels = [
 [[package]]
 name = "drukbox-python-sdk"
 version = "0.9.0"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/czpython/drukbox-python-sdk?rev=2a569ef53101101a6c8089fe91db7cd82752cb54#2a569ef53101101a6c8089fe91db7cd82752cb54" }
 dependencies = [
     { name = "httpx" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/e3/32/1bcfb5d8e2d58fa873db6abf734061ac59c8ced675a9d8b6398bbbf51a1f/drukbox_python_sdk-0.9.0.tar.gz", hash = "sha256:ebc122e510d8d2ebaf3c023d4fa1c4a747648c7a229b90685dc0c07165fe6d85", size = 24420, upload-time = "2026-12-23T20:28:11.201Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f3/61/ace084ffc88edbc3d232f92a644fb9aab54406e2c66e376465d8587ed3da/drukbox_python_sdk-0.9.0-py3-none-any.whl", hash = "sha256:aa88c8cfb6f2c55abf092c2700c5123e316614fbed35a0329bcd078328f3639d", size = 15686, upload-time = "2026-12-23T20:28:10.038Z" },
 ]
 
 [[package]]
@@ -986,7 +982,7 @@ requires-dist = [
     { name = "croniter", specifier = ">=7.0.0" },
     { name = "cryptography", specifier = ">=48.0.1" },
     { name = "dbos", specifier = ">=3.7.0,<4" },
-    { name = "drukbox-python-sdk", specifier = ">=0.9.0" },
+    { name = "drukbox-python-sdk", git = "https://github.com/czpython/drukbox-python-sdk?rev=2a569ef53101101a6c8089fe91db7cd82752cb54" },
     { name = "fastapi", specifier = ">=0.165.0" },
     { name = "fastmcp", specifier = ">=4.2.6,<5" },
     { name = "githubkit", extras = ["auth-app"], specifier = ">=0.17.1" },

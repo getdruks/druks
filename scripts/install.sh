@@ -33,6 +33,9 @@
 #   DRUKS_SKIP_PULL       set to skip the backend image pull and docker compose
 #                         pull, so DRUKS_TAG can name an image you built. Compose
 #                         still pulls the images that are missing.
+#   DRUKS_APPS_BOX        set to run the apps that do not ship with Druks in the
+#                         apps box, which changes them with no restart. Later runs
+#                         keep it. Not for the docker-sbx provider.
 
 set -euo pipefail
 
@@ -239,6 +242,14 @@ main() {
     set_env_var DRUKS_DOCKER_GID "0"
   else
     set_env_var DRUKS_DOCKER_GID "$(stat -c '%g' /var/run/docker.sock)"
+  fi
+
+  # The apps box runs the image of web. A run with DRUKS_APPS_BOX turns it on, and each
+  # later run moves it to the image of that run. docker-sbx has no secrets proxy,
+  # which the box needs.
+  if [ "$PROVIDER" != "docker-sbx" ] \
+    && { [ -n "${DRUKS_APPS_BOX:-}" ] || grep -q '^DRUKS_APPS_BOX_IMAGE=.' .env; }; then
+    set_env_var DRUKS_APPS_BOX_IMAGE "$BACKEND_IMAGE"
   fi
 
   # Shape selection, written to .env. After that, `docker compose` in this

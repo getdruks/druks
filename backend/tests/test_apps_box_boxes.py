@@ -1,0 +1,79 @@
+"""The apps box as a host of Drukbox."""
+
+from types import SimpleNamespace
+
+import pytest
+from drukbox_sdk import SandboxNotFoundError
+from druks.apps_box import boxes, secrets
+from druks.settings import Settings
+from druks.testing import make_settings
+
+
+class Drukbox:
+    """The calls of Druks to Drukbox, and one host that it holds."""
+
+    def __init__(self, **connection: object) -> None:
+        self.asked: dict = {}
+        self.deleted: list[str] = []
+        self.is_closed = False
+
+    async def create_host(self, **host: object) -> SimpleNamespace:
+        self.asked = host
+        return SimpleNamespace(id="host-1")
+
+    async def get_service(self, host_id: str) -> SimpleNamespace:
+        return SimpleNamespace(http_host="127.0.0.1", http_port=32770)
+
+    async def delete_host(self, host_id: str) -> None:
+        self.deleted.append(host_id)
+        if host_id == "gone":
+            raise SandboxNotFoundError("no such host")
+
+    async def aclose(self) -> None:
+        self.is_closed = True
+
+
+def get_settings(tmp_path) -> Settings:
+    return make_settings(tmp_path, DRUKS_APPS_BOX_IMAGE="ghcr.io/getdruks/druks:v1")
+
+
+async def test_a_new_box_holds_only_the_bearer_that_web_takes_for_its_secrets(
+    tmp_path, monkeypatch
+):
+    drukbox = Drukbox()
+    monkeypatch.setattr(boxes.drukbox_sdk, "SandboxAPI", lambda **connection: drukbox)
+    settings = get_settings(tmp_path)
+
+    box = await boxes.start_box(settings, "box-1", "0.16.0")
+
+    # The address where Drukbox published the port of the service, and its host.
+    assert box == {"url": "http://127.0.0.1:32770", "host_id": "host-1"}
+    [bearer] = drukbox.asked["secrets"].values()
+    assert bearer.value == secrets.get_token(settings, "box-1")
+    assert not [value for value in drukbox.asked["env"].values() if "box-1" in value]
+    assert drukbox.is_closed
+
+
+async def test_the_stop_of_a_box_deletes_its_host_and_takes_one_that_is_gone(tmp_path, monkeypatch):
+    drukbox = Drukbox()
+    monkeypatch.setattr(boxes.drukbox_sdk, "SandboxAPI", lambda **connection: drukbox)
+
+    for host_id in ("host-1", "gone"):
+        await boxes.stop_box(get_settings(tmp_path), {"host_id": host_id})
+
+    assert drukbox.deleted == ["host-1", "gone"]
+
+
+async def test_a_box_whose_address_drukbox_does_not_give_is_deleted(tmp_path, monkeypatch):
+    drukbox = Drukbox()
+
+    async def fail(host_id: str) -> None:
+        raise ConnectionError("no answer")
+
+    monkeypatch.setattr(drukbox, "get_service", fail)
+    monkeypatch.setattr(boxes.drukbox_sdk, "SandboxAPI", lambda **connection: drukbox)
+
+    with pytest.raises(ConnectionError):
+        await boxes.start_box(get_settings(tmp_path), "box-1", "0.16.0")
+
+    assert drukbox.deleted == ["host-1"]

@@ -32,7 +32,8 @@ def load_installed_apps(
     *,
     folder: Path | None = None,
     errors: dict[str, Exception] | None = None,
-) -> None:
+    has_apps_box: bool = False,
+) -> "dict[Path, Manifest]":
     """Fill the apps registry with every installed app and every App file of ``folder``
     that druks.toml leaves enabled. ``folder`` is ``<data_dir>/manifests/`` unless the
     caller names another one. Check the manifest files of that folder and the watchers of
@@ -43,7 +44,10 @@ def load_installed_apps(
     secret file of an app names a Secret setting of it. Register each service of
     ``druks.services`` that druks.toml names. An app that fails to load stops this, unless
     the caller passes ``errors``: then the error goes there under the name of the app, and
-    the other apps load. A process calls this once where it starts."""
+    the other apps load. A process calls this once where it starts. With ``has_apps_box``,
+    web loads only what stays in core: the apps that ship with Druks, the Service files and
+    the services. The apps box loads the rest. Return the manifest files as the check read
+    them."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
@@ -57,7 +61,7 @@ def load_installed_apps(
     registry.app_registry.clear()
     registry.workflow_registry.clear()
     registry.instruction_registry.clear()
-    register_enabled_apps(disabled, errors)
+    register_enabled_apps(disabled, errors, is_builtin_only=has_apps_box)
     register_enabled_services(
         {slug for slug, table in settings.services.items() if table.get("enabled", True)}
     )
@@ -82,6 +86,11 @@ def load_installed_apps(
         manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Workflow"
     }
     watchers = [manifest for manifest in manifests.values() if manifest.kind == "Watcher"]
+    if has_apps_box:
+        for manifest in manifests.values():
+            if manifest.kind == "Service":
+                manifest_loader.declare_service(manifest)
+        return manifests
     for name, path in files.items():
         if name not in disabled:
             manifest_loader.declare_app(manifests[path], step_files, workflow_files, watchers)
@@ -107,6 +116,7 @@ def load_installed_apps(
                     f"The file apps.{name}.{field} in DRUKS_SECRETS_DIR names no Secret "
                     "setting of an enabled app. Remove the file."
                 )
+    return manifests
 
 
 @contextmanager
@@ -121,11 +131,16 @@ def collect_error(name: str, errors: dict[str, Exception] | None) -> Iterator[No
         errors[name] = error
 
 
-def register_enabled_apps(disabled: set[str], errors: dict[str, Exception] | None = None) -> None:
+def register_enabled_apps(
+    disabled: set[str], errors: dict[str, Exception] | None = None, *, is_builtin_only: bool = False
+) -> None:
     """Register each installed Python app that is not in ``disabled``. ``errors`` takes
-    the error of an app that fails, as ``load_installed_apps`` says."""
+    the error of an app that fails, as ``load_installed_apps`` says. With ``is_builtin_only``,
+    only the apps that ship with Druks."""
     for entry in entry_points(group=_GROUP):
         if entry.name in disabled:
+            continue
+        if is_builtin_only and not entry.module.startswith("druks."):
             continue
         with collect_error(entry.name, errors):
             app = entry.load()
