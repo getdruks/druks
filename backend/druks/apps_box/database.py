@@ -173,7 +173,7 @@ def protect_table(apps: Engine, table: str) -> None:
 
 def open_copies(apps: Engine) -> None:
     """Let the login of the tables link the copies of the rows of core, and write them: the
-    move of an App file brings the accounts, the sign-ins and the files that its rows name.
+    move of an app brings the accounts, the sign-ins and the files that its rows name.
     The box writes these copies too, so this gives the SQL of a box no right that the box
     does not have."""
     with apps.begin() as connection:

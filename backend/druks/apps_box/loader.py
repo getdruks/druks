@@ -72,6 +72,7 @@ def get_manifest(errors: dict[str, Exception]) -> dict:
             check_app(app)
             apps[app.name] = {
                 "name": app.name,
+                "package": app.package,
                 "icon": app.icon,
                 "description": app.description,
                 "has_app_file": app.has_app_file,

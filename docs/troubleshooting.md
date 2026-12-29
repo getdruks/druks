@@ -87,6 +87,9 @@ database` is not a failure for an installation without
 [the apps box](deployment.md#the-apps-box). See
 [A Postgres that Compose does not run](deployment.md#a-postgres-that-compose-does-not-run).
 
+The check `apps_box` fails with `does not answer` when no box runs. The report then
+lacks the apps of the box. See [The apps box](#the-apps-box).
+
 ### The tables of an App file do not match the file
 
 `web` compares the tables of each enabled App file with the file when it
@@ -509,7 +512,7 @@ The command prints the reason, and the apps run as before:
 - **"Squawk found a risk in the changes of the tables"** is followed by a line
   for each finding. Read them, then
   [confirm the changes](deployment.md#confirm-a-change-of-a-table) or change the
-  App file. See also
+  App file or the migration. See also
   [At a start of `web`](deployment.md#at-a-start-of-web).
 - **"Squawk, which examines each change of a table, does not start"** and
   **"Squawk did not examine the changes of the tables"** mean that the program
@@ -520,6 +523,21 @@ The command prints the reason, and the apps run as before:
   its password. Run the installer again. On a
   [Postgres that Compose does not run](deployment.md#a-postgres-that-compose-does-not-run),
   the log of `druks init-db` gives the SQL for an administrator.
+- **"Git cannot get the commit …"** is followed by the error of Git. Make sure that
+  the commit is pushed. A private repository needs `--token-stdin`.
+- **"The apps box cannot build the package"**, **"The apps box cannot install the
+  packages"** and **"The apps box cannot download the dependencies of the
+  packages"** are followed by the error of the tool. See the rules for
+  [a Python package](deployment.md#install-a-python-package).
+- **"The migrations of the app … do not fit its tables"** means that the commit does
+  not have the revision of the tables. Install a newer commit.
+- **"The migrations of the app … cannot become SQL"** names a migration that reads the
+  database. See
+  [the tables of a Python app](deployment.md#the-tables-of-a-python-app).
+- **"Druks did not move the rows of the table …"** is followed by the row that does not
+  fit, or by an encrypted value that no key in `secrets_key` opens. A link can also fail
+  for [two tables that link each other](deployment.md#the-tables-of-a-python-app). The
+  rows are still in `druks`.
 - **"The new apps box did not answer in 90 seconds"** means that Drukbox started
   no box, or that the box stopped. `docker compose logs drukbox` shows the end of
   the log of the box.
