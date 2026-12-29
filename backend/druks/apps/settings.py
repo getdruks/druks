@@ -5,7 +5,7 @@ from typing import Any, Literal, get_args, get_origin
 from pydantic import BaseModel, SecretStr, ValidationError
 from pydantic.fields import FieldInfo
 
-from .exceptions import SettingsDeclarationError
+from .exceptions import SettingRefusedError, SettingsDeclarationError
 
 
 @dataclass(frozen=True)
@@ -197,7 +197,7 @@ def validate_setting_override(
     try:
         model.model_validate({**current, field: value})
     except ValidationError as error:
-        raise ValueError(redacted_validation_message(model, error)) from error
+        raise SettingRefusedError(redacted_validation_message(model, error)) from error
 
 
 def redacted_validation_message(model: type[BaseModel], error: ValidationError) -> str:

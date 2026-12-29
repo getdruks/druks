@@ -21,7 +21,12 @@ from druks.registry import Registry, autodiscover, register_app
 from druks.settings import get_settings
 from druks.ui.exceptions import PageContractError, PageReadError, PageRouteError
 
-from .exceptions import AppRouteConflict, AppSubjectContractError, SettingsDeclarationError
+from .exceptions import (
+    AppRouteConflict,
+    AppSubjectContractError,
+    SettingRefusedError,
+    SettingsDeclarationError,
+)
 from .schemas import Operation
 from .settings import (
     coerce_setting_value,
@@ -162,6 +167,9 @@ class App:
     # subscribers.
     _box_sign_in_events: ClassVar[Sequence[str]] = ()
     _box_subscriber_events: ClassVar[Sequence[str]] = ()
+    # The fields of its settings, whose class is only in the box, as ``SettingsFieldResponse``
+    # has them.
+    _box_settings: ClassVar[Sequence[dict]] = ()
     # The app's declared ``Settings`` inner class, if it has one. It holds the values
     # that the operator sets for the app itself, not for one of its workflows. It
     # has the same role as the ``Settings`` of a workflow.
@@ -226,9 +234,11 @@ class App:
     @classmethod
     async def settings(cls) -> AppSettings:
         """The app's settings. A field takes its secret file's value, else the operator's
-        override, else its default. Raises ``TypeError`` when the app declares no
+        override, else its default. In the apps box, core sent the overrides, and only those of
+        the app that it called. Raises ``TypeError`` when the app declares no
         ``Settings``. Raises ``ValueError`` without the refused value when the settings
         refuse a value."""
+        from druks.apps_box.replay import get_box_call
         from druks.db import db_session
         from druks.user_settings.models import SettingsOverride
 
@@ -237,22 +247,29 @@ class App:
             raise TypeError(
                 f"app {cls.name!r} declares no Settings. Declare a Settings class on the app."
             )
-        values = {
-            name: await SettingsOverride.app_setting(
-                db_session(),
-                cls.name,
-                name,
-                field.default,
-                is_secret=field_kind(field) == "secret",
-            )
-            for name, field in model.model_fields.items()
-        }
+        if call := get_box_call():
+            overrides = call.get_overrides(cls.name)
+            values = {
+                name: overrides.get(name, field.default)
+                for name, field in model.model_fields.items()
+            }
+        else:
+            values = {
+                name: await SettingsOverride.app_setting(
+                    db_session(),
+                    cls.name,
+                    name,
+                    field.default,
+                    is_secret=field_kind(field) == "secret",
+                )
+                for name, field in model.model_fields.items()
+            }
         values.update(cls.configured_settings())
         try:
             return model.model_validate(values)
         except ValidationError as error:
             # A validator can quote the value that it refuses. A value can be a secret.
-            raise ValueError(
+            raise SettingRefusedError(
                 f"The settings of {cls.name} are invalid: "
                 f"{redacted_validation_message(model, error)}. Fix the settings that this "
                 "message names."
@@ -275,7 +292,9 @@ class App:
         from druks.user_settings.models import SettingsOverride
 
         model = cls.settings_model
-        if not model or field not in model.model_fields:
+        # Empty for an app that runs in web.
+        in_box = [described["name"] for described in cls._box_settings]
+        if field not in (in_box or (model.model_fields if model else ())):
             raise ValueError(
                 f"{cls.name} has no setting {field!r}. Set a field that its Settings declares."
             )
@@ -286,20 +305,59 @@ class App:
             )
         # ast-grep-ignore: rule-2 -- False, 0 and "" are values. None removes the override.
         if value is not None:
-            value = coerce_setting_value(model, field, value)
-            validate_setting_override(model, (await cls.settings()).model_dump(), field, value)
-            live = field_live_choices(model.model_fields[field])
-            if live and not await live.accepts(value):
-                raise ValueError(
-                    f"{field}: {value!r} is not one of the listed choices. Select a listed choice."
-                )
+            value = await cls.check_setting(field, value)
         await SettingsOverride.set_app_setting(
             db_session(),
             cls.name,
             field,
             value,
-            is_secret=field_kind(model.model_fields[field]) == "secret",
+            # The box loads no app with a secret setting.
+            is_secret=not in_box and field_kind(model.model_fields[field]) == "secret",
         )
+
+    @classmethod
+    async def check_setting(cls, field: str, value, *, is_saving: bool = True):
+        """``value`` in the type of the setting ``field``. Raises ``ValueError`` when the
+        settings do not take it beside the saved values. At a save, also when a live
+        ``Choices`` does not list it: the choices can depend on another setting, which a
+        person saves first."""
+        if cls.box:
+            return await cls._ask_box("value", field=field, value=value, is_saving=is_saving)
+        model = cls.settings_model
+        value = coerce_setting_value(model, field, value)
+        validate_setting_override(model, (await cls.settings()).model_dump(), field, value)
+        live = is_saving and field_live_choices(model.model_fields[field])
+        if live and not await live.accepts(value):
+            raise SettingRefusedError(
+                f"{field}: {value!r} is not one of the listed choices. Select a listed choice."
+            )
+        return value
+
+    @classmethod
+    async def list_settings_problems(cls) -> dict[str, str]:
+        """What ``clean()`` says about the saved settings, by field."""
+        if cls.box:
+            return await cls._ask_box("problems")
+        return (await cls.settings()).clean()
+
+    @classmethod
+    async def list_setting_choices(cls) -> dict[str, list[dict[str, str]]]:
+        """The choices that each live ``Choices`` of the settings lists, by field."""
+        from druks.user_settings.reads import list_live_choices
+
+        if cls._box_settings:
+            return await cls._ask_box("choices")
+        return await list_live_choices(cls.settings_model) if cls.settings_model else {}
+
+    @classmethod
+    async def _ask_box(cls, asks: str, **question):
+        """What the code of the app in the apps box says about its settings, with the values
+        that an operator saved."""
+        from druks.db import db_session
+        from druks.user_settings.models import SettingsOverride
+
+        overrides = await SettingsOverride.get_app_overrides(db_session(), cls.name)
+        return await cls.box.ask_app_settings(cls.name, overrides, asks, **question)
 
     @classmethod
     async def get_cached(cls, key: str):

@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import get_type_hints
 
 from dbos._dbos import _get_or_create_dbos_registry
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.orm import configure_mappers
 
 from druks import registry
-from druks.apps import App
+from druks.apps import App, AppSettings
 from druks.apps.loader import collect_error, discover_apps, load_installed_apps
 from druks.apps.settings import field_kind
 from druks.manifests.actions import get_checked_inputs, get_start_operation
@@ -82,6 +82,7 @@ def get_manifest(errors: dict[str, Exception]) -> dict:
                 "services": describe_services(app),
                 "routes": requests.describe_routes(app),
                 "openapi": requests.describe_openapi(app),
+                "settings": describe_settings(app.settings_model or AppSettings),
                 "webhooks": requests.describe_webhooks(app),
                 "subscriptions": requests.describe_subscriptions(app),
                 "sign_in_events": sorted(list_sign_in_events(app)),
@@ -168,13 +169,7 @@ def describe_workflow(workflow: type[Workflow]) -> dict:
         if workflow.subject and workflow.subject is not Connection
         else None,
         "input_schema": input_model.model_json_schema() if input_model else None,
-        # Core puts the saved value in each one.
-        "settings": [
-            SettingsFieldResponse.from_field(
-                name, field, value=field.default, overridden=False, managed=False
-            ).model_dump(mode="json")
-            for name, field in workflow.Settings.model_fields.items()
-        ],
+        "settings": describe_settings(workflow.Settings),
         "every": workflow.every,
         # Whether a tick starts a run for each row. Without it, the tick is the run.
         "ticks_on_rows": hasattr(workflow, "schedule.tick"),
@@ -203,6 +198,16 @@ def describe_workflow(workflow: type[Workflow]) -> dict:
         if workflow.manifest
         else None,
     }
+
+
+def describe_settings(model: type[BaseModel]) -> list[dict]:
+    """The fields of the settings ``model``. Core puts the saved value in each one."""
+    return [
+        SettingsFieldResponse.from_field(
+            name, field, value=field.default, overridden=False, managed=False
+        ).model_dump(mode="json")
+        for name, field in model.model_fields.items()
+    ]
 
 
 def describe_instructions(instructions: registry.Registry) -> list[dict]:
@@ -252,6 +257,7 @@ def check_app(app: type[App]) -> None:
                 f"The app {app.name} has the @task {task}, and the apps box runs no task. "
                 "Make it a Workflow."
             )
+    check_settings(app.settings_model or AppSettings, f"the app {app.name}")
     for workflow in app.workflows.all():
         # Druks writes the steps of a workflow of a file.
         if not workflow.manifest:
@@ -261,13 +267,18 @@ def check_app(app: type[App]) -> None:
                     "runs no dispatch() of the apps box. Make it a workflow of an App file with "
                     "a record and onSchedule."
                 )
-            for name, field in workflow.Settings.model_fields.items():
-                if field_kind(field) == "secret":
-                    raise AppRefusedError(
-                        f"The setting {name} of the workflow {workflow.kind} is a secret, and "
-                        "the apps box gets no secret. Remove it from Settings."
-                    )
+            check_settings(workflow.Settings, f"the workflow {workflow.kind}")
             check_return_types(workflow)
+
+
+def check_settings(model: type[BaseModel], owner: str) -> None:
+    """Raise ``AppRefusedError`` for a secret in the settings ``model`` of ``owner``."""
+    for name, field in model.model_fields.items():
+        if field_kind(field) == "secret":
+            raise AppRefusedError(
+                f"The setting {name} of {owner} is a secret, and the apps box gets no secret. "
+                "Remove it from Settings. A Service file can hold the key of a service."
+            )
 
 
 def check_return_types(workflow: type[Workflow]) -> None:
