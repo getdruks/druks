@@ -167,12 +167,17 @@ def main() -> None:
     serve_parser.add_argument("--host", required=True, help="The address to listen on.")
     serve_parser.add_argument("--port", required=True, type=int, help="The port to listen on.")
     serve_parser.add_argument("--release", required=True, help="The release that the box serves.")
-    apps_subparsers.add_parser(
+    install_parser = apps_subparsers.add_parser(
         "install",
         help=(
             "Install the manifests folder as it is: Druks checks it, starts a new apps box, "
             "changes the tables and moves to the new box, with no restart."
         ),
+    )
+    install_parser.add_argument(
+        "--confirm",
+        action="store_true",
+        help="Run the changes of the tables also when Squawk finds a risk in them.",
     )
     args = parser.parse_args()
 
@@ -314,6 +319,7 @@ def main() -> None:
             answer = httpx.post(
                 f"{url}/api/apps-box/install",
                 headers={"Authorization": f"Bearer {get_install_token(settings)}"},
+                json={"confirm": args.confirm},
                 # A box can take a minute and a half to start.
                 timeout=600,
             )

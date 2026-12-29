@@ -71,6 +71,11 @@ connect to another database of Druks. In `druks_apps` it can make tables, and it
 can read and write the copies of accounts, sign-ins and files, as the box can.
 `web` sets its password at each start, as it does for `druks_apps_box`.
 
+The schema `druks_backup` of `druks_apps` holds
+[the backups of the tables that an install changed](#restore-the-rows-of-a-table).
+`druks init-db` makes it. Only `druks_apps_tables` makes and drops tables there,
+and `druks_apps_box` cannot read them.
+
 Postgres listens on port 5432 of two addresses: `127.0.0.1`, and the address of
 the host on the Docker network `bridge`, by default `172.17.0.1`. The file
 `~/druks/postgres/pg_hba.conf` says who can connect. The installer writes it
@@ -142,7 +147,9 @@ The command installs `<DRUKS_DATA_DIR>/manifests/` as it is:
 1. `web` checks every file of the folder. A refusal changes nothing.
 2. `web` starts a new box and sends it the files. The box of before serves in
    that time. A refusal of the box changes nothing.
-3. `web` changes the tables in `druks_apps`, in one transaction. The box of
+3. `web` changes the tables in `druks_apps`, in one transaction. First
+   [Squawk](https://squawkhq.com/docs/rules) examines each change of a table that
+   exists, and [a finding refuses the install](#confirm-a-change-of-a-table). The box of
    before serves while `web` adds a table or a column that takes an empty value.
    For each other change, the requests to the box wait until step 4 ends. A
    refusal of the database changes nothing.
@@ -163,6 +170,47 @@ The first install of an App file moves its tables and their rows from `druks` to
 second time. With an apps box, `druks init-db` does not change the tables of App
 files.
 
+#### Confirm a change of a table
+
+A new record, and a new field that can be empty and links nothing, need no
+confirmation. These changes of a record that exists do:
+
+- `key: true` comes or goes.
+- A new field links a record, a person, a file or a sign-in.
+- A field with `many: true` comes or goes.
+- A column that Druks fills, such as `created_at`, comes back or is no longer
+  needed.
+
+The refusal has one line for each finding: the SQL, the name of the rule, and the
+reason. To run the changes with their findings:
+
+```bash
+docker compose exec web druks apps install --confirm
+```
+
+#### Restore the rows of a table
+
+Before each change other than a new table, or a new column that can be empty and
+links nothing, `web` backs up the table to the schema `druks_backup`. The result
+of the install names each backup in `table_backups`. The name is that of the table,
+cut to 40 characters, and the UTC time. The comment of the backup has the whole
+name of the table. `web` keeps the three newest backups of each table.
+
+A backup holds the rows of the table, and not its rules and links. Druks restores
+nothing by itself. Read a backup, and write back what you need:
+
+```bash
+docker compose exec postgres psql -U druks -d druks_apps
+```
+
+```sql
+\dt+ druks_backup.*
+SELECT * FROM druks_backup.jotter_jot_20261229_104223_791780;
+UPDATE jotter_jot SET title = backup.title
+  FROM druks_backup.jotter_jot_20261229_104223_791780 AS backup
+  WHERE backup.id = jotter_jot.id;
+```
+
 ### At a start of `web`
 
 `web` asks the box what it runs, and uses it when the box serves the files of the
@@ -170,6 +218,10 @@ folder in the version of `web`. Else `web` starts a new box right after its own
 start: when no box exists yet, when the box is gone, when a file of the folder
 changed while `web` was down, when Druks has a new version, and when the first
 `secrets_key` changed.
+
+A start confirms no [change of a table](#confirm-a-change-of-a-table). When Squawk
+finds a risk, `web` keeps the box that runs, with the files of before. With no box
+that runs, the apps of the box do not run until `druks apps install --confirm`.
 
 Until the box is connected, `web` does not know the apps of the box. A request
 to one of them, and to a run of one of them, gets a `503` with "Druks is

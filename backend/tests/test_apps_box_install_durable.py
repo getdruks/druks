@@ -28,7 +28,7 @@ from dbos._dbos import _get_or_create_dbos_registry
 from druks import workflows
 from druks.accounts.models import Account
 from druks.api import server
-from druks.apps_box import actions, boxes, events, install, secrets
+from druks.apps_box import actions, boxes, constants, events, install, secrets
 from druks.apps_box.client import BoxClient
 from druks.apps_box.constants import STARTING
 from druks.apps_box.exceptions import BoxDownError, InstallError
@@ -321,7 +321,7 @@ async def folder(installation):
     for name, file in files.items():
         (installation.settings.manifests_dir / name).write_text(file)
     if (await install._client.get_health())["files"] != install.get_digest(files):
-        await install.install(installation.web)
+        await install.install(installation.web, is_confirmed=True)
 
 
 async def read_output(run: Run) -> object:
@@ -445,16 +445,30 @@ async def test_the_requests_wait_only_for_a_change_that_the_box_of_before_cannot
 
     assert added["table_changes"] == ["ALTER TABLE jotter_jot ADD COLUMN mood VARCHAR"]
     assert not held
+    assert not added["table_backups"]
 
+    with apps_engine.begin() as connection:
+        connection.execute(text("INSERT INTO jotter_jot (title) VALUES ('zero')"))
     (folder / "jotter.yaml").write_text(JOTTER.replace(", key: true", ""))
     old_box = install._client.url
-    loosened = await install.install(installation.web)
+    with pytest.raises(InstallError) as refused:
+        await install.install(installation.web)
+    assert "DROP CONSTRAINT jotter_jot_title_key: ban-drop-constraint: " in str(refused.value)
+    assert "run `druks apps install --confirm`" in str(refused.value)
+    assert inspect(apps_engine).get_unique_constraints("jotter_jot")
+    assert not held
+    assert install._client.url == old_box
+
+    loosened = await install.install(installation.web, is_confirmed=True)
 
     assert loosened["table_changes"] == [
         "ALTER TABLE jotter_jot ALTER COLUMN title DROP NOT NULL",
         "ALTER TABLE jotter_jot DROP CONSTRAINT jotter_jot_title_key",
     ]
     assert held == [old_box]
+    [backup] = loosened["table_backups"]
+    with apps_engine.connect() as connection:
+        assert "zero" in connection.scalars(text(f"SELECT title FROM {backup}")).all()
     # The requests go on, to the new box.
     assert await greet(installation) == {"greeting": "Hello Ada"}
 
@@ -563,6 +577,33 @@ async def test_after_a_start_web_replaces_a_box_that_does_not_serve_the_folder(
     assert set(installation.boxes.processes) == {third["host_id"]}
 
 
+async def test_a_start_of_web_runs_no_change_with_a_finding(
+    installation, folder, apps_engine, caplog
+):
+    box = install.read_box(installation.settings)
+    (folder / "jotter.yaml").write_text(JOTTER.replace(", key: true", ""))
+
+    await install.ensure_box(installation.web)
+
+    assert "run `druks apps install --confirm`" in caplog.text
+    assert inspect(apps_engine).get_unique_constraints("jotter_jot")
+    assert install.read_box(installation.settings) == box
+    assert await greet(installation) == {"greeting": "Hello Ada"}
+
+
+async def test_a_confirmed_install_still_needs_squawk(
+    installation, folder, apps_engine, monkeypatch
+):
+    (folder / "jotter.yaml").write_text(JOTTER.replace(", key: true", ""))
+
+    with monkeypatch.context() as gone:
+        gone.setattr(constants, "SQUAWK", ("no-such-squawk",))
+        with pytest.raises(InstallError, match="does not start"):
+            await install.install(installation.web, is_confirmed=True)
+
+    assert inspect(apps_engine).get_unique_constraints("jotter_jot")
+
+
 async def test_at_its_start_web_asks_the_box_what_it_declares(installation):
     box = install.read_box(installation.settings)
 
@@ -639,8 +680,8 @@ async def test_a_run_waits_for_the_box_that_declares_its_workflow(installation, 
 async def test_the_route_of_the_command_takes_only_its_bearer(installation, client, monkeypatch):
     calls = []
 
-    async def run_install(api):
-        calls.append(api)
+    async def run_install(api, *, is_confirmed):
+        calls.append(is_confirmed)
         if len(calls) == 2:
             raise InstallError("The new apps box did not answer.")
         return {"apps": ["jotter"]}
@@ -656,8 +697,11 @@ async def test_the_route_of_the_command_takes_only_its_bearer(installation, clie
     done = await client.post("/api/apps-box/install", headers={"Authorization": f"Bearer {token}"})
     assert (done.status_code, done.json()) == (200, {"apps": ["jotter"]})
     failed = await client.post(
-        "/api/apps-box/install", headers={"Authorization": f"Bearer {token}"}
+        "/api/apps-box/install",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"confirm": True},
     )
+    assert calls == [False, True]
     assert (failed.status_code, failed.json()["detail"]) == (
         422,
         "The new apps box did not answer.",
