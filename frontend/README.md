@@ -196,15 +196,21 @@ A missing payer or Slack connection does not block the list. See
 
 New agent at
 `/agents/new` and Edit at `/agents/:id/edit` share `AgentEditorPage`.
-Its browser draft is keyed by account and agent. A copy has a separate draft keyed
+**Agent**, **Skills and services**, and **Channels** share one form and one Save
+bar. The `tab` parameter selects `agent` (the default), `skills`, or `channels`.
+The title shows the access of the draft. Try it stays beside each tab.
+The browser draft is keyed by account and agent. A copy has a separate draft keyed
 by its source agent. A draft expires when its source changes. A later read of the
 source that changes only its activity, or that fails, keeps the open editor. Only an
 admin changes an agent's owner.
 
 The model picker groups choices by harness and keeps both the harness and
 model. Settings keeps its provider groups. `/api/agents/billing` resolves the
-payer with the same configuration as execution. `/api/agents/channels` adds
-the assigned agent to each Slack channel. The skill dialog reads
+payer with the same configuration as execution. For an admin, `/api/agents/rooms`
+lists the Slack channels and the agent that answers in each one. The editor also
+reads the numbers of public Bots. The agent read gives the address and instructions
+of each channel to the owner too. Save sends the full `channels` list. A private
+agent sends an empty list. Try it uses no channels. The skill dialog reads
 `api.skillCollections`. Its choices are the skills enabled in Settings → Skills.
 
 When an agent changes from Everyone to Only you, `/api/agents/:id/usage`

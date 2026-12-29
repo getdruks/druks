@@ -15,12 +15,12 @@ import { AgentEditorPage } from './AgentEditorPage'
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const member: Account = { id: 'member', username: 'member@example.com', isDefault: false, role: 'member' }
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
-const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channelId: 'C1', numberId: null, parentId: null, fileName: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', number: null, workflows: [] }
+const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channels: [{ id: 'room', source: 'slack', roomId: 'C1', connectionId: null, instructions: '', name: '#security' }], parentId: null, fileName: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', workflows: [] }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600 }
 
 function renderEditor(account = member, id?: string, search = '') {
-  const location = memoryLocation({ path: id ? `/agents/${id}/edit` : `/agents/new${search}`, record: true })
+  const location = memoryLocation({ path: id ? `/agents/${id}/edit${search}` : `/agents/new${search}`, record: true })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rendered = render(<QueryClientProvider client={client}><Router hook={location.hook}><AgentEditorPage account={account} id={id} /></Router></QueryClientProvider>)
   return { ...rendered, location, client }
@@ -62,7 +62,7 @@ beforeEach(() => {
     if (input.model === 'openai/gpt') throw new Error('No OpenAI credential can pay for this model.')
     return { method: input.isPrivate ? 'subscription' : 'api_key', providerLabel: 'Anthropic', account: input.isPrivate ? member : null }
   })
-  vi.spyOn(api, 'agentChannels').mockResolvedValue([
+  vi.spyOn(api, 'agentRooms').mockResolvedValue([
     { id: 'C1', name: 'security', agentId: agent.id, agentName: agent.name },
     { id: 'C2', name: 'releases', agentId: 'agent-2', agentName: 'Writer' },
     { id: 'C3', name: 'sales', agentId: null, agentName: null },
@@ -82,7 +82,7 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
   const proposal = {
     name: 'Researcher', description: '<img src=x onerror=alert(1)>', instructions: '<script>alert(1)</script>',
     skills: ['testing'], services: ['github'], harness: 'claude', model: 'anthropic/opus', isPrivate: false,
-    ownerId: other.id, channelId: 'C2', picture,
+    ownerId: other.id, channels: agent.channels, picture,
   }
   const draft = vi.spyOn(api, 'agentFromPrompt').mockResolvedValue(proposal)
   const create = vi.spyOn(api, 'createAgent').mockResolvedValue(agent)
@@ -94,10 +94,11 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
   expect(draft).toHaveBeenCalledWith('Research companies', { harness: 'claude', model: 'anthropic/opus', isPrivate: true })
   expect(screen.getByLabelText('Name')).toHaveProperty('value', proposal.name)
   expect(screen.getByLabelText('Description')).toHaveProperty('value', proposal.description)
+  expect(document.querySelector('script, img')).toBeNull()
   expect(screen.getByRole('radio', { name: /^Everyone/ })).toHaveProperty('checked', true)
+  fireEvent.click(screen.getByRole('link', { name: 'Skills and services' }))
   expect(screen.getByText('testing', { selector: 'code' })).toBeTruthy()
   expect(screen.getByText('GitHub', { selector: 'strong' }).closest('li')).toHaveProperty('textContent', 'GitHubYour sign-in: samlee')
-  expect(document.querySelector('script, img')).toBeNull()
   expect(create).not.toHaveBeenCalled()
   first.unmount()
   renderEditor(admin)
@@ -110,7 +111,7 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
   await waitFor(() => expect(create).toHaveBeenCalledWith({
     name: proposal.name, description: proposal.description, instructions: proposal.instructions,
     skills: proposal.skills, services: proposal.services, harness: proposal.harness, model: proposal.model, isPrivate: false,
-    picture: null, channelId: null, numberId: null, parentId: null,
+    picture: null, channels: [], parentId: null,
   }))
   expect(localStorage.length).toBe(0)
   expect(chatApi.deletePreview).toHaveBeenCalledWith('draft-1')
@@ -164,12 +165,10 @@ it('keeps form values after a failed draft and permits a retry', async () => {
 it('shows instruction changes as text and changes the form only after acceptance', async () => {
   const instructions = '<script>alert(1)</script>\n\nBe specific.'
   const improve = vi.spyOn(api, 'improveAgentInstructions').mockResolvedValue({ instructions })
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, skills: [] })
   const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
   renderEditor(member, agent.id)
   fireEvent.click(await screen.findByRole('button', { name: 'Improve with AI' }))
   const changes = await screen.findByRole('region', { name: 'Review the changes' })
-  expect(screen.getByText('No skills yet. Add some.')).toBeTruthy()
   expect(changes.querySelector('pre')!.textContent).toContain('−Be brief.')
   expect(changes.querySelector('pre')!.textContent).toContain('+<script>alert(1)</script>')
   expect(document.querySelector('script')).toBeNull()
@@ -198,7 +197,7 @@ it('marks only the changed lines when the first and the last instruction lines c
 })
 
 it.each(['changes only its activity', 'fails'])('keeps the open editor when a later agent read %s', async (outcome) => {
-  const { client } = renderEditor(member, agent.id)
+  const { client } = renderEditor(member, agent.id, '?tab=skills')
   fireEvent.click(await screen.findByRole('button', { name: 'Add skills' }))
   if (outcome === 'fails') vi.mocked(api.agent).mockRejectedValue(new Error('Server error'))
   else vi.mocked(api.agent).mockResolvedValue({ ...agent, activity: { ...agent.activity, runs: 3 } })
@@ -332,14 +331,21 @@ it('creates with a picture, an admin channel and a harness/model pair, then open
   fireEvent.change(screen.getByLabelText('Picture'), { target: { files: [new File(['png'], 'face.png', { type: 'image/png' })] } })
   await screen.findByRole('button', { name: 'Remove picture' })
   fireEvent.click(screen.getByRole('radio', { name: /^Everyone/ }))
-  await screen.findByRole('option', { name: '#sales' })
-  fireEvent.change(screen.getByLabelText(/Slack channel/), { target: { value: 'C3' } })
   fireEvent.click(screen.getByRole('button', { name: /^Model:/ }))
   const opencode = await screen.findByRole('group', { name: 'OpenCode' })
   await waitFor(() => expect((within(opencode).getByRole('button', { name: /Claude Opus/ }) as HTMLButtonElement).disabled).toBe(false))
   fireEvent.click(within(opencode).getByRole('button', { name: /Claude Opus/ }))
+  fireEvent.click(screen.getByRole('link', { name: 'Channels' }))
+  expect(screen.getByText('People reach this agent in Druks only.')).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button', { name: 'Add channel' }))
+  const dialog = screen.getByRole('dialog', { name: 'Add a channel' })
+  expect(within(dialog).getByRole('option', { name: '#releases · Writer answers there' })).toHaveProperty('disabled', true)
+  fireEvent.change(within(dialog).getByLabelText('Slack channel'), { target: { value: 'C3' } })
+  fireEvent.change(within(dialog).getByLabelText(/Instructions for this channel/), { target: { value: 'Link the thread.' } })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Add channel' }))
+  expect(screen.getByText('“Link the thread.”')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
-  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helper', harness: 'opencode', model: 'anthropic/opus', picture: picture.id, channelId: 'C3', isPrivate: false })))
+  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helper', harness: 'opencode', model: 'anthropic/opus', picture: picture.id, channels: [{ source: 'slack', roomId: 'C3', connectionId: null, instructions: 'Link the thread.' }], isPrivate: false })))
   await waitFor(() => expect(location.history).toContain('/agents/created?created=1'))
   expect(localStorage.length).toBe(0)
 })
@@ -355,7 +361,7 @@ it.each([
 })
 
 it('lists only the models that can run the agent, and its current pick', async () => {
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, channelId: null, harness: 'opencode' })
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, channels: [], harness: 'opencode' })
   renderEditor(member, agent.id)
   fireEvent.click(await screen.findByRole('button', { name: /^Model:/ }))
   await waitFor(() => expect(within(screen.getByRole('group', { name: 'OpenCode' })).getAllByRole('button')).toHaveLength(1))
@@ -368,14 +374,14 @@ it('lists only the models that can run the agent, and its current pick', async (
 })
 
 it('says that a private agent on a tool that takes no plan runs on the shared key', async () => {
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, channelId: null, harness: 'opencode', model: 'infomaniak/kimi' })
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, channels: [], harness: 'opencode', model: 'infomaniak/kimi' })
   vi.mocked(api.agentBilling).mockResolvedValue({ method: 'api_key', providerLabel: 'Infomaniak', account: null })
   renderEditor(member, agent.id)
   expect(await screen.findByText('It runs on the shared Infomaniak API key.')).toBeTruthy()
 })
 
 it('says why each model that the list leaves out cannot run the agent', async () => {
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, channelId: null })
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, isPrivate: true, channels: [] })
   renderEditor(member, agent.id)
   fireEvent.click(await screen.findByRole('button', { name: /^Model:/ }))
   const reasons = await screen.findAllByText(/add the Anthropic API key|No OpenAI credential/, { selector: '.agents-note span' })
@@ -410,7 +416,7 @@ it('lets an admin remove the owner only for Everyone', async () => {
 })
 
 it('leaves the agent when an admin makes it private for its new owner', async () => {
-  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, isPrivate: true, channelId: null, ownerId: other.id })
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, isPrivate: true, channels: [], ownerId: other.id })
   const { location } = renderEditor(admin, agent.id)
   fireEvent.click(await screen.findByRole('radio', { name: /^Only the owner/ }))
   expect(await screen.findByText("Only member@example.com will use it, so it will run on member@example.com's Claude plan.")).toBeTruthy()
@@ -423,7 +429,7 @@ it('leaves the agent when an admin makes it private for its new owner', async ()
 })
 
 it('lists only chosen skills and adds, searches, removes, and cancels in the dialog', async () => {
-  renderEditor(member, agent.id)
+  renderEditor(member, agent.id, '?tab=skills')
   const section = await screen.findByRole('region', { name: /Skills/ })
   expect(within(section).getByText('review')).toBeTruthy()
   expect(within(section).queryByText('testing')).toBeNull()
@@ -444,7 +450,7 @@ it('lists only chosen skills and adds, searches, removes, and cancels in the dia
 })
 
 it('keeps checkbox focus when a skill moves into or out of Chosen', async () => {
-  renderEditor(member, agent.id)
+  renderEditor(member, agent.id, '?tab=skills')
   fireEvent.click(await screen.findByRole('button', { name: 'Add skills' }))
   const testing = screen.getByRole('checkbox', { name: /testing/ })
   testing.focus()
@@ -464,17 +470,62 @@ it('keeps an agent from a file available to Everyone', async () => {
   expect(onlyYou.getAttribute('aria-describedby')).toBe(help.id)
 })
 
-it('marks taken channels and warns the member before a private save clears the channel', async () => {
-  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, isPrivate: true, channelId: null })
-  const rendered = renderEditor(admin, agent.id)
-  expect((await screen.findByRole('option', { name: '#releases · Writer answers there' }) as HTMLOptionElement).disabled).toBe(true)
-  rendered.unmount()
-  vi.mocked(api.agentChannels).mockClear()
+it('keeps edits on all three tabs for one save and keeps the other search parameters', async () => {
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  const { location } = renderEditor(admin, agent.id, '?from=studio')
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Proofreader' } })
+  fireEvent.click(screen.getByRole('link', { name: 'Skills and services' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Remove review' }))
+  expect(screen.getByText('No skills yet. Add some.')).toBeTruthy()
+  fireEvent.click(screen.getByRole('link', { name: 'Channels' }))
+  expect(location.history.at(-1)).toBe('/agents/agent-1/edit?from=studio&tab=channels')
+  expect(screen.getByText('· 1 of 1')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit Slack' }))
+  const dialog = screen.getByRole('dialog', { name: 'Edit the Slack channel' })
+  expect(within(dialog).queryByLabelText('Channel')).toBeNull()
+  fireEvent.change(within(dialog).getByLabelText(/Instructions for this channel/), { target: { value: 'Use threads.' } })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
+  expect(screen.getByText('Unsaved changes: name, skills, channels')).toBeTruthy()
+  fireEvent.click(screen.getByRole('link', { name: 'Agent' }))
+  expect(screen.getByLabelText('Name')).toHaveProperty('value', 'Proofreader')
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
+  expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({
+    name: 'Proofreader', skills: [],
+    channels: [{ source: 'slack', roomId: 'C1', connectionId: null, instructions: 'Use threads.' }],
+  }))
+})
+
+it('cancels a channel edit and lets the admin remove the channel', async () => {
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, channels: [] })
+  renderEditor(admin, agent.id, '?tab=channels')
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit Slack' }))
+  fireEvent.change(screen.getByLabelText(/Instructions for this channel/), { target: { value: 'Use threads.' } })
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByText('No instructions for this channel.')).toBeTruthy()
+  expect(screen.getByText('No unsaved changes')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit Slack' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Remove channel' }))
+  expect(screen.getByText('People reach this agent in Druks only.')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ channels: [] })))
+})
+
+it('shows members the channels without admin controls', async () => {
+  renderEditor(member, agent.id, '?tab=channels')
+  expect(await screen.findByText('#security')).toBeTruthy()
+  expect(screen.getByText('· 1')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Add channel' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Edit Slack' })).toBeNull()
+  expect(api.agentRooms).not.toHaveBeenCalled()
+  expect(api.getAppSettings).not.toHaveBeenCalled()
+})
+
+it('warns the owner before a private save clears the channels and updates the badge', async () => {
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, isPrivate: true, channels: [] })
   renderEditor(member, agent.id)
   await screen.findByLabelText('Name')
-  expect(screen.queryByRole('combobox', { name: /Slack channel/ })).toBeNull()
-  expect(await screen.findByText('#security')).toBeTruthy()
-  expect(api.agentChannels).not.toHaveBeenCalled()
+  expect(screen.getByText('Everyone', { selector: '.druks-badge' })).toBeTruthy()
   expect(screen.getByLabelText('Owner')).toHaveProperty('textContent', member.username)
   fireEvent.click(screen.getByRole('radio', { name: /^Only you/ }))
   expect(await screen.findByText(/1 coworker who uses it loses it, in Druks and in Slack/)).toBeTruthy()
@@ -482,8 +533,13 @@ it('marks taken channels and warns the member before a private save clears the c
   expect(screen.getByText('(daily_review, Every day at 08:00)')).toBeTruthy()
   expect(screen.queryByText(/own_review/)).toBeNull()
   expect(screen.getByText(/In #security, @Druks answers as plain Druks again/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('link', { name: 'Channels' }))
+  expect(screen.getByText('Only you', { selector: '.druks-badge' })).toBeTruthy()
+  expect(screen.getByText(/Only you can use this agent, so it has no channels/)).toBeTruthy()
+  expect(screen.getByText('Unsaved changes: who can use it, channels')).toBeTruthy()
+  expect(screen.queryByText('#security')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ isPrivate: true, channelId: null })))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ isPrivate: true, channels: [] })))
 })
 
 it('lets an admin give an agent a public number that no other agent answers', async () => {
@@ -496,13 +552,24 @@ it('lets an admin give an agent a public number that no other agent answers', as
     { ...number, id: 'N1', number: '+41000000001', name: 'Support' },
     { ...number, id: 'N2', number: '+41000000002', name: null },
   ])
-  vi.spyOn(api, 'agents').mockResolvedValue([{ ...agent, id: 'agent-2', name: 'Writer', numberId: 'N1' }])
-  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, numberId: 'N2' })
-  renderEditor(admin, agent.id)
-  expect((await screen.findByRole('option', { name: '+41000000001 · Support · Writer answers there' }) as HTMLOptionElement).disabled).toBe(true)
-  fireEvent.change(screen.getByLabelText(/WhatsApp number/), { target: { value: 'N2' } })
+  vi.mocked(api.agents).mockResolvedValue([{ ...agent, id: 'agent-2', name: 'Writer', channels: [
+    { id: 'number', source: 'whatsapp', roomId: null, connectionId: 'N1', name: '+41000000001', instructions: '' },
+  ] }])
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  renderEditor(admin, agent.id, '?tab=channels')
+  fireEvent.click(await screen.findByRole('button', { name: 'Add channel' }))
+  const dialog = screen.getByRole('dialog', { name: 'Add a channel' })
+  expect(within(dialog).getByLabelText('Channel')).toHaveProperty('value', 'whatsapp')
+  expect(within(dialog).getByRole('option', { name: '+41000000001 · Support · Writer answers there' })).toHaveProperty('disabled', true)
+  fireEvent.change(within(dialog).getByLabelText('Number'), { target: { value: 'N2' } })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Add channel' }))
+  expect(screen.getByText('· 2 of 2')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Add channel' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ numberId: 'N2' })))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ channels: [
+    { source: 'slack', roomId: 'C1', connectionId: null, instructions: '' },
+    { source: 'whatsapp', roomId: null, connectionId: 'N2', instructions: '' },
+  ] })))
 })
 
 it('keeps unsaved fields through a remount and clears the draft on discard', async () => {
@@ -551,7 +618,7 @@ it.each(['private', 'rename'])('saves a %s change when the billing read fails', 
   }
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining(
-    change === 'private' ? { isPrivate: true, channelId: null } : { name: 'New name' },
+    change === 'private' ? { isPrivate: true, channels: [] } : { name: 'New name' },
   )))
 })
 
@@ -559,7 +626,7 @@ it('drops an old draft when the saved agent changes', async () => {
   const first = renderEditor(member, agent.id)
   fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Old draft' } })
   first.unmount()
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, model: 'anthropic/sonnet', isPrivate: true, channelId: null })
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, model: 'anthropic/sonnet', isPrivate: true, channels: [] })
   const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
   renderEditor(member, agent.id)
   expect(await screen.findByLabelText('Name')).toHaveProperty('value', agent.name)
@@ -579,7 +646,7 @@ it('keeps a draft when only the parent in the read changes', async () => {
 })
 
 it('removes a draft when edits or skill choices return to the saved values', async () => {
-  renderEditor(member, agent.id)
+  renderEditor(member, agent.id, '?tab=skills')
   fireEvent.click(await screen.findByRole('button', { name: 'Add skills' }))
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(localStorage.length).toBe(0)
@@ -588,6 +655,7 @@ it('removes a draft when edits or skill choices return to the saved values', asy
   expect(localStorage.length).toBe(1)
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(localStorage.length).toBe(0)
+  fireEvent.click(screen.getByRole('link', { name: 'Agent' }))
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Changed' } })
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: agent.name } })
   expect(localStorage.length).toBe(0)

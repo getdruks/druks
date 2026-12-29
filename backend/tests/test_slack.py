@@ -331,8 +331,7 @@ async def test_an_agents_message_shows_its_name_and_picture_and_the_bots_shows_n
         model=agent.model,
         is_private=agent.is_private,
         parent_id=None,
-        channel_id=None,
-        number_id=None,
+        channels=[],
         picture=picture.id,
     )
 
@@ -871,7 +870,7 @@ async def create_agent(session, owner, name, *, is_private=False):
     return agent
 
 
-async def bind_channel(session, agent, channel_id):
+async def bind_channel(session, agent, room_id):
     """Give the agent the channel as its owner, an admin, does on the agent's page."""
     await agent.replace(
         session,
@@ -886,8 +885,7 @@ async def bind_channel(session, agent, channel_id):
         model=agent.model,
         is_private=agent.is_private,
         parent_id=None,
-        channel_id=channel_id,
-        number_id=None,
+        channels=[{"source": "slack", "room_id": room_id}] if room_id else [],
         picture=None,
     )
     await session.commit()
@@ -1220,6 +1218,43 @@ async def test_a_tag_naming_no_agent_in_a_channel_reaches_the_channels_agent(
         ("C1:20.0", writer.id),
         ("C2:30.0", ""),
     ]
+
+
+async def test_slack_instructions_follow_the_agent_outside_its_room_only_in_slack_chat(
+    card, druks_db
+):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    agent = await create_agent(druks_db, owner, "Writer")
+    number = VaultSecret(kind="session", audience="service:waha", secrets={})
+    druks_db.add(number)
+    await druks_db.flush()
+    await agent.set_channels(
+        druks_db,
+        editor=owner,
+        channels=[
+            {"source": "slack", "room_id": "C1", "instructions": "Link the thread."},
+            {"source": "whatsapp", "connection_id": number.id, "instructions": "Ask for a name."},
+        ],
+    )
+    thread = await thread_conversation(
+        druks_db, card, owner, thread_id="C2:10.0", agent_id=agent.id
+    )
+    web = await Conversation.create(druks_db, account_id=owner.id, agent_id=agent.id)
+    await druks_db.refresh(thread, ["account", "agent"])
+    await druks_db.refresh(web, ["account", "agent"])
+
+    _, slack_prompt, _ = await service.get_agent(druks_db, thread)
+    _, web_prompt, _ = await service.get_agent(druks_db, web)
+    thread.kind = ConversationKind.SCHEDULE
+    _, schedule_prompt, _ = await service.get_agent(druks_db, thread)
+
+    assert (
+        f"{agent.prompt}\n\nIn this conversation, follow these instructions too.\nLink the thread."
+        in slack_prompt
+    )
+    assert "Ask for a name." not in slack_prompt
+    assert "Link the thread." not in web_prompt
+    assert "Link the thread." not in schedule_prompt
 
 
 async def test_a_channel_without_its_agent_returns_to_normal_chat(card, druks_db, slack, delivery):

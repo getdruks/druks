@@ -1442,14 +1442,19 @@ async def test_the_numbers_agent_answers_each_person_until_it_is_unbound(
         model="anthropic/claude-opus-4-7",
         owner_id=admin.id,
         is_private=False,
+        channels=[],
     )
     druks_db.add(agent)
 
     await receive(connection, message_event(ANA, "Hello", key="M1"))
-    await agent.set_number(druks_db, editor=admin, number_id=connection.id)
+    await agent.set_channels(
+        druks_db,
+        editor=admin,
+        channels=[{"source": "whatsapp", "connection_id": connection.id}],
+    )
     await receive(connection, message_event(ANA, "Is my ticket open?", key="M2"))
     await receive(connection, message_event(ANA, "I'll call you.", key="P1", from_me=True))
-    await agent.set_number(druks_db, editor=admin, number_id=None)
+    await agent.set_channels(druks_db, editor=admin, channels=[])
     await receive(connection, message_event(ANA, "Thanks", key="M3"))
 
     conversations = await Conversation.list_for_connection(druks_db, connection.id)
@@ -1484,7 +1489,7 @@ async def test_only_an_admin_gives_a_public_number_its_one_agent(druks_db, tmp_p
         "harness": "claude",
         "model": "anthropic/claude-opus-4-7",
         "isPrivate": False,
-        "numberId": connection.id,
+        "channels": [{"source": "whatsapp", "connectionId": connection.id}],
     }
     headers = {IDENTITY_HEADER: admin.username}
 
@@ -1493,14 +1498,17 @@ async def test_only_an_admin_gives_a_public_number_its_one_agent(druks_db, tmp_p
             "/api/agents", json=agent, headers={IDENTITY_HEADER: member.username}
         )
         on_private = await client.post(
-            "/api/agents", json={**agent, "numberId": private.id}, headers=headers
+            "/api/agents",
+            json={**agent, "channels": [{"source": "whatsapp", "connectionId": private.id}]},
+            headers=headers,
         )
         created = await client.post("/api/agents", json=agent, headers=headers)
         taken = await client.post("/api/agents", json={**agent, "name": "Billing"}, headers=headers)
 
     assert by_member.status_code == 403
     assert on_private.status_code == 422
-    assert created.json()["numberId"] == connection.id
+    [channel] = created.json()["channels"]
+    assert (channel["connectionId"], channel["name"]) == (connection.id, "+41000000000")
     assert taken.json()["detail"] == "The number already belongs to 'Support'."
 
 

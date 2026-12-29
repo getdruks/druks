@@ -7,6 +7,10 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Breaking changes
 
+- **A save of an agent sends `channels` in place of `channelId` and `numberId`.**
+  Each channel has a `source`, a `roomId` or a `connectionId`, and
+  `instructions`. `/api/agents/rooms` lists the Slack channels, in place of
+  `/api/agents/channels`.
 - **An App file with a record named `agent` does not load.** `agent` is now a
   type of a field and of an input, and a type is a reserved name for a record.
   Give the record another name.
@@ -33,6 +37,11 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Added
 
+- The edit page of an agent has three tabs: **Agent**, **Skills and services**
+  and **Channels**. On **Channels**, an admin gives the agent a Slack channel
+  or the WhatsApp number of a public Bot, each with its own instructions. The
+  agent reads them after its own instructions, only in the conversations of
+  that channel.
 - A field, input or output of a manifest file can hold one or more accounts
   of an installed service. You can select Facebook Pages and Instagram
   accounts by name. Druks keeps their IDs. A save and a start also take the

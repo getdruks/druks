@@ -10,13 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.accounts.dependencies import current_admin_account, current_session_account
 from druks.accounts.models import Account
 from druks.agents import schemas
-from druks.agents.models import Agent
+from druks.agents.models import Agent, AgentChannel
 from druks.api.dependencies import SessionDep
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.whatsapp.services import Waha
-from druks.chat.enums import BotAccess
+from druks.chat.enums import BotAccess, ConversationSource
 from druks.chat.models import Conversation
 from druks.chat.schemas import ConversationDetailResponse
 from druks.chat.workflows import DraftAgent, ImproveInstructions, RunTask
@@ -132,25 +132,9 @@ async def list_agent_details(
     labels = {}
     for catalog in await ProviderCatalog.list_all(session):
         labels.update({model["id"]: model["label"] for model in catalog.models})
-    channels = {}
-    if any(agent.channel_id for agent in agents):
-        try:
-            channels = await SlackChannel.list_channel_names()
-        except ServiceNotConnectedError:
-            pass
-        except Exception:
-            logger.warning("Could not read the agents' Slack channel names", exc_info=True)
-    numbers = {
-        # A number that is relinking has none until its phone scans again.
-        connection.id: connection.identity.get("number")
-        for connection in await session.scalars(
-            select(VaultSecret).where(
-                VaultSecret.id.in_([agent.number_id for agent in agents if agent.number_id])
-            )
-        )
-    }
+    responses = await list_agent_responses(session, agents)
     rows = []
-    for agent in agents:
+    for agent, response in zip(agents, responses, strict=True):
         billing = None
         if agent.is_private or include_public_billing:
             try:
@@ -159,20 +143,63 @@ async def list_agent_details(
                 logger.warning("Could not read the agent's billing: %s", agent.id, exc_info=True)
         rows.append(
             {
-                **schemas.AgentResponse.model_validate(agent).model_dump(),
+                **response,
                 "parent_id": parent_ids_by_agent.get(agent.id),
                 "owner": owners[agent.owner_id] if agent.owner_id else None,
                 "model_label": labels.get(agent.model, agent.model.partition("/")[2]),
                 "activity": activity[agent.id],
                 "billing": billing,
-                "channel_name": channels.get(agent.channel_id),
-                "number": numbers.get(agent.number_id),
                 "workflows": [
                     {"kind": workflow.kind, "agent": workflow.manifest.agent}
                     for workflow in workflows[agent.id]
                 ],
             }
         )
+    return rows
+
+
+async def list_agent_responses(session: AsyncSession, agents: list[Agent]) -> list[dict]:
+    """Each agent with its channels, and the name that a person reads for each address."""
+    channels = [channel for agent in agents for channel in agent.channels]
+    rooms = {}
+    if any(channel.room_id for channel in channels):
+        try:
+            rooms = await SlackChannel.list_channel_names()
+        except ServiceNotConnectedError:
+            pass
+        except Exception:
+            logger.warning("Could not read the agents' Slack channel names", exc_info=True)
+    numbers = dict(
+        # A number that is relinking has none until its phone scans again.
+        (
+            await session.execute(
+                select(VaultSecret.id, VaultSecret.identity["number"].astext).where(
+                    VaultSecret.id.in_([channel.connection_id for channel in channels])
+                )
+            )
+        ).all()
+    )
+    rows = []
+    for agent in agents:
+        row = schemas.AgentFields.model_validate(agent).model_dump()
+        row.update(channels=[], channel_name=None)
+        for channel in agent.channels:
+            if channel.room_id:
+                row["channel_name"] = rooms.get(channel.room_id)
+                name = f"#{row['channel_name'] or channel.room_id}"
+            else:
+                name = numbers[channel.connection_id] or channel.connection_id
+            row["channels"].append(
+                {
+                    "id": channel.id,
+                    "source": channel.source,
+                    "room_id": channel.room_id,
+                    "connection_id": channel.connection_id,
+                    "instructions": channel.instructions,
+                    "name": name,
+                }
+            )
+        rows.append(row)
     return rows
 
 
@@ -183,12 +210,11 @@ async def create_agent(
     session: SessionDep,
     body: schemas.AgentRequest,
     account: Account = Depends(current_session_account),
-) -> Agent:
-    if account.is_admin and body.channel_id:
-        await check_channel(body.channel_id)
-    if account.is_admin and body.number_id:
-        await check_number(session, body.number_id)
-    return await Agent.create(session, owner=account, **body.model_dump())
+) -> dict:
+    await check_channels(session, body, account)
+    agent = await Agent.create(session, owner=account, **body.model_dump())
+    [response] = await list_agent_responses(session, [agent])
+    return response
 
 
 @router.post(
@@ -228,6 +254,22 @@ async def improve_agent_instructions(
         return {"instructions": await DBOS.get_result_async(run_id)}
     except HarnessError as error:
         raise ValidationError(f"Could not improve the instructions: {error}") from error
+
+
+async def check_channels(
+    session: AsyncSession, body: schemas.AgentRequest, account: Account, agent: Agent | None = None
+) -> None:
+    """Check each address that the save gives the agent. An address that the agent keeps
+    saves as it is: the bot can have left the room since."""
+    if account.is_admin and not body.is_private:
+        for channel in body.channels:
+            saved = agent and agent.get_channel(channel.source)
+            address = (channel.room_id, channel.connection_id)
+            is_new = not saved or (saved.room_id, saved.connection_id) != address
+            if is_new and channel.room_id:
+                await check_channel(channel.room_id)
+            elif is_new:
+                await check_number(session, channel.connection_id)
 
 
 async def check_channel(channel_id: str) -> None:
@@ -279,33 +321,32 @@ async def list_agent_services(
 
 
 @router.get(
-    "/channels",
-    response_model=list[schemas.AgentChannelResponse],
+    "/rooms",
+    response_model=list[schemas.AgentRoomResponse],
     response_model_by_alias=True,
     dependencies=[Depends(current_admin_account)],
 )
-async def list_agent_channels(session: SessionDep) -> list[dict]:
+async def list_agent_rooms(session: SessionDep) -> list[dict]:
     try:
-        channels = await SlackChannel.list_rooms()
+        rooms = await SlackChannel.list_rooms()
     except ServiceNotConnectedError:
-        channels = []
+        return []
     agents = {
-        agent.channel_id: agent
-        for agent in await session.scalars(
-            select(Agent).where(
-                Agent.is_active,
-                Agent.channel_id.in_([channel["id"] for channel in channels]),
-            )
+        agent.room_id: agent
+        for agent in await session.execute(
+            select(AgentChannel.room_id, Agent.id, Agent.name)
+            .join(Agent.channels)
+            .where(Agent.is_active, AgentChannel.room_id.in_([room["id"] for room in rooms]))
         )
     }
     return [
         {
-            "id": channel["id"],
-            "name": channel["name"],
-            "agent_id": agents[channel["id"]].id if channel["id"] in agents else None,
-            "agent_name": agents[channel["id"]].name if channel["id"] in agents else None,
+            "id": room["id"],
+            "name": room["name"],
+            "agent_id": agents[room["id"]].id if room["id"] in agents else None,
+            "agent_name": agents[room["id"]].name if room["id"] in agents else None,
         }
-        for channel in channels
+        for room in rooms
     ]
 
 
@@ -320,18 +361,16 @@ async def get_agent_usage(
 ) -> dict:
     agent = await Agent.get_for_account(session, agent_id, account)
     usage = await agent.get_usage(session, account)
-    channel_name = None
-    if agent.channel_id:
+    channel = agent.get_channel(ConversationSource.SLACK)
+    room_id = channel.room_id if channel else None
+    channel_name = room_id
+    if room_id:
         try:
-            channels = await SlackChannel.list_rooms()
+            rooms = await SlackChannel.list_rooms()
+            channel_name = next((room["name"] for room in rooms if room["id"] == room_id), room_id)
         except Exception:
             logger.warning("Could not read the agent's Slack channel name", exc_info=True)
-            channels = []
-        channel_name = next(
-            (channel["name"] for channel in channels if channel["id"] == agent.channel_id),
-            agent.channel_id,
-        )
-    return {**usage, "channel_id": agent.channel_id, "channel_name": channel_name}
+    return {**usage, "channel_id": room_id, "channel_name": channel_name}
 
 
 @router.get("/{agent_id}", response_model=schemas.AgentListResponse, response_model_by_alias=True)
@@ -511,18 +550,11 @@ async def update_agent(
     account: Account = Depends(current_session_account),
 ) -> dict:
     agent = await Agent.get_for_account(session, agent_id, account)
-    channel_id = body.channel_id
-    if account.is_admin and not body.is_private and channel_id and channel_id != agent.channel_id:
-        await check_channel(channel_id)
-    number_id = body.number_id
-    if account.is_admin and not body.is_private and number_id and number_id != agent.number_id:
-        await check_number(session, number_id)
+    await check_channels(session, body, account, agent)
     await agent.replace(session, editor=account, **body.model_dump())
     parent_ids_by_agent = await Agent.list_parents(session)
-    return {
-        **schemas.AgentResponse.model_validate(agent).model_dump(),
-        "parent_id": parent_ids_by_agent.get(agent.id),
-    }
+    [response] = await list_agent_responses(session, [agent])
+    return {**response, "parent_id": parent_ids_by_agent.get(agent.id)}
 
 
 @router.delete("/{agent_id}", status_code=204, dependencies=[Depends(require_agent_editor)])

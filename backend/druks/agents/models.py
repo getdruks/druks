@@ -10,13 +10,13 @@ from sqlalchemy import ColumnElement, ForeignKey, Select, func, select, text, un
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.ext.hybrid import hybrid_method
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import AGENT_EVENT, PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
 from druks.agents.enums import AgentKind
-from druks.chat.enums import ConversationKind, MessageRole
+from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.models import Conversation, Message
 from druks.core.models import SoftDelete, Uuid7Pk
 from druks.durable.dbos_state import event_expression
@@ -43,6 +43,26 @@ from druks.user_settings.models import InstallationSettings
 if TYPE_CHECKING:
     from druks.lessons.models import Lesson
     from druks.workflows import Workflow
+
+
+class AgentChannel(Model, Uuid7Pk):
+    __tablename__ = "agent_channels"
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint("agent_id", "source"),
+        sqlalchemy.CheckConstraint(
+            "(source = 'slack' AND room_id IS NOT NULL AND connection_id IS NULL) OR "
+            "(source <> 'slack' AND connection_id IS NOT NULL AND room_id IS NULL)",
+            name="agent_channels_address_check",
+        ),
+    )
+
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    source: Mapped[ConversationSource]
+    room_id: Mapped[str | None] = mapped_column(unique=True)
+    connection_id: Mapped[str | None] = mapped_column(
+        ForeignKey("vault.id", ondelete="RESTRICT"), unique=True
+    )
+    instructions: Mapped[str] = mapped_column(sqlalchemy.Text, default="", server_default="")
 
 
 class Agent(Model, Uuid7Pk, SoftDelete):
@@ -92,11 +112,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     model: Mapped[str]
     owner_id: Mapped[str | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     is_private: Mapped[bool]
-    # A tag that names no agent in this channel reaches this agent.
-    channel_id: Mapped[str | None] = mapped_column(default=None, unique=True)
-    # Each person who writes to this public Bot's number talks to this agent.
-    number_id: Mapped[str | None] = mapped_column(
-        ForeignKey("vault.id", ondelete="RESTRICT"), default=None, unique=True
+    channels: Mapped[list[AgentChannel]] = relationship(
+        lazy="selectin", cascade="all, delete-orphan", order_by=AgentChannel.source
     )
     # A channel shows the picture on the agent's replies.
     picture: Mapped[File | None] = FileField()
@@ -215,9 +232,22 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             select(cls).where(cls.is_active, cls.kind == AgentKind.PUBLISHED, cls.slug == slug)
         )
 
+    def get_channel(self, source: ConversationSource) -> AgentChannel | None:
+        return next((channel for channel in self.channels if channel.source == source), None)
+
     @classmethod
-    async def get_for_channel(cls, session: AsyncSession, channel_id: str) -> "Agent | None":
-        return await session.scalar(select(cls).where(cls.is_active, cls.channel_id == channel_id))
+    async def get_for_room(cls, session: AsyncSession, room_id: str) -> "Agent | None":
+        return await session.scalar(
+            select(cls).join(cls.channels).where(cls.is_active, AgentChannel.room_id == room_id)
+        )
+
+    @classmethod
+    async def get_for_number(cls, session: AsyncSession, connection_id: str) -> "Agent | None":
+        return await session.scalar(
+            select(cls)
+            .join(cls.channels)
+            .where(cls.is_active, AgentChannel.connection_id == connection_id)
+        )
 
     @classmethod
     async def lookup(cls, session: AsyncSession, text: str) -> "Agent | None":
@@ -383,8 +413,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         is_private: bool,
         slug: str | None = None,
         parent_id: str | None = None,
-        channel_id: str | None = None,
-        number_id: str | None = None,
+        channels: Sequence[dict] = (),
         picture: str | None = None,
     ) -> "Agent":
         owner_id = owner.id if owner else None
@@ -411,12 +440,12 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             model=model,
             owner_id=owner_id,
             is_private=is_private,
+            channels=[],
         )
         # The agent of a file has no owner, and none of these.
         if owner:
             await agent.set_parent(session, editor=owner, parent_id=parent_id)
-            await agent.set_channel(session, editor=owner, channel_id=channel_id)
-            await agent.set_number(session, editor=owner, number_id=number_id)
+            await agent.set_channels(session, editor=owner, channels=channels)
             await agent.set_picture(session, editor=owner, picture=picture)
         session.add(agent)
         await session.flush()
@@ -486,13 +515,11 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         model: str,
         is_private: bool,
         parent_id: str | None,
-        channel_id: str | None,
-        number_id: str | None,
+        channels: Sequence[dict],
         picture: str | None,
     ) -> None:
-        """Set every field. Making an agent private removes its channel and its number, and
-        stops other accounts' schedules. Only an admin assigns an owner, a channel or a
-        number."""
+        """Set every field. Making an agent private removes its channels, and stops other
+        accounts' schedules. Only an admin assigns an owner or changes a channel."""
         async with Agent.lock_with_folder(session, self.id):
             if self.file_name and is_private:
                 raise ValidationError(
@@ -503,19 +530,19 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             await self.check_owner(session, owner_id=owner_id, is_private=is_private)
             freed_ancestor = await self.set_parent(session, editor=editor, parent_id=parent_id)
             becomes_private = not self.is_private and is_private
+            # The owner goes with the access: a private agent with no owner fails the next
+            # flush.
+            self.owner_id = owner_id
+            self.is_private = is_private
             if becomes_private:
-                channel_id = None
-                number_id = None
+                self.channels.clear()
             else:
-                self.is_private = is_private
-                await self.set_channel(session, editor=editor, channel_id=channel_id)
-                await self.set_number(session, editor=editor, number_id=number_id)
+                await self.set_channels(session, editor=editor, channels=channels)
             other = await Agent.get_for_name(session, name)
             if other and other.id != self.id:
                 raise ValidationError(f"An agent named {name!r} already exists.")
             await self.check_harness(session, harness, model)
             await self.set_picture(session, editor=editor, picture=picture)
-            self.owner_id = owner_id
             self.name = name
             self.description = description
             self.instructions = instructions
@@ -523,9 +550,6 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             self.services = await self.get_services(session, services)
             self.harness = harness
             self.model = model
-            self.is_private = is_private
-            self.channel_id = channel_id
-            self.number_id = number_id
             # The files come after the last check, so that a refused save writes no file.
             # Druks reads the file of the ancestor first, because a file that changed on
             # the server refuses the save.
@@ -716,31 +740,44 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         self.parent_id = parent_id
         return freed_ancestor
 
-    async def set_channel(
-        self, session: AsyncSession, *, editor: Account, channel_id: str | None
+    async def set_channels(
+        self, session: AsyncSession, *, editor: Account, channels: Sequence[dict]
     ) -> None:
-        if channel_id != self.channel_id and not editor.is_admin:
-            raise PermissionDenied("Only an admin can change an agent's channel.")
-        if channel_id:
-            if self.is_private:
-                raise ValidationError("Only an agent for Everyone can have a Slack channel.")
-            other = await Agent.get_for_channel(session, channel_id)
-            if other and other.id != self.id:
-                raise ValidationError(f"The channel already belongs to {other.name!r}.")
-        self.channel_id = channel_id
-
-    async def set_number(
-        self, session: AsyncSession, *, editor: Account, number_id: str | None
-    ) -> None:
-        if number_id != self.number_id and not editor.is_admin:
-            raise PermissionDenied("Only an admin can change an agent's number.")
-        if number_id:
-            if self.is_private:
-                raise ValidationError("Only an agent for Everyone can answer a number.")
-            other = await Agent.get_or_none(session, number_id=number_id)
-            if other and other.id != self.id:
-                raise ValidationError(f"The number already belongs to {other.name!r}.")
-        self.number_id = number_id
+        """Replace the agent's channels. A source that stays keeps its row, because
+        SQLAlchemy inserts a new row before it deletes the old one of the same source."""
+        saved = {channel.source: channel for channel in self.channels}
+        requested = {values["source"]: values for values in channels}
+        if len(requested) != len(channels):
+            raise ValidationError("Two channels have the same source. Choose one.")
+        is_changed = saved.keys() != requested.keys() or any(
+            getattr(saved[source], name) != value
+            for source, values in requested.items()
+            for name, value in values.items()
+        )
+        if is_changed and not editor.is_admin:
+            raise PermissionDenied("Only an admin can change an agent's channels.")
+        for values in channels:
+            if values.get("room_id"):
+                if self.is_private:
+                    raise ValidationError("Only an agent for Everyone can have a Slack channel.")
+                other = await Agent.get_for_room(session, values["room_id"])
+                if other and other.id != self.id:
+                    raise ValidationError(f"The channel already belongs to {other.name!r}.")
+            else:
+                if self.is_private:
+                    raise ValidationError("Only an agent for Everyone can answer a number.")
+                other = await Agent.get_for_number(session, values["connection_id"])
+                if other and other.id != self.id:
+                    raise ValidationError(f"The number already belongs to {other.name!r}.")
+        for source, channel in saved.items():
+            if source not in requested:
+                self.channels.remove(channel)
+        for source, values in requested.items():
+            if source in saved:
+                for name, value in values.items():
+                    setattr(saved[source], name, value)
+            else:
+                self.channels.append(AgentChannel(**values))
 
     async def set_picture(
         self, session: AsyncSession, *, editor: Account, picture: str | None
@@ -786,8 +823,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             )
         )
         self.deleted_at = self.utc_now()
-        self.channel_id = None
-        self.number_id = None
+        self.channels.clear()
         for conversation in conversations:
             await conversation.delete()
         for schedule in await session.scalars(

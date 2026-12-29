@@ -179,20 +179,24 @@ async def test_create_accepts_a_picture_and_an_admin_channel(tmp_path: Path, dru
         ).json()
         created = client.post(
             "/api/agents",
-            json={**AGENT, "picture": picture["id"], "channelId": "C1", "numberId": None},
+            json={
+                **AGENT,
+                "picture": picture["id"],
+                "channels": [{"source": "slack", "roomId": "C1"}],
+            },
             headers=headers,
         )
-        channels = client.get("/api/agents/channels", headers=headers)
+        rooms = client.get("/api/agents/rooms", headers=headers)
         forbidden = client.post(
             "/api/agents",
-            json={**AGENT, "name": "Other", "channelId": "C1", "numberId": None},
+            json={**AGENT, "name": "Other", "channels": [{"source": "slack", "roomId": "C1"}]},
             headers={IDENTITY_HEADER: member.username},
         )
 
     assert created.status_code == 201
     assert created.json()["picture"]["id"] == picture["id"]
-    assert created.json()["channelId"] == "C1"
-    assert channels.json() == [
+    assert created.json()["channels"][0]["roomId"] == "C1"
+    assert rooms.json() == [
         {"id": "C1", "name": "security", "agentId": created.json()["id"], "agentName": "Reviewer"}
     ]
     assert forbidden.status_code == 403
@@ -219,8 +223,7 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
         update = {
             **AGENT,
             "ownerId": owner.id,
-            "channelId": "C1",
-            "numberId": None,
+            "channels": [{"source": "slack", "roomId": "C1"}],
             "parentId": None,
             "picture": None,
         }
@@ -264,7 +267,7 @@ async def test_private_save_stops_other_accounts_schedules_and_clears_the_channe
     }
     assert forbidden.status_code == 403
     assert result.status_code == 200
-    assert not result.json()["channelId"]
+    assert not result.json()["channels"]
     stopped.assert_awaited_once_with(schedules[1].schedule_name)
     assert [row["id"] for row in remaining.json()["schedules"]] == [schedules[0].id]
     assert remaining.json()["conversations"] == usage.json()["conversations"]
@@ -346,14 +349,14 @@ async def test_billing_read_explains_missing_credentials_and_the_key_a_private_a
     assert forbidden.status_code == 403
 
 
-async def test_channel_choices_are_empty_without_slack(tmp_path: Path, druks_db, monkeypatch):
+async def test_room_choices_are_empty_without_slack(tmp_path: Path, druks_db, monkeypatch):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     monkeypatch.setattr(
         "druks.chat.channels.slack.channel.SlackChannel.list_rooms",
         AsyncMock(side_effect=ServiceNotConnectedError("slack")),
     )
     with header_client(tmp_path) as client:
-        channels = client.get("/api/agents/channels", headers={IDENTITY_HEADER: admin.username})
+        rooms = client.get("/api/agents/rooms", headers={IDENTITY_HEADER: admin.username})
 
-    assert channels.status_code == 200
-    assert channels.json() == []
+    assert rooms.status_code == 200
+    assert rooms.json() == []

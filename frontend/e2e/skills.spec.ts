@@ -146,6 +146,7 @@ test('a new agent is offered the skills that are on, and none after Remove', asy
   await expect(card.getByRole('button', { name: `Enabled: ${beta} skill`, pressed: false })).toBeVisible()
 
   await page.goto('/agents/new')
+  await page.getByRole('link', { name: 'Skills and services' }).click()
   await page.getByRole('button', { name: 'Add skills' }).click()
   await expect(skillsDialog.getByRole('checkbox', { name: alpha })).toBeVisible()
   await expect(skillsDialog.getByRole('checkbox', { name: beta })).toHaveCount(0)
@@ -156,6 +157,7 @@ test('a new agent is offered the skills that are on, and none after Remove', asy
   await expect(card).toHaveCount(0)
 
   await page.goto('/agents/new')
+  await page.getByRole('link', { name: 'Skills and services' }).click()
   await page.getByRole('button', { name: 'Add skills' }).click()
   await expect(skillsDialog).toBeVisible()
   for (const skill of [alpha, beta]) await expect(skillsDialog.getByRole('checkbox', { name: skill })).toHaveCount(0)

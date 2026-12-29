@@ -50,7 +50,7 @@ export function AgentDeleteDialog({ agent, account, onClose, onDeleted }: {
         // Only the list is read again. A read of the deleted agent would answer 404 on the page that waits here.
         queryClient.invalidateQueries({ queryKey: ['agents'], exact: true }),
         queryClient.invalidateQueries({ queryKey: ['chat'] }),
-        queryClient.invalidateQueries({ queryKey: ['agentChannels'] }),
+        queryClient.invalidateQueries({ queryKey: ['agentRooms'] }),
       ])
       onDeleted()
     } catch (caught) {

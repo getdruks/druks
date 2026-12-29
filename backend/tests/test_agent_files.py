@@ -5,7 +5,7 @@ import pytest
 from conftest import IDENTITY_HEADER, header_app
 from druks import cli
 from druks.accounts.models import Account
-from druks.agents.models import Agent
+from druks.agents.models import Agent, AgentChannel
 from druks.apps import loader
 from druks.manifests import folder, spec
 from druks.mcp.enums import IdentityMode
@@ -193,7 +193,7 @@ async def test_a_file_changes_the_public_agent_that_has_its_slug(manifests, druk
         harness=settings.default_harness,
         model="custom/model",
         is_private=False,
-        channel_id="C1",
+        channels=[AgentChannel(source="slack", room_id="C1")],
     )
     druks_db.add(agent)
     await druks_db.flush()
@@ -206,7 +206,7 @@ async def test_a_file_changes_the_public_agent_that_has_its_slug(manifests, druk
     assert loaded_agent.id == agent.id
     assert (loaded_agent.name, loaded_agent.instructions) == ("Shipper", "Check the build.")
     assert loaded_agent.skills == ["notes"]
-    assert (loaded_agent.owner_id, loaded_agent.model, loaded_agent.channel_id) == (
+    assert (loaded_agent.owner_id, loaded_agent.model, loaded_agent.channels[0].room_id) == (
         owner.id,
         "custom/model",
         "C1",

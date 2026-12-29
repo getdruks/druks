@@ -250,6 +250,13 @@ async def get_agent(
         prompt = f"{prompt}\n\n{THREAD_PROMPT}"
     if conversation.agent:
         prompt = f"{prompt}\n\n{await conversation.agent.get_prompt(lessons)}"
+        if conversation.kind == ConversationKind.DEFAULT:
+            channel = conversation.agent.get_channel(conversation.source)
+            if channel and channel.instructions:
+                prompt = (
+                    f"{prompt}\n\nIn this conversation, follow these instructions too.\n"
+                    f"{channel.instructions}"
+                )
     if conversation.kind == ConversationKind.ONBOARDING:
         instruction = await render_prompt(
             constants.ONBOARDING_PROMPT,

@@ -7,7 +7,7 @@ import pytest
 from conftest import IDENTITY_HEADER, header_client, seed_call, seed_note_run
 from druks.accounts.models import Account
 from druks.agents.constants import AGENT_EVENT
-from druks.agents.models import Agent
+from druks.agents.models import Agent, AgentChannel
 from druks.apps import loader
 from druks.chat.enums import ConversationSource, MessageRole
 from druks.chat.models import Conversation
@@ -52,7 +52,7 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
         model="anthropic/claude-opus-4-7",
         owner_id=owner.id,
         is_private=False,
-        channel_id="C1",
+        channels=[AgentChannel(source="slack", room_id="C1")],
     )
     quiet = Agent(
         name="Quiet",
@@ -168,7 +168,7 @@ async def test_list_keeps_agents_when_slack_and_billing_are_unavailable(
         model="anthropic/claude-opus-4-7",
         owner_id=owner.id,
         is_private=False,
-        channel_id="C1",
+        channels=[AgentChannel(source="slack", room_id="C1")],
     )
     private = Agent(
         name="Private reviewer",

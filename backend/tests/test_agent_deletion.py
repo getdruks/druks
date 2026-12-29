@@ -42,7 +42,7 @@ async def agent_and_owner(druks_db):
         harness="claude",
         model="anthropic/claude-opus-4-7",
         is_private=False,
-        channel_id="C1",
+        channels=[{"source": "slack", "room_id": "C1"}],
     )
     return agent, owner
 
@@ -158,7 +158,7 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
         )
     await druks_db.refresh(agent)
     assert agent.deleted_at
-    assert not agent.channel_id
+    assert not agent.channels
     for conversation, schedule in zip(conversations, schedules, strict=True):
         await druks_db.refresh(conversation)
         await druks_db.refresh(schedule)
@@ -259,7 +259,7 @@ async def test_delete_frees_the_name_channel_and_thread_and_removes_all_agent_lo
     await agent.delete()
     assert not await Agent.get_for_name(druks_db, agent.name)
     assert not await Agent.lookup(druks_db, "Security engineer review this")
-    assert not await Agent.get_for_channel(druks_db, "C1")
+    assert not await Agent.get_for_room(druks_db, "C1")
     assert not await Conversation.get_thread_owner(druks_db, connection, thread_id="C1:1")
     assert not await Conversation.list_for_connection(druks_db, connection.id)
     with pytest.raises(ObjectNotFound):
@@ -287,10 +287,10 @@ async def test_delete_frees_the_name_channel_and_thread_and_removes_all_agent_lo
         harness=agent.harness,
         model=agent.model,
         is_private=False,
-        channel_id="C1",
+        channels=[{"source": "slack", "room_id": "C1"}],
     )
     assert replacement.id != agent.id
-    assert (await Agent.get_for_channel(druks_db, "C1")).id == replacement.id
+    assert (await Agent.get_for_room(druks_db, "C1")).id == replacement.id
 
 
 async def test_stop_keeps_the_schedule_and_refuses_change_or_resume(
