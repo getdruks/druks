@@ -432,7 +432,7 @@ def _namespace_app_operations(spec: dict, app_names: set[str]) -> None:
                 operation["operationId"] = derived
 
 
-def _install_app_namespacing(api: FastAPI, app_names: set[str]) -> None:
+def _index_agent_tools(api: FastAPI, app_names: set[str]) -> None:
     # The tool name comes from the operation id of the spec. The namespace goes on
     # the document that api.openapi() builds, not on the cached route contexts of
     # FastAPI, which a later build discards. The wrap of the app's own generator
@@ -469,11 +469,16 @@ def _install_app_namespacing(api: FastAPI, app_names: set[str]) -> None:
         for route in iter_route_contexts(api.routes)
         if isinstance(route.original_route, APIRoute) and _TOOL_TAGS & set(route.tags)
     }
+
+
+def _install_app_namespacing(api: FastAPI, app_names: set[str]) -> None:
+    _index_agent_tools(api, app_names)
     generate = api.openapi
 
     def namespaced() -> dict:
         spec = generate()
-        _namespace_app_operations(spec, app_names)
+        # The apps of now: a reload can add an app after the wrap.
+        _namespace_app_operations(spec, {app.name for app in iter_apps()})
         return spec
 
     api.openapi = namespaced
@@ -643,6 +648,50 @@ async def get_run(run_id: str) -> dict:
         return {"state": state, "result": result, "failure": failure}
 
 
+def _make_provider(api: FastAPI, app_names: set[str]) -> OpenAPIProvider:
+    """The tools of the routes that ``api`` has now."""
+    api.state.tool_parameters = {}
+    return OpenAPIProvider(
+        openapi_spec=api.openapi(),
+        client=api.state.mcp_client,
+        route_maps=[
+            RouteMap(tags={"agent"}, mcp_type=MCPType.TOOL),
+            RouteMap(tags={"bot"}, mcp_type=MCPType.TOOL),
+            RouteMap(tags={"browser"}, mcp_type=MCPType.TOOL),
+            RouteMap(tags={"rig"}, mcp_type=MCPType.TOOL),
+            RouteMap(mcp_type=MCPType.EXCLUDE),
+        ],
+        mcp_component_fn=partial(
+            _prepare_tool, api.state.tool_parameters, api.state.tool_preconditions, app_names
+        ),
+    )
+
+
+def check_agent_tools(api: FastAPI) -> None:
+    """Refuse the routes of ``api`` as a start does: a tool with no id or no text, and
+    two tools with one name. It changes what the identity gate knows of the tools."""
+    _validate_agent_tools(api)
+    _index_agent_tools(api, {app.name for app in iter_apps()})
+
+
+def refresh_tools(api: FastAPI) -> None:
+    """Give the running MCP server the tools of the routes that ``api`` has now, after an
+    install changed them. The server holds its tools in a provider, and this puts a new
+    provider in the place of the old one."""
+    app_names = {app.name for app in iter_apps()}
+    check_agent_tools(api)
+    api.state.chat_commands = _list_chat_commands(api, app_names)
+    api.state.tool_preconditions = _list_tool_preconditions(api, app_names)
+    # The document that ``api`` keeps has the routes of before the install.
+    api.openapi_schema = None
+    provider = _make_provider(api, app_names)
+    providers = api.state.mcp_server.providers
+    index = next(index for index, each in enumerate(providers) if isinstance(each, OpenAPIProvider))
+    providers[index] = provider
+    # The derivation filled the cache of app.openapi() again. Drop it, as at the start.
+    api.openapi_schema = None
+
+
 def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
     _validate_agent_tools(api)
     app_names = {app.name for app in iter_apps()}
@@ -657,21 +706,8 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
         base_url="http://druks",
         auth=CallerPat(),
     )
-    api.state.tool_parameters = {}
-    provider = OpenAPIProvider(
-        openapi_spec=api.openapi(),
-        client=client,
-        route_maps=[
-            RouteMap(tags={"agent"}, mcp_type=MCPType.TOOL),
-            RouteMap(tags={"bot"}, mcp_type=MCPType.TOOL),
-            RouteMap(tags={"browser"}, mcp_type=MCPType.TOOL),
-            RouteMap(tags={"rig"}, mcp_type=MCPType.TOOL),
-            RouteMap(mcp_type=MCPType.EXCLUDE),
-        ],
-        mcp_component_fn=partial(
-            _prepare_tool, api.state.tool_parameters, api.state.tool_preconditions, app_names
-        ),
-    )
+    api.state.mcp_client = client
+    provider = _make_provider(api, app_names)
     proxy = SignInProxy() if get_settings().manager.authorization_endpoint.strip() else None
     if proxy:
         auth = MultiAuth(server=proxy, verifiers={"pat": PatTokenVerifier()})

@@ -518,6 +518,10 @@ class Settings(BaseSettings):
 
     # Signs each message between core and the apps box. ``druks apps serve`` needs it.
     apps_box_secret: SecretStr = SecretStr("")
+    # The image of the apps box: the Druks image of this release. With a value, the apps
+    # that do not ship with Druks run in a box of Drukbox, and change with no restart.
+    # Without one they run in web, and web cannot install them.
+    apps_box_image: str = Field(default="", alias="DRUKS_APPS_BOX_IMAGE")
 
     # A secret, because the URL can carry the Redis password.
     redis_url: SecretStr = SecretStr("redis://127.0.0.1:6379/0")

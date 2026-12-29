@@ -698,6 +698,20 @@ class Run(Base):
         return await session.scalar(statement)
 
     @classmethod
+    async def list_live_kinds(cls, session: AsyncSession) -> list[str]:
+        """The kind of each run that can still go on."""
+        return list(
+            await session.scalars(
+                select(cls.kind)
+                .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
+                .where(
+                    workflow_status.c.status.in_(["ENQUEUED", "PENDING", "DELAYED", "SUSPENDED"])
+                )
+                .distinct()
+            )
+        )
+
+    @classmethod
     async def list_changed(cls, session: AsyncSession) -> list["Run"]:
         """The live runs of a workflow of a file whose file changed or went away since the
         run started: the fingerprint that ``Workflow.start`` stamped on the run is not that

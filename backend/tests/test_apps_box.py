@@ -20,12 +20,19 @@ import pytest
 from alembic import command
 from druks.apps_box import client
 from druks.apps_box.answers import get_retry_position
+from druks.apps_box.database import (
+    get_login_name,
+    get_tables_login_name,
+    open_copies,
+    set_tables_password,
+)
 from druks.apps_box.models import Receipt
 from druks.apps_box.signature import is_signed, sign
 from druks.database import create_engine_from_url, get_apps_box_history
 from druks.durable.exceptions import FatalError
 from druks.testing import TEST_DATABASE_URL, worker_name
-from sqlalchemy import Engine, make_url, select, text
+from pydantic import SecretStr
+from sqlalchemy import Engine, inspect, make_url, select, text
 
 TESTS = Path(__file__).parent
 SECRET = b"the secret of the box"
@@ -1887,10 +1894,30 @@ def apps_engine() -> Iterator[Engine]:
     )
     _, _, history = get_apps_box_history(engine.url.render_as_string(hide_password=False))
     command.upgrade(history, "head")
+    # The login that owns the tables of the apps, with the rights that ``druks init-db``
+    # gives and the password that web sets at its start.
+    tables = get_tables_login_name(name)
+    settings = SimpleNamespace(
+        apps_database_url=SecretStr(engine.url.render_as_string(hide_password=False)),
+        secrets_key=SecretStr(os.environ["DRUKS_SECRETS_KEY"]),
+    )
+    logins = (tables, get_login_name(name))
+    with engine.begin() as connection:
+        for login in logins:
+            if not connection.scalar(
+                text("SELECT 1 FROM pg_roles WHERE rolname = :login"), {"login": login}
+            ):
+                connection.execute(text(f"CREATE ROLE {login} LOGIN"))
+        connection.execute(text(f"GRANT CONNECT ON DATABASE {name} TO {tables}"))
+        connection.execute(text(f"GRANT CREATE, USAGE ON SCHEMA public TO {tables}"))
+        set_tables_password(connection, settings)
+    open_copies(engine)
     yield engine
     engine.dispose()
     with server.connect() as connection:
         connection.execute(text(f"DROP DATABASE {name} WITH (FORCE)"))
+        for login in logins:
+            connection.execute(text(f"DROP ROLE {login}"))
     server.dispose()
 
 
@@ -2582,3 +2609,45 @@ def test_the_manifest_has_the_webhooks_of_an_app_and_none_of_druks(box):
         }
     ]
     assert apps["bulletin"]["webhooks"] == []
+
+
+LEDGER = """\
+apiVersion: druks/v1
+kind: App
+name: ledger
+description: Keeps entries.
+records:
+  - name: Entry
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: owner, type: user}
+"""
+
+
+def test_a_box_lists_the_changes_of_its_tables_and_makes_none(tmp_path, apps_engine):
+    database_url = apps_engine.url.render_as_string(hide_password=False)
+    with serve(tmp_path, database_url) as box:
+        before = box.call("POST", "/_druks/tables", b"{}")
+        assert (before.status_code, before.json()["code"]) == (409, "no_files")
+        assert box.put_files({"ledger.yaml": LEDGER}).status_code == 200
+
+        listed = box.call("POST", "/_druks/tables", b"{}")
+
+    assert listed.status_code == 200, listed.text
+    [change] = [change for change in listed.json()["changes"] if change["app"] == "ledger"]
+    assert (change["table"], change["kind"]) == ("ledger_entry", "create_table")
+    assert change["sql"] == [
+        "CREATE TABLE ledger_entry ( id SERIAL NOT NULL, title VARCHAR NOT NULL, owner VARCHAR, "
+        "PRIMARY KEY (id), UNIQUE (title) )"
+    ]
+    assert change["links"] == [
+        {
+            "column": "owner",
+            "target": "accounts",
+            "sql": (
+                "ALTER TABLE ledger_entry ADD FOREIGN KEY(owner) REFERENCES accounts (id) "
+                "ON DELETE RESTRICT"
+            ),
+        }
+    ]
+    assert "ledger_entry" not in inspect(apps_engine).get_table_names()

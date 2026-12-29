@@ -199,3 +199,8 @@ exclude = ["backend/tests"]
 extraPaths = ["backend", "backend/tests", "backend/tests/druks-field_notes"]
 typeCheckingMode = "standard"
 reportAssignmentType = "warning"
+
+# No release has the calls for a host that runs a service yet
+# (czpython/drukbox-python-sdk#28).
+[tool.uv.sources]
+drukbox-python-sdk = { git = "https://github.com/czpython/drukbox-python-sdk", rev = "2a569ef53101101a6c8089fe91db7cd82752cb54" }

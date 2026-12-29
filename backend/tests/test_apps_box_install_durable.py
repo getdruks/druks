@@ -1,0 +1,751 @@
+"""An install: core starts a new apps box with the files of the folder, changes the tables,
+and moves the running web to the box. The boxes of these tests are processes."""
+
+# A test takes a fixture of test_apps_box as a parameter of the same name.
+# ruff: noqa: F811
+
+import asyncio
+import os
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import psycopg
+import pytest
+from conftest import (
+    IDENTITY_HEADER,
+    connect_provider,
+    connect_service,
+    snapshot_apps,
+    snapshot_webhooks,
+)
+from dbos import DBOS
+from dbos._dbos import _get_or_create_dbos_registry
+from druks import workflows
+from druks.accounts.models import Account
+from druks.api import server
+from druks.apps_box import actions, boxes, events, install, secrets
+from druks.apps_box.client import BoxClient
+from druks.apps_box.constants import STARTING
+from druks.apps_box.exceptions import BoxDownError, InstallError
+from druks.apps_box.routes import join_openapi
+from druks.database import configure_session, get_session, session_scope
+from druks.durable import Run, RunState
+from druks.durable import engine as durable_engine
+from druks.durable.constants import FILE_CHANGED_FAILURE
+from druks.durable.engine import (
+    configure_engine,
+    get_dbos_client,
+    init_dbos,
+    launch,
+    shutdown,
+    trigger_schedule,
+)
+from druks.harnesses.providers import AnthropicProvider
+from druks.manifests import watchers
+from druks.manifests.exceptions import ManifestError
+from druks.mcp.server import create_mcp_app
+from druks.registry import (
+    app_registry,
+    get_workflow,
+    instruction_registry,
+    service_registry,
+    webhook_registry,
+    workflow_registry,
+)
+from druks.settings import Settings, configure_settings, get_settings
+from druks.testing import TEST_REDIS_URL, asgi_client, init_db, worker_name
+from fastapi import HTTPException
+from sqlalchemy import NullPool, create_engine, inspect, select, text
+from sqlalchemy.ext.asyncio import create_async_engine
+from test_apps_box import apps_engine, get_environment, get_free_port  # noqa: F401
+from test_apps_box_durable import run_to_end, start, wait_for
+from web_pages import make_api
+
+PG_BASE = os.environ.get("DRUKS_TEST_PG", "postgresql://druks:druks@localhost:5432")
+DB = worker_name("druks_apps_box_install_durable_test")
+URL = f"{PG_BASE.replace('postgresql://', 'postgresql+psycopg://')}/{DB}"
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+
+GREET = """\
+apiVersion: druks/v1
+kind: Workflow
+name: greet-a-guest
+inputs:
+  - {name: person, type: text}
+runs:
+  onDemand: true
+steps:
+  - name: greet
+    outputs: [{name: greeting, type: text, value: "Hello {{ workflow.person }}"}]
+outputs:
+  - {name: greeting}
+"""
+# A workflow that waits for a person.
+CONFIRM = """\
+apiVersion: druks/v1
+kind: Workflow
+name: confirm-a-guest
+inputs:
+  - {name: person, type: text}
+runs:
+  onDemand: true
+steps:
+  - {name: confirm, ask: [person]}
+  - name: greet
+    outputs: [{name: greeting, type: text, value: "Confirmed {{ workflow.person }}"}]
+outputs:
+  - {name: greeting}
+"""
+JOTTER = """\
+apiVersion: druks/v1
+kind: App
+name: jotter
+description: Keeps short notes.
+records:
+  - name: Jot
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: body, type: text}
+"""
+# The example of the docs of a Service file and its watcher, with the cron of a test.
+ORDERS_SERVICE = """\
+apiVersion: druks/v1
+kind: Service
+name: acme_orders
+host: orders.acme.example
+secrets:
+  - name: api_key
+    label: API key
+    header: X-Api-Key
+"""
+ORDERS_WATCHER = """\
+apiVersion: druks/v1
+kind: Watcher
+name: acme-new-orders
+watches: acme_orders
+runs:
+  onSchedule: "0 0 1 1 *"
+emits:
+  name: acme_orders.order_created
+  label: A new order arrives
+  fields: [order_id, customer, url]
+run: |
+  async def poll(orders, position):
+      page = await orders.request("GET", "/orders", params={"after": position} if position else {})
+      return page["cursor"], page["orders"]
+"""
+NOTE_ORDERS = """\
+apiVersion: druks/v1
+kind: Workflow
+name: note-new-orders
+runs:
+  onEvent:
+    acme_orders.order_created: {}
+inputs:
+  - {name: order_id, type: text}
+steps:
+  - name: write
+    outputs: [{name: note, type: text, value: "Order {{ workflow.order_id }}"}]
+outputs: [{name: note}]
+"""
+# The proof app of the suite is installed in the process of each box. It has a secret
+# setting, so it does not load there.
+WITHOUT_PROOF_APP = "[apps.field_notes]\nenabled = false\n"
+
+
+class Stranger(BaseHTTPRequestHandler):
+    """A server at the address of a box that answers a manifest with no signature."""
+
+    def do_GET(self) -> None:
+        body = b'{"apps": [], "workflows": []}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+class Boxes:
+    """The boxes that the installs of a test start, in the place of Drukbox."""
+
+    def __init__(self, folder: Path, database_url: str) -> None:
+        self.folder = folder
+        self.database_url = database_url
+        self.config = folder / "druks.toml"
+        self.config.write_text(WITHOUT_PROOF_APP)
+        self.processes: dict[str, subprocess.Popen] = {}
+        (folder / "site").mkdir()
+
+    async def start(self, settings: Settings, box_id: str, release: str) -> dict:
+        port = get_free_port()
+        serve = ["apps", "serve", "--host", "127.0.0.1", "--port", str(port), "--release", release]
+        environment = get_environment(self.folder, self.database_url) | {
+            "DRUKS_APPS_BOX_SECRET": secrets.get_box_secret(settings, box_id),
+            "DRUKS_CONFIG": str(self.config),
+        }
+        with (self.folder / f"{box_id}.log").open("w") as log:
+            self.processes[box_id] = subprocess.Popen(
+                [sys.executable, "-m", "druks.cli", *serve],
+                env=environment,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        return {"url": f"http://127.0.0.1:{port}", "host_id": box_id}
+
+    async def stop(self, settings: Settings, box: dict) -> None:
+        process = self.processes.pop(box["host_id"])
+        process.terminate()
+        process.wait(timeout=30)
+
+    def end(self) -> None:
+        for process in self.processes.values():
+            process.terminate()
+            process.wait(timeout=30)
+
+
+@pytest.fixture(scope="module")
+async def installation(apps_engine, tmp_path_factory):
+    """A web with a launched engine and an apps box, which the first install of the manifests
+    folder with its three files made. ``first`` is what that install did."""
+    original_settings = get_settings()
+    registries = (
+        app_registry,
+        workflow_registry,
+        instruction_registry,
+        webhook_registry,
+        service_registry,
+    )
+    found = [(registry, dict(registry._items)) for registry in registries]
+    schedules = list(durable_engine._workflow_schedules)
+    restore_apps = snapshot_apps()
+    restore_webhooks = snapshot_webhooks()
+    with psycopg.connect(f"{PG_BASE}/postgres", autocommit=True) as admin:
+        admin.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
+        admin.execute(f"CREATE DATABASE {DB}")
+    schema_engine = create_engine(URL)
+    init_db(schema_engine)
+    schema_engine.dispose()
+    engine = create_async_engine(URL, poolclass=NullPool)
+    configure_engine(engine)
+    configure_session(engine)
+    web_apps_engine = create_async_engine(apps_engine.url, poolclass=NullPool)
+    actions.configure_apps_engine(web_apps_engine)
+    data_dir = tmp_path_factory.mktemp("data")
+    settings = Settings(  # pyright: ignore[reportCallIssue]
+        database_url=URL,
+        apps_database_url=apps_engine.url.render_as_string(hide_password=False),
+        data_dir=data_dir,
+        redis_url=TEST_REDIS_URL,
+        identity={"mode": "header", "header": IDENTITY_HEADER},
+        DRUKS_APPS_BOX_IMAGE="the image of Druks",
+    )
+    configure_settings(settings)
+    settings.manifests_dir.mkdir()
+    files = {"greet.yaml": GREET, "confirm.yaml": CONFIRM, "jotter.yaml": JOTTER}
+    for name, file in files.items():
+        (settings.manifests_dir / name).write_text(file)
+    get_dbos_client.cache_clear()
+    async with session_scope(engine) as session:
+        session.add(Account(username="op@example.com", is_default=True, timezone="Asia/Kolkata"))
+        await session.flush()
+        await connect_provider(AnthropicProvider, {"claudeAiOauth": {"accessToken": "token"}})
+    init_dbos()
+    await launch()
+    web = make_api()
+    web.include_router(install.router)
+
+    # As in web, the route of each unknown path is the last one.
+    @web.api_route("/api/{path:path}", methods=["GET", "POST"], include_in_schema=False)
+    async def api_not_found(path: str) -> None:
+        raise HTTPException(status_code=404, detail=f"Unknown API path: /api/{path}")
+
+    # As web does at its start, when it has no box yet.
+    join_openapi(web, {})
+    create_mcp_app(web)
+    started = Boxes(tmp_path_factory.mktemp("boxes"), apps_engine.url.render_as_string(False))
+    patches = pytest.MonkeyPatch()
+    patches.setattr(boxes, "start_box", started.start)
+    patches.setattr(boxes, "stop_box", started.stop)
+    try:
+        # Each test of the module runs on the box of this install, or of a later one. A
+        # worker of the suite can get any of the tests, so none of them makes the first box.
+        first = await install.install(web)
+        yield SimpleNamespace(engine=engine, web=web, boxes=started, settings=settings, first=first)
+    finally:
+        patches.undo()
+        started.end()
+        shutdown()
+        install._client = install._declared = None
+        actions.configure_apps_engine(None)
+        watchers.configure_box(None)
+        await web_apps_engine.dispose()
+        await engine.dispose()
+        configure_settings(original_settings)
+        for registry, items in found:
+            registry._items.clear()
+            registry._items.update(items)
+        durable_engine._workflow_schedules[:] = schedules
+        restore_apps()
+        restore_webhooks()
+        events.disconnect_events()
+        for name in [name for name in sys.modules if name.startswith("druks_box_")]:
+            del sys.modules[name]
+        with apps_engine.begin() as connection:
+            connection.execute(text("DROP TABLE IF EXISTS jotter_jot"))
+
+
+@pytest.fixture
+async def client(installation):
+    async with asgi_client(installation.web) as client:
+        client.headers[IDENTITY_HEADER] = "op@example.com"
+        yield client
+
+
+@pytest.fixture
+async def folder(installation):
+    """The manifests folder. After the test it has the files of before again, and the box
+    serves them."""
+    files = install.read_files(installation.settings.manifests_dir)
+    yield installation.settings.manifests_dir
+    for path in installation.settings.manifests_dir.glob("*.yaml"):
+        path.unlink()
+    for name, file in files.items():
+        (installation.settings.manifests_dir / name).write_text(file)
+    if (await install._client.get_health())["files"] != install.get_digest(files):
+        await install.install(installation.web)
+
+
+async def read_output(run: Run) -> object:
+    return (await DBOS.get_workflow_status_async(run.id)).output
+
+
+async def greet(installation) -> object:
+    run = await run_to_end(installation.engine, "greet-a-guest", person="Ada")
+    return await read_output(run)
+
+
+async def answer(client, run_id: str) -> None:
+    answered = await client.post(f"/api/runs/{run_id}/resume", json={"control": "continue"})
+    assert answered.status_code == 204, answered.text
+
+
+async def test_the_first_install_starts_a_box_with_the_files_and_makes_their_tables(
+    installation, apps_engine, folder
+):
+    done = installation.first
+
+    assert done["apps"] == ["jotter"]
+    assert done["workflows"] == ["confirm-a-guest", "greet-a-guest"]
+    assert [statement.split(" (")[0] for statement in done["table_changes"]] == [
+        "CREATE TABLE jotter_jot"
+    ]
+    assert await greet(installation) == {"greeting": "Hello Ada"}
+    assert "jotter_jot" in inspect(apps_engine).get_table_names()
+    box = install.read_box(installation.settings)
+    assert set(installation.boxes.processes) == {box["host_id"]}
+    assert install._client.url == box["url"]
+
+
+async def test_an_install_goes_live_in_the_running_web(installation, client, folder):
+    engine = installation.engine
+    old_box = install.read_box(installation.settings)
+    changed_run = await start(engine, "confirm-a-guest", person="Bo")
+    await wait_for(engine, changed_run, RunState.PARKED)
+    (folder / "check.yaml").write_text(CONFIRM.replace("confirm-a-guest", "check-a-guest"))
+    await install.install(installation.web)
+    unchanged_run = await start(engine, "check-a-guest", person="Cy")
+    await wait_for(engine, unchanged_run, RunState.PARKED)
+
+    (folder / "greet.yaml").write_text(GREET.replace("Hello", "Good day"))
+    (folder / "confirm.yaml").write_text(CONFIRM.replace("Confirmed", "Welcome"))
+    (folder / "wave.yaml").write_text(
+        GREET.replace("greet-a-guest", "wave-goodbye").replace("Hello", "Bye")
+    )
+    done = await install.install(installation.web)
+
+    assert await greet(installation) == {"greeting": "Good day Ada"}
+    # A new file has its workflow, its route and its tool.
+    started = await client.post("/api/workflows/wave-goodbye/start", json={"person": "Di"})
+    assert started.status_code == 202, started.text
+    assert installation.web.state.chat_commands["wave-goodbye"] in (
+        installation.web.state.tool_parameters
+    )
+    # The run of the changed file ends, and the one of the other file goes on in the new box.
+    assert done["cancelled_runs"] == 1
+    cancelled = await wait_for(engine, changed_run, RunState.CANCELLED)
+    assert cancelled.failure == FILE_CHANGED_FAILURE
+    await answer(client, unchanged_run)
+    finished = await wait_for(engine, unchanged_run, RunState.FINISHED, RunState.FAILED)
+    assert await read_output(finished) == {"greeting": "Confirmed Cy"}, finished.failure
+    box = install.read_box(installation.settings)
+    assert set(installation.boxes.processes) == {box["host_id"]} != {old_box["host_id"]}
+
+    (folder / "wave.yaml").unlink()
+    await install.install(installation.web)
+
+    assert not get_workflow("wave-goodbye")
+    gone = await client.post("/api/workflows/wave-goodbye/start", json={"person": "Di"})
+    assert gone.status_code == 404
+    assert "wave-goodbye" not in installation.web.state.chat_commands
+
+
+async def test_a_file_that_the_check_refuses_changes_nothing(installation, folder):
+    before = await greet(installation)
+    box = install.read_box(installation.settings)
+    (folder / "greet.yaml").write_text(GREET.replace("type: text}", "type: nonsense}", 1))
+
+    with pytest.raises(ManifestError, match="'nonsense' names no type"):
+        await install.install(installation.web)
+
+    assert await greet(installation) == before
+    assert install.read_box(installation.settings) == box
+    assert set(installation.boxes.processes) == {box["host_id"]}
+
+
+async def test_an_app_that_does_not_load_in_the_new_box_refuses_the_install(installation):
+    box = install.read_box(installation.settings)
+    installation.boxes.config.write_text("")
+    try:
+        with pytest.raises(InstallError) as refused:
+            await install.install(installation.web)
+
+        assert str(refused.value).startswith("The app field_notes does not load in the apps box:")
+        assert set(installation.boxes.processes) == {box["host_id"]}
+
+        # The start of web takes the other apps, so that one app does not stop each of them.
+        done = await install.install(installation.web, is_strict=False)
+    finally:
+        installation.boxes.config.write_text(WITHOUT_PROOF_APP)
+
+    assert list(done["failed_apps"]) == ["field_notes"]
+    assert done["apps"] == ["jotter"]
+    await install.install(installation.web)
+
+
+async def test_the_requests_wait_only_for_a_change_that_the_box_of_before_cannot_live_with(
+    installation, folder, apps_engine, monkeypatch
+):
+    held = []
+    hold = BoxClient.hold_requests
+    monkeypatch.setattr(
+        BoxClient, "hold_requests", lambda client: held.append(client.url) or hold(client)
+    )
+
+    (folder / "jotter.yaml").write_text(JOTTER + "      - {name: mood, type: text}\n")
+    added = await install.install(installation.web)
+
+    assert added["table_changes"] == ["ALTER TABLE jotter_jot ADD COLUMN mood VARCHAR"]
+    assert not held
+
+    (folder / "jotter.yaml").write_text(JOTTER.replace(", key: true", ""))
+    old_box = install._client.url
+    loosened = await install.install(installation.web)
+
+    assert loosened["table_changes"] == [
+        "ALTER TABLE jotter_jot ALTER COLUMN title DROP NOT NULL",
+        "ALTER TABLE jotter_jot DROP CONSTRAINT jotter_jot_title_key",
+    ]
+    assert held == [old_box]
+    # The requests go on, to the new box.
+    assert await greet(installation) == {"greeting": "Hello Ada"}
+
+    (folder / "jotter.yaml").write_text(JOTTER.replace("type: text}", "type: number}", 1))
+    with apps_engine.begin() as connection:
+        connection.execute(text("INSERT INTO jotter_jot (title) VALUES ('one')"))
+    with pytest.raises(InstallError, match="changes the type of the field 'body'"):
+        await install.install(installation.web)
+    assert await greet(installation) == {"greeting": "Hello Ada"}
+
+
+async def test_a_move_that_fails_leaves_web_on_the_box_of_before(installation, folder, monkeypatch):
+    box = install.read_box(installation.settings)
+    (folder / "greet.yaml").write_text(GREET.replace("Hello", "Hi"))
+
+    def fail(manifests) -> None:
+        raise RuntimeError("no watcher declares")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(install, "declare_watchers", fail)
+        with pytest.raises(RuntimeError, match="no watcher declares"):
+            await install.install(installation.web)
+
+    assert await greet(installation) == {"greeting": "Hello Ada"}
+    assert install._client.url == box["url"]
+    assert install.read_box(installation.settings) == box
+    assert set(installation.boxes.processes) == {box["host_id"]}
+
+
+async def test_a_failure_after_the_move_keeps_web_on_the_new_box(installation, folder, monkeypatch):
+    old = install.read_box(installation.settings)
+    (folder / "greet.yaml").write_text(GREET.replace("Hello", "Hi"))
+
+    async def fail(api) -> int:
+        raise RuntimeError("no schedule applies")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(install, "_refresh_web", fail)
+        with pytest.raises(RuntimeError, match="no schedule applies"):
+            await install.install(installation.web)
+
+    new = install.read_box(installation.settings)
+    assert new["box_id"] != old["box_id"]
+    assert set(installation.boxes.processes) == {new["host_id"]}
+    assert await greet(installation) == {"greeting": "Hi Ada"}
+
+
+async def test_the_first_move_that_fails_gives_its_own_error(installation, monkeypatch):
+    def fail(manifests) -> None:
+        raise RuntimeError("no watcher declares")
+
+    client, declared = install._client, install._declared
+    install._remove_declared(installation.web)
+    monkeypatch.setattr(install, "_client", None)
+    monkeypatch.setattr(install, "declare_watchers", fail)
+    try:
+        with pytest.raises(RuntimeError, match="no watcher declares"):
+            install.switch_to_box(
+                installation.web, install.read_box(installation.settings), declared["manifest"], {}
+            )
+        assert not install._client
+    finally:
+        monkeypatch.undo()
+        install._client = client
+        install.switch_to_box(
+            installation.web, install.read_box(installation.settings), declared["manifest"], {}
+        )
+    assert await greet(installation) == {"greeting": "Hello Ada"}
+
+
+async def test_after_a_start_web_keeps_the_box_that_serves_the_folder(installation, folder):
+    box = install.read_box(installation.settings)
+
+    await install.ensure_box(installation.web)
+
+    assert install.read_box(installation.settings) == box
+
+    # web did not reach the box at its start, and the box runs.
+    install._remove_declared(installation.web)
+    assert not get_workflow("greet-a-guest")
+    await install.ensure_box(installation.web)
+
+    assert install.read_box(installation.settings) == box
+    assert await greet(installation) == {"greeting": "Hello Ada"}
+
+
+async def test_after_a_start_web_replaces_a_box_that_does_not_serve_the_folder(
+    installation, folder
+):
+    first = install.read_box(installation.settings)
+    (folder / "greet.yaml").write_text(GREET.replace("Hello", "Welcome"))
+
+    await install.ensure_box(installation.web)
+
+    second = install.read_box(installation.settings)
+    assert second["box_id"] != first["box_id"]
+    assert await greet(installation) == {"greeting": "Welcome Ada"}
+
+    installation.boxes.processes[second["host_id"]].kill()
+    installation.boxes.processes[second["host_id"]].wait(timeout=30)
+    await install.ensure_box(installation.web)
+
+    third = install.read_box(installation.settings)
+    assert third["box_id"] != second["box_id"]
+    assert await greet(installation) == {"greeting": "Welcome Ada"}
+    assert set(installation.boxes.processes) == {third["host_id"]}
+
+
+async def test_at_its_start_web_asks_the_box_what_it_declares(installation):
+    box = install.read_box(installation.settings)
+
+    manifest = install.read_manifest(installation.settings, box)
+
+    assert [workflow["kind"] for workflow in manifest["workflows"]] == [
+        "confirm-a-guest",
+        "greet-a-guest",
+    ]
+    nobody = box | {"url": f"http://127.0.0.1:{get_free_port()}"}
+    with pytest.raises(BoxDownError, match="ConnectError"):
+        install.read_manifest(installation.settings, nobody)
+    # An answer that the secret of the box did not sign is not the answer of the box.
+    stranger = HTTPServer(("127.0.0.1", 0), Stranger)
+    threading.Thread(target=stranger.serve_forever, daemon=True).start()
+    try:
+        unsigned = box | {"url": f"http://127.0.0.1:{stranger.server_port}"}
+        with pytest.raises(BoxDownError, match="HTTP 200 with no signature of the box"):
+            install.read_manifest(installation.settings, unsigned)
+    finally:
+        stranger.shutdown()
+        stranger.server_close()
+
+
+async def test_before_web_has_its_box_a_run_answers_that_druks_starts_its_apps(
+    installation, client, monkeypatch
+):
+    run_id = await start(installation.engine, "confirm-a-guest", person="Eve")
+    await wait_for(installation.engine, run_id, RunState.PARKED)
+    declared = install._declared
+
+    with monkeypatch.context() as starting:
+        install._remove_declared(installation.web)
+        starting.setattr(install, "_declared", None)
+        waiting = await client.post(f"/api/runs/{run_id}/resume", json={"control": "continue"})
+    assert (waiting.status_code, waiting.json()["detail"]) == (503, STARTING)
+    assert waiting.headers["retry-after"] == "5"
+
+    install.switch_to_box(
+        installation.web, install.read_box(installation.settings), declared["manifest"], {}
+    )
+    await answer(client, run_id)
+    finished = await wait_for(installation.engine, run_id, RunState.FINISHED, RunState.FAILED)
+    assert await read_output(finished) == {"greeting": "Confirmed Eve"}, finished.failure
+
+
+async def test_a_run_waits_for_the_box_that_declares_its_workflow(installation, monkeypatch):
+    engine = installation.engine
+    declared = get_workflow("greet-a-guest")
+    run_id = await start(engine, "greet-a-guest", person="Flo")
+    workflow_registry.remove(declared)
+    try:
+        await asyncio.sleep(1)
+        async with get_session(engine) as session:
+            assert (await session.get(Run, run_id)).state == RunState.RUNNING
+    finally:
+        workflow_registry.register(declared)
+
+    finished = await wait_for(engine, run_id, RunState.FINISHED, RunState.FAILED)
+    assert await read_output(finished) == {"greeting": "Hello Flo"}, finished.failure
+
+    # A box that never declares the workflow ends the run with the reason.
+    monkeypatch.setattr(workflows, "_WORKFLOW_WAIT_SECONDS", 0)
+    run_id = await start(engine, "greet-a-guest", person="Gus")
+    workflow_registry.remove(declared)
+    try:
+        lost = await wait_for(engine, run_id, RunState.FINISHED, RunState.FAILED)
+    finally:
+        workflow_registry.register(declared)
+    assert lost.state == RunState.FAILED
+    assert "Druks has no workflow greet-a-guest." in lost.failure
+
+
+async def test_the_route_of_the_command_takes_only_its_bearer(installation, client, monkeypatch):
+    calls = []
+
+    async def run_install(api):
+        calls.append(api)
+        if len(calls) == 2:
+            raise InstallError("The new apps box did not answer.")
+        return {"apps": ["jotter"]}
+
+    monkeypatch.setattr(install, "install", run_install)
+    token = secrets.get_install_token(installation.settings)
+
+    for headers in ({}, {"Authorization": "Bearer wrong"}):
+        refused = await client.post("/api/apps-box/install", headers=headers)
+        assert refused.status_code == 403
+    assert not calls
+
+    done = await client.post("/api/apps-box/install", headers={"Authorization": f"Bearer {token}"})
+    assert (done.status_code, done.json()) == (200, {"apps": ["jotter"]})
+    failed = await client.post(
+        "/api/apps-box/install", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert (failed.status_code, failed.json()["detail"]) == (
+        422,
+        "The new apps box did not answer.",
+    )
+
+
+async def test_dbos_knows_the_kind_of_a_live_run_before_a_box_declares_it(installation):
+    workflows.register_live_kinds(["a-guest-of-later", "greet-a-guest"])
+
+    known = _get_or_create_dbos_registry().workflow_info_map
+    assert "a-guest-of-later" in known
+    # The kind of a class that web has keeps the workflow of that class.
+    assert workflows._entries["greet-a-guest"] is get_workflow("greet-a-guest")._entry
+
+
+async def test_before_web_has_its_box_an_unknown_path_answers_that_druks_starts_its_apps(
+    monkeypatch,
+):
+    monkeypatch.setattr(install, "is_starting", lambda: True)
+    with pytest.raises(HTTPException) as starting:
+        await server.api_not_found("jotter/pages")
+    assert (starting.value.status_code, starting.value.detail) == (503, STARTING)
+
+
+async def poll_orders(installation) -> Run:
+    """Fire one tick of the watcher of the orders, and give its run once it ended."""
+    tick_id = await trigger_schedule("acme-new-orders")
+    await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+    [run_id] = [
+        step["child_workflow_id"]
+        for step in await DBOS.list_workflow_steps_async(tick_id, load_output=False)
+        if step["child_workflow_id"]
+    ]
+    return await wait_for(installation.engine, run_id, RunState.FINISHED, RunState.FAILED)
+
+
+async def test_an_install_puts_a_service_file_and_its_watcher_in_place_with_no_restart(
+    installation, folder, monkeypatch
+):
+    engine = installation.engine
+    requests = []
+    answers = [
+        httpx.Response(200, json={"cursor": "c1", "orders": [{"order_id": "o-7"}]}),
+        httpx.Response(200, json={"cursor": "c2", "orders": []}),
+    ]
+    send = httpx.AsyncHTTPTransport.handle_async_request
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return answers.pop(0)
+
+    async def handle_async_request(self, request):
+        if request.url.host != "orders.acme.example":
+            return await send(self, request)
+        return await httpx.MockTransport(handle).handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    (folder / "acme-orders.yaml").write_text(ORDERS_SERVICE)
+    (folder / "acme-new-orders.yaml").write_text(ORDERS_WATCHER)
+    (folder / "note-new-orders.yaml").write_text(NOTE_ORDERS)
+
+    await install.install(installation.web)
+    async with session_scope(engine):
+        await connect_service("acme_orders", identity={}, secrets={"api_key": "ord-key"})
+
+    # The code of the watcher runs in the box, and web calls the API with the key of the card.
+    first = await poll_orders(installation)
+    assert first.state == RunState.FINISHED, first.failure
+    assert requests[0].headers["X-Api-Key"] == "ord-key"
+    async with asyncio.timeout(30):
+        while True:
+            async with get_session(engine) as session:
+                noted = await session.scalar(select(Run).where(Run.kind == "note-new-orders"))
+            if noted and noted.state == RunState.FINISHED:
+                break
+            await asyncio.sleep(0.05)
+    assert await read_output(noted) == {"note": "Order o-7"}
+
+    # The class of a changed Service file takes the place of the one that web holds.
+    (folder / "acme-orders.yaml").write_text(ORDERS_SERVICE.replace("X-Api-Key", "X-Acme-Key"))
+    await install.install(installation.web)
+    second = await poll_orders(installation)
+    assert second.state == RunState.FINISHED, second.failure
+    assert requests[1].headers["X-Acme-Key"] == "ord-key"
+    assert "X-Api-Key" not in requests[1].headers
+    assert str(requests[1].url) == "https://orders.acme.example/orders?after=c1"
+
+    # With no file that takes its event, the watcher runs no more.
+    (folder / "note-new-orders.yaml").unlink()
+    await install.install(installation.web)
+    assert not get_workflow("acme-new-orders")

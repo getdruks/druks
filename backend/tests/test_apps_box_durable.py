@@ -2635,7 +2635,9 @@ async def test_a_start_that_core_refuses_after_the_write_says_that_the_change_is
 
 
 async def test_a_box_that_is_away_is_a_503_and_a_lost_answer_a_502(client, monkeypatch, requests):
-    monkeypatch.setattr(box_client.BoxClient, "_post", AsyncMock(side_effect=BoxDownError("gone")))
+    monkeypatch.setattr(
+        box_client.BoxClient, "_request", AsyncMock(side_effect=BoxDownError("gone"))
+    )
     lost = await client.post(ADD_POST, json={"title": "Lost"})
     monkeypatch.undo()
 
@@ -3367,6 +3369,8 @@ async def test_the_event_of_a_webhook_saves_a_row_and_starts_runs_as_its_person(
         writer = await Account.get_or_create(session, "event-writer@example.com")
         writer_id = writer.id
     monkeypatch.setattr(VaultSecret, "get_owner_id", AsyncMock(return_value=writer_id))
+    # Another test of the module makes runs of this workflow too.
+    thanked = {run.id for run in await list_runs(engine, "thank-the-organizer")}
     token = current_delivery.set(Delivery("github", "key-1", "583"))
     try:
         async with session_scope(engine):
@@ -3379,7 +3383,9 @@ async def test_the_event_of_a_webhook_saves_a_row_and_starts_runs_as_its_person(
     [(meeting_id, starts_at, _)] = read_meetings(apps_engine, "uid-1")
     assert starts_at == BOOKING["starts_at"]
     [run] = await list_meeting_runs(engine, meeting_id)
-    [thanks] = await list_runs(engine, "thank-the-organizer")
+    [thanks] = [
+        thank for thank in await list_runs(engine, "thank-the-organizer") if thank.id not in thanked
+    ]
     for each in (run, thanks):
         ended = await wait_for(engine, each.id, RunState.FINISHED, RunState.FAILED)
         assert (ended.state, ended.account_id) == (RunState.FINISHED, writer_id), ended.failure
