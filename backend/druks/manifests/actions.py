@@ -27,7 +27,7 @@ from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.apps import App
 from druks.apps_box.calls import current_route_call
-from druks.apps_box.replay import get_box_call
+from druks.apps_box.replay import get_box_call, get_core_refusal
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.schemas import WorkflowStart
@@ -1351,7 +1351,9 @@ async def get_user(
 ) -> Account:
     """The account of the user ``username``, which the ``user`` value ``name`` gives. A
     username of no account that signs in, and a user who cannot use ``app``, is a 422. The
-    apps box has no teams, and core checked the user of a route before."""
+    apps box has no teams. Core checked the user of a route or of a step before."""
+    if refusal := get_core_refusal("user", name, username):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, refusal)
     account = await Account.get_for_username(session, username)
     if not account or account.kind != AccountKind.OPERATOR:
         raise HTTPException(
@@ -1373,6 +1375,8 @@ async def get_file(session: AsyncSession, app: type[App], name: str, file_id: st
     """The file ``file_id``, which the ``file`` value ``name`` gives. A file of another app
     and a file that someone deleted are a 422, so a value names only a file that a person
     of ``app`` can open."""
+    if refusal := get_core_refusal("file", name, file_id):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, refusal)
     stored = await session.get(FileRecord, file_id)
     if not stored or stored.deleted_at or stored.app != app.name:
         raise HTTPException(

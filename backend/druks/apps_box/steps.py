@@ -106,5 +106,23 @@ async def check_input(kind: str, input_: dict) -> None:
         raise FatalError(error.detail) from error
 
 
+async def check_values(run: Workflow, values: list[dict]) -> list[dict]:
+    """``values``, the users and the files that a step writes, each with the ``refusal`` of
+    web, or None for a value that the app of ``run`` can take."""
+    app = registry.get_app(run.app)
+    checked = []
+    async with step_session() as session:
+        for entry in values:
+            name, refusal = entry["name"], None
+            try:
+                await actions.check_users_and_files(
+                    session, app, {name: entry["type"]}, {name: entry["value"]}
+                )
+            except HTTPException as error:
+                refusal = error.detail
+            checked.append(entry | {"refusal": refusal})
+    return checked
+
+
 def get_step_name(operation: dict) -> str:
     return operation["name"].removeprefix("step.")

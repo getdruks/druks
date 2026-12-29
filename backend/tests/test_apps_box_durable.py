@@ -2541,7 +2541,9 @@ async def test_a_row_holds_a_user_a_file_and_a_sign_in_of_core(
     assert "new.png" in (await client.get(path)).text
 
     with apps_engine.connect() as connection:
-        host_id, photo_id = connection.execute(text("SELECT host, photo FROM guests_guest")).one()
+        host_id, photo_id = connection.execute(
+            text("SELECT host, photo FROM guests_guest WHERE title = 'Ana'")
+        ).one()
         [(sign_in_id, secrets)] = connection.execute(
             text(
                 "SELECT id, secrets FROM vault WHERE identity ->> 'email' = 'ana@example.com' "
@@ -2556,6 +2558,129 @@ async def test_a_row_holds_a_user_a_file_and_a_sign_in_of_core(
     async with session_scope(engine):
         await File(id=photo_id).delete()
     assert "The file is gone." in (await client.get(path)).text
+
+
+@pytest_asyncio.fixture
+async def guest(engine, apps_engine, account_id):
+    """A row for a guest and one for a party, and Bo, who cannot use the app."""
+    async with session_scope(engine) as session:
+        await Account.get_or_create(session, "bo@example.com")
+        cy = await Account.get_or_create(session, "cy@example.com")
+        # The runs have the account ``account_id``.
+        members = [account_id, cy.id]
+        team = await Team.create(session, name="Hosts", member_ids=members, apps=["guests"])
+    subjects = {}
+    with apps_engine.begin() as connection:
+        for kind in ("guest", "party"):
+            row_id = connection.scalar(
+                text(
+                    f"INSERT INTO guests_{kind} (title, created_at, updated_at) "
+                    "VALUES ('Bo', now(), now()) RETURNING id"
+                )
+            )
+            subjects[kind] = {"type": kind, "id": str(row_id)}
+
+    def read(query: str) -> list:
+        with apps_engine.connect() as connection:
+            return [tuple(row) for row in connection.execute(text(query))]
+
+    async def allow(*usernames: str) -> None:
+        async with session_scope(engine) as session:
+            accounts = [await Account.get_for_username(session, name) for name in usernames]
+            await (await session.get(Team, team.id)).replace(
+                session,
+                name=team.name,
+                member_ids=[account_id, *(account.id for account in accounts)],
+                apps=team.apps,
+            )
+
+    yield SimpleNamespace(**subjects, read=read, allow=allow)
+    with apps_engine.begin() as connection:
+        for table in ("seat", "party", "guest"):
+            connection.execute(text(f"DELETE FROM guests_{table}"))
+    async with session_scope(engine) as session:
+        await session.delete(await session.get(Team, team.id))
+
+
+BO_IS_REFUSED = (
+    "'host' gives the user 'bo@example.com', who cannot use the app 'guests'. Ask an admin to "
+    "add the account to a team that lists the app, or give another user."
+)
+READ_HOST = (
+    "SELECT username FROM guests_guest JOIN accounts ON accounts.id = host WHERE title = 'Bo'"
+)
+
+
+@pytest.mark.parametrize("name", ["invite", "suggest", "borrow"])
+async def test_a_step_writes_a_user_only_when_core_lets_the_user_use_the_app(
+    engine, hosts, guest, name
+):
+    hosts.script = printing({"host": "bo@example.com"})
+    hosts.run_agent = answering({"person": "bo@example.com"})
+
+    run = await run_to_end(engine, f"guests.{name}", guest.guest)
+
+    assert run.state == RunState.FAILED
+    assert run.failure.endswith(f"wrote no field: {BO_IS_REFUSED}")
+    assert guest.read(READ_HOST) == []
+
+    # A retry asks core again.
+    await guest.allow("bo@example.com")
+    retried = await retry(engine, run)
+    assert retried.state == RunState.FINISHED, retried.failure
+    assert guest.read(READ_HOST) == [("bo@example.com",)]
+
+
+async def test_a_retry_after_an_output_that_does_not_fill_keeps_the_answer_of_the_agent(
+    engine, hosts
+):
+    hosts.run_agent = answering({"mark": "high"})
+
+    run = await run_to_end(engine, "guests.grade")
+    assert "filled a value that does not fit its output: points" in run.failure
+    retried = await retry(engine, run)
+
+    assert retried.failure == run.failure
+    assert hosts.run_agent.await_count == 1
+
+
+async def test_a_row_of_a_list_keeps_a_user_who_lost_the_app(engine, hosts, guest):
+    seats = "SELECT name, username, note FROM guests_seat JOIN accounts ON accounts.id = host"
+    hosts.script = printing({"seats": [{"name": "A", "host": "cy@example.com"}]})
+    run = await run_to_end(engine, "guests.seat", guest.party)
+    assert run.state == RunState.FINISHED, run.failure
+
+    await guest.allow()
+    hosts.script = printing({"seats": [{"name": "A", "host": "cy@example.com", "note": "late"}]})
+    run = await run_to_end(engine, "guests.seat", guest.party)
+    assert run.state == RunState.FINISHED, run.failure
+    assert guest.read(seats) == [("A", "cy@example.com", "late")]
+
+    hosts.script = printing({"seats": [{"name": "B", "host": "bo@example.com"}]})
+    run = await run_to_end(engine, "guests.seat", guest.party)
+    assert run.failure.endswith(f"saved no row of 'seats': {BO_IS_REFUSED}")
+    assert guest.read(seats) == [("A", "cy@example.com", "late")]
+
+
+async def test_a_step_does_not_write_a_file_that_someone_deleted(engine, apps_engine, hosts, guest):
+    async with session_scope(engine):
+        photo = await File.create(
+            name="a.png", content_type="image/png", content=b"a", app="guests", uploaded_by=None
+        )
+    stored = {"id": photo.id, "name": "a.png", "size": 1, "content_type": "image/png"}
+    hosts.script = printing({"host": "cy@example.com", "photo": stored})
+    run = await run_to_end(engine, "guests.invite", guest.guest)
+    assert run.state == RunState.FINISHED, run.failure
+
+    # The copy in the box is older than the delete.
+    async with session_scope(engine):
+        await photo.delete()
+    with apps_engine.begin() as connection:
+        connection.execute(text("UPDATE guests_guest SET photo = NULL WHERE title = 'Bo'"))
+    run = await run_to_end(engine, "guests.invite", guest.guest)
+
+    assert f"'photo' gives the file '{photo.id}', and the app 'guests' has no such" in run.failure
+    assert guest.read("SELECT photo FROM guests_guest WHERE title = 'Bo'") == [(None,)]
 
 
 async def add_rows(apps_engine, account_id: str) -> SimpleNamespace:

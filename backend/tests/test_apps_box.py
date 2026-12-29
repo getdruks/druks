@@ -1492,6 +1492,15 @@ records:
     fields:
       - {name: mailbox, type: gmail, key: true}
       - {name: note, type: text}
+  - name: Party
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: seats, type: Seat, many: true}
+  - name: Seat
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: host, type: user}
+      - {name: note, type: text}
 workflows:
   - name: welcome
     record: Guest
@@ -1509,6 +1518,41 @@ workflows:
     runs: {onDemand: true}
     steps:
       - {name: open, outputs: [{name: note, value: open}]}
+  - name: invite
+    record: Guest
+    steps:
+      - {name: invite, run: invite, outputs: [{name: host}, {name: photo, optional: true}]}
+  - name: suggest
+    record: Guest
+    steps:
+      - {name: suggest, instruction: suggest}
+  - name: grade
+    steps:
+      - {name: grade, instruction: grade}
+  - name: borrow
+    record: Guest
+    steps:
+      - {name: borrow, uses: find-a-host}
+  - name: seat
+    record: Party
+    steps:
+      - {name: seat, run: seat, outputs: [{name: seats}]}
+instructions:
+  - name: suggest
+    prompt: "Suggest a host."
+    outputs: [{name: person, type: text}, {name: host, value: "{{ workflow.person }}"}]
+  - name: grade
+    prompt: "Grade the host."
+    outputs: [{name: mark, type: text}, {name: points, type: number, value: "{{ workflow.mark }}"}]
+"""
+FIND_A_HOST = """\
+apiVersion: druks/v1
+kind: Workflow
+name: find-a-host
+runs: {onDemand: true}
+steps:
+  - {name: find, outputs: [{name: host, type: user, value: "bo@example.com"}]}
+outputs: [{name: host}]
 """
 INBOX = """\
 apiVersion: druks/v1
@@ -1649,6 +1693,7 @@ FILES = BULLETIN | {
     "ask-for-a-test.yaml": ASK_FOR_A_TEST,
     "errands.yaml": ERRANDS,
     "guests.yaml": GUESTS,
+    "find-a-host.yaml": FIND_A_HOST,
     "inbox.yaml": INBOX,
     "sort.yaml": SORT,
     "watch.yaml": WATCH,
@@ -2061,6 +2106,7 @@ GATE = {"op": "gate", "name": "review"}
 DRAWN = {"op": "instruction", "name": "step.draw"}
 FETCHED = {"op": "step", "name": "step.fetch"}
 FETCH = {"op": "run", "name": "step.fetch"}
+VALUES = {"op": "values", "name": "step.fetch"}
 
 
 @pytest.mark.parametrize(
@@ -2085,6 +2131,8 @@ FETCH = {"op": "run", "name": "step.fetch"}
         ([READ, FETCHED, FETCH | {"op": "call"}], set(), 1),
         # The step that saves the answer failed. The script does not run again.
         ([FETCHED, FETCH, ERROR, FAILED], set(), 2),
+        # Core refused a user that the step writes. The retry asks core again.
+        ([FETCHED, FETCH, VALUES, ERROR, FAILED], set(), 2),
         # The agent finished, and the body failed after it.
         ([READ, DRAWN, ANNOUNCED, FAILED], set(), 1),
     ],

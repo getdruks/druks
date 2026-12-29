@@ -353,6 +353,13 @@ async def do_operation(run: workflows.Workflow, operation: dict, call: dict) -> 
             return await DBOS.run_step_async(
                 StepOptions(name=f"{run.kind}.{name}.actor"), steps.find_sign_ins, run, operation
             )
+        case "values":
+            return await DBOS.run_step_async(
+                StepOptions(name=f"{run.kind}.{name}.values", **workflows._IO_RETRIES),
+                steps.check_values,
+                run,
+                operation["values"],
+            )
         case "agent":
             run.agent_id = await DBOS.run_step_async(
                 StepOptions(name=f"{run.kind}.run.agent"), file_steps.find_agent, run.kind, name

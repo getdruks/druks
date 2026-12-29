@@ -69,6 +69,11 @@ async def read_run_copies(run: Workflow, call: dict) -> dict:
         case [{"op": "sign_ins", "result": {"username": username, "sign_ins": sign_ins}}]:
             names["usernames"].append(username)
             names["sign_ins"] += sign_ins.values()
+        case [{"op": "values", "result": checked}]:
+            for entry in checked:
+                if not entry["refusal"]:
+                    kind = "usernames" if entry["type"] == "user" else "files"
+                    names[kind].append(entry["value"])
     async with step_session() as session:
         return await read_copies(session, accounts=[run.account_id], **names)
 

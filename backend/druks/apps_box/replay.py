@@ -217,6 +217,16 @@ def get_box_call() -> BoxCall | None:
     return current_replay.get() or current_route_call.get()
 
 
+def get_core_refusal(type_: str, name: str, value: str) -> str | None:
+    """Why core refused ``value``, a user or a file by its ``type_``, for the field ``name``
+    that the step writes. The body asked core just before the step. None in web."""
+    replay = current_replay.get()
+    if replay and replay.history and replay.history[-1]["op"] == "values":
+        for checked in replay.history[-1]["result"]:
+            if (checked["type"], checked["name"], checked["value"]) == (type_, name, value):
+                return checked["refusal"]
+
+
 def check_runs_are_here() -> None:
     """Refuse a read of the runs in the apps box. Only core has them."""
     if get_box_call():
