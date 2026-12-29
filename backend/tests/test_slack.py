@@ -35,8 +35,8 @@ from druks.files import File
 from druks.mcp.enums import Toolkit
 from druks.mcp.inbound import get_druks_mcp_server
 from druks.models import Base
+from druks.notifications.clicks import take_choice
 from druks.notifications.models import Notification
-from druks.notifications.services import respond_to_notification
 from druks.redis import close_client, get_client
 from druks.sandbox.exceptions import SandboxUploadError
 from druks.sandbox.layout import get_work_root
@@ -1102,11 +1102,18 @@ async def test_a_click_on_an_agents_question_does_not_take_the_thread_back(
         room_event(user="U200", text=f"<@{BOT}> Designer make a logo", ts="11.0", thread_ts="10.0")
     )
     monkeypatch.setattr(
-        "druks.notifications.services.DBOS", SimpleNamespace(start_workflow_async=AsyncMock())
+        "druks.notifications.clicks.DBOS", SimpleNamespace(start_workflow_async=AsyncMock())
     )
 
-    await respond_to_notification(
-        druks_db, question.correlation_token, {"control": "1"}, user_id=ANA, account_id=None
+    await take_choice(
+        druks_db,
+        question.correlation_token,
+        "1",
+        user=ANA,
+        account_id=None,
+        values={},
+        person="Ana",
+        escape=str,
     )
     await receive(
         room_event(user="U200", text=f"<@{BOT}> make it blue", ts="12.0", thread_ts="10.0")

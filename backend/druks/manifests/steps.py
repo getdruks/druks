@@ -244,7 +244,9 @@ def declare_steps(
     type and the longest length of its field. Such a text is a ``text`` or a
     ``markdown`` field with ``editable`` and no ``choices``, that the approval of the
     step covers. After ``continue``, one write saves the texts that the person changed
-    and the approval.
+    and the approval. The ask of a step with ``approves`` also holds each value that the
+    approval covers, as ``get_covered_values`` gives it. When a person approves, the
+    class method ``list_changed_fields`` compares these values with the row.
     With ``requestChanges``, the ask also has the control ``request_changes``, with a
     note. After it, the body records a feed line with the name of the person and the
     note, saves no approval, and does each step again from the step that
@@ -621,6 +623,11 @@ def declare_steps(
                         request["context"] = blocks
                     if editable_texts:
                         request["editable_texts"] = editable_texts
+                    if workflow_step.approves:
+                        # Approve compares them with the row, as ``list_changed_fields`` says.
+                        request["covered_values"] = record.get_covered_values(
+                            approvals[workflow_step.approves], shown
+                        )
                     gate = AskReply
                     if workflow_step.request_changes:
                         gate = druks.workflows.AskReplyWithNote
@@ -762,8 +769,28 @@ def declare_steps(
                 self.workspace_class = PinnedWorkspace
         return await try_answer(self, given)
 
+    async def list_changed_fields(
+        cls: type[Workflow], session: AsyncSession, run: Run, shown: dict
+    ) -> dict[str, str]:
+        """The label of each value of ``shown`` that the row of ``run`` no longer holds, by
+        the name of its field. ``shown`` holds values of the approval that the question of
+        ``run`` asks for, as ``get_covered_values`` gives them. A change of the file can
+        take a field out of the approval while the question is open."""
+        subject = await run.get_subject()
+        table = cls.subject.__table__
+        query = actions.select_rows(record, table).where(table.c.id == int(subject["id"]))
+        row = (await session.execute(query)).mappings().one()
+        covered = record.get_covered_values(approvals[run.input_request["approves"]], row)
+        fields = record.fields_by_name
+        return {
+            name: fields[name].get_label()
+            for name, value in shown.items()
+            if name in covered and covered[name] != value
+        }
+
     attributes["run_multistep"] = run_multistep
     attributes["try_step"] = try_step
+    attributes["list_changed_fields"] = classmethod(list_changed_fields)
     # The run ends its body after this step, and only a run that finishes gets there.
     # Its own work is done, so a failure that passes gets more attempts.
     attributes["run.listeners"] = step(list_finish_starts, retries=4)

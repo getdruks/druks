@@ -6,6 +6,7 @@ import re
 import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 from uuid import uuid4
@@ -90,10 +91,10 @@ from druks.mcp.exceptions import ToolCallRefused
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
 from druks.mcp.models import McpServer
 from druks.models import Base
+from druks.notifications.clicks import take_choice
 from druks.notifications.constants import CLOSE_QUESTION_WORKFLOW, SEND_WORKFLOW
 from druks.notifications.exceptions import AlreadyAcknowledgedError, AnswerNotAllowedError
 from druks.notifications.models import Notification
-from druks.notifications.services import respond_to_notification
 from druks.prompts import render_prompt
 from druks.redis import get_client
 from druks.registry import channel_registry, service_registry
@@ -1839,15 +1840,14 @@ async def test_an_unconfirmed_start_replaces_the_form_and_only_the_person_can_an
     assert notice.body.endswith(question)
     assert [action["label"] for action in notice.actions] == ["Start", "Not now"]
     token = notice.correlation_token
+    click = partial(
+        take_choice, druks_db, token, "1", account_id=None, values={}, person="Ana", escape=str
+    )
     with pytest.raises(AnswerNotAllowedError):
-        await respond_to_notification(
-            druks_db, token, {"control": "1"}, user_id="U2", account_id=None
-        )
-    await respond_to_notification(druks_db, token, {"control": "1"}, user_id="U1", account_id=None)
+        await click(user="U2")
+    await click(user="U1")
     with pytest.raises(AlreadyAcknowledgedError):
-        await respond_to_notification(
-            druks_db, token, {"control": "1"}, user_id="U1", account_id=None
-        )
+        await click(user="U1")
     answer = await conversation.get_unanswered_message(druks_db)
     assert answer.body == "Start"
     assert await answer.get_unconfirmed_starts(druks_db) == [start]

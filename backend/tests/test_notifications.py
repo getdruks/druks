@@ -256,6 +256,20 @@ async def _account_notification(druks_db, *, ask):
     return run, await druks_db.get(Notification, notification_id)
 
 
+async def _click(druks_db, notification, choice, *, user="U1", values=None):
+    """The click of ``user`` on ``choice`` of the notification, with ``values`` in its inputs."""
+    return await take_choice(
+        druks_db,
+        notification.correlation_token,
+        choice,
+        user=user,
+        account_id=None,
+        values=values or {},
+        person="Ana",
+        escape=str,
+    )
+
+
 @pytest.mark.parametrize(
     "park", [_account_notification, _thread_notification], ids=["account", "chat"]
 )
@@ -293,8 +307,6 @@ async def test_respond_resumes_and_marks_acknowledged(druks_db, resume_spy):
         druks_db,
         notification.correlation_token,
         {"control": "approve", "answers": {"q1": "a"}, "note": ""},
-        user_id=None,
-        account_id=None,
     )
 
     assert resume_spy == [
@@ -314,8 +326,6 @@ async def test_respond_closes_the_round_that_took_an_answer_from_another_place(
             druks_db,
             notification.correlation_token,
             {"control": "approve", "answers": {"q1": "a"}, "note": ""},
-            user_id=None,
-            account_id=None,
         )
 
 
@@ -353,13 +363,7 @@ async def test_only_the_chat_s_person_answers_in_its_thread(druks_db, resume_spy
     _, notification = await _thread_notification(druks_db, ask={**_IN_APP_ASK, "questions": []})
 
     with pytest.raises(AnswerNotAllowedError):
-        await respond_to_notification(
-            druks_db,
-            notification.correlation_token,
-            {"control": "approve"},
-            user_id="U2",
-            account_id=None,
-        )
+        await _click(druks_db, notification, "approve", user="U2")
 
     assert resume_spy == []
     assert not notification.is_acknowledged
@@ -368,13 +372,7 @@ async def test_only_the_chat_s_person_answers_in_its_thread(druks_db, resume_spy
 async def test_a_click_that_answers_in_a_thread_tells_the_chat(druks_db, resume_spy):
     run, notification = await _thread_notification(druks_db, ask={**_IN_APP_ASK, "questions": []})
 
-    await respond_to_notification(
-        druks_db,
-        notification.correlation_token,
-        {"control": "approve"},
-        user_id="U1",
-        account_id=None,
-    )
+    await _click(druks_db, notification, "approve")
 
     assert resume_spy == [
         {
@@ -401,19 +399,16 @@ async def test_a_click_with_inputs_in_a_thread_answers_the_run_without_the_agent
         druks_db, ask={**_IN_APP_ASK, "questions": QUESTIONS}
     )
 
-    await respond_to_notification(
+    await _click(
         druks_db,
-        notification.correlation_token,
-        {"control": "request_changes"},
-        user_id="U1",
-        account_id=None,
+        notification,
+        "request_changes",
         values={
             "question:note": "mysql",
             "question:question:note": "",
             "note": " Use a queue. ",
             "question:why": " Because. ",
         },
-        has_inputs=True,
     )
 
     assert resume_spy == [
@@ -440,15 +435,7 @@ async def test_a_person_off_the_team_reads_that_before_the_missing_note(druks_db
     await Team.create(druks_db, name="Notes", member_ids=[], apps=["field_notes"])
 
     with pytest.raises(AnswerNotAllowedError):
-        await respond_to_notification(
-            druks_db,
-            notification.correlation_token,
-            {"control": "request_changes"},
-            user_id="U1",
-            account_id=None,
-            values={"note": ""},
-            has_inputs=True,
-        )
+        await _click(druks_db, notification, "request_changes", values={"note": ""})
 
     assert resume_spy == []
 
@@ -460,15 +447,7 @@ async def test_a_control_that_needs_a_note_takes_an_answer_when_the_review_takes
         druks_db, ask={**_IN_APP_ASK, "reply_fields": ["action", "answers"]}
     )
 
-    await respond_to_notification(
-        druks_db,
-        notification.correlation_token,
-        {"control": "request_changes"},
-        user_id="U1",
-        account_id=None,
-        values={"question:q1": "a"},
-        has_inputs=True,
-    )
+    await _click(druks_db, notification, "request_changes", values={"question:q1": "a"})
 
     assert resume_spy == [
         {
@@ -498,13 +477,7 @@ async def test_a_click_that_needs_more_goes_to_the_chat_when_its_message_shows_n
     run, notification = await _thread_notification(druks_db, ask=ask)
     await request_approval(druks_db, run)
 
-    await respond_to_notification(
-        druks_db,
-        notification.correlation_token,
-        {"control": control},
-        user_id="U1",
-        account_id=None,
-    )
+    await _click(druks_db, notification, control)
 
     assert resume_spy == []
     assert notification.is_acknowledged
@@ -564,7 +537,7 @@ def started(monkeypatch):
     """The chat deliveries that a click starts."""
     started = AsyncMock()
     monkeypatch.setattr(
-        "druks.notifications.services.DBOS", SimpleNamespace(start_workflow_async=started)
+        "druks.notifications.clicks.DBOS", SimpleNamespace(start_workflow_async=started)
     )
     return started
 
@@ -572,9 +545,7 @@ def started(monkeypatch):
 async def test_a_click_on_a_chat_question_is_the_person_s_next_message(druks_db, started):
     question = await _question_notification(druks_db)
 
-    await respond_to_notification(
-        druks_db, question.correlation_token, {"control": "2"}, user_id="U1", account_id=None
-    )
+    await _click(druks_db, question, "2")
 
     assert question.is_acknowledged
     assert await _list_messages(druks_db, question) == [("MySQL", False, "pending")]
@@ -586,9 +557,7 @@ async def test_a_link_answers_no_chat_question(druks_db, started):
     question = await _question_notification(druks_db, person=None)
 
     with pytest.raises(AnswerNotAllowedError):
-        await respond_to_notification(
-            druks_db, question.correlation_token, {"control": "1"}, user_id=None, account_id=None
-        )
+        await respond_to_notification(druks_db, question.correlation_token, {"control": "1"})
 
     assert not question.is_acknowledged
     started.assert_not_awaited()
@@ -603,13 +572,9 @@ async def test_a_chat_without_a_run_takes_only_a_choice_that_its_question_offere
     )
 
     with pytest.raises(InvalidChoiceError, match="This question offers no choice '9'"):
-        await respond_to_notification(
-            druks_db, question.correlation_token, {"control": "9"}, user_id="U1", account_id=None
-        )
+        await _click(druks_db, question, "9")
     with pytest.raises(InvalidChoiceError):
-        await respond_to_notification(
-            druks_db, notice.correlation_token, {"control": "1"}, user_id="U1", account_id=None
-        )
+        await _click(druks_db, notice, "1")
 
     assert not question.is_acknowledged
     started.assert_not_awaited()
@@ -617,14 +582,7 @@ async def test_a_chat_without_a_run_takes_only_a_choice_that_its_question_offere
 
 async def _submit(druks_db, question, values, *, person="U1"):
     """The Submit of the form ``question`` by ``person``, with ``values`` in its inputs."""
-    return await respond_to_notification(
-        druks_db,
-        question.correlation_token,
-        {"control": "submit"},
-        user_id=person,
-        account_id=None,
-        values=values,
-    )
+    return await _click(druks_db, question, "submit", user=person, values=values)
 
 
 @pytest.mark.parametrize(
@@ -648,8 +606,9 @@ async def test_a_submit_by_the_person_is_their_next_message_with_a_line_for_each
 ):
     question = await _question_notification(druks_db, ask=FORM)
 
-    await _submit(druks_db, question, values)
+    _, words = await _submit(druks_db, question, values)
 
+    assert words == f"Ana answered:\n{body}"
     assert question.is_acknowledged
     assert await _list_messages(druks_db, question) == [(body, False, "pending")]
     started.assert_awaited_once_with(deliver, question.conversation_id)
@@ -912,16 +871,12 @@ async def test_respond_direct_call_rejects_whitespace_only_content(druks_db, res
             druks_db,
             notification.correlation_token,
             {"control": "approve", "answers": {"q1": "   "}},
-            user_id=None,
-            account_id=None,
         )
     with pytest.raises(InvalidChoiceError):
         await respond_to_notification(
             druks_db,
             notification.correlation_token,
             {"control": "request_changes", "note": "   "},
-            user_id=None,
-            account_id=None,
         )
     assert resume_spy == []
     assert (await druks_db.get(Notification, notification.id)).state == "pending"

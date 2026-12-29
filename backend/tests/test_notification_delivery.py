@@ -44,6 +44,7 @@ from druks.notifications.buttons import (
     encode_action,
     encode_button,
 )
+from druks.notifications.clicks import take_choice
 from druks.notifications.constants import CLOSED_MESSAGE
 from druks.notifications.exceptions import (
     ChannelUnavailableError,
@@ -52,11 +53,7 @@ from druks.notifications.exceptions import (
 )
 from druks.notifications.models import Notification
 from druks.notifications.outbox import remove_buttons
-from druks.notifications.services import (
-    create_park_notification,
-    get_rendered_ask,
-    respond_to_notification,
-)
+from druks.notifications.services import create_park_notification, get_rendered_ask
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.slack.client import SlackClient
@@ -1971,14 +1968,15 @@ async def test_an_approval_input_shows_the_start_of_a_long_label_and_keeps_each_
     (post,) = slack.posts
     markdown, select, _, _ = post["blocks"]
     # Slack returns the block's id and the chosen option's value.
-    await respond_to_notification(
+    await take_choice(
         druks_db,
         approval.correlation_token,
-        {"control": "approve"},
-        user_id="U1",
+        "approve",
+        user="U1",
         account_id=None,
         values={select["block_id"]: select["element"]["options"][1]["value"]},
-        has_inputs=True,
+        person="Ana",
+        escape=str,
     )
 
     assert f"{prompt}\n- {first_label} (recommended)\n- {second_label}" in markdown["text"]

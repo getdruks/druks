@@ -69,11 +69,7 @@ async def mark_notification_read(notification: Notification = Depends(get_notifi
 async def respond(session: SessionDep, token: str, body: RespondRequest) -> None:
     try:
         await respond_to_notification(
-            session,
-            token,
-            {"control": body.control, "answers": body.answers, "note": body.note},
-            user_id=None,
-            account_id=None,
+            session, token, {"control": body.control, "answers": body.answers, "note": body.note}
         )
     except UnknownTokenError as error:
         # 404 without echoing: the token is the capability.

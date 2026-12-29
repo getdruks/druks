@@ -206,6 +206,11 @@ function doneText(item: InboxDone, username: string, timezone: string) {
     const changes = person ? `${person} asked for changes` : 'Changes were requested'
     return { ...question, badge: 'Changes requested', action: `${changes} to the ${object}`, detail: changes }
   }
+  const changed = Object.values(item.changedFields).join(', ')
+  if (changed) {
+    const action = `${person ? `${person} chose Approve` : 'Approve was chosen'}, but ${changed} changed`
+    return { ...question, badge: 'Not approved', action, detail: action }
+  }
   if (item.isApproval) {
     const rejected = item.action === 'stop'
     const verb = rejected ? 'rejected' : 'approved'

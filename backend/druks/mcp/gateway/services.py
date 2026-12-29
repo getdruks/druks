@@ -97,7 +97,7 @@ async def answer_gate(
         raise exceptions.GateAnswerNotAllowed(str(error)) from error
     except InvalidChoiceError as error:
         raise exceptions.InvalidGateAnswer(str(error)) from error
-    message = await _get_answer_message(run, control)
+    message = await _get_answer_message(run, payload)
     if await run.resume(**payload):
         return schemas.GateAnswerResponse(
             run=run.id, parked_at=parked_at, result="answered", message=message
@@ -106,20 +106,27 @@ async def answer_gate(
     return already_answered
 
 
-async def _get_answer_message(run: Run, control: str) -> str:
-    """The sentence that a person reads after the answer ``control`` to the question that
+async def _get_answer_message(run: Run, reply: dict) -> str:
+    """The sentence that a person reads after ``reply``, the answer to the question that
     ``run`` waits on. It names the subject of the run in bold, or the workflow of a run
     with no subject."""
     # A person can rename the row while the question is open.
     subject = await run.get_subject()
     row = subject and await run.workflow.subject.get_or_none(id=subject["id"])
     name = row.key if row else run.label
+    control = reply["action"]
     if control == "request_changes":
         return f"Changes requested for **{name}**."
     # A review of a Python app approves with its own control.
     if run.input_request.get("approves") or control == "approve":
         if control == "stop":
             return f"**{name}** rejected."
+        if changed_fields := reply.get("changed_fields"):
+            labels = ", ".join(changed_fields.values())
+            return (
+                f"The approval of **{name}** is not valid: {labels} changed while the "
+                "question was open."
+            )
         return f"**{name}** approved."
     return f"Answer sent for **{name}**."
 

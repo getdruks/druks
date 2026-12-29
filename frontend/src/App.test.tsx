@@ -245,7 +245,7 @@ describe('Inbox', () => {
     ...post, id: '32', question: 'Approve this post?', context: 'The original draft.',
     questions: [], editableTexts: [], artifactId: null, artifactTitle: null,
     isApproval: true, doneAt: '2026-12-17T17:03:00Z', username: account.username,
-    action: 'continue', note: null, answers: {},
+    action: 'continue', note: null, answers: {}, changedFields: {},
   }
   const failure = {
     run: 'digest', app: null, workflow: 'summarize-mail', title: 'Summarize mail',
@@ -352,6 +352,18 @@ describe('Inbox', () => {
     expect(screen.getByText('Your Anthropic login expires on 03 Jan 2027.')).toBeTruthy()
     expect(screen.getByText(/You signed in again on/)).toHaveProperty('dateTime', parkedAt)
     expect(screen.getByText(/^Sent on/)).toBeTruthy()
+  })
+
+  it('says in Done that an approval is not valid when a value changed', async () => {
+    vi.mocked(api.inboxDone).mockResolvedValue({ items: [{ ...approval, changedFields: { body: 'Body' } }], hasMore: false })
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Done' }))
+
+    expect(await screen.findByText('You chose Approve, but Body changed')).toBeTruthy()
+    const card = within(screen.getByRole('heading', { name: 'Approve this post?' }).closest('section')!)
+    expect(card.queryByText('Approved')).toBeNull()
+    expect(card.getByText(/^You chose Approve, but Body changed/)).toBeTruthy()
+    expect(card.getByText('Not approved').className).not.toContain('druks-badge--success')
   })
 
   it('counts Updates separately and opens only the selected notice', async () => {

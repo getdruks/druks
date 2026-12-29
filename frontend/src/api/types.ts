@@ -73,6 +73,7 @@ export interface InboxAnswer extends Omit<WorkflowQuestion, 'unreadNotification'
   action: string | null
   note: string | null
   answers: Record<string, string>
+  changedFields: Record<string, string>
 }
 
 export type InboxDone = InboxAnswer | (InboxNotice & { doneAt: string; username: string })
