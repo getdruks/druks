@@ -22,7 +22,6 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import OauthExchangeError, Service
 from druks.services.meta import MetaError
-from druks.services.meta import client as meta_client
 from druks.settings import configure_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 
@@ -217,7 +216,7 @@ def meta(monkeypatch):
 async def poll(installed, facebook_pages, monkeypatch):
     client = await facebook_pages.get_client()
     clock = Mock(wraps=datetime)
-    monkeypatch.setattr(meta_client, "datetime", clock)
+    monkeypatch.setattr("druks.services.client.datetime", clock)
 
     async def poll(position, at=0, **arguments):
         clock.now.return_value = START + timedelta(hours=at)
@@ -236,21 +235,6 @@ def published(monkeypatch):
 
     monkeypatch.setattr("druks.signals.publish", publish)
     return events
-
-
-async def test_the_first_poll_ignores_ages_that_a_post_already_reached(poll, meta):
-    start, results = await poll(None)
-    assert (results, meta.requests) == ([], [])
-    post = {"id": f"{PAGE}_{POST}", "created_time": (START - timedelta(hours=50)).isoformat()}
-    listing = [pages(post), pages()]
-    meta.answers = list(listing)
-
-    position, results = await poll(start, 1)
-    assert results == []
-
-    meta.answers = [*listing, httpx.Response(200, json={"id": post["id"]})]
-    _, [result] = await poll(position, 118)
-    assert result["hours"] == 168
 
 
 async def test_the_page_watcher_reads_each_age_once_with_the_token_of_the_page(poll, meta):
@@ -302,32 +286,6 @@ async def test_the_page_watcher_reads_each_age_once_with_the_token_of_the_page(p
     _, later = await poll(position, 169)
 
     assert [result["hours"] for result in again + second + later] == [168]
-
-
-async def test_a_poll_reads_the_oldest_due_posts_first_across_pages(poll, meta):
-    limit = meta_client.RESULTS_PER_POLL
-    start, _ = await poll(None)
-    posts = [
-        {"id": f"{PAGE}_{number}", "created_time": START.isoformat()} for number in range(limit)
-    ]
-    oldest = {
-        "id": f"{OTHER_PAGE}_{POST}",
-        "created_time": (START - timedelta(hours=1)).isoformat(),
-    }
-    listing = [pages(*posts), pages(oldest)]
-    figures = httpx.Response(200, json={"shares": {"count": 1}})
-    meta.answers = [*listing, *[figures] * limit]
-
-    position, first = await poll(start, 169)
-    assert len(first) == limit
-    assert len(meta.requests) == len(listing) + limit
-    meta.answers = [*listing, figures]
-    _, second = await poll(position, 170)
-
-    assert first[0]["live_post"] == f"facebook:{POST}"
-    assert sorted(result["live_post"] for result in first[1:] + second) == sorted(
-        f"facebook:{number}" for number in range(limit)
-    )
 
 
 async def test_a_poll_follows_the_next_page_and_reads_only_the_requested_age(poll, meta):

@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import struct
 from datetime import timedelta
 from io import BytesIO
@@ -12,6 +13,7 @@ from druks.files import File
 from druks.files.models import FileRecord
 from druks.files.storage import get_file_storage, reap_deleted_file_bytes
 from druks.models import Base
+from druks.settings import get_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from PIL import Image
 
@@ -104,6 +106,16 @@ async def test_a_signature_covers_only_one_file(public_files, video):
     url = video.get_public_url().replace(video.id, other.id)
 
     assert (await public_files.get(url)).status_code == 404
+
+
+async def test_a_digest_under_the_key_of_the_secrets_opens_no_file(public_files, video):
+    expires = int((Base.utc_now() + timedelta(minutes=5)).timestamp())
+    key = get_settings().secrets_key.get_secret_value().encode()
+    digest = hmac.new(key, f"{video.id}:{expires}".encode(), hashlib.sha256).hexdigest()
+    url = f"/_external/files/{video.id}?expires={expires}&signature={digest}"
+
+    assert (await public_files.get(url)).status_code == 404
+    assert (await public_files.get(video.get_public_url())).status_code == 200
 
 
 async def test_a_signature_covers_the_expiry(public_files, video):

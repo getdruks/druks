@@ -56,7 +56,7 @@ class InstagramEvents(MetaEvents):
                 kind="comment",
                 text=comment["text"],
                 sent_at=datetime.fromisoformat(written["timestamp"]).astimezone(UTC),
-                live_post=f"instagram:{comment['media']['id']}",
+                live_post=client.get_live_post_key(comment["media"]["id"]),
                 comment_id=comment["id"],
             ).publish()
         await self.publish_messages(entries, "instagram", MessageReceived, client)

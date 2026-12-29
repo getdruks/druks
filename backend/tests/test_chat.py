@@ -15,6 +15,7 @@ import pytest
 from conftest import (
     FORM_TEXT,
     IDENTITY_HEADER,
+    bind_ambient_session,
     confirmed_start,
     connect_anthropic_subscription,
     connect_provider,
@@ -4438,7 +4439,9 @@ async def test_each_agent_turn_answers_by_the_agents_instructions_at_that_turn(
         message.state = MessageState.REPLIED
         await session.commit()
         if len(prompts) == 1:
-            # The owner edits the agent while the next message waits in this delivery.
+            # The owner edits the agent while the next message waits in this delivery. The
+            # save reads the sign-ins of the services through the ambient session.
+            bind_ambient_session(druks_db)
             await agent.replace(
                 druks_db,
                 editor=owner,
@@ -4450,6 +4453,7 @@ async def test_each_agent_turn_answers_by_the_agents_instructions_at_that_turn(
             )
             await conversation.create_message(druks_db, "And now?")
             await druks_db.commit()
+            bind_ambient_session(session)
 
     host = SimpleNamespace(aclose=AsyncMock())
     monkeypatch.setattr(service, "get_sandbox", AsyncMock(return_value=(host, None)))

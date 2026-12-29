@@ -30,6 +30,7 @@ from druks.chat.models import Automation, Conversation, Message
 from druks.chat.routes import read_file, read_thread, require_tag
 from druks.contrib.software_factory.workflows import PullRequestReview
 from druks.database import session_scope
+from druks.db import db_session
 from druks.files import File
 from druks.mcp.enums import Toolkit
 from druks.mcp.inbound import get_druks_mcp_server
@@ -850,7 +851,11 @@ async def test_a_message_with_no_tag_in_a_room_reaches_no_agent(card, druks_db, 
 
 
 async def create_agent(session, owner, name, *, is_private=False):
-    return await Agent.create(
+    # The save reads the sign-ins of the services through the ambient session. A request of
+    # the test client reads through a session of its own, so the bind ends with the save.
+    previous = db_session()
+    bind_ambient_session(session)
+    agent = await Agent.create(
         session,
         owner=owner,
         name=name,
@@ -862,6 +867,8 @@ async def create_agent(session, owner, name, *, is_private=False):
         model="anthropic/claude-opus-4-7",
         is_private=is_private,
     )
+    bind_ambient_session(previous)
+    return agent
 
 
 async def bind_channel(session, agent, channel_id):

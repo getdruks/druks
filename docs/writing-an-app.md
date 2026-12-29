@@ -2772,9 +2772,9 @@ install proves. When the grant keeps other secrets than the access token of
 `tokens`, it returns them.
 
 To let a [field hold an account of the install](manifest-files.md#a-service-that-lists-accounts),
-override the async classmethod `Service.list_accounts()`.
+override the async classmethod `Service.list_granted_accounts()`.
 Return a dict of account IDs to names in a stable order, or an empty dict
-when the service has no connection.
+until an admin installs the service.
 
 `extra_authorize_params` declares special consent-query values for the
 provider. The platform adds them to every sign-in that it starts for the service.

@@ -546,7 +546,7 @@ describe('one in-place form for reading and editing', () => {
     expect(container.querySelector('input, select')).toBeNull()
   })
 
-  it('shows the saved ID when a select no longer offers the account', async () => {
+  it('shows a saved value that no option names as it is', async () => {
     const options = [{ label: 'North', value: '101' }]
     readPage.mockResolvedValue(noteWithForm([
       { ...BODY, field: 'select', options, value: '102' },

@@ -410,14 +410,11 @@ class Installation:
             for service in registry.service_registry.declared()
             if not (service.host and service.secret_kind == SecretKind.STATIC)
         }
-        self.account_services = spec.list_account_services()
+        sign_in_services = registry.service_registry.list_sign_in_services()
         # A field typed with one of these services holds one sign-in. A box sends a sign-in
         # only to the host of its service, so each one maps to that host.
-        self.sign_in_services = {
-            service.slug: service.host
-            for service in registry.service_registry.declared()
-            if service.Authentication.has_sign_in()
-        }
+        self.sign_in_services = {slug: service.host for slug, service in sign_in_services.items()}
+        self.granted_account_services = registry.service_registry.list_granted_account_services()
         self.key_or_sign_in_services = {
             service.slug
             for service in registry.service_registry.declared()
@@ -425,9 +422,8 @@ class Installation:
         }
         # The names that each service gives to what the token of a sign-in can do.
         self.access_names = {
-            service.slug: set(service.Authentication.get_client().access)
-            for service in registry.service_registry.declared()
-            if service.Authentication.has_sign_in()
+            slug: set(service.Authentication.get_client().access)
+            for slug, service in sign_in_services.items()
         }
         self.secret_fields = {
             manifest.name: {secret.name for secret in manifest.secrets}
@@ -604,12 +600,12 @@ class Installation:
                 "no key, so no value names one of its rows. Give "
                 f"'{entry.type}' a field with 'key: true'.",
             )
-        elif entry.type in self.account_services:
+        elif entry.type in self.granted_account_services:
             if entry.choices:
                 yield (
                     f"{key}.choices",
-                    f"The service '{entry.type}' lists the accounts for '{entry.name}'. "
-                    "Remove 'choices'.",
+                    f"'{entry.name}' has 'choices', and the accounts of the service "
+                    f"'{entry.type}' are its choices. Remove 'choices'.",
                 )
         elif entry.type in self.secret_fields and entry.type not in self.sign_in_services:
             yield (
@@ -1333,8 +1329,8 @@ class Installation:
             dependencies.add(f"{target.name}.{last_field.name}")
         fields = target.fields_by_name
         # A filter compares a text, a number, true or false, or a link to a row.
-        kinds = dict.fromkeys(("text", "markdown", "slug", "repository", "agent"), "text")
-        kinds.update(dict.fromkeys(self.account_services, "text"))
+        texts = ("text", "markdown", "slug", "repository", "agent", *self.granted_account_services)
+        kinds = dict.fromkeys(texts, "text")
         kinds |= {"number": "number", "boolean": "boolean"} | {name: name for name in records}
         for name in field.where:
             filter_key = f"{key}.where.{name}"
@@ -1565,7 +1561,7 @@ class Installation:
                     )
                 elif (
                     covered_type not in constants.COVERABLE_TYPES
-                    and covered_type not in self.account_services
+                    and covered_type not in self.granted_account_services
                 ):
                     yield (
                         f"{key}.of",

@@ -2369,7 +2369,7 @@ async def test_the_add_form_of_a_record_whose_key_is_a_sign_in_lists_the_sign_in
     assert await druks_db.scalar(select(table.c.account)) == second.id
 
 
-SERVICE_ACCOUNTS = """
+GRANTED_ACCOUNTS = """
 records:
   - name: Channel
     fields:
@@ -2381,7 +2381,7 @@ records:
 
 
 @pytest.fixture
-async def service_accounts(declared_services, druks_db):
+async def granted_accounts(declared_services, druks_db):
     service_registry.register(import_module("druks.services.facebook_pages").FacebookPages)
     service_registry.register(import_module("druks.services.instagram").Instagram)
     await install_service(
@@ -2394,33 +2394,33 @@ async def service_accounts(declared_services, druks_db):
     )
 
 
-async def test_the_edit_form_offers_each_service_account_by_name(
-    manifests, service_accounts, druks_db
+async def test_the_edit_form_offers_each_granted_account_by_name(
+    manifests, granted_accounts, druks_db
 ):
-    records = await load_records(manifests, druks_db, "channel_form", SERVICE_ACCOUNTS)
+    records = await load_records(manifests, druks_db, "channel_form", GRANTED_ACCOUNTS)
     row = await add_row(druks_db, records.Channel, {"label": "news"})
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(f"/api/channel_form/pages/channel/{row}")).json()
 
     _, fields = read_row_form(page)
-    pages, profiles = fields["facebook_pages"], fields["instagram"]
-    assert pages["field"] == profiles["field"] == "multi_select"
+    pages, accounts = fields["facebook_pages"], fields["instagram"]
+    assert pages["field"] == accounts["field"] == "multi_select"
     assert [(item["label"], item["value"]) for item in pages["options"]] == [
         ("North", "101"),
         ("South", "102"),
     ]
-    assert [(item["label"], item["value"]) for item in profiles["options"]] == [
-        ("studio", "201"),
+    assert [(item["label"], item["value"]) for item in accounts["options"]] == [
         ("garden", "202"),
+        ("studio", "201"),
     ]
     assert not read_links(page)
 
 
 async def test_the_form_asks_for_an_install_when_the_grant_ends(
-    manifests, service_accounts, druks_db
+    manifests, granted_accounts, druks_db
 ):
-    records = await load_records(manifests, druks_db, "channel_install", SERVICE_ACCOUNTS)
+    records = await load_records(manifests, druks_db, "channel_install", GRANTED_ACCOUNTS)
     row = await add_row(druks_db, records.Channel, {"label": "news"})
     grant = await service_registry.get("instagram").get_grant()
     await grant.revoke()
@@ -2434,9 +2434,9 @@ async def test_the_form_asks_for_an_install_when_the_grant_ends(
 
 
 async def test_an_edit_refuses_a_value_that_is_no_account_and_lists_the_accounts(
-    manifests, service_accounts, druks_db
+    manifests, granted_accounts, druks_db
 ):
-    records = await load_records(manifests, druks_db, "channel_edit", SERVICE_ACCOUNTS)
+    records = await load_records(manifests, druks_db, "channel_edit", GRANTED_ACCOUNTS)
     row = await add_row(druks_db, records.Channel, {"label": "news"})
     path = f"/api/channel_edit/actions/records/channel/{row}/edit"
     async with asgi_client(mount_app_files()) as client:
@@ -2451,10 +2451,10 @@ async def test_an_edit_refuses_a_value_that_is_no_account_and_lists_the_accounts
     assert stored["facebook_pages"] == ["102", "101"]
 
 
-async def test_the_list_and_the_row_show_service_account_names_and_keep_missing_ids(
-    manifests, service_accounts, druks_db
+async def test_the_list_and_the_row_show_granted_account_names_and_keep_missing_ids(
+    manifests, granted_accounts, druks_db
 ):
-    records = await load_records(manifests, druks_db, "channel_list", SERVICE_ACCOUNTS)
+    records = await load_records(manifests, druks_db, "channel_list", GRANTED_ACCOUNTS)
     row = await add_row(
         druks_db,
         records.Channel,
@@ -2471,8 +2471,62 @@ async def test_the_list_and_the_row_show_service_account_names_and_keep_missing_
     assert form["fields"][-1]["value"]["text"] == "North"
 
 
+ACCOUNT_POSTS = """
+records:
+  - name: Campaign
+    columns: [name, posts.account]
+    fields:
+      - {name: name, type: text, key: true, editable: true}
+      - {name: posts, type: Post, many: true}
+  - name: Post
+    views:
+      - chart: {kind: bar, categories: account, series: [likes]}
+      - table: {sort: [-likes]}
+    fields:
+      - {name: code, type: text, key: true, editable: true}
+      - {name: account, type: instagram}
+      - {name: likes, type: number}
+navigation: [Campaign, Post]
+"""
+
+
+async def add_account_posts(druks_db, records):
+    """A campaign with one post of the account ``studio`` and one of an account that the
+    install does not have."""
+    campaign = await add_row(druks_db, records.Campaign, {"name": "spring"})
+    for code, account in [("first", "201"), ("second", "203")]:
+        post = {"_campaign_id": campaign, "code": code, "account": account, "likes": 4}
+        await add_row(druks_db, records.Post, post)
+
+
+async def test_a_path_shows_the_name_of_each_account_and_keeps_a_missing_id(
+    manifests, granted_accounts, druks_db
+):
+    records = await load_records(manifests, druks_db, "account_paths", ACCOUNT_POSTS)
+    await add_account_posts(druks_db, records)
+
+    async with asgi_client(mount_app_files()) as client:
+        listing = (await client.get("/api/account_paths/pages/campaign")).json()
+
+    _, [cells] = read_table(listing, "campaign")
+    assert cells[1] == "studio and 203"
+
+
+async def test_a_chart_shows_the_name_of_each_account_and_keeps_a_missing_id(
+    manifests, granted_accounts, druks_db
+):
+    records = await load_records(manifests, druks_db, "account_charts", ACCOUNT_POSTS)
+    await add_account_posts(druks_db, records)
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/account_charts/pages/post")).json()
+
+    [chart] = page["blocks"][0]["blocks"]
+    assert chart["categories"] == ["studio", "203"]
+
+
 async def test_a_step_saves_no_listed_row_with_a_value_that_is_no_account(
-    manifests, service_accounts, druks_db
+    manifests, granted_accounts, druks_db
 ):
     sightings = SIGHTINGS.replace("tags, type: text", "tags, type: instagram")
     records = await load_records(manifests, druks_db, "profile_sightings", sightings)
@@ -2493,6 +2547,34 @@ async def test_a_step_saves_no_listed_row_with_a_value_that_is_no_account(
             changed={},
             failure="The step 'look'",
         )
+
+
+async def test_a_start_refuses_an_input_that_is_no_account_of_the_service(
+    manifests, granted_accounts, druks_db, monkeypatch
+):
+    publish = """
+workflows:
+  - name: publish
+    runs:
+      onDemand: true
+    inputs:
+      - {name: account, type: instagram}
+    steps:
+      - {name: publish, run: "true"}
+"""
+    await load_records(manifests, druks_db, "account_starts", GRANTED_ACCOUNTS + publish)
+    start = AsyncMock(return_value="run-1")
+    monkeypatch.setattr(get_workflow("account_starts.publish"), "start", start)
+    path = "/api/account_starts/actions/workflows/publish/start"
+
+    async with asgi_client(mount_app_files()) as client:
+        refused = await client.post(path, json={"account": "studio"})
+        taken = await client.post(path, json={"account": "201"})
+
+    assert refused.status_code == 422
+    assert "'account' names 'studio', which is no account of Instagram" in refused.json()["detail"]
+    assert taken.status_code == 202
+    assert [call.args for call in start.await_args_list] == [({"account": "201"},)]
 
 
 INPUT_SIGN_IN = """
@@ -4439,7 +4521,7 @@ def test_the_question_table_uses_the_key_when_the_title_is_empty():
     posts = spec.Field(name="posts", type="Article", many=True)
     rows = [{"code": "launch", "name": "Launch video"}, {"code": "second", "name": ""}]
 
-    _, [table] = get_asked([("posts", posts)], {"posts": rows}, {"Article": article})
+    _, [table] = get_asked([("posts", posts)], {"posts": rows}, {"Article": article}, {})
 
     assert table.to_markdown().splitlines() == [
         "| Name |",
@@ -4447,6 +4529,38 @@ def test_the_question_table_uses_the_key_when_the_title_is_empty():
         "| Launch video |",
         "| second |",
     ]
+
+
+def test_a_question_shows_the_name_of_each_account_and_keeps_a_missing_id():
+    article = spec.Record(
+        name="Article",
+        fields=[
+            spec.Field(name="code", type="slug", key=True),
+            spec.Field(name="name", title=True),
+            spec.Field(name="account", type="instagram"),
+        ],
+    )
+    posts = spec.Field(name="posts", type="Article", many=True)
+    account = spec.Field(name="account", type="instagram")
+    rows = [
+        {"code": "launch", "name": "Launch", "account": "201"},
+        {"code": "second", "name": "Second", "account": "203"},
+    ]
+
+    _, [table, text] = get_asked(
+        [("posts", posts), ("account", account)],
+        {"posts": rows, "account": "201"},
+        {"Article": article},
+        {"instagram": {"201": "studio"}},
+    )
+
+    assert table.to_markdown().splitlines() == [
+        "| Name | Account |",
+        "| --- | --- |",
+        "| Launch | studio |",
+        "| Second | 203 |",
+    ]
+    assert text.text == "Account: studio"
 
 
 async def test_the_run_card_shows_the_row_title(manifests, declared_services, druks_db):

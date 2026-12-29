@@ -1779,7 +1779,7 @@ the side of those too.
 | --- | --- |
 | Text | The text |
 | Text area with `is_list=True` | The lines, with a comma between them |
-| Select or radio | The label of the selected option, as a link when the option has a `link` |
+| Select or radio | The label of the selected option, as a link when the option has a `link`. A value that no option names shows as it is |
 | Multi-select | The selected labels, with a comma between them |
 | Checkbox | Yes or No |
 | Number | The number with the same digit groups as in `Facts` |

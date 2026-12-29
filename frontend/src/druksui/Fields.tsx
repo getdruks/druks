@@ -172,12 +172,14 @@ function FieldValue({ field, value: given }: { field: Field; value?: unknown }) 
     case 'select':
     case 'radio': {
       const chosen = field.options.find((option) => option.value === value)
-      if (!chosen) return field.field === 'select' ? String(value) : null
+      // A row keeps a value after its option is deleted, such as an account that an install
+      // no longer has.
+      if (!chosen) return String(value)
       return <Datum value={{ value: 'text', text: chosen.label, description: '', link: chosen.link ?? null, image: null }} />
     }
     case 'multi_select': {
       const labels = new Map(field.options.map((option) => [option.value, option.label]))
-      return (value as string[]).map((id) => labels.get(id) ?? id).join(', ')
+      return (value as string[]).map((saved) => labels.get(saved) ?? saved).join(', ')
     }
     case 'checkbox':
       return value ? 'Yes' : 'No'

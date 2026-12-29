@@ -11,6 +11,7 @@ from druks.files import File
 from druks.manifests.check import check_manifests
 from druks.registry import service_registry
 from druks.services import ServiceConnectError
+from druks.services.constants import RESULTS_PER_POLL
 from pydantic import ValidationError
 
 API_URL = "https://postiz.example.com/api"
@@ -154,7 +155,7 @@ def poll(postiz, card, monkeypatch):
     """One poll of the watcher, ``at`` hours after the first poll. Druks keeps the position
     as JSON between two polls."""
     clock = Mock(wraps=datetime)
-    monkeypatch.setattr(postiz.client, "datetime", clock)
+    monkeypatch.setattr("druks.services.client.datetime", clock)
 
     async def poll(position, at=0, **arguments):
         clock.now.return_value = START + timedelta(hours=at)
@@ -661,7 +662,7 @@ async def test_a_post_that_reached_both_ages_during_a_break_gives_only_the_newes
 
 
 async def test_a_backlog_over_the_limit_comes_oldest_first_over_two_polls(postiz, poll, postiz_api):
-    limit = postiz.client.RESULTS_PER_POLL
+    limit = RESULTS_PER_POLL
     start, _ = await poll(None)
     # One post each hour, which Postiz lists newest first.
     posts = [post(f"cm4post{number:02}", number + 1) for number in range(limit + 2)]

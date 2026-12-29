@@ -1374,12 +1374,7 @@ export interface Service {
   /** The field of a method that the provider also signs its events with. */
   webhookSecretStoredIn: string | null
   scopeApps: Record<string, string[]>
-  facts: {
-    [key: string]: string | string[] | Record<string, string> | undefined
-    slug?: string
-    team?: string
-    bot_name?: string
-  }
+  facts: Record<string, string | string[] | Record<string, string>>
   connectedAt: string | null
   fields: ServiceField[]
   createUrl: string | null

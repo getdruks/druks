@@ -1,5 +1,9 @@
 """Keep Meta account names on service cards.
 
+The card of a Meta service held a list of account IDs. It now holds the name of each
+account by its ID, and only an install reads a name from Meta. So each ID is its own name
+until an admin installs the service again. The downgrade keeps the IDs and drops the names.
+
 Revision ID: ddab315beb4b
 Revises: 48a93ed72cf5
 """

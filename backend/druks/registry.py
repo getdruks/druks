@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from druks.apps import App
     from druks.browser.sessions import BrowserSession
     from druks.chat.bots.base import Bot
+    from druks.services import Service
     from druks.workflows import Instruction, Workflow
 
 # Leaf-module names that carry self-registering capabilities. ``autodiscover``
@@ -95,6 +96,22 @@ class ServiceRegistry(Registry):
         """Every service that Python defines, enabled or not. It reads no
         configuration, so it answers where no installation is configured."""
         return super().all()
+
+    def list_sign_in_services(self) -> dict[str, type["Service"]]:
+        """The declared services that people sign in to, by slug. A field of a manifest
+        file that is typed with one holds a sign-in."""
+        return {
+            service.slug: service
+            for service in self.declared()
+            if service.Authentication.has_sign_in()
+        }
+
+    def list_granted_account_services(self) -> dict[str, type["Service"]]:
+        """The declared services whose install grants Druks accounts at the provider, by
+        slug. A field of a manifest file that is typed with one holds the ID of an account."""
+        return {
+            service.slug: service for service in self.declared() if service.has_granted_accounts()
+        }
 
     def __contains__(self, key: str) -> bool:
         return bool(self.get(key))

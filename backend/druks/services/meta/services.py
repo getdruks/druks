@@ -61,22 +61,25 @@ class MetaOauth(Service):
                 ) from error
             if not pages:
                 raise OauthExchangeError(cls.service.slug, cls.no_page_reason, context={})
-            access_tokens = {cls.get_account(page)[0]: page["access_token"] for page in pages}
+            names = {}
+            access_tokens = {}
+            for page in pages:
+                account, name = cls.get_account(page)
+                names[account] = name
+                access_tokens[account] = page["access_token"]
             row = await cls.service.get()
-            row.identity = {
-                **row.identity,
-                "accounts": dict(cls.get_account(page) for page in pages),
-            }
+            row.identity = {**row.identity, "accounts": names}
             return {"access_tokens": access_tokens}
 
     @classmethod
-    async def list_accounts(cls) -> dict[str, str]:
-        """The name of each account of the card by its ID, while the grant of the install
-        holds the tokens."""
+    async def list_granted_accounts(cls) -> dict[str, str]:
+        """The name of each account of the card by its ID, in the order of the names, while
+        the grant of the install holds the tokens."""
         accounts = {}
         if await cls.get_grant():
             row = await cls.get()
-            accounts = dict(sorted(row.identity["accounts"].items()))
+            names = row.identity["accounts"]
+            accounts = {account: names[account] for account in sorted(names, key=names.get)}
         return accounts
 
     @classmethod
