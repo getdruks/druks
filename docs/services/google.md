@@ -86,9 +86,15 @@ A subject can be longer than an input of type `text` holds, so the editor
 reads `subject` with an input of type `markdown`. In a Workflow file that you
 write by hand, give `subject` the type `markdown` too.
 
-Any new message in the Inbox can start a run, including a newsletter.
-A label change alone, such as a move from Spam to Inbox, starts no run.
-To select one exact sender before a run starts, use the **YAML** tab.
+Each new mail that the mailbox receives can start a run, in the Inbox or not.
+A mail that a Gmail filter archives or moves under a label starts a run too,
+such as a newsletter. A sent mail, a draft, and a mail in Spam or in Trash
+start no run. A mail that you send to your own address is in the Inbox too, so
+it starts a run. A label change alone, such as a move from Spam to Inbox,
+starts no run.
+
+To select the mail before a run starts, use the **YAML** tab. The `when` of
+the event can filter by `sender`, `subject` or `thread_id`.
 
 ```yaml
 runs:
@@ -97,13 +103,34 @@ runs:
       when: "{{ event.sender == 'billing@example.com' }}"
 ```
 
+### Start a run only for the mail of the Inbox
+
+A workflow on `gmail.email_received` also starts on mail that a filter
+archives. To get only the mail of the Inbox, replace the watcher of Gmail with
+a copy that reads the label `INBOX`:
+
+1. As an admin, open **Studio → Watchers** and select **Gmail new emails**.
+2. Select **Open the file**, then **Copy**.
+3. Add this line at the end of the file, and change nothing else:
+
+   ```yaml
+   with: {label: INBOX}
+   ```
+
+4. Save the copy and restart Druks.
+
+The copy has the name and the event of the watcher of Gmail, so it replaces
+that watcher and goes on from its saved position. To get the watcher of Gmail
+back, delete the file of the copy in `<DRUKS_DATA_DIR>/manifests/` on the
+server and restart Druks. See [A Watcher file](/manifest-files#a-watcher-file).
+
 ### Watch one label
 
-The watcher of Gmail gives the new mail of the Inbox. To start a run for each
-mail that gets a label, also a mail that arrived before, put this Watcher file
-in `<DRUKS_DATA_DIR>/manifests/` on the server and restart Druks. It has a name
-and an event of its own, so it runs next to the watcher of Gmail. `label` is the
-name of a label or its ID.
+The watcher of Gmail gives each new mail one time, when the mailbox receives
+it. To start a run for each mail that gets a label, also a mail that arrived
+before, put this Watcher file in `<DRUKS_DATA_DIR>/manifests/` on the server
+and restart Druks. It has a name and an event of its own, so it runs next to
+the watcher of Gmail. `label` is the name of a label or its ID.
 
 ```yaml
 apiVersion: druks/v1
@@ -148,7 +175,7 @@ watcher runs in 24 hours.
 All workflows on the sign-in share one position. With no saved position,
 the first successful poll records the current point in Gmail history.
 Mail that arrives between approval and that poll starts no run. Each later
-poll reads the history of the Inbox after the saved position. It stops after
+poll reads the history of the mailbox after the saved position. It stops after
 about 50 changes, and the next poll goes on from there. A poll reads each
 record of Gmail's history whole, so it can give more than 50 mails.
 
@@ -608,10 +635,10 @@ with these calls of the
   `messageDeleted`, `labelAdded`, or `labelRemoved`. Each change is Gmail's
   JSON as it is, in the order of Gmail's history. With `label`, only the
   changes of mail under that label count.
-- `list_new_messages(position, label="INBOX")`, which returns
-  `(position, mails)`: the mail that arrived under `label` after `position`,
+- `list_new_messages(position, label=None)`, which returns
+  `(position, mails)`: the mail that arrived after `position`,
   each as `get_message(message_id, has_body=False)` gives it, and the position
-  after it
+  after it. With `label`, only the mail under that label counts
 - `get_message(message_id, *, has_body=True)`, one mail, or `None` when a
   person deleted it. It is a step call of the client: see
   [Read the body of a mail in a step](#read-the-body-of-a-mail-in-a-step)
@@ -641,6 +668,14 @@ the position of now and no change.
 `list_new_messages` returns each mail once, in the order of Gmail's history,
 and leaves out the mail that a person deleted since. Gmail can list a mail
 again later, so a later call can return the same mail again.
+
+With no `label`, `list_new_messages` returns each mail that the mailbox
+received, in the Inbox or not. It leaves out a mail under `SENT`, `DRAFT`,
+`SPAM` or `TRASH`, unless the mail is under `INBOX` too, as a mail that a
+person sends to their own address is. It reads these labels from the mail as
+it is at the time of the call. With `label`, it leaves out none of them:
+`label="INBOX"` returns only the mail of the Inbox, and `label="SPAM"` returns
+the mail in Spam.
 
 `get_message` reads the headers, the snippet and the text of a mail, not its
 attachments. With `has_body=False`, Gmail sends only the headers and the
