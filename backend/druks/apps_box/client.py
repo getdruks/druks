@@ -71,10 +71,11 @@ class BoxClient:
         """Give the box its files, and return its manifest."""
         return await self._request("/_druks/files", {"files": files}, method="PUT", timeout=120)
 
-    async def list_table_changes(self) -> dict:
-        """What the tables of the App files of the box need, as
-        ``tables.list_changes`` gives it."""
-        return await self._request("/_druks/tables", None, timeout=READ_SECONDS)
+    async def list_table_changes(self, core_revisions: dict[str, str]) -> dict:
+        """What the tables of the apps of the box need, as ``tables.list_changes`` and
+        ``tables.list_migrations`` give it."""
+        call = {"core_revisions": core_revisions}
+        return await self._request("/_druks/tables", call, timeout=READ_SECONDS)
 
     def hold_requests(self) -> None:
         """Let each later request wait, while core changes a table in a way that the box of

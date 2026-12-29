@@ -1,6 +1,6 @@
 """The Python packages that ``druks apps install`` takes from Git repositories. Web fetches
-the source, and keeps the wheels that a new apps box builds from it. Each later box installs
-the same wheels. Web runs no code of a package."""
+the source, and keeps the wheels that a new apps box builds from it. A later box with the same
+packages installs the same wheels. Web runs no code of a package."""
 
 import asyncio
 import base64
@@ -76,6 +76,25 @@ def list_folders(data_dir: Path, record: dict) -> list[Path]:
         _get_folder(data_dir) / package["wheel"] / constants.UNPACKED_FOLDER
         for package in record["packages"]
     ]
+
+
+def list_apps(folders: Iterable[Path]) -> set[str]:
+    """The name of each Python app in ``folders``, by its entry point."""
+    return {
+        entry.name
+        for distribution in importlib.metadata.distributions(path=[str(each) for each in folders])
+        for entry in distribution.entry_points
+        if entry.group == "druks.apps"
+    }
+
+
+def find_frontend(folders: Iterable[Path], package: str) -> Path | None:
+    """The built frontend of the app whose code is ``package``, a name that the box gave."""
+    if all(part.isidentifier() for part in package.split(".")):
+        for folder in folders:
+            dist = folder.joinpath(*package.split("."), "dist")
+            if (dist / "entry.js").is_file():
+                return dist
 
 
 def read_wheels(data_dir: Path, record: dict) -> dict[str, bytes]:

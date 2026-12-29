@@ -309,7 +309,11 @@ def main() -> None:
 
         try:
             sample = json.loads(Path(args.input).read_text()) if args.input else {}
-            loader.load_installed_apps(checked=manifests)
+            # Only the apps box has the code of some apps, and the step can need none of them.
+            errors = {} if settings.apps_box_image else None
+            loader.load_installed_apps(checked=manifests, errors=errors)
+            for name, error in (errors or {}).items():
+                print(f"The app {name} does not load here: {error}", file=sys.stderr)
             tried = asyncio.run(
                 check_step(
                     {path: manifests[path] for path in paths}, args.step, sample, args.account
@@ -397,7 +401,9 @@ def main() -> None:
 
     from .apps.loader import load_installed_apps
 
-    load_installed_apps()
+    # The code of the other apps can be only in the box. A developer has no box.
+    has_apps_box = bool(settings.apps_box_image) and args.command != "makemigrations"
+    load_installed_apps(has_apps_box=has_apps_box)
 
     if args.command == "init-db":
         run_migrations(
@@ -436,6 +442,18 @@ def main() -> None:
         from .registry import iter_apps
         from .sandbox.templates import prepare_sandbox_templates
 
+        if has_apps_box:
+            from .apps_box.exceptions import BoxDownError
+            from .apps_box.install import declare_running_apps
+
+            try:
+                declare_running_apps(settings)
+            except BoxDownError as error:
+                print(
+                    f"druks sandboxes: the apps box does not answer: {error}. For the "
+                    "sandboxes of its apps, run this command again when it does.",
+                    file=sys.stderr,
+                )
         for app in iter_apps():
             app.discover()
         asyncio.run(

@@ -4,7 +4,10 @@ import asyncio
 import base64
 import io
 import json
+import os
+import shutil
 import subprocess
+import sys
 import tarfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -19,17 +22,17 @@ BACKEND = """
 import json, zipfile
 from pathlib import Path
 
-NAME = "acme_guests-1.0"
+PROJECT = json.loads(Path("project.json").read_text())
+NAME = f"{PROJECT['name']}-1.0"
 
 
 def build_wheel(folder, config_settings=None, metadata_directory=None):
-    needs = json.loads(Path("needs.json").read_text())
-    metadata = ["Metadata-Version: 2.1", "Name: acme-guests", "Version: 1.0"]
-    metadata += [f"Requires-Dist: {need}" for need in needs]
+    metadata = ["Metadata-Version: 2.1", f"Name: {PROJECT['name']}", "Version: 1.0"]
+    metadata += [f"Requires-Dist: {need}" for need in PROJECT["needs"]]
     tags = ["Wheel-Version: 1.0", "Root-Is-Purelib: true", "Tag: py3-none-any"]
     files = {
-        "acme_guests/__init__.py": "",
-        "acme_guests/routes.py": Path("routes.py").read_text(),
+        **{str(path): path.read_text() for path in Path(PROJECT["name"]).rglob("*.*")},
+        f"{NAME}.dist-info/entry_points.txt": PROJECT["entry_points"],
         f"{NAME}.dist-info/METADATA": "\\n".join(metadata) + "\\n",
         f"{NAME}.dist-info/WHEEL": "\\n".join(tags) + "\\n",
     }
@@ -57,6 +60,43 @@ async def read_greeting() -> str:
     return {greeting!r}
 """
 
+# The example of the docs of a Service file and its watcher, with the cron of a test.
+ORDERS_SERVICE = """\
+apiVersion: druks/v1
+kind: Service
+name: acme_orders
+host: orders.acme.example
+secrets:
+  - name: api_key
+    label: API key
+    header: X-Api-Key
+"""
+ORDERS_WATCHER = """\
+apiVersion: druks/v1
+kind: Watcher
+name: acme-new-orders
+watches: acme_orders
+runs:
+  onSchedule: "0 0 1 1 *"
+emits:
+  name: acme_orders.order_created
+  label: A new order arrives
+  fields: [order_id, customer, url]
+run: |
+  async def poll(orders, position):
+      page = await orders.request("GET", "/orders", params={"after": position} if position else {})
+      return page["cursor"], page["orders"]
+"""
+INIT_DB = """
+import sys
+from druks import cli, database
+
+# The load of the apps comes before this.
+cli.run_migrations = database.run_migrations = print
+sys.argv = ["druks", "init-db"]
+cli.main()
+"""
+
 
 def run_git(repository: Path, *arguments: str) -> str:
     author = ("-c", "user.name=Ada", "-c", "user.email=ada@example.com")
@@ -68,19 +108,38 @@ def run_git(repository: Path, *arguments: str) -> str:
 def commit_package(repository: Path, greeting: str, dependencies: list[str] | None = None) -> str:
     """Commit the package ``acme_guests``, whose route answers ``greeting``, and return the
     id of the commit."""
+    files = {"__init__.py": "", "routes.py": ROUTES.format(greeting=greeting)}
+    return commit_files(repository, "acme_guests", files, dependencies=dependencies)
+
+
+def commit_files(
+    repository: Path,
+    package: str,
+    files: dict[str, str],
+    *,
+    dependencies: list[str] | None = None,
+    entry_points: str = "",
+) -> str:
+    """Commit ``package`` with exactly ``files``, and return the id of the commit."""
     if not repository.exists():
         repository.mkdir()
         run_git(repository, "init", "--quiet")
-    files = {
+    shutil.rmtree(repository / package, ignore_errors=True)
+    project = {
+        "name": package,
+        "needs": ["druks", *(dependencies or [])],
+        "entry_points": entry_points,
+    }
+    texts = {f"{package}/{name}": text for name, text in files.items()} | {
         "pyproject.toml": PROJECT,
         "backend.py": BACKEND,
-        "needs.json": json.dumps(["druks", *(dependencies or [])]),
-        "routes.py": ROUTES.format(greeting=greeting),
+        "project.json": json.dumps(project),
     }
-    for name, text in files.items():
+    for name, text in texts.items():
+        (repository / name).parent.mkdir(parents=True, exist_ok=True)
         (repository / name).write_text(text)
-    run_git(repository, "add", ".")
-    run_git(repository, "commit", "--quiet", "--message", greeting)
+    run_git(repository, "add", "--all")
+    run_git(repository, "commit", "--quiet", "--message", "A version")
     return run_git(repository, "rev-parse", "HEAD")
 
 
@@ -92,7 +151,7 @@ async def test_the_source_is_the_one_of_the_commit(tmp_path):
     source = await packages.fetch_source(f"file://{repository}", first, "")
 
     with tarfile.open(fileobj=io.BytesIO(source)) as archive:
-        assert "'Hello'" in archive.extractfile("routes.py").read().decode()
+        assert "'Hello'" in archive.extractfile("acme_guests/routes.py").read().decode()
 
 
 async def test_an_older_server_gives_a_commit_that_no_branch_ends_at(tmp_path, monkeypatch):
@@ -181,3 +240,48 @@ def test_a_wheel_with_the_name_of_another_path_is_refused(tmp_path, name):
 def test_only_a_package_that_an_install_added_can_go_away(tmp_path):
     with pytest.raises(InstallError, match="No install added the package acme"):
         packages.remove_package(packages.read_record(tmp_path), "acme")
+
+
+async def test_a_command_loads_an_app_file_whose_package_only_the_box_has(tmp_path):
+    """A watcher makes the load import each app, which this Python cannot do here."""
+    manifests = tmp_path / "manifests"
+    manifests.mkdir()
+    (manifests / "guests.yaml").write_text(
+        "apiVersion: druks/v1\nkind: App\nname: guests\ndescription: Greets.\npython: acme_guests\n"
+    )
+    (manifests / "orders.yaml").write_text(ORDERS_SERVICE)
+    (manifests / "watcher.yaml").write_text(ORDERS_WATCHER)
+    record = {"druks": "", "packages": [{"wheel": "a1"}], "wheels": {"a1": "a.whl"}}
+    package = packages.list_folders(tmp_path, record)[0] / "acme_guests"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    packages.save_record(tmp_path, record)
+    (tmp_path / "druks.toml").write_text("[apps.field_notes]\nenabled = false\n")
+
+    done = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-c", INIT_DB],
+        env=os.environ
+        | {
+            "DRUKS_CONFIG": str(tmp_path / "druks.toml"),
+            "DRUKS_DATA_DIR": str(tmp_path),
+            "DRUKS_DATABASE_URL": "postgresql+psycopg://localhost/none",
+            "DRUKS_APPS_BOX_IMAGE": "the image of Druks",
+        },
+        capture_output=True,
+        text=True,
+    )
+
+    assert not done.returncode, done.stderr
+
+
+@pytest.mark.parametrize(
+    "package, has_frontend",
+    [("acme.ledger", True), ("acme", False), ("../acme/ledger", False), ("/acme", False)],
+)
+def test_only_a_package_name_finds_a_frontend(tmp_path, package, has_frontend):
+    dist = tmp_path / "acme" / "ledger" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "entry.js").touch()
+
+    assert packages.find_frontend([tmp_path], package) == (dist if has_frontend else None)

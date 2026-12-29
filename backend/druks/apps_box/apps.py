@@ -4,9 +4,11 @@ import asyncio
 import importlib.util
 import logging
 import sys
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 from importlib.machinery import ModuleSpec
+from pathlib import Path
 from types import ModuleType
 
 from blinker import signal
@@ -37,6 +39,7 @@ from .copies import read_current
 from .errors import dump_error, load_error
 from .events import connect_events
 from .exceptions import BoxDownError
+from .packages import find_frontend
 from .routes import join_openapi, make_router
 from .schemas import AnyInput
 from .webhooks import declare_webhook
@@ -44,9 +47,10 @@ from .webhooks import declare_webhook
 logger = logging.getLogger(__name__)
 
 
-def declare_apps(box: BoxClient, manifest: dict) -> None:
+def declare_apps(box: BoxClient, manifest: dict, package_folders: Sequence[Path] = ()) -> None:
     """Make the App class of each app of ``manifest`` that loaded in ``box``, its webhooks, and
     the Workflow class of each workflow, and listen to the events that they take.
+    ``package_folders`` holds the files of the packages of the box, for their frontends.
     ``register_workflows()`` then gives the workflows to DBOS."""
     for app in manifest["apps"]:
         if app["status"] != "loaded":
@@ -74,6 +78,9 @@ def declare_apps(box: BoxClient, manifest: dict) -> None:
                 ],
                 "get_routers": classmethod(partial(_get_routers, app)),
                 "on_startup": classmethod(_set_held_timers),
+                "frontend_dist": classmethod(
+                    partial(_get_frontend, find_frontend(package_folders, app["package"]))
+                ),
                 **pages.declare_pages(app),
                 **instructions.declare_services(app["services"]),
             },
@@ -115,16 +122,22 @@ def _get_routers(manifest: dict, app: type[App], modules: list[ModuleType]) -> l
     ]
 
 
+def _get_frontend(dist: Path | None, app: type[App]) -> Path | None:
+    return dist
+
+
 async def _set_held_timers(app: type[App]) -> None:
     """The ``on_startup`` of an app of a box."""
     await file_steps.enqueue_held_timers(await app.box.list_held_timers(app.name))
 
 
-def connect_box(api: FastAPI, box: BoxClient, manifest: dict) -> None:
+def connect_box(
+    api: FastAPI, box: BoxClient, manifest: dict, package_folders: Sequence[Path] = ()
+) -> None:
     """Give web the apps and the workflows of ``box``, and put the routes of the apps on
     ``api``. Call it before ``create_mcp_app()``, which reads the routes, and before
     ``Run.list_changed``, which cancels the runs of a workflow that web does not know."""
-    declare_apps(box, manifest)
+    declare_apps(box, manifest, package_folders)
     watchers.configure_box(box)
     # No app can have the name "workflows".
     documents = {"workflows": manifest["openapi"]}

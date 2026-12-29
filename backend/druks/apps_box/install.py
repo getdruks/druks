@@ -10,6 +10,8 @@ import json
 import logging
 import sys
 import time
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -35,12 +37,12 @@ from druks.mcp.server import check_agent_tools, refresh_tools
 from druks.settings import Settings, get_settings
 
 from . import boxes, constants, packages, secrets, signature
-from .apps import connect_box
+from . import tables as app_tables
+from .apps import connect_box, declare_apps
 from .client import BoxClient
 from .database import get_tables_url
 from .events import connect_events, disconnect_events
 from .exceptions import BoxDownError, InstallError
-from .tables import apply_changes, check_changes, examine_changes
 
 logger = logging.getLogger(__name__)
 
@@ -125,21 +127,31 @@ def read_manifest(settings: Settings, box: dict) -> dict:
     raise BoxDownError(f"HTTP {answer.status_code} with no signature of the box")
 
 
+def declare_running_apps(settings: Settings) -> None:
+    """Declare the apps of the box that runs in a command of ``druks``, which serves no
+    route. Nothing before the first install. Raise ``BoxDownError`` as ``read_manifest``
+    does."""
+    if box := read_box(settings):
+        declare_apps(_make_client(settings, box), read_manifest(settings, box))
+
+
 def connect_running_box(api: FastAPI, settings: Settings, box: dict, manifest: dict) -> None:
     """Declare the apps of ``manifest``, which the running ``box`` gave, while web starts:
     before it builds its tools, and before DBOS recovers the runs."""
     global _client, _declared
     _client = _make_client(settings, box)
-    _declared = _declare(api, manifest)
+    record = packages.read_record(settings.data_dir)
+    _declared = _declare(api, manifest, packages.list_folders(settings.data_dir, record))
 
 
-def _declare(api: FastAPI, manifest: dict) -> dict:
-    """Declare the apps of ``manifest`` in web, and return each thing that this adds."""
+def _declare(api: FastAPI, manifest: dict, package_folders: list[Path]) -> dict:
+    """Declare the apps of ``manifest`` in web, with the frontends of ``package_folders``, and
+    return each thing that this adds."""
     workflows_before = registry.workflow_registry.all()
     instructions_before = registry.instruction_registry.all()
     webhooks_before = registry.webhook_registry.all()
     routes = list(api.router.routes)
-    connect_box(api, _client, manifest)
+    connect_box(api, _client, manifest, package_folders)
     added = [route for route in api.router.routes if all(route is not old for old in routes)]
     # A route that comes after the one for each unknown path never answers.
     where = next(
@@ -217,10 +229,15 @@ def declare_watchers(manifests: dict[Path, spec.Manifest]) -> None:
 
 
 def switch_to_box(
-    api: FastAPI, box: dict, manifest: dict, manifests: dict[Path, spec.Manifest]
+    api: FastAPI,
+    box: dict,
+    manifest: dict,
+    manifests: dict[Path, spec.Manifest],
+    package_folders: list[Path],
 ) -> None:
     """Let the running web use ``box``, which answered ``manifest`` to the files of
-    ``manifests``. ``_refresh_web`` then updates the tools, the schedules and the runs.
+    ``manifests``, with the frontends of ``package_folders``. ``_refresh_web`` then updates
+    the tools, the schedules and the runs.
 
     Nothing awaits here, so no request sees a half of the change. A failure leaves web on
     the box of before."""
@@ -233,7 +250,7 @@ def switch_to_box(
         _client = client
     try:
         _remove_declared(api)
-        _declared = _declare(api, manifest)
+        _declared = _declare(api, manifest, package_folders)
         for file in manifests.values():
             if file.kind == "Service":
                 # The class of the file takes the place of the one that web holds.
@@ -249,10 +266,6 @@ def switch_to_box(
     except BaseException:
         _restore_state(api, state)
         raise
-    finally:
-        if _client:
-            # The requests that waited for a change of the tables go to the box of now.
-            _client.release_requests()
 
 
 def _read_state(api: FastAPI) -> dict:
@@ -387,27 +400,48 @@ async def _install_packages(
 
 
 async def _change_tables(
-    client: BoxClient, manifests: dict[Path, spec.Manifest], *, is_confirmed: bool
+    client: BoxClient,
+    manifests: dict[Path, spec.Manifest],
+    switch: Callable[[], None],
+    *,
+    is_confirmed: bool,
 ) -> dict:
     """Run the changes of the tables that the new box of ``client`` lists for the App files
-    of ``manifests``, in one transaction of the apps database. Return their SQL and the
-    backups of the tables that core made first. A finding of Squawk refuses the changes,
-    unless the operator confirmed them.
+    of ``manifests`` and the migrations of the Python apps, in one transaction of the apps
+    database. Return their SQL and the backups of the tables that core made first. A finding
+    of Squawk refuses the changes, unless the operator confirmed them.
+
+    ``switch`` moves web to the new box before the commit. When it fails, no table changes,
+    so the box of before still fits them.
 
     The box of before serves while core adds a table or a column that takes an empty value.
     For each other change, the requests to it wait until web uses the new box."""
-    listed = await client.list_table_changes()
+    async with durable_engine.step_session() as session:
+        core_revisions = await app_tables.read_core_revisions(await session.connection())
+    listed = await client.list_table_changes(core_revisions)
     if listed["refusals"]:
         raise InstallError("\n".join(listed["refusals"]))
     for line in listed["kept"]:
         logger.info(line)
     changes = listed["changes"]
+    migrations = listed["migrations"]
+    # Core keeps the rows that an app brings from there, so no change of a move loses one.
+    examined = [
+        {
+            "kind": "migration",
+            "sql": migration["changes"],
+        }
+        for migration in migrations
+        if not migration["is_moved"]
+    ]
     backups = []
     tables_engine = create_async_engine(get_tables_url(get_settings()), poolclass=NullPool)
     try:
         # The names of the apps come from the check of core, and not from the box.
-        check_changes(changes, [file.name for file in manifests.values() if file.kind == "App"])
-        findings = "\n".join(await examine_changes(changes))
+        app_tables.check_changes(
+            changes, [file.name for file in manifests.values() if file.kind == "App"]
+        )
+        findings = "\n".join(await app_tables.examine_changes([*changes, *examined]))
         if findings and not is_confirmed:
             raise InstallError(
                 f"Squawk found a risk in the changes of the tables:\n{findings}\n"
@@ -416,11 +450,21 @@ async def _change_tables(
             )
         if findings:
             logger.warning("The operator confirmed these findings of Squawk:\n%s", findings)
-        if _client and any(change["kind"] not in constants.SAFE_KINDS for change in changes):
+        if _client and (
+            any(change["kind"] not in constants.SAFE_KINDS for change in changes)
+            # Core does not know what a migration does.
+            or any(migration["changes"] for migration in migrations)
+        ):
             _client.hold_requests()
-        if changes:
+        if changes or migrations:
             async with durable_engine.step_session() as session, tables_engine.begin() as apps:
-                backups = await apply_changes(await session.connection(), apps, changes)
+                core = await session.connection()
+                backups = await app_tables.apply_changes(core, apps, changes)
+                keys = secrets.get_encryption_keys(get_settings())
+                backups += await app_tables.apply_migrations(core, apps, migrations, keys)
+                switch()
+        else:
+            switch()
     except TableChangeError as error:
         raise InstallError(str(error)) from error
     except OperationalError as error:
@@ -432,7 +476,14 @@ async def _change_tables(
     finally:
         await tables_engine.dispose()
     return {
-        "table_changes": [statement for change in changes for statement in change["sql"]],
+        "table_changes": [
+            *(statement for change in changes for statement in change["sql"]),
+            *(
+                statement
+                for migration in migrations
+                for statement in [*migration["new"], *migration["changes"]]
+            ),
+        ],
         "table_backups": backups,
     }
 
@@ -471,11 +522,19 @@ async def install(
         record = packages.read_record(settings.data_dir)
         source = b""
         if removed_package:
+            folders = packages.list_folders(settings.data_dir, record)
             record = packages.remove_package(record, removed_package)
+            kept = packages.list_folders(settings.data_dir, record)
+            named = (packages.list_apps(folders) - packages.list_apps(kept)) & set(settings.apps)
+            if named:
+                raise InstallError(
+                    f"druks.toml names the app {min(named)} of the package {removed_package}. "
+                    f"Remove [apps.{min(named)}] and start web again, then remove the package."
+                )
         if repository:
             source = await packages.fetch_source(repository, commit, token)
             record = packages.drop_repository(record, repository)
-        if not (removed_package or repository):
+        if not repository:
             # A refusal of a file then needs no box.
             manifests = await _check_folder(settings, record)
             files = read_files(folder)
@@ -490,7 +549,7 @@ async def install(
                 )
                 new_box["release"] = packages.get_release(record["wheels"])
                 client = _make_client(settings, new_box)
-            if removed_package or repository:
+            if repository:
                 manifests = await _check_folder(settings, record)
                 files = read_files(folder)
             try:
@@ -509,9 +568,19 @@ async def install(
                         for name, error in failed_apps.items()
                     )
                 )
-            tables = await _change_tables(client, manifests, is_confirmed=is_confirmed)
             old_box = read_box(settings)
-            switch_to_box(api, new_box, manifest, manifests)
+            folders = packages.list_folders(settings.data_dir, record)
+            switch = partial(switch_to_box, api, new_box, manifest, manifests, folders)
+            state = _read_state(api)
+            try:
+                tables = await _change_tables(client, manifests, switch, is_confirmed=is_confirmed)
+            except BaseException:
+                if _declared is not state["declared"]:
+                    # The commit failed after the switch.
+                    _restore_state(api, state)
+                raise
+            # The requests that waited for a change of the tables go to the box of now.
+            _client.release_requests()
         except BaseException:
             if _client:
                 _client.release_requests()
@@ -576,8 +645,10 @@ async def ensure_box(api: FastAPI) -> None:
             logger.info("The apps box runs: %s", await install(api, is_strict=False))
         else:
             # The start of web did not reach the box, which runs.
-            manifests = await _check_folder(settings, packages.read_record(settings.data_dir))
-            switch_to_box(api, box, await client.get_manifest(), manifests)
+            record = packages.read_record(settings.data_dir)
+            manifests = await _check_folder(settings, record)
+            folders = packages.list_folders(settings.data_dir, record)
+            switch_to_box(api, box, await client.get_manifest(), manifests, folders)
             await _refresh_web(api)
     except Exception:
         logger.exception(

@@ -25,7 +25,7 @@ from .packages import check_size, get_release
 from .polls import poll
 from .runs import take_step
 from .signature import HEALTH_PATH, PROTOCOL, SignatureMiddleware
-from .tables import list_changes
+from .tables import list_changes, list_migrations
 from .wheels import install_wheels
 
 # The box writes each file in a folder, so a name holds no path.
@@ -160,11 +160,17 @@ def create_app(release_name: str) -> SignatureMiddleware:
         return release.get_manifest()
 
     @app.post("/_druks/tables")
-    async def post_tables() -> dict:
-        """What the tables of the App files need. Core runs the changes."""
-        release.get_manifest()
+    async def post_tables(
+        core_revisions: Annotated[dict[str, str], Body(embed=True)],
+    ) -> dict:
+        """What the tables of the App files and of the Python apps need. Core runs the
+        changes."""
+        apps = [app["name"] for app in release.get_manifest()["apps"] if app["status"] == "loaded"]
         async with engine.connect() as connection:
-            return await connection.run_sync(list_changes)
+            listed = await connection.run_sync(list_changes)
+            written = await connection.run_sync(list_migrations, apps, core_revisions)
+        refusals = listed["refusals"] + written["refusals"]
+        return listed | written | {"refusals": refusals}
 
     @app.post("/_druks/requests")
     async def post_request(request: schemas.RouteRequest) -> dict:

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from druks import models, registry, services
 from druks.apps import App
-from druks.apps_box.packages import list_folders, read_record
+from druks.apps_box.packages import list_apps, list_folders, read_record
 from druks.manifests.check import check_manifests
 from druks.settings import get_settings
 
@@ -66,6 +66,7 @@ def load_installed_apps(
     register_enabled_services(
         {slug for slug, table in settings.services.items() if table.get("enabled", True)}
     )
+    package_folders = list_folders(settings.data_dir, read_record(settings.data_dir))
     manifests = checked
     if manifests is None:
         discover_apps(errors)
@@ -73,9 +74,9 @@ def load_installed_apps(
         manifests = check_manifests(
             [],
             installation=folder if folder.is_dir() else None,
-            package_folders=list_folders(settings.data_dir, read_record(settings.data_dir)),
+            package_folders=package_folders,
         )
-    installed = {entry.name for entry in entry_points(group=_GROUP)}
+    installed = {entry.name for entry in entry_points(group=_GROUP)} | list_apps(package_folders)
     files = {manifest.name: path for path, manifest in manifests.items() if manifest.kind == "App"}
     for name in tables:
         if name not in installed | set(files):
@@ -263,6 +264,7 @@ def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
     override them."""
     # Local, matching get_routers: the loader stays importable headlessly.
     from fastapi import Depends
+    from fastapi.staticfiles import StaticFiles
 
     from druks.accounts.dependencies import current_account
     from druks.chat.dependencies import current_conversation
@@ -283,7 +285,11 @@ def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
     dist = app.frontend_dist()
     if dist:
         # /app, not /api: unknown /api/* paths stay JSON 404s.
-        api.frontend(f"/app/{app.name}", directory=dist)
+        if app.box:
+            # An install removes this route again, and a frontend route of FastAPI stays.
+            api.mount(f"/app/{app.name}", StaticFiles(directory=dist))
+        else:
+            api.frontend(f"/app/{app.name}", directory=dist)
 
 
 def load(api: "FastAPI") -> None:

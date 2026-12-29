@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -51,7 +52,8 @@ def run_migrations(database_url: str, apps_database_url: str) -> None:
 
 
 def list_migration_histories(database_url: str):
-    """Each history of the core database: its app (None for core), version table, config."""
+    """The history of core and of each installed app: its app (None for core), version table,
+    config."""
     core = Config(str(_ALEMBIC_INI))
     core.set_main_option("sqlalchemy.url", database_url)
     histories = [(None, "alembic_version", core)]
@@ -147,9 +149,15 @@ def get_app_metadata(app: "type[App]") -> MetaData:
     return scoped
 
 
+# The keys for the encrypted columns in place of those of the settings, while core writes the
+# rows of an app for the apps box.
+encryption_keys = ContextVar("encryption_keys", default="")
 # Every encrypted column reads its keys from the settings at each use. The
 # HKDF info predates the library and must never change: stored rows carry it.
-configure(lambda: get_settings().secrets_key.get_secret_value(), info=b"druks-secrets-v1")
+configure(
+    lambda: encryption_keys.get() or get_settings().secrets_key.get_secret_value(),
+    info=b"druks-secrets-v1",
+)
 
 
 def create_engine_from_url(database_url: str):
