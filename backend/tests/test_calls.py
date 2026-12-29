@@ -248,7 +248,7 @@ async def test_a_number_skips_removed_apps_and_apps_that_lost_their_guest_fields
 
     _, prompt, tools = await service.get_agent(druks_db, caller)
     assert tools == ()
-    assert "You have no tool for this person's requests." in prompt
+    assert "You have no tools here, so you can only talk." in prompt
     response = await druks_client.put(f"/api/agents/{agent.id}", json=phone_agent)
     assert response.json()["channels"][0]["guestApps"] == []
     assert channel.guest_apps == ["removed", "team_books"]
@@ -322,7 +322,7 @@ async def test_the_guest_prompt_names_the_apps_and_the_rows_a_caller_can_use(
 
     assert "reading_room" in prompt
     assert "Follows what each peer ships." in prompt
-    assert "only this person's rows" in prompt
+    assert "only this guest's own data" in prompt
 
 
 async def test_the_key_of_a_number_reaches_only_the_rows_of_the_caller(
@@ -437,7 +437,7 @@ async def test_an_agents_number_answers_with_the_guest_agent_and_channel_instruc
 
     prompt = pickup["prompt"]
     assert prompt.startswith(await render_prompt("chat/bots/guest.md", apps=[]))
-    assert "You have no tool for this person's requests." in prompt
+    assert "You have no tools here, so you can only talk." in prompt
     assert prompt.index(conversation.agent.prompt) < prompt.index(channel["instructions"])
     assert prompt.endswith(f"{INTERNAL_MESSAGES_PROMPT}\n\n{CALL_PROMPT}")
     key = await PersonalAccessToken.authenticate(druks_db, pickup["mcp"]["bearer"])

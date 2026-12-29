@@ -1256,7 +1256,7 @@ async def test_slack_instructions_follow_the_agent_outside_its_room_only_in_slac
     _, schedule_prompt, _ = await service.get_agent(druks_db, thread)
 
     assert (
-        f"{agent.prompt}\n\nIn this conversation, follow these instructions too.\nLink the thread."
+        f"{agent.prompt}\n\nOn this channel, also follow these instructions:\nLink the thread."
         in slack_prompt
     )
     assert "Ask for a name." not in slack_prompt
