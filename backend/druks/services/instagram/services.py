@@ -11,7 +11,7 @@ class Instagram(MetaOauth):
     """The Instagram professional accounts of the Facebook Pages of the person who installed.
     The grant holds the access token of the Page of each account, and no token of the person."""
 
-    description = "Answers messages and comments on your professional accounts."
+    description = "Publishes posts and answers comments and messages on your professional accounts."
     docs = "https://docs.druks.ai/services/meta#connect-the-instagram-accounts"
     required = False
 

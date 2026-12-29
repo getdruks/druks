@@ -33,6 +33,9 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Added
 
+- A step of a manifest file publishes a post with `facebook_pages.publish_post`
+  or `instagram.publish_post`. It gives the key that comments carry, the
+  permanent address of the post and the time when Meta published it.
 - An event in `runs.onEvent` of a manifest file takes `actor`. The workflow
   starts as the person whose id `actor` gives, or one time for each id of a
   list, in place of the sender of the event.

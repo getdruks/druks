@@ -47,6 +47,7 @@ from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.models import Run
 from druks.events.routes import router as events_router
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
+from druks.files.routes import external_router as files_external_router
 from druks.files.routes import router as files_router
 from druks.harnesses import connections
 from druks.harnesses.exceptions import AgentConfigError, CatalogError
@@ -383,8 +384,9 @@ async def _unhandled_exception_handler(
 # router authenticates a box's grant bearer and nothing else.
 _identity_gate = [Depends(current_account), Depends(current_conversation)]
 app.include_router(health_router)
-# This goes before the webhook catch-all ({hook_path:path}), because the declaration
+# These go before the webhook catch-all ({hook_path:path}), because the declaration
 # order is the match order.
+app.include_router(files_external_router)
 app.include_router(notifications_external_router)
 app.include_router(webhooks_router)
 app.include_router(auth_router)

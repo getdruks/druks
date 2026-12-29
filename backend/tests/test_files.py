@@ -14,6 +14,7 @@ from druks.models import Base
 from druks.sandbox.exceptions import SandboxDownloadError
 from druks.sandbox.host import Host
 from druks.schemas import InstructionOutput
+from druks.settings import get_settings
 from druks.testing import seed_call, seed_run
 from sqlalchemy import Integer, select
 from sqlalchemy.exc import IntegrityError
@@ -88,6 +89,14 @@ async def test_create_stores_an_upload_and_its_record(druks_db):
     )
     assert record.sha256 == hashlib.sha256(b"jpeg bytes").hexdigest()
     assert await file.read_bytes() == b"jpeg bytes"
+
+
+def test_a_public_link_needs_a_public_address(monkeypatch):
+    monkeypatch.setattr(get_settings().urls, "endpoint", "")
+    monkeypatch.setattr(get_settings().urls, "webhook_host", "")
+
+    with pytest.raises(FileUnavailableError, match="webhook_host"):
+        File(id="clip").get_public_url()
 
 
 async def test_create_refuses_an_oversized_upload(monkeypatch):

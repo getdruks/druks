@@ -1,8 +1,11 @@
+from asyncio import sleep
+from collections.abc import AsyncIterator
 from typing import ClassVar
 from urllib.parse import quote
 
 import httpx
 
+from druks.files import File
 from druks.services.client import ServiceClient
 
 from .constants import GRAPH_VERSION
@@ -56,6 +59,7 @@ class MetaAccountsClient(MetaClient):
     request of an account only with that token."""
 
     uncovered_account_fix: ClassVar[str]
+    picture_types: ClassVar[tuple[str, ...]]
 
     def __init__(self, access_tokens: dict[str, str]) -> None:
         self.access_tokens = access_tokens
@@ -92,3 +96,28 @@ class MetaAccountsClient(MetaClient):
                 f"{self.name} covers no account {account}. {self.uncovered_account_fix}"
             )
         return {"Authorization": f"Bearer {self.access_tokens[account]}"}
+
+    def _check_post_media(self, file: File | None, cover: File | None) -> None:
+        """Refuse a file or a cover that the network does not take, before a request."""
+        pictures = ", ".join(self.picture_types)
+        videos = ("video/mp4", "video/quicktime")
+        if file and file.content_type not in (*self.picture_types, *videos):
+            raise MetaError(
+                f"The file has type '{file.content_type}'. Give {self.name} a picture "
+                f"({pictures}) or a video (MP4 or MOV)."
+            )
+        if cover and (not file or file.content_type not in videos):
+            raise MetaError("Only a video takes a cover. Give a video or omit the cover.")
+        if cover and cover.content_type not in self.picture_types:
+            raise MetaError(
+                f"The cover has type '{cover.content_type}'. Give {self.name} a picture "
+                f"({pictures})."
+            )
+
+    async def _poll_publication(self, account: str, path: str, **params) -> AsyncIterator[dict]:
+        """Read ``path`` of the account now, and then once a minute for five minutes. Meta
+        asks for that pace while it prepares a post."""
+        for attempt in range(6):
+            if attempt:
+                await sleep(60)
+            yield await self.request("GET", path, headers=self.get_headers(account), params=params)
