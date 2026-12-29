@@ -114,6 +114,16 @@ class SubjectBusy(AgentApiError):
         super().__init__(f"The subject already has active run {run_id}.")
 
 
+class SubjectDeleted(AgentApiError):
+    status_code = 409
+    code = "SUBJECT_DELETED"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "What this workflow worked on is deleted. Druks did not start the workflow again."
+        )
+
+
 class ToolNotAvailable(AgentApiError):
     # A route dependency raises it while its tool is off. The MCP server hides the tool
     # while a precondition, a dependency with no parameters, raises it.

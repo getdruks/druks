@@ -14,6 +14,7 @@ from druks.api.exceptions import (
     RunNotFound,
     RunNotLatest,
     SubjectBusy,
+    SubjectDeleted,
     agent_error_responses,
 )
 from druks.api.schemas import (
@@ -179,6 +180,7 @@ async def cancel_run(
         RunNotFailed("run-123"),
         ConversationDeleted(),
         SubjectBusy("run-456"),
+        SubjectDeleted(),
         RunNotLatest("run-123", "run-456"),
     ),
 )
@@ -195,8 +197,13 @@ async def retry_run(
     if run.state != RunState.FAILED.value:
         raise RunNotFailed(run_id)
 
+    label = run.workflow.get_label()
+    message = f"**{label}** started again."
     subject = await run.get_subject()
     if subject:
+        row = await run.workflow.subject.get_or_none(id=subject["id"])
+        if not row:
+            raise SubjectDeleted()
         latest = await Run.get_latest_for_subject(
             session, subject["type"], subject["id"], kind=run.kind
         )
@@ -204,18 +211,12 @@ async def retry_run(
             raise SubjectBusy(latest.id)
         if latest.id != run.id:
             raise RunNotLatest(run_id, latest.id)
+        message = f"**{label}** started again for {row.key}."
 
     if run.conversation_id:
         conversation = await Conversation.get_locked(session, run.conversation_id)
         if not conversation.is_active:
             raise ConversationDeleted()
-    label = run.workflow.get_label()
-    # A person can rename the row after the failure, and can remove it.
-    row = subject and await run.workflow.subject.get_or_none(id=subject["id"])
-    if row:
-        message = f"**{label}** started again for {row.key}."
-    else:
-        message = f"**{label}** started again."
     return RetryRunResponse(run=await run.retry(), message=message)
 
 
