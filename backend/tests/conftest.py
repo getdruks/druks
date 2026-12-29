@@ -29,6 +29,7 @@ from druks.durable.engine import _QUEUES, _workflow_schedules
 from druks.durable.enums import AgentCallStatus
 from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import steps
+from druks.manifests.tables import change_file_tables
 from druks.mcp.catalog import mcp_server_registry
 from druks.models import Base
 from druks.registry import (
@@ -368,6 +369,13 @@ def snapshot_webhooks() -> Callable[[], None]:
             items.update(found | of_services)
 
     return restore
+
+
+def change_app_file_tables(connection) -> None:
+    """Bring the tables of each App file to its file, as ``druks init-db`` does."""
+    for app_class in app_registry.all():
+        if app_class.manifest:
+            change_file_tables(connection, app_class)
 
 
 @pytest.fixture

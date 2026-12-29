@@ -30,6 +30,53 @@ class SavedFile(BaseModel, from_attributes=True):
     content_type: str
 
 
+class AccountCopy(BaseModel, from_attributes=True):
+    """The columns of an ``Account`` that the apps box gets."""
+
+    id: str
+    username: str
+    kind: str
+    role: str | None
+    timezone: str
+
+
+class SignInCopy(BaseModel, from_attributes=True):
+    """The columns of a ``VaultSecret`` that the apps box gets. None of them is secret."""
+
+    id: str
+    kind: str
+    audience: str
+    account_id: str | None
+    identity: dict
+    scopes: list[str] | None
+    apps: list[str]
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+    revoked_at: AwareDatetime | None
+
+
+class FileCopy(BaseModel, from_attributes=True):
+    """The columns of a ``FileRecord`` that the apps box gets."""
+
+    id: str
+    name: str
+    size: int
+    content_type: str
+    app: str
+    created_at: AwareDatetime
+    deleted_at: AwareDatetime | None
+
+
+class Copies(BaseModel):
+    """The rows of core that a request names. The box saves them before it does the request."""
+
+    accounts: list[AccountCopy] = []
+    sign_ins: list[SignInCopy] = []
+    files: list[FileCopy] = []
+    # For a page: when someone deleted each deleted file of the app, by the id of the file.
+    deleted_files: dict[str, AwareDatetime] = {}
+
+
 class Question(BaseModel):
     """What core asks the box while it runs an instruction or a script for the body: the
     text of the ``prompt``, or what the ``output`` of the agent or of the script means."""
@@ -56,6 +103,7 @@ class StepCall(BaseModel):
     # The type and the id of the subject. None for a run about nothing.
     subject: dict | None = None
     account_id: str
+    copies: Copies
     input: dict = {}
     # When the run first started, also after a retry, and when the last run of the workflow
     # on the subject that finished did. A workflow of a file reads them. The timezone is
@@ -103,16 +151,6 @@ class PollRequest(BaseModel):
     release: str
     position: JsonValue
     answers: list[dict]
-
-
-class Caller(BaseModel, from_attributes=True):
-    """The columns of an ``Account`` that the apps box gets of the caller."""
-
-    id: str
-    username: str
-    kind: str
-    role: str | None
-    timezone: str
 
 
 class RowRun(BaseModel):
@@ -171,7 +209,7 @@ class RouteRequest(BaseModel):
     body: Base64Bytes
     # None for a webhook.
     account_id: str | None
-    account: Caller | None = None
+    copies: Copies = Copies()
     # The first start then ends the route, because the person must confirm it first.
     refuses_starts: bool
     # The chat and the schedule that call the route. The box gives them back with a start.
@@ -213,6 +251,7 @@ class EventRequest(BaseModel):
     topic: str
     facts: dict
     account_id: str | None
+    copies: Copies
     delivery: WebhookDelivery | None
     published_at: AwareDatetime
     # The run that published it, as ``workflows.Cause``.
@@ -223,7 +262,6 @@ class EventRequest(BaseModel):
     sign_in: dict | None
     # What a ``RouteRequest`` says of the caller. An event has no caller and no chat.
     refuses_starts: ClassVar[bool] = False
-    account: ClassVar[None] = None
     needs: ClassVar[None] = None
     caller: ClassVar[dict] = {
         "conversation_id": None,
@@ -242,6 +280,7 @@ class SummariesRequest(RouteRequest):
 class CountsRequest(AppReference):
     """What core sends for the numbers beside the pages of an App file."""
 
-    account: Caller
+    account_id: str
+    copies: Copies
     # The ``subject_type`` and the ``subject_id`` of each question for the account.
     waiting: list[dict[str, str | None]]

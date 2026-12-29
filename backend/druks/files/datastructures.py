@@ -32,6 +32,13 @@ def get_url_signature(file_id: str, expires: int) -> str:
     return hmac.new(key, f"{file_id}:{expires}".encode(), hashlib.sha256).hexdigest()
 
 
+def _check_contents_are_here() -> None:
+    # The apps box imports the workflows, which import this module.
+    from druks.apps_box.replay import check_contents_are_here  # noqa: PLC0415
+
+    check_contents_are_here()
+
+
 class File:
     """A file that Druks stores under its ``id``. An agent's output names a file by its
     ``path`` in the workspace. Druks then pulls the file off the box and stores it.
@@ -70,6 +77,7 @@ class File:
 
     async def save(self, *, app: str, uploaded_by: str | None = None) -> None:
         """Store the content of a new file for the app and give the file its id."""
+        _check_contents_are_here()
         file_id = uuid7_str()
         storage = get_file_storage()
         temporary_file = storage.new_temp(file_id)
@@ -153,6 +161,7 @@ class File:
         return f"{base}{path}?expires={expires}&signature={signature}"
 
     async def _open(self) -> BinaryIO:
+        _check_contents_are_here()
         record = await db_session().get(FileRecord, self.id)
         if not record or record.deleted_at:
             raise FileUnavailableError(
@@ -191,6 +200,7 @@ class File:
         return remote
 
     async def delete(self) -> None:
+        _check_contents_are_here()
         record = await db_session().get(FileRecord, self.id)
         if not record:
             raise FileUnavailableError(f"file {self.id} does not exist. Pass a file that exists.")

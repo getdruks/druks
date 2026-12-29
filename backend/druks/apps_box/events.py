@@ -28,6 +28,7 @@ from druks.signals import matches
 from .actions import do_actions, event_number, notify_failure
 from .calls import to_json_value
 from .constants import EVENT_FAILED_REASON, EVENT_WORKFLOW, GIVE_UP_AFTER
+from .copies import read_copies
 
 logger = logging.getLogger(__name__)
 
@@ -169,9 +170,12 @@ async def _ask(app: str | None, workflow: str | None, event: dict) -> dict:
     if not owner:
         raise FatalError(f"Druks has no app and no Workflow file {app or workflow}.")
     sign_in = None
-    if sign_in_id := event["facts"].get("sign_in"):
-        async with step_session():
+    async with step_session() as session:
+        if sign_in_id := event["facts"].get("sign_in"):
             sign_in = await file_steps.read_sign_in(sign_in_id, [owner] if app else [])
+        copies = await read_copies(
+            session, accounts=[event["account_id"]], sign_ins=[sign_in.id] if sign_in else []
+        )
     return await owner.box.send_event(
         event
         | {
@@ -179,5 +183,6 @@ async def _ask(app: str | None, workflow: str | None, event: dict) -> dict:
             "app": app,
             "workflow": workflow,
             "sign_in": asdict(sign_in) if sign_in else None,
+            "copies": copies,
         }
     )

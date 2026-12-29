@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.accounts.models import Account
 from druks.apps.base import NAME_RE
 from druks.apps.settings import field_kind, field_multiline, get_redacted_problems
+from druks.apps_box.replay import check_accounts_are_here
 from druks.db import db_session
 from druks.durable.datastructures import Subject
 from druks.durable.schemas import SubjectSummary
@@ -617,6 +618,7 @@ class Service:
     @classmethod
     async def list_for_account(cls, account: Account) -> list[Connection]:
         """The account's live sign-ins, without declaring an app's scope requirements."""
+        check_accounts_are_here("list_for_account()")
         return [
             Connection(cls, row)
             for row in await VaultSecret.list_account_connections(
