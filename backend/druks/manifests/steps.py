@@ -2371,10 +2371,10 @@ async def check_listed(
     and ``start_listed`` does not start it."""
     listener = registry.get_workflow(listed["workflow"])
     try:
-        await actions.check_start(session, listener, listed["inputs"], row)
+        inputs = await actions.check_start(session, listener, listed["inputs"], row)
     except StartRefusedError as error:
         return listed | {"reason": str(error)}
-    return listed
+    return listed | {"inputs": inputs}
 
 
 async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[dict]:
@@ -2910,7 +2910,7 @@ async def save_row(
     try:
         values = body_model.model_validate(values).model_dump()
         await actions.check_agents(session, record, values)
-        await actions.check_granted_accounts(record.fields, values)
+        values = await actions.check_granted_accounts(record.fields, values)
         identity = {key.name: values[key.name]}
 
         if owner:
@@ -3305,7 +3305,7 @@ async def save_rows(
                         "Leave out the field or give null to empty it."
                     )
             await actions.check_agents(session, listed, changes)
-            await actions.check_granted_accounts(listed.fields, changes)
+            changes = await actions.check_granted_accounts(listed.fields, changes)
             new_rows.append(
                 {name: value for name, value in changes.items() if name in table.c}
                 | await actions.get_link_columns(session, module, table, links, records, changes)

@@ -2441,7 +2441,7 @@ async def test_an_edit_refuses_a_value_that_is_no_account_and_lists_the_accounts
     path = f"/api/channel_edit/actions/records/channel/{row}/edit"
     async with asgi_client(mount_app_files()) as client:
         saved = await client.patch(path, json={"facebook_pages": ["102", "101"]})
-        refused = await client.patch(path, json={"facebook_pages": ["101", "North"]})
+        refused = await client.patch(path, json={"facebook_pages": ["101", "West"]})
 
     assert saved.status_code == 200
     assert refused.status_code == 422
@@ -2533,7 +2533,9 @@ async def test_a_step_saves_no_listed_row_with_a_value_that_is_no_account(
     squad = records.Squad
     squad_id = await add_row(druks_db, squad, {"name": "core"})
 
-    with pytest.raises(FatalError, match="'tags' names 'studio', which is no account"):
+    with pytest.raises(
+        FatalError, match="'tags' holds 'attic', which is not the ID or the name of one account"
+    ):
         await save_rows(
             druks_db,
             records,
@@ -2542,14 +2544,40 @@ async def test_a_step_saves_no_listed_row_with_a_value_that_is_no_account(
             squad.records,
             owner=squad.record,
             owner_id=squad_id,
-            rows=[{"place": "Oslo", "tags": ["202", "studio"]}],
+            rows=[{"place": "Oslo", "tags": ["202", "attic"]}],
             original=[],
             changed={},
             failure="The step 'look'",
         )
 
 
-async def test_a_start_refuses_an_input_that_is_no_account_of_the_service(
+async def test_a_step_saves_the_id_of_an_account_that_it_gives_by_name(
+    manifests, granted_accounts, druks_db
+):
+    sightings = SIGHTINGS.replace("tags, type: text", "tags, type: instagram")
+    records = await load_records(manifests, druks_db, "named_sightings", sightings)
+    squad = records.Squad
+    squad_id = await add_row(druks_db, squad, {"name": "core"})
+
+    await save_rows(
+        druks_db,
+        records,
+        [],
+        squad.record.fields_by_name["sightings"],
+        squad.records,
+        owner=squad.record,
+        owner_id=squad_id,
+        rows=[{"place": "Oslo", "tags": ["202", "Studio"]}],
+        original=[],
+        changed={},
+        failure="The step 'look'",
+    )
+
+    sighting = (await druks_db.execute(select(records.Sighting.__table__))).mappings().one()
+    assert sighting["tags"] == ["202", "201"]
+
+
+async def test_a_start_takes_an_account_by_its_name_and_refuses_a_value_that_gives_none(
     manifests, granted_accounts, druks_db, monkeypatch
 ):
     publish = """
@@ -2568,11 +2596,11 @@ workflows:
     path = "/api/account_starts/actions/workflows/publish/start"
 
     async with asgi_client(mount_app_files()) as client:
-        refused = await client.post(path, json={"account": "studio"})
-        taken = await client.post(path, json={"account": "201"})
+        refused = await client.post(path, json={"account": "attic"})
+        taken = await client.post(path, json={"account": "Studio"})
 
     assert refused.status_code == 422
-    assert "'account' names 'studio', which is no account of Instagram" in refused.json()["detail"]
+    assert "'account' holds 'attic', which is not the ID or the name" in refused.json()["detail"]
     assert taken.status_code == 202
     assert [call.args for call in start.await_args_list] == [({"account": "201"},)]
 
