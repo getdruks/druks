@@ -1209,7 +1209,9 @@ async def check_accounts(record: spec.Record, row: dict) -> None:
             if unknown:
                 fix = f"Install {service.title} in Settings → Connections."
                 if accounts:
-                    listed = ", ".join(f"{name} ({key})" for key, name in accounts.items())
+                    listed = ", ".join(
+                        f"{name} ({account_id})" for account_id, name in accounts.items()
+                    )
                     fix = f"Give the ID of one of these accounts: {listed}."
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_CONTENT,

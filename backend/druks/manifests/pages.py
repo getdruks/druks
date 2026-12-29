@@ -721,7 +721,7 @@ async def get_form_field(
         return await get_sign_in_field(services[declaration.type], shared, default or "")
     if service := spec.list_account_services().get(declaration.type):
         accounts = await service.list_accounts()
-        options = [ui.Option(name, value=key) for key, name in accounts.items()]
+        options = [ui.Option(name, value=account_id) for account_id, name in accounts.items()]
         if not options:
             shared["help_text"] = f"Install {service.title} in Settings → Connections."
         if declaration.many:
@@ -1349,11 +1349,7 @@ async def get_lookups(
 
         owner_id = visible.c[record.link_column]
         if last:
-            column = listed.record.fields_by_name[last]
-            value = listed.get_field_value(column, visible, account)
-            accounts = {}
-            if service := account_services.get(column.type):
-                accounts = await service.list_accounts()
+            value = listed.get_field_value(listed.record.fields_by_name[last], visible, account)
             statement = (
                 select(owner_id, value)
                 .where(owner_id.in_(ids), value.is_not(None))
@@ -1362,7 +1358,7 @@ async def get_lookups(
             )
             lookups[name] = {}
             for row_id, value in await session.execute(statement):
-                lookups[name].setdefault(row_id, []).append(accounts.get(value) or value)
+                lookups[name].setdefault(row_id, []).append(value)
         elif has_chips:
             statement = (
                 select(owner_id, listed_row)
@@ -1587,7 +1583,8 @@ def get_cells(
         elif field.is_counted:
             cells[name] = get_value_cell(field, values[name], zone, day)
         elif name in lookups:
-            # An account that the service no longer covers shows the ID that the row holds.
+            # The names of the accounts of a service. An account that the service no longer
+            # covers shows the ID that the row holds.
             value = row.read_value(name)
             ids = (value or []) if field.many else [value]
             cells[name] = ui.TextValue(

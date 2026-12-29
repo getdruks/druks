@@ -7,5 +7,5 @@ class MetaError(DruksError):
     details."""
 
 
-class MetaInvalidParameter(MetaError):
+class MetaInvalidParameterError(MetaError):
     """Meta refused a parameter of the request (Graph API code 100)."""
