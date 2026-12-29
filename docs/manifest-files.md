@@ -4447,5 +4447,8 @@ from druks import ui
 from acme_reports.manifest import Report
 ```
 
+In an installation with [the apps box](deployment.md#install-a-python-package),
+`druks apps install` installs the package from a commit of a Git repository.
+
 The package registers no app of its own, so it has no `druks.apps` entry
 point. The App file is the app. Two App files cannot name one package.

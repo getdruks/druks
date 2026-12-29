@@ -16,6 +16,7 @@ import pydantic
 import yaml
 
 from druks import registry
+from druks.apps_box.packages import list_folders, read_record
 from druks.exceptions import ObjectNotFound, ValidationError
 from druks.locks import lock
 from druks.settings import get_settings
@@ -123,7 +124,10 @@ def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, list[str]]]:
     check.register_named_services(manifests)
     manifests.update(check.read_service_watchers(manifests))
     if manifests:
-        installation = check.Installation(manifests, lint=False)
+        data_dir = get_settings().data_dir
+        installation = check.Installation(
+            manifests, lint=False, package_folders=list_folders(data_dir, read_record(data_dir))
+        )
         for refusal in installation.list_refusals():
             name, _, message = refusal.partition(": ")
             if not Path(name).is_absolute():

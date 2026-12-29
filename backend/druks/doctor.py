@@ -23,6 +23,8 @@ from sqlalchemy.orm import Session
 
 from .accounts.models import Account
 from .apps.loader import load_installed_apps
+from .apps_box.exceptions import BoxDownError
+from .apps_box.install import declare_running_apps
 from .browser.sessions import BrowserSession
 from .chat.bridge import Bridge
 from .chat.channels.base import Channel
@@ -819,10 +821,17 @@ def main(*, sandbox: bool = False) -> int:
         return 1
     configure_settings(settings)
     try:
-        load_installed_apps()
+        load_installed_apps(has_apps_box=bool(settings.apps_box_image))
     except Exception as error:  # noqa: BLE001 — an app's own import can raise anything
         print(f"✗  load_installed_apps     {error}")
         print()
         print("doctor: could not load the installed apps. Fix them and re-run.")
         return 1
-    return print_results(asyncio.run(run_checks(settings, sandbox=sandbox)))
+    box_results = []
+    if settings.apps_box_image:
+        try:
+            declare_running_apps(settings)
+        except BoxDownError as error:
+            box_results = [CheckResult("apps_box", ok=False, detail=f"does not answer: {error}")]
+    results = asyncio.run(run_checks(settings, sandbox=sandbox))
+    return print_results([*box_results, *results])

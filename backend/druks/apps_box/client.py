@@ -5,6 +5,7 @@ import json
 import logging
 import socket
 import time
+from base64 import b64decode, b64encode
 from collections.abc import Awaitable, Callable
 
 import httpx
@@ -54,14 +55,28 @@ class BoxClient:
         self.release = release
         self.secret = secret
 
+    async def put_packages(
+        self, source: bytes, wheels: dict[str, bytes], *, is_resolved: bool
+    ) -> tuple[str, dict[str, bytes]]:
+        """Let the box build ``source`` and install its wheel with ``wheels``, before it gets
+        its files. Return what ``wheels.install_wheels`` gives there."""
+        call = {
+            "source": b64encode(source).decode(),
+            "wheels": {name: b64encode(wheel).decode() for name, wheel in wheels.items()},
+            "is_resolved": is_resolved,
+        }
+        answer = await self._request("/_druks/packages", call, method="PUT", timeout=300)
+        return answer["built"], {name: b64decode(wheel) for name, wheel in answer["wheels"].items()}
+
     async def put_files(self, files: dict[str, str]) -> dict:
         """Give the box its files, and return its manifest."""
         return await self._request("/_druks/files", {"files": files}, method="PUT", timeout=120)
 
-    async def list_table_changes(self) -> dict:
-        """What the tables of the App files of the box need, as
-        ``tables.list_changes`` gives it."""
-        return await self._request("/_druks/tables", None, timeout=READ_SECONDS)
+    async def list_table_changes(self, core_revisions: dict[str, str]) -> dict:
+        """What the tables of the apps of the box need, as ``tables.list_changes`` and
+        ``tables.list_migrations`` give it."""
+        call = {"core_revisions": core_revisions}
+        return await self._request("/_druks/tables", call, timeout=READ_SECONDS)
 
     def hold_requests(self) -> None:
         """Let each later request wait, while core changes a table in a way that the box of
