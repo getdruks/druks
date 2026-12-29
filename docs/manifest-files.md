@@ -54,13 +54,15 @@ First the check decides what one file can decide by itself:
 - The check converts no value. It refuses `key: "yes"`, because `key` takes
   `true` or `false`.
 - A type is `text`, `markdown`, `number`, `boolean`, `time`, `slug`,
-  `repository`, `agent`, `user`, `file`, `approval` or a name. A field of a record needs a
-  `type` unless it has `choices` or `title: true`. Both default to text. Each choice is a
-  text, so a `number`, a `boolean`, a `time`, a `user`, a `file` and an
-  `approval` have no `choices`.
+  `repository`, `agent`, `user`, `guest`, `file`, `approval` or a name. A field of a
+  record needs a `type` unless it has `choices` or `title: true`. Both default
+  to text. Each choice is text. A `number`, a `boolean`, a `time`, a `user`,
+  a `guest`, a `file` and an `approval` have no `choices`.
 - A `user` holds one user of Druks, so it has no `many`, and it is not the
   `key` of a record. See
   [A step that acts as a user](#a-step-that-acts-as-a-user).
+- A record can have one [guest field](#a-guest-in-a-row). Only a field of a
+  record can have the type `guest`. It takes no `key`, `many`, `choices` or `editable`.
 - A `file` holds one file, so it has no `many`, and it is not the `key` of a
   record. See [A file in a row](#a-file-in-a-row).
 - Only a field of a record in an App file can have the type `approval`.
@@ -329,8 +331,8 @@ app, a service of Druks that `druks.toml` does not turn off or a Service file.
   in a Workflow file.
 - Only an output of an instruction of an App file takes `writes`. The output
   is `many`, has the type of a record with a key, and has no `value`. `writes`
-  names one or more fields of that record. It does not name the key or an
-  approval.
+  names one or more fields of that record. It cannot name the key, a guest
+  field or an approval.
 - No workflows start each other with no end. A workflow starts each other
   workflow that names its record in `onRecordChange`, each workflow that
   names it in `onWorkflowFinished`, and each Workflow file that one of its
@@ -554,7 +556,7 @@ changed. A change to a record alone changes no fingerprint.
 
 A Workflow file belongs to the installation, not to an app. Druks makes its
 workflow with the kind of the file name, such as `osv-scan-dependencies`, and
-each of its instructions with the id `<file name>.<name>`. Every account can
+each of its instructions with the id `<file name>.<name>`. Every operator can
 use the workflow and open its runs, agent calls and artifacts. No team rule of
 an app applies to it. Settings does not list it. The page Workflows lists it
 for every account when it runs `onDemand`, and for an admin always.
@@ -564,11 +566,11 @@ with no `onDemand` has none. The action is the route
 `POST /api/workflows/<file name>/start`. The tool is `start_<file name>`, with
 each hyphen as an underscore, such as `start_osv_scan_dependencies`. The text
 of the tool is the `description` of the file, or else "Start
-osv-scan-dependencies.", and then the names of the inputs. Each account that
-is signed in can call the route and sees the tool. The workflow starts as that
-account, with no record. The body, the `default` of an input, the `needs` and
-the answer are those of the start of a workflow of an App file with no
-record, which this section describes below.
+osv-scan-dependencies.", and then the names of the inputs. Only an operator
+can start it. A [guest](#a-guest-in-a-row) needs a row, and a Workflow file
+has no record. The workflow runs as the calling account. The body, the
+`default` of an input, the `needs` and the answer are the same as for a
+workflow of an App file with no record.
 
 The page Workflows, a link in the column of Studio at `/workflows`, lists
 each Workflow file that runs `onDemand`, by name, for every account. Each row
@@ -754,7 +756,7 @@ answers with one value for each output of the instruction that has no
 | `choices` | One of the choices. |
 | A record | Text: the key of one row. |
 | `many` with a plain type | A list of at most `maxItems` values. |
-| `many` with a record | A list of rows. A row has each field of the record except an approval, and each field but its `key` field can be empty. With `writes`, a row has only its key and the fields that `writes` names. |
+| `many` with a record | A list of rows. A row has each field of the record except a guest field or an approval. Each field but its `key` field can be empty. With `writes`, a row has only its key and the fields that `writes` names. |
 | `fields` | One row with these fields. A field of the row can be empty only when it is `optional`. |
 
 When the answer of the agent does not fit, Druks asks the agent once more and
@@ -766,7 +768,8 @@ make the prompt ask for the outputs.
 An output with only a name takes the type, the `choices`, `many` and the
 limits of the field of the record with that name, or else of the output with
 that name. When more than one workflow uses the instruction, the first of
-them in the file gives the type. An `optional` output can be empty. A name of
+them in the file gives the type. A guest field gives no type to an input or
+output. An `optional` output can be empty. A name of
 the file never becomes a name of Python, so an output and an instruction can
 take any name, such as `copy` or `settings`.
 
@@ -973,10 +976,11 @@ names of the fields, such as `score: stars`.
 
 An answer named like a `many` field that lists a record saves its rows by the
 key of the listed record. A row holds its key, and it can leave out each other
-field. A script can give back an approval as the step read it or give null to
-empty it. A step cannot write an approval, even on a new row. An agent leaves
-out each approval. For a key that the step read, Druks writes only the fields
-that the step changed. A field that the answer leaves out keeps its value. A row
+field. Leave out the guest field. A script can give back an approval as the
+step read it or give null to empty it. A step cannot write an approval, even
+on a new row. An agent leaves out each approval. For a key that the step
+read, Druks writes only the fields that the step changed. A field that the
+answer leaves out keeps its value. A row
 with a new key is added, and each field that it leaves out is empty. Each other
 row stays, so no answer removes one row. A key names a row only among the rows
 of one owner row: the plan `team` of one Vendor and the plan `team` of another
@@ -1057,9 +1061,9 @@ workflows:
 ```
 
 For an output that lists a record, an agent gives each field of each row
-except an approval. To let the agent give only some fields, name them in
-`writes` of the output of its instruction. Then a row of the answer holds its
-key and those fields, and each other field of the row keeps its value. A row
+except a guest field or an approval. To let the agent give only some fields,
+name them in `writes` of the output of its instruction. Each row of the
+answer holds its key and those fields. Each other field keeps its value. A row
 with a new key is added, and each other field of it is empty. A later step
 reads in `workflow.plans` only what the agent gave. Here the agent gives only
 the `code` and the `tier` of each plan:
@@ -1405,6 +1409,7 @@ table of the class, such as `insert(Peer.__table__).values(repo=...)`:
 | `time` | A time in UTC. |
 | `agent` | Text: the slug of a public agent. A save refuses each other value. |
 | `user` | The id of one account, which links the account. An action and a step read and write the username. |
+| `guest` | Text or null. See [A guest in a row](#a-guest-in-a-row). |
 | `file` | The id of one stored file, which links the file. See [A file in a row](#a-file-in-a-row). |
 | `approval` | One JSON column holds the username, the time and the values that the person saw. See [An approval in a row](#an-approval-in-a-row). |
 | A record | The id of one row of that record. |
@@ -1422,11 +1427,13 @@ on. The action is the route `POST /api/<app>/actions/records/<record>/add`,
 with the record name in snake case, and the tool `<app>_add_<record>` for
 agents. The text of the tool is "Add a Vendor.", then the `description` of
 the record, and then the workflows that the add starts: "The add starts:
-research_vendor." Each account that can use the app can add a row. A record with
+research_vendor." Each operator who can use the app can add a row. A record with
 `saves` has no add action, because only its events add rows.
 With `saves.in`, an event can add a row to a list, as a step can. The actions on a
 row whose key is a sign-in are only for the person who signed in: see
 [A row that holds a sign-in](#a-row-that-holds-a-sign-in).
+All generated actions limit [a guest](#a-guest-in-a-row) to their own rows.
+No action takes the guest field as an argument.
 
 The add takes the title field if the record has one. Otherwise it takes the
 key field if present. It also takes the inputs of each workflow that
@@ -1582,7 +1589,8 @@ and the `key` of the linked row, or null. A `many` field that lists a record
 is not in `fields`: the list of that record gives its rows, and `owner` gives
 the `record`, the `id` and the `key` of the row that lists each one. A
 `markdown` field is in `fields` only when the call gives `key`, so a list of
-many rows stays short.
+many rows stays short. For a guest, a link or an `owner` that names a row
+the guest cannot see is null.
 
 The call takes these arguments, each optional:
 
@@ -1607,8 +1615,8 @@ and the workflow works on that row. For a workflow with no record, it is
 `POST /api/<app>/actions/workflows/<workflow>/start`. The tool is
 `<app>_start_<workflow>`, with the text "Start research_vendor on a Vendor."
 and then the names of the inputs: "Inputs: subject, from, count, brief." Each
-account that can use the app can start the workflow, which starts as that
-account.
+operator who can use the app can start the workflow. A guest can start it
+only on their own row. The workflow runs as the calling account.
 
 The body holds the inputs of the workflow, as in the add. An input that the
 call leaves out takes its `default`, a required one too, or else stays empty.
@@ -1689,6 +1697,49 @@ Druks loads an App file when it starts. After you change an App file, run
 `druks init-db` and restart Druks. When the tables do not match a file, Druks
 does not start. See
 [The tables of an App file do not match the file](troubleshooting.md#the-tables-of-an-app-file-do-not-match-the-file).
+
+### A guest in a row
+
+A guest is a person outside the team who writes to a number or calls it.
+Give the record one field of type `guest` to identify the person who owns a row.
+
+```yaml
+records:
+  - name: Request
+    fields:
+      - {name: reference, type: text, key: true}
+      - {name: sender, type: guest}
+workflows:
+  - name: review_request
+    record: Request
+    runs: {onDemand: true}
+    steps:
+      - {name: review, ask: [reference]}
+```
+
+A guest adds a row only to a record that a workflow works on and that has no
+`saves`. The check refuses a guest field on each other record, because nothing
+fills it.
+
+When an account other than an operator calls a generated action, Druks gets
+the guest from the account's conversation. Without a conversation that
+identifies the person, Druks refuses the action.
+
+1. On add, Druks fills the field with the guest's phone number. A call and a
+   WhatsApp message from the same number identify one guest. Without a number,
+   Druks uses the person's id on the source. Each call from a hidden number
+   has a new id. A row that an operator adds has no guest.
+2. A guest can list, edit and remove only their own rows. A start needs one
+   of those rows. A link or an input that names a row by key finds only
+   those rows. For each other row id, Druks answers 404.
+3. Druks refuses all guest actions on a record without a guest field.
+   It also refuses a guest's start of a workflow without a record.
+
+A guest's change starts the workflows that listen for it, and a guest's
+remove also removes the rows that the row lists, as for an operator.
+The answer to a guest names only the runs and the rows of that guest's rows.
+Workflow steps can read and write rows for any guest. A step reads the guest
+field as text. No step or event can write it. A step cannot name it in `actor`.
 
 ### A number that Druks counts
 
@@ -2053,6 +2104,7 @@ as "peer 3". Each cell shows its field:
 | `boolean` | "Yes" or "No". |
 | `time` | The day and the hour in the time zone of the reader, such as "Thu 17 Dec, 09:00". In a group for its day, only the hour, such as "09:00". In **Details**, a time less than 24 hours away also says how far away it was when the page opened, such as "in 14h" or "6h ago". A time with `editable: true` shows there as in [an in-place form](druks-ui.md#form). |
 | `user` | The username. |
+| `guest` | The phone number or id as text. The row also shows it as a fact. |
 | `file` | The name of the file, which opens it. "The file is gone." when someone deleted the file. |
 | `approval` | The username and the time while the approved values match the row. |
 | The title or key | The name of the row, which opens [the page of the row](#the-page-of-a-row). |
@@ -2091,6 +2143,7 @@ field of its type:
 | `choices` | A select of the choices. |
 | `agent` | A select that shows the name of each public agent and sends its slug. With `many`, a list that takes more than one. |
 | `user` | A select of the usernames of the users who can use the app. |
+| `guest` | No input in the add or edit form. Druks fills the field. |
 | `file` | An upload of one file of at most 25 MB. In an edit, it shows the file that the row holds. |
 | A record | A select that shows the title of each row and sends its key. |
 | `many` with a plain type or `choices` | A text box with one value on each line. |
@@ -2348,7 +2401,7 @@ workflows:
 ```
 
 `of` names one or more plain fields or files of the same record.
-It cannot name a `user` field, a link, a list of rows, a sign-in or another approval.
+It cannot name a `user` or `guest` field, a link, a list of rows, a sign-in or another approval.
 Approve saves each text that the person changed in the question and the
 approval in one write. The approval covers the values that Druks showed, with
 those texts. Druks writes only a text that differs from the text of the
@@ -3622,7 +3675,7 @@ event. If a template in `fields` reads such a field, Druks leaves out the
 whole line. A value that the delivery has is written, also null, an empty text
 and an empty list, so an event can empty a field. A link field takes the key
 of the linked row, as the add does. A `many` field that lists a record, a
-`user` field, a `file` field and an approval take nothing from an event.
+`user` field, a `guest` field, a `file` field and an approval take nothing from an event.
 
 Druks reads each value as the type of its field before it compares it, so a
 time that arrives as a text equals the time that the row holds. A time with

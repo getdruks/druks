@@ -5,17 +5,31 @@ App file are under ``/api/<app>/actions``, and the start of a Workflow file is u
 
 import json
 import sys
-from collections.abc import Iterable, Sequence
+from collections import abc
 from datetime import UTC, datetime
 from types import ModuleType
 from typing import Annotated
 
 import pydantic
 from dbos import EnqueueOptions
-from fastapi import APIRouter, Body, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from githubkit.exception import RequestError, RequestFailed
 from psycopg.errors import UniqueViolation
-from sqlalchemy import FromClause, Select, String, Table, cast, delete, insert, select, update
+from sqlalchemy import (
+    ColumnElement,
+    FromClause,
+    Select,
+    String,
+    Table,
+    cast,
+    delete,
+    exists,
+    false,
+    insert,
+    select,
+    true,
+    update,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +40,9 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.apps import App
+from druks.chat.bots.dependencies import get_bot_user
+from druks.chat.dependencies import current_conversation
+from druks.chat.models import Conversation
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.schemas import WorkflowStart
@@ -41,6 +58,42 @@ from . import constants, python_types, schemas, spec, steps
 from .contracts import StoredFile
 from .datastructures import BodyEntry
 from .exceptions import StartRefusedError
+
+
+def require_guest_access(
+    record: spec.Record | None,
+) -> abc.Callable[..., abc.Awaitable[str | None]]:
+    """An operator needs no guest. Each other account needs a conversation and a
+    record that guests can use."""
+
+    async def get_guest(
+        session: SessionDep, conversation: Conversation | None = Depends(current_conversation)
+    ) -> str | None:
+        account = await Account.get_current(session)
+        if account and account.kind != AccountKind.OPERATOR:
+            # A number's admin can also see conversations of the number's account.
+            if conversation and conversation.account_id != account.id:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
+            user = await get_bot_user(conversation)
+            if not record or not record.guest_field:
+                raise HTTPException(
+                    status.HTTP_403_FORBIDDEN,
+                    "Guests cannot use this action. Ask a team member for help.",
+                )
+            return user.phone or user.id
+
+    return get_guest
+
+
+def is_visible_to_guest(
+    record: spec.Record, table: FromClause, guest: str | None
+) -> ColumnElement[bool]:
+    """The row rule for generated actions. Operators and workflow steps have no guest."""
+    if not guest:
+        return true()
+    if field := record.guest_field:
+        return table.c[field.name] == guest
+    return false()
 
 
 def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
@@ -70,8 +123,8 @@ def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
 
 
 def get_workflow_routes() -> APIRouter:
-    """The start of each Workflow file that runs ``onDemand``. A Workflow file belongs to
-    no app, so each account that is signed in starts it."""
+    """The start of each Workflow file that runs ``onDemand``. A Workflow file has
+    no record, so only an operator can start it here."""
     router = APIRouter(prefix="/api")
     for started, manifest in list_workflow_files():
         declare_start(router, started, manifest, {})
@@ -275,7 +328,11 @@ def declare_add(
         if field.type in records and not field.many and field.name in body
     ]
 
-    async def add(values: body_model, session: SessionDep) -> dict:
+    async def add(
+        values: body_model,
+        session: SessionDep,
+        guest: str | None = Depends(require_guest_access(record)),
+    ) -> dict:
         checked = await check_repositories(values.model_dump(), declarations)
         given = await check_sign_ins(session, checked, declarations)
         given = await check_granted_accounts(declarations.values(), given)
@@ -283,8 +340,10 @@ def declare_add(
             given[key.name] = make_key(given[title.name], key, title.name)
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
+        if guest:
+            row[record.guest_field.name] = guest
         await check_agents(session, record, row)
-        row |= await get_link_columns(session, module, table, links, records, row)
+        row |= await get_link_columns(session, module, table, links, records, row, guest=guest)
         row |= await get_user_columns(session, app, record, row)
         row |= await get_file_columns(session, app, record, row)
         try:
@@ -314,7 +373,7 @@ def declare_add(
             listener = app.workflows.get(f"{app.name}.{workflow.name}")
             try:
                 # A workflow reads only its own inputs in the body.
-                inputs = await check_start(session, listener, given, added)
+                inputs = await check_start(session, listener, given, added, guest=guest)
             except StartRefusedError as error:
                 if not error.needs:
                     raise HTTPException(
@@ -331,6 +390,7 @@ def declare_add(
             manifest.workflows,
             records,
             get_owner_changes(record, records, added),
+            guest=guest,
             new_row=(record.name, row_id),
         )
         started += await start_listeners(session, app, starts)
@@ -386,8 +446,13 @@ def declare_edit(
     )
     declarations = {entry.name: entry.declaration for entry in entries}
 
-    async def edit(row_id: int, values: body_model, session: SessionDep) -> dict:
-        existing = await get_row(session, model, record, row_id)
+    async def edit(
+        row_id: int,
+        values: body_model,
+        session: SessionDep,
+        guest: str | None = Depends(require_guest_access(record)),
+    ) -> dict:
+        existing = await get_row(session, model, record, row_id, guest)
         checked = await check_repositories(values.model_dump(exclude_unset=True), declarations)
         given = await check_sign_ins(session, checked, declarations)
         try:
@@ -400,6 +465,7 @@ def declare_edit(
                     records,
                     row_id=row_id,
                     values=given,
+                    guest=guest,
                 )
         except IntegrityError as error:
             # Only a row with the key of another row is for the person to correct.
@@ -426,7 +492,7 @@ def declare_edit(
         # update_row uses an UPDATE statement, so the loaded row can still have the old key.
         await session.refresh(existing)
         starts, not_started = await list_listeners(
-            session, module, manifest.workflows, records, changed
+            session, module, manifest.workflows, records, changed, guest=guest
         )
         started = await start_listeners(session, app, starts)
         return {
@@ -466,12 +532,14 @@ def declare_remove(
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
 
-    async def remove(row_id: int, session: SessionDep) -> dict:
-        row = await get_row(session, model, record, row_id)
+    async def remove(
+        row_id: int, session: SessionDep, guest: str | None = Depends(require_guest_access(record))
+    ) -> dict:
+        row = await get_row(session, model, record, row_id, guest)
         changed = get_owner_changes(record, records, row)
         await remove_rows(session, module, record, records, [row])
         starts, not_started = await list_listeners(
-            session, module, manifest.workflows, records, changed
+            session, module, manifest.workflows, records, changed, guest=guest
         )
         started = await start_listeners(session, app, starts)
         return {
@@ -495,7 +563,7 @@ async def remove_rows(
     module: ModuleType,
     record: spec.Record,
     records: dict[str, spec.Record],
-    rows: Sequence[models.Model],
+    rows: abc.Sequence[models.Model],
 ) -> int:
     """Remove ``rows`` of ``record``, and give how many rows of ``record`` went. Postgres
     deletes with them each row that they list, so the live runs of all those rows stop
@@ -570,10 +638,18 @@ def declare_list(
     links = [field for field in record.fields if field.type in records and not field.many]
     owners = [owner.name for owner in records.values() if owner.find_list_of(record)]
 
-    async def list_rows(query: Annotated[query_model, Query()], session: SessionDep) -> dict:
+    async def list_rows(
+        query: Annotated[query_model, Query()],
+        session: SessionDep,
+        guest: str | None = Depends(require_guest_access(record)),
+    ) -> dict:
         given = query.model_fields_set
         visible = model.get_visible_rows(await Account.get_current(session))
-        newest = select_rows(record, visible).order_by(visible.c.id.desc())
+        newest = (
+            select_rows(record, visible)
+            .where(is_visible_to_guest(record, visible, guest))
+            .order_by(visible.c.id.desc())
+        )
         statement = newest.limit(query.limit + 1)
         if query.before:
             statement = statement.where(visible.c.id < query.before)
@@ -594,7 +670,7 @@ def declare_list(
         for link in links:
             row_ids[link.type] = row_ids.get(link.type, []) + [row[link.name] for row in rows]
         keys = {
-            name: await read_keys(session, module, records, name, ids)
+            name: await read_keys(session, module, records[name], ids, guest)
             for name, ids in row_ids.items()
         }
         own_keys = {row["id"]: key and str(row[key.name]) for row in rows}
@@ -614,7 +690,10 @@ def declare_list(
                 if field.key:
                     value = own_keys[row["id"]]
                 elif field.type in records:
-                    value = value and {"id": value, "key": keys[field.type][value]}
+                    if value in keys[field.type]:
+                        value = {"id": value, "key": keys[field.type][value]}
+                    else:
+                        value = None
                 elif field.type == "file":
                     value = value and StoredFile.model_validate(value).model_dump()
                 elif field.type == "approval":
@@ -625,7 +704,7 @@ def declare_list(
                 (
                     {"record": name, "id": row[column], "key": keys[name][row[column]]}
                     for name, column in owner_links.items()
-                    if row[column]
+                    if row[column] in keys[name]
                 ),
                 None,
             )
@@ -654,20 +733,24 @@ def declare_list(
 async def read_keys(
     session: AsyncSession,
     module: ModuleType,
-    records: dict[str, spec.Record],
-    name: str,
+    record: spec.Record,
     row_ids: list[int | None],
+    guest: str | None,
 ) -> dict[int, str | None]:
-    """The key of each row of the record ``name`` whose id is in ``row_ids``, by its id,
+    """The key of each visible row of ``record`` whose id is in ``row_ids``, by its id,
     as a link input needs it. A row of a record with no key field shows itself by its
     title or by its record and its id, so its key is None."""
-    table = getattr(module, name).__table__
+    table = getattr(module, record.name).__table__
     row_ids = [row_id for row_id in row_ids if row_id]
-    key = records[name].key_field
+    key = record.key_field
+    visible = is_visible_to_guest(record, table, guest)
     if not key:
+        if guest:
+            query = select(table.c.id).where(table.c.id.in_(row_ids), visible)
+            return dict.fromkeys(await session.scalars(query))
         return dict.fromkeys(row_ids)
     found = await session.execute(
-        select(table.c.id, table.c[key.name]).where(table.c.id.in_(row_ids))
+        select(table.c.id, table.c[key.name]).where(table.c.id.in_(row_ids), visible)
     )
     return {row_id: str(value) for row_id, value in found.all()}
 
@@ -705,10 +788,13 @@ def declare_start(
     label = started.get_label()
 
     async def start_run(
-        session: AsyncSession, values: pydantic.BaseModel, row: models.StoredSubject | None
+        session: AsyncSession,
+        values: pydantic.BaseModel,
+        row: models.StoredSubject | None,
+        guest: str | None,
     ) -> WorkflowStart:
         try:
-            inputs = await check_start(session, started, values.model_dump(), row)
+            inputs = await check_start(session, started, values.model_dump(), row, guest=guest)
         except StartRefusedError as error:
             reason = str(error)
             if error.needs:
@@ -736,10 +822,13 @@ def declare_start(
     if record:
 
         async def start(
-            row_id: int, values: Annotated[body_model, body_parameter], session: SessionDep
+            row_id: int,
+            values: Annotated[body_model, body_parameter],
+            session: SessionDep,
+            guest: str | None = Depends(require_guest_access(record)),
         ) -> WorkflowStart:
-            row = await get_row(session, started.subject, record, row_id)
-            return await start_run(session, values, row)
+            row = await get_row(session, started.subject, record, row_id, guest)
+            return await start_run(session, values, row, guest)
 
         path = (
             f"/records/{models.snake_name(record.name)}/{{row_id}}/workflows/{workflow.name}/start"
@@ -748,9 +837,11 @@ def declare_start(
     else:
 
         async def start(
-            values: Annotated[body_model, body_parameter], session: SessionDep
+            values: Annotated[body_model, body_parameter],
+            session: SessionDep,
+            guest: str | None = Depends(require_guest_access(record)),
         ) -> WorkflowStart:
-            return await start_run(session, values, None)
+            return await start_run(session, values, None, guest)
 
         path = f"/workflows/{workflow.name}/start"
         description = f"Start {workflow.name}."
@@ -773,6 +864,8 @@ async def check_start(
     listener: type[Workflow],
     given: dict,
     row: models.StoredSubject | None,
+    *,
+    guest: str | None,
 ) -> dict:
     """Raise ``StartRefusedError`` when no run of ``listener``, the workflow of a file, can start
     on ``row`` with the inputs ``given``: a value does not fit its input, a link names no
@@ -806,6 +899,7 @@ async def check_start(
             listener.records,
             values,
             row,
+            guest=guest,
         )
     except pydantic.ValidationError as error:
         raise StartRefusedError(steps.get_reasons(error), []) from error
@@ -829,6 +923,8 @@ async def list_empty_needs(
     records: dict[str, spec.Record],
     values: pydantic.BaseModel,
     row: models.StoredSubject | None,
+    *,
+    guest: str | None,
 ) -> list[str]:
     """The ``needs`` of ``workflow`` that are empty for a start on ``row`` with the body
     ``values``, as ``is_empty_need`` says. Druks reads each need in the row that a link of
@@ -838,11 +934,21 @@ async def list_empty_needs(
     record = records[workflow.record] if workflow.record else None
     fields = record.fields if record else []
     declarations = {entry.name: spec.find_declaration(entry, fields) for entry in workflow.inputs}
-    linked = {
-        name: await get_linked_row_id(session, module, records[declaration.type], name, given[name])
-        for name, declaration in declarations.items()
-        if declaration.type in records and not declaration.many and name in given
-    }
+
+    async def get_input_links(entries: abc.Iterable[spec.Entry], inputs: dict) -> dict[str, int]:
+        linked = {}
+        for entry in entries:
+            if entry.name in inputs:
+                value = inputs[entry.name]
+                if entry.type in records and not entry.many:
+                    linked[entry.name] = await get_linked_row_id(
+                        session, module, records[entry.type], entry.name, value, guest=guest
+                    )
+                elif guest and (entry.fields or entry.type in records):
+                    children = entry.fields or records[entry.type].stored_fields
+                    for item in value if entry.many else [value]:
+                        await get_input_links(children, item)
+        return linked
 
     async def read_field(owner: spec.Record, row_id: int, path: list[str]):
         # A link holds the id of a linked row, so the read goes on in that row. A listed
@@ -874,6 +980,7 @@ async def list_empty_needs(
             owner, row_id = records[field.type], value
         return row_id
 
+    linked = await get_input_links(declarations.values(), given)
     empty = []
     for need in workflow.needs:
         first, *rest = need.split(".")
@@ -900,6 +1007,7 @@ async def update_row(
     *,
     row_id: int,
     values: dict,
+    guest: str | None,
 ) -> dict[tuple[str, int], set[str]]:
     """Write ``values``, by the names of the fields of ``record``, to its row with the id
     ``row_id``. A link gives the key of a row, a ``user`` field gives a username, and a
@@ -912,7 +1020,9 @@ async def update_row(
     links = [field for field in record.fields if field.type in records and not field.many]
     await check_agents(session, record, values)
     values = await check_granted_accounts(record.fields, values)
-    columns = values | await get_link_columns(session, module, table, links, records, values)
+    columns = values | await get_link_columns(
+        session, module, table, links, records, values, guest=guest
+    )
     app = registry.get_app_by_module(module.__name__)
     columns |= await get_user_columns(session, app, record, values)
     columns |= await get_file_columns(session, app, record, values)
@@ -1039,6 +1149,7 @@ async def list_listeners(
     records: dict[str, spec.Record],
     changed: dict[tuple[str, int], set[str]],
     *,
+    guest: str | None,
     new_row: tuple[str, int] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """The runs that a change of the rows ``changed`` starts. Each record name and row id
@@ -1053,7 +1164,9 @@ async def list_listeners(
 
     Druks reads the ``needs`` of each start as the start action does, with no input.
     Give the starts, each the workflow and the id of its row, and the workflows that do
-    not start, each with its row and its empty needs."""
+    not start, each with its row and its empty needs. A start on a row that ``guest``
+    does not see is not visible, and a workflow that does not start on such a row is
+    left out, so the answer to a guest names only the rows of the guest."""
     targets = {}
     for workflow in workflows:
         for (record_name, row_id), names in changed.items():
@@ -1086,27 +1199,38 @@ async def list_listeners(
     for (workflow_name, row_id), workflow in targets.items():
         if (workflow.record, row_id) == new_row:
             continue
-        row = await session.get(getattr(module, workflow.record), row_id)
-        empty = await list_empty_needs(
-            session, module, workflow, records, schemas.ManifestInput(), row
+        model = getattr(module, workflow.record)
+        row = await session.get(model, row_id)
+        is_visible = await session.scalar(
+            select(
+                exists().where(
+                    model.id == row_id,
+                    is_visible_to_guest(records[workflow.record], model.__table__, guest),
+                )
+            )
         )
-        if empty:
+        # The workflow starts for the row's own people, so no guest limits the read.
+        empty = await list_empty_needs(
+            session, module, workflow, records, schemas.ManifestInput(), row, guest=None
+        )
+        if not empty:
+            starts.append({"workflow": workflow_name, "row": row_id, "is_visible": is_visible})
+        elif is_visible:
             not_started.append({"workflow": workflow_name, "row": row_id, "needs": empty})
-        else:
-            starts.append({"workflow": workflow_name, "row": row_id})
     return starts, not_started
 
 
 async def start_listeners(session: AsyncSession, app: type[App], starts: list[dict]) -> list[dict]:
     """Start a run of each of ``starts``, from ``list_listeners``, with no input, as the
-    caller. Give each workflow with the id of its run."""
+    caller. Give each workflow of a visible start with the id of its run."""
     started = []
     with following_event():
         for entry in starts:
             listener = app.workflows.get(f"{app.name}.{entry['workflow']}")
             row = await session.get(listener.subject, entry["row"])
             run_id = await listener.start(subject=row)
-            started.append({"workflow": entry["workflow"], "run": run_id})
+            if entry["is_visible"]:
+                started.append({"workflow": entry["workflow"], "run": run_id})
     return started
 
 
@@ -1180,13 +1304,18 @@ async def get_row(
     model: type[models.StoredSubject],
     record: spec.Record,
     row_id: int,
+    guest: str | None,
 ):
     """The row of ``model`` with the id ``row_id``. An id that names no row is a 404. A
     row that the caller does not see is a 404 too, so the answer does not tell that
     the row exists."""
     account = await Account.get_current(session)
     row = await session.scalar(
-        select(model).where(model.id == row_id, model.is_visible_to(account))
+        select(model).where(
+            model.id == row_id,
+            model.is_visible_to(account),
+            is_visible_to_guest(record, model.__table__, guest),
+        )
     )
     if not row:
         raise HTTPException(
@@ -1212,7 +1341,7 @@ def get_granted_account_id(accounts: dict[str, str], *, name: str | None) -> str
     return named_ids[0] if len(named_ids) == 1 else name
 
 
-async def check_granted_accounts(declarations: Iterable[spec.Entry], values: dict) -> dict:
+async def check_granted_accounts(declarations: abc.Iterable[spec.Entry], values: dict) -> dict:
     """``values`` with the ID of an account in place of each value typed with a service
     whose install grants Druks accounts at the provider. A value gives an account by its
     ID, or by its name with no case. A value that gives no account, and a name that two
@@ -1284,6 +1413,8 @@ async def get_link_columns(
     links: list[spec.Field],
     records: dict[str, spec.Record],
     row: dict,
+    *,
+    guest: str | None,
 ) -> dict:
     """The columns that the links of ``row`` write. A link gives the key of a row, and
     its column takes the id of that row. A record that lists the linked record keeps
@@ -1295,7 +1426,7 @@ async def get_link_columns(
         # ast-grep-ignore: rule-2
         if row[link.name] is not None:
             row_id = await get_linked_row_id(
-                session, module, records[link.type], link.name, row[link.name]
+                session, module, records[link.type], link.name, row[link.name], guest=guest
             )
         columns[link.name] = row_id
         owner_link = records[link.type].link_column
@@ -1312,6 +1443,7 @@ async def get_linked_row_id(
     key: object,
     *,
     field: spec.Field | None = None,
+    guest: str | None,
 ) -> int:
     """The id of the row of ``record`` whose ``field`` holds ``key``, the value that
     ``name`` gives. Without ``field``, the key of the record finds the row. A value
@@ -1321,9 +1453,10 @@ async def get_linked_row_id(
     kind = "key" if field.key else "value"
     # The key of a listed record is unique only among the rows of one owner row, and a
     # field that is no key is not unique, so a value can name more than one row.
-    row_ids = (
-        await session.scalars(select(linked.c.id).where(linked.c[field.name] == key).limit(2))
-    ).all()
+    query = select(linked.c.id).where(
+        linked.c[field.name] == key, is_visible_to_guest(record, linked, guest)
+    )
+    row_ids = (await session.scalars(query.limit(2))).all()
     if len(row_ids) != 1:
         found = "more than one row" if row_ids else "no row"
         raise HTTPException(

@@ -7,6 +7,9 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Breaking changes
 
+- **An App file with a record named `guest` does not load.** `guest` is now a
+  type of a field, and a type is a reserved name for a record. Give the record
+  another name.
 - **A save of an agent sends `channels` in place of `channelId` and `numberId`.**
   Each channel has a `source`, a `roomId` or a `connectionId`, and
   `instructions`. `/api/agents/rooms` lists the Slack channels, in place of
@@ -37,6 +40,11 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Added
 
+- A field of a record in an App file can have the type `guest`. It holds the
+  person outside the team that a row belongs to: someone who writes to a
+  number or calls it. Druks fills the field from the conversation. A guest's
+  actions reach only the rows of that guest, and a record with no `guest`
+  field is closed to guests.
 - The edit page of an agent has three tabs: **Agent**, **Skills and services**
   and **Channels**. On **Channels**, an admin gives the agent a Slack channel
   or the WhatsApp number of a public Bot, each with its own instructions. The

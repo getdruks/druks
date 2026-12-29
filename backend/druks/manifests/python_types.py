@@ -52,9 +52,9 @@ def value_type(
     step prints it. The row holds its key and can hold any other field. A script can
     give back an approval as the step read it or empty it with null. Only the write
     can compare it with the approval that the step read. The contract of an agent
-    has no default, so an agent answers each field except an approval. With ``writes``,
-    a row of a ``many`` entry typed with a record holds only its key and the fields that
-    ``writes`` names."""
+    has no default, so an agent answers each field except an approval or a guest. With
+    ``writes``, a row of a ``many`` entry typed with a record holds only its key and the
+    fields that ``writes`` names."""
     fields = entry.fields
     is_listed = entry.many and entry.type in records
     if is_listed:
@@ -64,6 +64,8 @@ def value_type(
     if fields:
         values = {}
         for field in fields:
+            if field.type == "guest":
+                continue
             if field.type == "approval":
                 if is_partial:
                     values[field.name] = (pydantic.JsonValue, None)

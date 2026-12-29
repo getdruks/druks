@@ -426,6 +426,21 @@ def count_the_plans(manifest):
             "'approval' from 'writes'.",
         ),
         (
+            lambda manifest: (
+                fields(manifest).append({"name": "buyer", "type": "guest"}),
+                manifest["workflows"].append(
+                    {
+                        "name": "note_plan",
+                        "record": "Plan",
+                        "steps": [{"name": "note", "run": "true"}],
+                    }
+                ),
+                name_in_writes("buyer")(manifest),
+            ),
+            "instructions.2.outputs.0.writes",
+            "A step cannot write the guest field 'buyer'. Remove it from the output.",
+        ),
+        (
             count_the_plans,
             "instructions.2.outputs.0.writes",
             "Druks counts 'plans' only on a page. Name a field that a table holds.",
@@ -2303,6 +2318,99 @@ def test_the_check_refuses_an_approval_that_the_person_cannot_give(tmp_path, cha
     assert reason in str(refused.value)
 
 
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (
+            lambda app: fields(app)[-1].update(key=True),
+            "Druks fills the guest field 'sender'. Remove 'key'.",
+        ),
+        (lambda app: fields(app)[-1].update(many=True), "holds one guest. Remove 'many'."),
+        (
+            lambda app: fields(app)[-1].update(choices=["Ana"]),
+            "Druks fills the guest field 'sender'. Remove 'choices'.",
+        ),
+        (
+            lambda app: fields(app)[-1].update(editable=True),
+            "Druks fills the guest field 'sender'. Remove 'editable'.",
+        ),
+        (
+            lambda app: fields(app).append({"name": "buyer", "type": "guest"}),
+            "Keep one guest field.",
+        ),
+        (
+            lambda app: fields(app).append(
+                {"name": "reviewed", "type": "approval", "of": ["sender"]}
+            ),
+            "An approval cannot cover the guest field 'sender'. Remove it from 'of'.",
+        ),
+        (
+            lambda app: step(app, "send").update(actor="sender"),
+            "'sender' has the type 'guest', and a step acts only as a user of Druks.",
+        ),
+        (
+            lambda app: app["workflows"][0]["inputs"].append({"name": "sender"}),
+            "The input 'sender' names a guest field. Remove the input.",
+        ),
+        (
+            lambda app: app["workflows"][0]["inputs"].append({"name": "other", "type": "guest"}),
+            "Only a field of a record can have the type 'guest'. Use another type.",
+        ),
+        (
+            lambda app: app["workflows"][0].update(outputs=[{"name": "other", "type": "guest"}]),
+            "Only a field of a record can have the type 'guest'. Use another type.",
+        ),
+        (
+            lambda app: app["workflows"][0].update(outputs=[{"name": "sender"}]),
+            "The output 'sender' names a guest field. Remove the output.",
+        ),
+        (
+            lambda app: step(app, "send").update(outputs=[{"name": "sender"}]),
+            "A step cannot write the guest field 'sender'. Remove it from the output.",
+        ),
+    ],
+)
+def test_the_check_refuses_an_invalid_guest_field_or_use(tmp_path, change, reason):
+    def declare_guest(app):
+        fields(app).append({"name": "sender", "type": "guest"})
+        change(app)
+
+    path = write_manifest(tmp_path, "lead-desk.yaml", declare_guest)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    [refusal] = str(refused.value).splitlines()
+    assert reason in refusal
+
+
+def test_the_check_refuses_a_guest_field_that_nothing_fills(tmp_path):
+    def change(manifest):
+        list_features(manifest, key=True)
+        manifest["records"][2]["fields"].append({"name": "sender", "type": "guest"})
+
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert "records.2.fields: Nothing fills the guest field 'sender'." in str(refused.value)
+
+
+def test_a_step_cannot_write_a_guest_field_in_a_list_of_rows(tmp_path):
+    def change(manifest):
+        list_features(manifest, key=True)
+        manifest["records"][2]["fields"].append({"name": "sender", "type": "guest"})
+        step(manifest, "tabulate")["outputs"][0]["value"] = [{"title": "app", "sender": "Ana"}]
+
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert "value.0.sender: A step cannot write the guest field 'sender'." in str(refused.value)
+
+
 @pytest.mark.parametrize("target", ["missing", "review", "send"])
 def test_request_changes_names_a_step_above_its_ask_step(tmp_path, target):
     path = write_manifest(
@@ -3897,6 +4005,12 @@ def rank_two_records_with_one_instruction(manifest):
             lambda manifest: add_a_record(manifest, "text"),
             "records.2.name",
             "A record cannot take the name 'text'. It is a type of a field. Give the "
+            "record another name.",
+        ),
+        (
+            lambda manifest: add_a_record(manifest, "guest"),
+            "records.2.name",
+            "A record cannot take the name 'guest'. It is a type of a field. Give the "
             "record another name.",
         ),
         (

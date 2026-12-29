@@ -2398,7 +2398,7 @@ async def check_listed(
     and ``start_listed`` does not start it."""
     listener = registry.get_workflow(listed["workflow"])
     try:
-        inputs = await actions.check_start(session, listener, listed["inputs"], row)
+        inputs = await actions.check_start(session, listener, listed["inputs"], row, guest=None)
     except StartRefusedError as error:
         return listed | {"reason": str(error)}
     return listed | {"inputs": inputs}
@@ -2511,7 +2511,9 @@ async def list_change_starts(
     The step that made the change lists the starts in the transaction of its write. So
     when Druks stops after the write and before DBOS records the step, the step runs
     again, finds no change, and lists nothing: the change then starts no run."""
-    starts, not_started = await actions.list_listeners(session, module, workflows, records, changed)
+    starts, not_started = await actions.list_listeners(
+        session, module, workflows, records, changed, guest=None
+    )
     app = registry.get_app_name(module.__name__)
     listed = []
     for entry in [*not_started, *starts]:
@@ -2944,13 +2946,13 @@ async def save_row(
             value_type = pydantic.TypeAdapter(python_types.value_type(owner_field, records))
             owner_value = value_type.validate_python(owner_value)
             owner_id = await actions.get_linked_row_id(
-                session, module, owner, lookup_name, owner_value, field=owner_field
+                session, module, owner, lookup_name, owner_value, field=owner_field, guest=None
             )
             identity[owner.link_column] = owner_id
             changed[owner.name, owner_id] = {owner.name, list_name}
 
         columns = values | await actions.get_link_columns(
-            session, module, table, links, records, values
+            session, module, table, links, records, values, guest=None
         )
         # A link can write the owner column too. The list determines the owner.
         columns.update(identity)
@@ -3048,7 +3050,7 @@ async def list_tick_starts(
         rows = (await session.scalars(select(cls.subject).order_by(cls.subject.id))).all()
         for row in rows:
             needs = await actions.list_empty_needs(
-                session, module, workflow, records, schemas.ManifestInput(), row
+                session, module, workflow, records, schemas.ManifestInput(), row, guest=None
             )
             if needs:
                 not_started.append({"id": row.id, "key": name(row), "needs": needs})
@@ -3236,7 +3238,7 @@ async def write_fields(
     fails the run, and the reason starts with ``failure``."""
     try:
         return await actions.update_row(
-            session, module, workflows, record, records, row_id=row_id, values=fields
+            session, module, workflows, record, records, row_id=row_id, values=fields, guest=None
         )
     except HTTPException as error:
         raise FatalError(f"{failure} wrote no field: {error.detail}") from error
@@ -3335,7 +3337,9 @@ async def save_rows(
             changes = await actions.check_granted_accounts(listed.fields, changes)
             new_rows.append(
                 {name: value for name, value in changes.items() if name in table.c}
-                | await actions.get_link_columns(session, module, table, links, records, changes)
+                | await actions.get_link_columns(
+                    session, module, table, links, records, changes, guest=None
+                )
                 | await actions.get_user_columns(session, app, listed, changes)
                 | await actions.get_file_columns(session, app, listed, changes)
                 # A link to the record of the owner writes this column too, and the row
