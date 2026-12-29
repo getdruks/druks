@@ -131,6 +131,46 @@ async def ensure(
         )
 
 
+async def add_worktree(
+    host: Host, *, repo_path: str, target_path: str, commit: str | None = None
+) -> None:
+    """Give ``target_path`` a new checkout from the clone at ``repo_path``, at ``commit``,
+    or else at the commit that the clone has checked out. The checkout is on no branch,
+    because Git lets only one checkout hold a branch. Git fetches a ``commit`` that the
+    clone does not hold yet, and ``CommitNotFoundError`` when the repository holds no
+    such commit. A fetch that fails for another reason raises ``ExecFailed``, so that
+    the step can try again. ``target_path`` names no folder, or an empty one."""
+    git = ["git", "-C", repo_path]
+    # The folder of a checkout that an earlier call had at this path is gone.
+    await host.exec([*git, "worktree", "prune"], timeout=60.0)
+    if commit:
+        present = await host.exec([*git, "cat-file", "-e", f"{commit}^{{commit}}"], timeout=10.0)
+        if present.returncode:
+            fetched = await host.exec(
+                [*git, "fetch", "origin", commit], timeout=CLONE_TIMEOUT_SECONDS
+            )
+            if fetched.returncode:
+                failure = _strip_token(fetched.stderr.strip())
+                # Git's words for a commit that the repository does not hold.
+                if "not our ref" in failure:
+                    raise CommitNotFoundError(
+                        f"the repository of the clone at {repo_path} holds no commit {commit}",
+                        exit_code=fetched.returncode,
+                    )
+                raise ExecFailed(
+                    f"git fetch of the commit {commit} into {repo_path} failed: {failure}",
+                    exit_code=fetched.returncode,
+                )
+    added = await host.exec(
+        [*git, "worktree", "add", "--detach", target_path, commit or "HEAD"], timeout=60.0
+    )
+    if added.returncode:
+        raise ExecFailed(
+            f"git worktree add {target_path} failed: {_strip_token(added.stderr.strip())}",
+            exit_code=added.returncode,
+        )
+
+
 async def set_git_identity(
     host: Host,
     author: tuple[str, str],

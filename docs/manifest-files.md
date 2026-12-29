@@ -124,6 +124,8 @@ First the check decides what one file can decide by itself:
   and digits with hyphens between them, such as `release-manager`. Or it is one
   read of a value of the type `agent`: `"{{ workflow.<input> }}"` or
   `"{{ record.<field> }}"`, with no filter and no other text.
+- The `sandbox` of a workflow takes only the value `shared`. See
+  [A run in its repository](#a-run-in-its-repository).
 - `onRecordAdd` needs a workflow with a `record`.
 - A Workflow file has no record, so it has no `onRecordAdd`. Give the App file
   that owns the record a workflow with that start, and name the Workflow file
@@ -3406,6 +3408,62 @@ its work to a later step through its outputs. A step of a Step file that a
 the checkout, and a prompt reads its path as `{{ workspace.repo_path }}`,
 which is empty in a run with no repository. A step with only `value` outputs,
 and an `ask` step, open no box.
+
+**A shared sandbox.** With no `sandbox` key, each agent step works in a box of
+its own, as above. A workflow with `sandbox: shared` gives one box to its
+agent steps and to the agent steps of each workflow that it calls with `uses`,
+with or without `forEach`:
+
+```yaml
+kind: Workflow
+name: review-all-changes
+sandbox: shared
+inputs:
+  - {name: repo, type: repository}
+  - {name: reviewers, type: agent, many: true}
+steps:
+  - name: review
+    uses: review-a-change
+    forEach:
+      reviewer: "{{ workflow.reviewers }}"
+  - {name: report, instruction: write_report}
+```
+
+The first agent step opens the box and clones the repository into it one time.
+Each agent step then gets a work folder of its own in that box. The folder holds
+a checkout of its own, which Git makes from the one clone, at the commit that the
+workflow of the step pinned. The checkout is on no branch, because Git gives a
+branch to one checkout only. `{{ workspace.repo_path }}` is the checkout of the
+step. Druks empties the folder before each step, so a step finds no file of an
+earlier step there. Two steps on one instruction in one run get the same path.
+A `run` step works in a box of its own, as with no key.
+
+The outermost workflow that has the key owns the box. A called workflow works in
+the box of that workflow, also when the called workflow has the key itself. When
+no workflow that calls it has the key, a called workflow follows its own file.
+
+The owner releases the box when it ends, and before it waits at an `ask` step.
+The first agent step after the wait opens a new box. An agent step of a called
+workflow that still works when the owner ends keeps the box, and the last such
+step releases it. So after a **Stop**, each agent step still saves its transcript
+from the box. A **Retry** of the owner goes on in the box when a step still works
+in it. After a **Retry** of a called workflow alone, each of its agent steps
+opens a box and releases it. When the box is lost, each agent step that worked in
+it starts again, and all of them start in one new box.
+
+An agent that the box of the first agent does not fit works in a box of its own,
+as with no key, and the shared box stays for the other steps. The box fits an
+agent with the same sign-ins and secrets, the same skills, the same repository
+and the same harness.
+
+The agents of one box are not kept apart. Each agent can read and change the
+files of the other agents, and all of them use the home folder and the sign-ins
+of the box. Druks writes the settings and the skills of the harness to the home
+folder one time, when the box opens. A change that an agent makes to them stays
+for each later agent of the box. Worktrees do not protect a secret. An agent step
+of these workflows
+gets no [`browser` server](#an-instruction-that-drives-a-browser), because each
+step has a browser key of its own and a box holds one.
 
 **The token.** A box holds one GitHub token for this repository only. It
 reads unless the step names `github.write` in `access`. A push needs

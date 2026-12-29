@@ -15,12 +15,19 @@ def get_rig_bind_script_path(ssh_username: str) -> str:
     return f"{get_remote_home(ssh_username)}/druks-rig-bind"
 
 
-def get_work_root(ssh_username: str) -> str:
-    return f"{get_remote_home(ssh_username)}/work"
+def get_work_root(ssh_username: str, folder: str = "") -> str:
+    """Where an agent works. In a box that agents share, ``folder`` names the folder of one
+    agent, and each agent works in its own."""
+    work_root = f"{get_remote_home(ssh_username)}/work"
+    if folder:
+        return f"{work_root}/agents/{folder}"
+    return work_root
 
 
-def get_repo_root(ssh_username: str) -> str:
-    return f"{get_work_root(ssh_username)}/repo"
+def get_repo_root(ssh_username: str, folder: str = "") -> str:
+    """The checkout of the repository. With no ``folder`` in a box that agents share, it is
+    the one clone, and the checkout of each agent comes from it."""
+    return f"{get_work_root(ssh_username, folder)}/repo"
 
 
 def get_runs_root(ssh_username: str) -> str:
@@ -31,5 +38,5 @@ def get_related_root(ssh_username: str) -> str:
     return f"{get_work_root(ssh_username)}/related"
 
 
-def get_files_root(ssh_username: str) -> str:
-    return f"{get_work_root(ssh_username)}/.druks-files"
+def get_files_root(ssh_username: str, folder: str = "") -> str:
+    return f"{get_work_root(ssh_username, folder)}/.druks-files"

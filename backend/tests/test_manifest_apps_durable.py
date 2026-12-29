@@ -67,6 +67,7 @@ from druks.exceptions import PermissionDenied
 from druks.files import File
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.files.models import FileRecord
+from druks.harnesses.exceptions import HarnessSandboxError
 from druks.harnesses.providers import AnthropicProvider
 from druks.inbox import reads
 from druks.inbox.schemas import FinishedUpdate
@@ -82,9 +83,11 @@ from druks.notifications.clicks import take_choice
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
+from druks.redis import get_client
 from druks.registry import app_registry, get_workflow, service_registry
+from druks.sandbox.constants import SHARED_SANDBOX_ENDED_KEY, SHARED_SANDBOX_KEY
 from druks.sandbox.datastructures import McpServer
-from druks.sandbox.exceptions import SandboxDownloadError
+from druks.sandbox.exceptions import HostGone, SandboxDownloadError
 from druks.sandbox.host import Host
 from druks.sandbox.layout import get_files_root, get_repo_root, get_work_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
@@ -825,6 +828,86 @@ steps:
       - {name: findings, type: text, optional: true}
       - {name: reviewed_at, type: time, optional: true}
       - {name: sources, type: text, many: true, value: "{{ [workflow.name, workflow.reviewer] }}"}
+"""
+# A workflow that shares its box, a called file with no key, and one with its own key.
+SURVEY_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: survey-a-repo
+agent: peer-scout
+sandbox: shared
+runs:
+  onDemand: true
+inputs:
+  - {name: scouts, type: agent, many: true}
+  - {name: repo, type: repository, optional: true}
+  - {name: confirm, type: boolean, optional: true}
+instructions:
+  - name: sum_up
+    prompt: "Sum up {{ workflow.finding }} in {{ workspace.repo_path }}."
+    outputs:
+      - {name: summary, type: text}
+steps:
+  - {name: study, uses: study-a-repo}
+  - name: look
+    uses: look-at-a-repo
+    forEach:
+      scout: "{{ workflow.scouts }}"
+  - {name: sum_up, instruction: sum_up}
+  - {name: again, instruction: sum_up}
+  - {name: tell, run: tell}
+  - {name: approve, needs: [confirm], ask: [summary]}
+  - {name: close, needs: [confirm], instruction: sum_up}
+"""
+LOOK_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: look-at-a-repo
+agent: "{{ workflow.scout }}"
+inputs:
+  - {name: scout, type: agent}
+  - {name: repo, type: repository, optional: true}
+outputs:
+  - name: finding
+instructions:
+  - name: look
+    prompt: "Look at {{ workspace.repo_path }}."
+    outputs:
+      - {name: finding, type: text}
+steps:
+  - {name: look, instruction: look}
+"""
+STUDY_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: study-a-repo
+agent: peer-scout
+sandbox: shared
+inputs:
+  - {name: repo, type: repository, optional: true}
+instructions:
+  - name: study
+    prompt: "Study {{ workspace.repo_path }}."
+    outputs:
+      - {name: note, type: text}
+steps:
+  - {name: study, instruction: study}
+"""
+# The same calls from a workflow with no key.
+SCAN_REPO_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: scan-a-repo
+runs:
+  onDemand: true
+inputs:
+  - {name: scouts, type: agent, many: true}
+  - {name: repo, type: repository, optional: true}
+steps:
+  - name: look
+    uses: look-at-a-repo
+    forEach:
+      scout: "{{ workflow.scouts }}"
 """
 RATE_WORKFLOW_FILE = """
 apiVersion: druks/v1
@@ -1693,6 +1776,10 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "sort-inboxes.yaml").write_text(SIGN_IN_SCHEDULE_APP_FILE)
     (data_dir / "manifests" / "follow-teams.yaml").write_text(FINISH_APP_FILE)
     (data_dir / "manifests" / "rate-a-team.yaml").write_text(RATE_WORKFLOW_FILE)
+    (data_dir / "manifests" / "survey-a-repo.yaml").write_text(SURVEY_FILE)
+    (data_dir / "manifests" / "look-at-a-repo.yaml").write_text(LOOK_FILE)
+    (data_dir / "manifests" / "study-a-repo.yaml").write_text(STUDY_FILE)
+    (data_dir / "manifests" / "scan-a-repo.yaml").write_text(SCAN_REPO_FILE)
     (data_dir / "manifests" / "review-a-team.yaml").write_text(REVIEW_TEAM_FILE)
     (data_dir / "manifests" / "check-a-team.yaml").write_text(CHECK_TEAM_FILE)
     (data_dir / "manifests" / "confirm-a-team.yaml").write_text(CONFIRM_TEAM_FILE)
@@ -1987,14 +2074,17 @@ async def box(runtime, monkeypatch):
     ``secrets`` holds the entries that each box started with. ``checkouts`` holds each git
     command of a clone, with its box. ``uploads`` holds each file that Druks put in a box,
     with its box and its path there, and a test gives in ``outputs`` the bytes of each
-    file that a box holds, by its path. Each other path names no file of the box."""
-    host = SimpleNamespace(log=[], secrets=[], checkouts=[], uploads=[], outputs={})
+    file that a box holds, by its path. Each other path names no file of the box.
 
-    @asynccontextmanager
-    async def ephemeral(self, *, idempotency_key=None, secrets=None, **_kwargs):
-        host.secrets.append(secrets)
-        opened = sum(event == "start" for event, _ in host.log)
-        record = SimpleNamespace(id=f"host-{opened + 1}", ssh_username="root")
+    A box that the agents of a workflow share is such a box too. ``agents`` holds the box,
+    the work folder and the run of each agent call, and ``emptied`` holds each work folder
+    that Druks emptied, with its box. A box that a test adds to ``lost`` is gone."""
+    host = SimpleNamespace(
+        log=[], secrets=[], checkouts=[], uploads=[], outputs={}, agents=[], emptied=[], lost=set()
+    )
+
+    def get_handle(host_id):
+        record = SimpleNamespace(id=host_id, ssh_username="root")
         each = Host(record=record)  # type: ignore[arg-type]
 
         async def exec(command, **kwargs):
@@ -2007,10 +2097,14 @@ async def box(runtime, monkeypatch):
             if command[0] == "git" or "git clone" in command[-1]:
                 host.checkouts.append((each.id, command))
                 return subprocess.CompletedProcess(command, 0, "", "")
+            if command[-1].startswith("rm -rf "):
+                host.emptied.append((each.id, each.work_root))
+                return subprocess.CompletedProcess(command, 0, "", "")
             return await host.script(command, **kwargs)
 
         async def run_agent(*args, **kwargs):
             host.log.append(("agent", each.id))
+            host.agents.append((each.id, each.work_root, DBOS.workflow_id))
             return await host.run_agent(*args, **kwargs)
 
         async def upload_file(*, local, remote, mode=0o600):
@@ -2027,17 +2121,42 @@ async def box(runtime, monkeypatch):
         each.run_agent = run_agent
         each.upload_file = upload_file
         each.download = download
-        host.log.append(("start", each.id))
+        return each
+
+    def start(secrets):
+        host.secrets.append(secrets)
+        opened = sum(event == "start" for event, _ in host.log)
+        host.log.append(("start", f"host-{opened + 1}"))
+        return get_handle(f"host-{opened + 1}")
+
+    @asynccontextmanager
+    async def ephemeral(self, *, idempotency_key=None, secrets=None, **_kwargs):
+        each = start(secrets)
         try:
             yield each
         finally:
             host.log.append(("release", each.id))
+
+    async def provision(self, *, secrets=None, **_kwargs):
+        return start(secrets)
+
+    @asynccontextmanager
+    async def attach(self, *, host_id):
+        if host_id in host.lost:
+            raise HostGone(f"sandbox host {host_id} no longer exists")
+        yield get_handle(host_id)
+
+    async def release(self, *, host_id):
+        host.log.append(("release", host_id))
 
     @asynccontextmanager
     async def lease(self, *, host_id):
         yield
 
     monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", ephemeral)
+    monkeypatch.setattr("druks.sandbox.client.Client.provision", provision)
+    monkeypatch.setattr("druks.sandbox.client.Client.attach", attach)
+    monkeypatch.setattr("druks.sandbox.client.Client.release", release)
     monkeypatch.setattr("druks.sandbox.client.Client.lease", lease)
     yield host
     # A run that a test started and did not wait for would open its boxes in the next test.
@@ -5235,6 +5354,379 @@ async def test_a_request_for_changes_starts_each_review_again_with_the_current_l
     assert report["workflow"]["reviewer"] == ["security", "behavior"]
     assert report["workflow"]["findings"] == ["second security", "second behavior"]
     assert report["record"]["findings"] == ["second security", "second behavior"]
+
+
+SURVEY_ANSWERS = {
+    "Study": ("note", "study-a-repo.study"),
+    "Look": ("finding", "look-at-a-repo.look"),
+    "Sum": ("summary", "survey-a-repo.sum_up"),
+}
+
+
+def surveying(box, before=None) -> AsyncMock:
+    """The agent of the survey files. Each call answers the id of its run. It first awaits
+    ``before``, if any, with the first word of its task and with its box. It keeps a
+    session file for each call, as a harness does."""
+
+    async def run_agent(harness, manifest, *, artifact_dir, call_id, prompt, **_kwargs):
+        host_id, _, run_id = box.agents[-1]
+        (artifact_dir / call_id).mkdir(parents=True, exist_ok=True)
+        (artifact_dir / call_id / harness.session_filename).write_text("")
+        # The prompt of the agent comes before the task, and a retry adds a note after it.
+        word = next(word for word in SURVEY_ANSWERS if f"\n\n{word} " in prompt)
+        if before:
+            await before(word, host_id)
+        output, agent = SURVEY_ANSWERS[word]
+        return make_agent_result({output: run_id}, agent=agent)
+
+    box.script = AsyncMock(return_value=printing({}))
+    box.run_agent = AsyncMock(side_effect=run_agent)
+    return box.run_agent
+
+
+async def start_survey(scouts, **inputs):
+    return await get_workflow("survey-a-repo").start({"scouts": scouts, **inputs}, subject=None)
+
+
+def list_events(box, event) -> list[str]:
+    return [host_id for logged, host_id in box.log if logged == event]
+
+
+async def test_the_agents_of_a_workflow_and_of_the_workflows_that_it_calls_share_one_box(
+    runtime, box, scout, monkeypatch
+):
+    pins = []
+
+    async def get_public_head_commit(repo):
+        pins.append(f"{len(pins) + 1:040d}")
+        return pins[-1]
+
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit", get_public_head_commit
+    )
+    together = asyncio.Barrier(3)
+    ended = []
+    kept = []
+
+    async def before(word, host_id):
+        if word == "Look":
+            # The lock of the box is free while an agent works, or the three never meet.
+            async with asyncio.timeout(10):
+                await together.wait()
+            if ended:
+                # A called run that ends leaves the box to the two that work.
+                await wait_for_the_end(runtime.engine, ended[0])
+                kept.append(("release", host_id) not in box.log)
+            else:
+                ended.append(DBOS.workflow_id)
+
+    agent = surveying(box, before)
+    run_id = await start_survey(["peer-scout"] * 3, repo="acme/site")
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert kept == [True, True]
+    [study] = await wait_for_the_calls(run_id, "study-a-repo")
+    looks = await wait_for_the_calls(run_id, "look-at-a-repo", count=3)
+    # Six agent calls in the box of the caller, and the script step in its own box.
+    assert box.log == [
+        ("start", "host-1"),
+        *[("agent", "host-1")] * 6,
+        ("start", "host-2"),
+        ("release", "host-2"),
+        ("release", "host-1"),
+    ]
+    assert [host_id for host_id, command in box.checkouts if command[0] == "sh"] == [
+        "host-1",
+        "host-2",
+    ]
+    assert box.script.await_args.kwargs["cwd"] == get_repo_root("root")
+    # Each call has a browser key of its own, so the box that the calls share holds none.
+    assert "mcp_browser_token" not in box.secrets[0]
+    folders = [folder for _, folder, _ in box.agents]
+    assert all(folder.startswith(f"{get_work_root('root')}/agents/") for folder in folders)
+    runs = [run for _, _, run in box.agents]
+    assert (runs[0], sorted(runs[1:4]), runs[4:]) == (study, sorted(looks), [run_id, run_id])
+    # Each run has a folder of its own, and two calls of one instruction have one folder.
+    assert (len(set(folders[:5])), folders[5]) == (5, folders[4])
+    # Each call gets an empty folder and a checkout at the commit of its run.
+    assert sorted(box.emptied) == sorted(("host-1", folder) for folder in folders)
+    checkouts = [
+        (command[6], command[7])
+        for _, command in box.checkouts
+        if command[:6] == ["git", "-C", get_repo_root("root"), "worktree", "add", "--detach"]
+    ]
+    assert [path for path, _ in checkouts] == [f"{folder}/repo" for _, folder in box.emptied]
+    commits = [commit for _, commit in checkouts]
+    assert (commits[0], sorted(commits[1:4]), commits[4:]) == (pins[1], pins[2:], [pins[0]] * 2)
+    # The prompt of a call names the checkout of the call.
+    prompts = [call.kwargs["prompt"].rpartition("\n\n")[2] for call in agent.await_args_list]
+    assert prompts[:4] == [
+        f"Study {folders[0]}/repo.",
+        *[f"Look at {folder}/repo." for folder in folders[1:4]],
+    ]
+    assert prompts[4] == f"Sum up {looks} in {folders[4]}/repo."
+
+
+async def test_a_workflow_releases_its_shared_box_before_an_ask_and_opens_a_new_one_after(
+    runtime, box, scout
+):
+    surveying(box)
+    run_id = await start_survey([], confirm=True)
+    await wait_for_the_ask(runtime.engine, run_id)
+    parked = list(box.log)
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert parked == [
+        ("start", "host-1"),
+        *[("agent", "host-1")] * 3,
+        ("start", "host-2"),
+        ("release", "host-2"),
+        ("release", "host-1"),
+    ]
+    assert box.log[len(parked) :] == [
+        ("start", "host-3"),
+        ("agent", "host-3"),
+        ("release", "host-3"),
+    ]
+
+
+async def test_an_agent_with_other_skills_gets_its_own_box_and_the_shared_box_stays(
+    runtime, box, scout, reviewer
+):
+    surveying(box)
+    run_id = await start_survey(["code-reviewer", "peer-scout"])
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    reviewing, _ = await wait_for_the_calls(run_id, "look-at-a-repo", count=2)
+    assert [host_id for host_id, _, run in box.agents if run == reviewing] == ["host-2"]
+    assert [host_id for host_id, _, run in box.agents if run != reviewing] == ["host-1"] * 4
+    # The box of the reviewer goes with its call, and the shared box stays.
+    assert box.log.index(("release", "host-2")) < box.log.index(("start", "host-3"))
+    assert box.log[-4:] == [
+        ("agent", "host-1"),
+        ("start", "host-3"),
+        ("release", "host-3"),
+        ("release", "host-1"),
+    ]
+    assert box.log.count(("release", "host-1")) == 1
+
+
+async def test_the_agents_of_a_workflow_with_no_shared_sandbox_get_a_box_each(runtime, box, scout):
+    surveying(box)
+    run_id = await get_workflow("scan-a-repo").start({"scouts": ["peer-scout"] * 2}, subject=None)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert sorted(box.log) == sorted(
+        (event, host_id)
+        for host_id in ("host-1", "host-2")
+        for event in ("start", "agent", "release")
+    )
+    assert {folder for _, folder, _ in box.agents} == {get_work_root("root")}
+    assert not box.emptied
+
+
+async def test_two_agents_whose_shared_box_is_lost_start_again_in_one_new_box(
+    runtime, box, scout, monkeypatch
+):
+    monkeypatch.setattr(HarnessSandboxError, "retry_delays", (0, 0))
+    together = asyncio.Barrier(2)
+    failed = []
+    replaced = asyncio.Event()
+
+    async def before(word, host_id):
+        if word == "Look" and host_id == "host-1":
+            async with asyncio.timeout(10):
+                await together.wait()
+            box.lost.add("host-1")
+            if failed:
+                # This failure comes after a new box took the place of the lost one.
+                async with asyncio.timeout(10):
+                    await replaced.wait()
+            failed.append(DBOS.workflow_id)
+            raise HostGone("sandbox host host-1 no longer exists")
+        if word == "Look":
+            replaced.set()
+
+    surveying(box, before)
+    run_id = await start_survey(["peer-scout"] * 2, repo="acme/site")
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    [study] = await wait_for_the_calls(run_id, "study-a-repo")
+    assert list_events(box, "start") == ["host-1", "host-2", "host-3"]
+    assert [host_id for host_id, command in box.checkouts if command[0] == "sh"] == [
+        "host-1",
+        "host-2",
+        "host-3",
+    ]
+    assert [host_id for host_id, _, _ in box.agents] == ["host-1"] * 3 + ["host-2"] * 4
+    runs = [run for _, _, run in box.agents]
+    # The study finished in the lost box, and does not work again. Both looks do.
+    assert (runs[0], runs[5:]) == (study, [run_id, run_id])
+    assert sorted(runs[1:3]) == sorted(runs[3:5]) == sorted(failed)
+    assert list_events(box, "release") == ["host-1", "host-3", "host-2"]
+
+
+async def test_a_retry_of_a_caller_opens_one_new_shared_box_for_the_run_that_failed(
+    runtime, box, scout
+):
+    failed = []
+
+    async def before(word, host_id):
+        if word == "Look" and not failed:
+            failed.append(DBOS.workflow_id)
+            raise RuntimeError("no access")
+
+    agent = surveying(box, before)
+    run_id = await start_survey(["peer-scout"] * 3)
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FAILED
+    looks = await wait_for_the_calls(run_id, "look-at-a-repo", count=3)
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, run_id)).retry()
+
+    retry = await wait_for_the_end(runtime.engine, retry_id)
+    assert (retry.state, retry.failure) == (RunState.FINISHED, None)
+    again = await wait_for_the_calls(retry_id, "look-at-a-repo", count=3)
+    assert [new == old for new, old in zip(again, looks, strict=True)] == [
+        old not in failed for old in looks
+    ]
+    # The run that starts before the new caller works in the box of that caller.
+    assert box.log == [
+        ("start", "host-1"),
+        *[("agent", "host-1")] * 4,
+        ("release", "host-1"),
+        ("start", "host-2"),
+        *[("agent", "host-2")] * 3,
+        ("start", "host-3"),
+        ("release", "host-3"),
+        ("release", "host-2"),
+    ]
+    assert [run for _, _, run in box.agents[4:]] == [
+        *(set(again) - set(looks)),
+        retry_id,
+        retry_id,
+    ]
+    assert not await get_client().exists(SHARED_SANDBOX_KEY.format(name=run_id))
+    # Each look gave the id of its run, and the list keeps the order of the scouts.
+    assert f"Sum up {again} in " in agent.await_args.kwargs["prompt"]
+
+
+async def test_a_called_run_that_still_works_keeps_the_box_for_the_retry_of_its_caller(
+    runtime, box, scout, monkeypatch
+):
+    go = asyncio.Event()
+    retried = asyncio.Event()
+    held = []
+
+    async def before(word, host_id):
+        if word == "Look":
+            await go.wait()
+            if DBOS.workflow_id in held:
+                await retried.wait()
+
+    async def fail(run_id, **kwargs):
+        raise RuntimeError("down")
+
+    surveying(box, before)
+    run_id = await start_survey(["peer-scout"] * 2)
+    try:
+        looks = await wait_for_the_calls(run_id, "look-at-a-repo", count=2)
+        async with asyncio.timeout(10):
+            while len(box.agents) < 3:
+                await asyncio.sleep(0.05)
+        held.append(looks[1])
+        # The caller fails at its wait for the second look, which still works.
+        with monkeypatch.context() as patch:
+            patch.setattr(DBOS, "retrieve_workflow_async", fail)
+            go.set()
+            assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FAILED
+        assert ("release", "host-1") not in box.log
+        async with session_scope(runtime.engine) as session:
+            retry_id = await (await session.get(Run, run_id)).retry()
+        assert await wait_for_the_calls(retry_id, "look-at-a-repo", count=2) == looks
+    finally:
+        go.set()
+        retried.set()
+
+    retry = await wait_for_the_end(runtime.engine, retry_id)
+    assert (retry.state, retry.failure) == (RunState.FINISHED, None)
+    assert box.log == [
+        ("start", "host-1"),
+        *[("agent", "host-1")] * 5,
+        ("start", "host-2"),
+        ("release", "host-2"),
+        ("release", "host-1"),
+    ]
+    assert [run for _, _, run in box.agents[3:]] == [retry_id, retry_id]
+
+
+async def test_the_agent_of_a_called_run_that_a_person_retries_alone_releases_its_box(
+    runtime, box, scout
+):
+    failed = []
+
+    async def before(word, host_id):
+        if word == "Look" and not failed:
+            failed.append(DBOS.workflow_id)
+            raise RuntimeError("no access")
+
+    surveying(box, before)
+    run_id = await start_survey(["peer-scout"])
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FAILED
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, failed[0])).retry()
+
+    retry = await wait_for_the_end(runtime.engine, retry_id)
+    assert (retry.state, retry.failure) == (RunState.FINISHED, None)
+    host_id, _, run = box.agents[-1]
+    assert run == retry_id
+    # The caller ended and has no retry, so no later agent comes for the box.
+    assert box.log[-3:] == [("start", host_id), ("agent", host_id), ("release", host_id)]
+    assert not await get_client().exists(SHARED_SANDBOX_KEY.format(name=run_id))
+
+
+async def test_a_stop_keeps_the_shared_box_until_its_last_stopped_agent_leaves(runtime, box, scout):
+    together = asyncio.Barrier(2)
+    kept = []
+
+    async def before(word, host_id):
+        if word == "Look":
+            async with asyncio.timeout(10):
+                await together.wait()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # The caller ended. The stopped agent still reads its transcript from
+                # the box.
+                ended_key = SHARED_SANDBOX_ENDED_KEY.format(name=run_id)
+                async with asyncio.timeout(10):
+                    while not await get_client().exists(ended_key):
+                        await asyncio.sleep(0.05)
+                await asyncio.sleep(0.2)
+                kept.append(("release", host_id) not in box.log)
+                raise
+
+    surveying(box, before)
+    run_id = await start_survey(["peer-scout"] * 2)
+    looks = await wait_for_the_calls(run_id, "look-at-a-repo", count=2)
+    async with asyncio.timeout(10):
+        while together.n_waiting or len(box.agents) < 3:
+            await asyncio.sleep(0.05)
+
+    await stop_run(run_id)
+
+    runs = [await wait_for_the_end(runtime.engine, each) for each in (run_id, *looks)]
+    assert [run.state for run in runs] == [RunState.CANCELLED] * 3
+    async with asyncio.timeout(10):
+        while ("release", "host-1") not in box.log:
+            await asyncio.sleep(0.05)
+    assert kept == [True, True]
+    assert not await get_client().exists(SHARED_SANDBOX_KEY.format(name=run_id))
 
 
 async def test_a_value_that_does_not_fit_the_listener_starts_nothing_and_gives_one_feed_line(

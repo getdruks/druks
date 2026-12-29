@@ -41,6 +41,8 @@ _CONFIG = SimpleNamespace(
 class _RecordingHost:
     id = "h1"
     ssh_username = "exedev"
+    agent_folder = ""
+    work_root = "/home/exedev/work"
 
     def __init__(self) -> None:
         self.events: list[tuple] = []
@@ -81,7 +83,9 @@ async def test_every_agent_call_gets_the_workspace_env(druks_db):
 
 
 async def test_workspace_exec_makes_the_work_root_and_gives_the_command_its_stdin_there():
-    host = SimpleNamespace(ssh_username="exedev", exec=AsyncMock())
+    host = SimpleNamespace(
+        ssh_username="exedev", agent_folder="", work_root="/home/exedev/work", exec=AsyncMock()
+    )
     workspace = Workspace(None)
     workspace.host = host  # type: ignore[assignment]
 
@@ -125,7 +129,9 @@ async def test_repo_workspace_exec_leaves_the_checkout_of_a_ready_box_as_it_is(
 ):
     ensure = AsyncMock()
     monkeypatch.setattr(workspace_mod.checkout, "ensure", ensure)
-    host = SimpleNamespace(ssh_username="exedev", exec=AsyncMock())
+    host = SimpleNamespace(
+        ssh_username="exedev", agent_folder="", work_root="/home/exedev/work", exec=AsyncMock()
+    )
     workspace = RepoWorkspace(SimpleNamespace(repo="acme/widgets", ref="feature"))
     workspace.host = host  # type: ignore[assignment]
 
@@ -159,6 +165,8 @@ async def test_repo_workspace_diff_holds_commits_edits_and_untracked_files(tmp_p
 
     class _CheckoutHost:
         ssh_username = "exedev"
+        agent_folder = ""
+        work_root = "/home/exedev/work"
 
         async def exec(
             self, command: list[str], *, cwd: str = "", timeout: float = 30.0
@@ -198,6 +206,8 @@ async def test_repo_workspace_diff_carries_a_binary_file_only_when_asked(tmp_pat
 
     class _CheckoutHost:
         ssh_username = "exedev"
+        agent_folder = ""
+        work_root = "/home/exedev/work"
 
         async def exec(
             self, command: list[str], *, cwd: str = "", timeout: float = 30.0
@@ -392,6 +402,8 @@ class _LocalHost:
     from the folder ``origin``."""
 
     ssh_username = "exedev"
+    agent_folder = ""
+    work_root = "/home/exedev/work"
 
     def __init__(self, origin: Path, root: Path) -> None:
         self.root = root
@@ -454,6 +466,81 @@ async def test_a_clone_at_a_commit_moves_the_default_branch_there(tmp_path: Path
     assert (git("branch", "--show-current"), git("rev-parse", "HEAD")) == ("main", first)
     assert git("branch", "--format=%(refname:short)") == "main"
     assert (clone / "notes.txt").read_text() == "first"
+
+
+async def test_each_agent_of_a_shared_box_gets_a_new_checkout_of_the_one_clone_at_its_commit(
+    tmp_path: Path,
+):
+    origin, (first, second) = _origin(tmp_path)
+    work = tmp_path / "box" / "work"
+    hosts = []
+    # The clone is at the second commit, and each agent has the commit of its run.
+    for folder, commit in (("", second), ("one", first), ("two", second)):
+        run = SimpleNamespace(
+            pin={"repo": "acme/site", "commit": commit, "covered": False}, github_sign_in=None
+        )
+        token = current_workflow.set(run)  # type: ignore[arg-type]
+        workspace = PinnedWorkspace(None)
+        hosts.append(_LocalHost(origin, tmp_path / "box"))
+        hosts[-1].agent_folder = folder
+        hosts[-1].work_root = get_work_root("exedev", folder)
+        workspace.host = hosts[-1]  # type: ignore[assignment]
+        try:
+            if folder:
+                await workspace.prepare_folder()
+                # The agent leaves a file, and changes its checkout.
+                (work / "agents" / folder / "notes.md").write_text("draft")
+                (work / "agents" / folder / "repo" / "notes.txt").write_text("changed")
+                await workspace.prepare_folder()
+            else:
+                await workspace.clone()
+        finally:
+            current_workflow.reset(token)
+        if folder:
+            assert workspace.repo_path == f"/home/exedev/work/agents/{folder}/repo"
+
+    def git(folder: str, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(work / "agents" / folder / "repo"), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    # The second call of an agent finds no file and no change of the first call.
+    assert [git(folder, "rev-parse", "HEAD") for folder in ("one", "two")] == [first, second]
+    assert [git(folder, "branch", "--show-current") for folder in ("one", "two")] == ["", ""]
+    assert (work / "agents" / "one" / "repo" / "notes.txt").read_text() == "first"
+    assert not (work / "agents" / "one" / "notes.md").exists()
+    assert (work / "repo" / "notes.txt").read_text() == "second"
+
+
+async def test_only_a_commit_that_the_repository_lost_ends_a_step_of_a_shared_box_for_good(
+    tmp_path: Path,
+):
+    origin, (_, second) = _origin(tmp_path)
+    host = _LocalHost(origin, tmp_path / "box")
+    workspaces = []
+    # The box has its clone. The agent has a commit that the clone does not hold.
+    for commit in (second, "0" * 40):
+        run = SimpleNamespace(
+            pin={"repo": "acme/site", "commit": commit, "covered": False}, github_sign_in=None
+        )
+        token = current_workflow.set(run)  # type: ignore[arg-type]
+        workspaces.append(PinnedWorkspace(None))
+        current_workflow.reset(token)
+        workspaces[-1].host = host  # type: ignore[assignment]
+    await workspaces[0].clone()
+    host.agent_folder = "one"
+    host.work_root = get_work_root("exedev", "one")
+
+    with pytest.raises(FatalError, match="is no longer in the repository 'acme/site'"):
+        await workspaces[1].prepare_folder()
+
+    # The repository does not answer. Druks can try the step again.
+    origin.rename(tmp_path / "moved")
+    with pytest.raises(ExecFailed, match="git fetch of the commit"):
+        await workspaces[1].prepare_folder()
 
 
 async def test_a_pinned_commit_that_is_gone_fails_the_step_in_plain_words(tmp_path: Path):

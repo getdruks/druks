@@ -141,6 +141,7 @@ from druks.harnesses.exceptions import (
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import get_provider
 from druks.lessons.models import Lesson
+from druks.locks import lock
 from druks.mcp.server import current_tool_call, get_command_name, list_argument_rows
 from druks.models import StoredSubject, snake_name
 from druks.notifications.constants import RUN_FAILED_MESSAGE, RUN_QUOTA_WAIT_MESSAGE, STATUS_REASON
@@ -148,6 +149,7 @@ from druks.notifications.models import Notification
 from druks.notifications.outbox import queue_status_send, send_notification
 from druks.notifications.services import create_park_notification, get_run_card
 from druks.prompts.resolver import get_template, get_template_from_text, render_prompt
+from druks.redis import get_client
 from druks.registry import (
     Registry,
     get_app,
@@ -162,6 +164,9 @@ from druks.sandbox.client import provisioning_key, sandbox_client
 from druks.sandbox.constants import (
     EXEC_TIMEOUT_SECONDS,
     RIG_LEASE_MARGIN_SECONDS,
+    SANDBOX_HOST_LEASE_SECONDS,
+    SHARED_SANDBOX_ENDED_KEY,
+    SHARED_SANDBOX_KEY,
     WORKFLOW_HOST_LEASE_SECONDS,
 )
 from druks.sandbox.datastructures import Sandbox, SandboxSecret
@@ -273,6 +278,9 @@ _hooked_workspace: ContextVar[Workspace | None] = ContextVar("_hooked_workspace"
 _ACCOUNT_INPUT_KEY = "__account_id__"
 _CONVERSATION_INPUT_KEY = "__conversation_id__"
 _UNATTENDED_INPUT_KEY = "__unattended__"
+# The name of the sandbox that a ``uses`` step gives the run that it starts. Without it,
+# the agents of that run cannot find the box of the run that called it.
+_SHARED_SANDBOX_INPUT_KEY = "__shared_sandbox__"
 
 # The DBOS event that names what a run waits on: a topic, or the reset of its quota.
 _WAITING_ON_EVENT = "waiting_on"
@@ -1512,6 +1520,11 @@ class Workflow:
         self.conversation_id: str | None = None
         # True for a run that a ``uses`` step started. Its caller takes its outputs.
         self._is_called = False
+        # The name of the sandbox that the agents of this run share with the runs that
+        # it calls: the id of the first run of the owner. A retry of the owner keeps it.
+        self._shared_sandbox: str | None = None
+        # True for the run whose file opened the shared sandbox with ``sandbox: shared``.
+        self._is_sandbox_owner = False
         # True for a run that no person stands behind. Its browser gets no login of a person.
         self._is_unattended = False
         self.journal = self.journal_class()
@@ -1718,75 +1731,84 @@ class Workflow:
         secrets: dict[str, Secret],
         secrets_hash: str,
         env: dict[str, str],
+        shared_host: "Host | None" = None,
     ) -> AsyncIterator[Workspace]:
         # A warm run attaches the VM that the run holds. The rest get a fresh ephemeral VM.
         # Either way, the workspace reads before the box and gets the VM for this call only.
         # No connection or credential then stays held across steps. The identity row stays
         # in the session that read it, which binds it to the box. The unit of work of that
         # session closes before the boot.
-        async with step_session() as session:
-            identity = None
-            # A box outside a run, as ``druks check manifest --step`` asks for, follows no
-            # earlier attempt, so it finds no box again and takes a key of its own.
-            if refs and not host_id and self._workflow_id:
-                identity = await SandboxIdentity.lookup(
-                    session,
-                    account_id=self.account_id,
-                    run_id=self._workflow_id,
-                    scoped_to=step,
-                    secret_refs=refs,
-                )
-            if host_id:
-                vm = sandbox_client.attach(host_id=host_id)
-            elif identity:
-                # The box of a crashed attempt still exists. Its identity finds it again.
-                vm = sandbox_client.resume(host_id=identity.host_id)
-            else:
-                template = await get_template_id(self.sandbox)
-                env = {**self.sandbox.env, **env}
-                await set_run_phase("provisioning_vm")
-                # A box that fetches gets its own identity. The key names that identity. A
-                # replay then finds the box through the identity.
-                entries = {}
-                key = secrets_hash
-                if refs:
-                    identity, entries = await SandboxIdentity.create(
+        try:
+            async with step_session() as session:
+                identity = None
+                # A box outside a run, as ``druks check manifest --step`` asks for, follows no
+                # earlier attempt, so it finds no box again and takes a key of its own.
+                if refs and not host_id and self._workflow_id:
+                    identity = await SandboxIdentity.lookup(
                         session,
                         account_id=self.account_id,
-                        run_id=self._workflow_id or None,
+                        run_id=self._workflow_id,
                         scoped_to=step,
                         secret_refs=refs,
-                        secrets_hash=secrets_hash,
                     )
-                    key = identity.id
-                idempotency_key = None
-                if self._workflow_id:
-                    idempotency_key = provisioning_key(self._workflow_id, step, key)
-                vm = sandbox_client.ephemeral(
-                    machine=self.sandbox.get_machine(),
-                    idempotency_key=idempotency_key,
-                    secrets={**secrets, **entries},
-                    template=template,
-                    identity=identity,
-                    lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
-                    env=env or None,
-                )
-            await session.commit()
-            try:
-                # The box work commits each operation on its own. A read in prepare() or in
-                # a hook then holds no connection through the run.
-                async with vm as box, sandbox_client.lease(host_id=box.id), autocommit_session():
-                    box.secrets_hash = secrets_hash
-                    box.secret_ref_keys = {ref.key for ref in refs}
-                    workspace.host = box
-                    yield workspace
-            except HostGone as error:
-                await self._reap_run()
-                raise HarnessSandboxProvisioningError(str(error)) from error
-            except HarnessSandboxProvisioningError:
                 if host_id:
+                    vm = shared_host or sandbox_client.attach(host_id=host_id)
+                elif identity:
+                    # The box of a crashed attempt still exists. Its identity finds it again.
+                    vm = sandbox_client.resume(host_id=identity.host_id)
+                else:
+                    template = await get_template_id(self.sandbox)
+                    env = {**self.sandbox.env, **env}
+                    await set_run_phase("provisioning_vm")
+                    # A box that fetches gets its own identity. The key names that identity. A
+                    # replay then finds the box through the identity.
+                    entries = {}
+                    key = secrets_hash
+                    if refs:
+                        identity, entries = await SandboxIdentity.create(
+                            session,
+                            account_id=self.account_id,
+                            run_id=self._workflow_id or None,
+                            scoped_to=step,
+                            secret_refs=refs,
+                            secrets_hash=secrets_hash,
+                        )
+                        key = identity.id
+                    idempotency_key = None
+                    if self._workflow_id:
+                        idempotency_key = provisioning_key(self._workflow_id, step, key)
+                    vm = sandbox_client.ephemeral(
+                        machine=self.sandbox.get_machine(),
+                        idempotency_key=idempotency_key,
+                        secrets={**secrets, **entries},
+                        template=template,
+                        identity=identity,
+                        lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
+                        env=env or None,
+                    )
+                await session.commit()
+                try:
+                    # The box work commits each operation on its own. A read in prepare() or in
+                    # a hook then holds no connection through the run.
+                    async with (
+                        vm as box,
+                        sandbox_client.lease(host_id=box.id),
+                        autocommit_session(),
+                    ):
+                        box.secrets_hash = secrets_hash
+                        box.secret_ref_keys = {ref.key for ref in refs}
+                        workspace.host = box
+                        yield workspace
+                except HostGone as error:
                     await self._reap_run()
-                raise
+                    raise HarnessSandboxProvisioningError(str(error)) from error
+                except HarnessSandboxProvisioningError:
+                    if host_id:
+                        await self._reap_run()
+                    raise
+        finally:
+            if shared_host:
+                await self._release_shared_host(agent_folder=shared_host.agent_folder)
 
     async def exec(
         self,
@@ -1900,10 +1922,164 @@ class Workflow:
                     self._host.secret_ref_keys = wanted
             return self._host.id
 
-    async def _reap_run(self) -> None:
+    async def _lease_shared_host(
+        self,
+        config: AgentConfig,
+        refs: list[SecretRef],
+        env: dict[str, str],
+        *,
+        agent: str,
+        skills: Sequence[str],
+        include_plugins: bool,
+        workspace: Workspace,
+        connections: list[Connection],
+        running_host_id: str | None,
+    ) -> "Host | None":
+        """The handle of the sandbox that this run shares, ready for a call of ``agent``,
+        or None when the run shares none, or when the agent needs another box than the
+        one that the first agent opened. Such an agent gets a box of its own, and the
+        shared one stays.
+
+        The lock of the sandbox covers the search for the box, its start, the clone and
+        the folder of the agent. The first agent opens the box and readies it with
+        ``workspace.prepare()`` and the ``connections``. Each agent then gets its own
+        folder, new for each call. The folder of the call that works on the box
+        ``running_host_id`` stays, because this call goes on with that call. The agent
+        runs after the lock is free. The box holds the agent until
+        ``_release_shared_host`` takes it out."""
+        if not self._shared_sandbox:
+            return
+        sharing = hashlib.sha256(
+            json.dumps(
+                [
+                    self.account_id,
+                    config.harness,
+                    config.secrets_hash,
+                    sorted(ref.key for ref in refs),
+                    {**self.sandbox.env, **env},
+                    sorted(skills),
+                    include_plugins,
+                    workspace.repo,
+                ],
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+        redis = get_client()
+        key = SHARED_SANDBOX_KEY.format(name=self._shared_sandbox)
+        async with lock(f"lock:{key}"):
+            record = json.loads(await redis.get(key) or "null")
+            if record and record["sharing"] != sharing:
+                return
+            host = None
+            agent_folders = set()
+            if record:
+                agent_folders = set(record["agent_folders"])
+                try:
+                    async with sandbox_client.attach(host_id=record["host_id"]) as host:
+                        pass
+                except HostGone:
+                    await redis.delete(key)
+                    await sandbox_client.release(host_id=record["host_id"])
+                    host = None
+            is_opened = not host
+            if is_opened:
+                template = await get_template_id(self.sandbox)
+                # The identity row stays in the session that binds it to the box.
+                async with step_session() as session:
+                    identity = None
+                    entries = {}
+                    if refs:
+                        identity, entries = await SandboxIdentity.create(
+                            session,
+                            account_id=self.account_id,
+                            run_id=self._workflow_id,
+                            scoped_to="shared",
+                            secret_refs=refs,
+                            secrets_hash=config.secrets_hash,
+                        )
+                    await session.commit()
+                    host = await sandbox_client.provision(
+                        machine=self.sandbox.get_machine(),
+                        secrets={**config.secrets, **entries},
+                        template=template,
+                        identity=identity,
+                        lease_seconds=WORKFLOW_HOST_LEASE_SECONDS,
+                        env={**self.sandbox.env, **env} or None,
+                    )
+            host.shared_lock = f"lock:{key}"
+            try:
+                async with host, autocommit_session():
+                    workspace.host = host
+                    if is_opened:
+                        await workspace.prepare()
+                        for connection in connections:
+                            await connection.service.prepare_sandbox(host, connection)
+                    host.agent_folder = hashlib.sha256(
+                        f"{self._workflow_id}:{agent}".encode()
+                    ).hexdigest()[:16]
+                    if host.id != running_host_id:
+                        await workspace.prepare_folder()
+            except BaseException:
+                if is_opened:
+                    await sandbox_client.release(host_id=host.id)
+                raise
+            # Drukbox ends a box that no agent uses for the longest lease.
+            await redis.set(
+                key,
+                json.dumps(
+                    {
+                        "host_id": host.id,
+                        "sharing": sharing,
+                        "agent_folders": sorted(agent_folders | {host.agent_folder}),
+                    }
+                ),
+                ex=SANDBOX_HOST_LEASE_SECONDS,
+            )
+            workspace.is_ready = True
+            return host
+
+    async def _release_shared_host(self, *, agent_folder: str = "") -> None:
+        """Release the sandbox that this run shares, once no agent works in it. An agent
+        call takes its ``agent_folder`` out first, and releases the box only when the
+        owner ended and no retry took its place. The owner of the sandbox passes no
+        folder: it releases the box when it ends and before a wait. A box that an agent
+        still works in stays, and its last agent releases it."""
+        redis = get_client()
+        key = SHARED_SANDBOX_KEY.format(name=self._shared_sandbox)
+        async with lock(f"lock:{key}"):
+            record = json.loads(await redis.get(key) or "null")
+            if record:
+                agent_folders = set(record["agent_folders"]) - {agent_folder}
+                has_owner = bool(agent_folder)
+                ended_id = await redis.get(
+                    SHARED_SANDBOX_ENDED_KEY.format(name=self._shared_sandbox)
+                )
+                if agent_folder and ended_id:
+                    async with step_session() as session:
+                        has_owner = await Run.has_active_retry(session, ended_id.decode())
+                if agent_folders or has_owner:
+                    record["agent_folders"] = sorted(agent_folders)
+                    await redis.set(key, json.dumps(record), keepttl=True)
+                else:
+                    await redis.delete(key)
+                    await sandbox_client.release(host_id=record["host_id"])
+
+    async def _reap_run(self, *, is_ending: bool = False) -> None:
+        """Release the warm sandbox and the rig of the run, and the sandbox that the run
+        shares with the runs that it calls. Only the run that owns a shared sandbox
+        releases it here. ``is_ending`` says that the run ends: the last agent that
+        leaves the box then releases it."""
         if self._host:
             host, self._host = self._host, None
             await sandbox_client.release(host_id=host.id)
+        if self._is_sandbox_owner:
+            if is_ending:
+                await get_client().set(
+                    SHARED_SANDBOX_ENDED_KEY.format(name=self._shared_sandbox),
+                    self._workflow_id,
+                    ex=SANDBOX_HOST_LEASE_SECONDS,
+                )
+            await self._release_shared_host()
         if self._rig:
             await self._rig.release()
 
@@ -2221,6 +2397,9 @@ class Workflow:
             if is_called:
                 arguments[CALLED_INPUT_KEY] = True
             starter = current_workflow.get(None)
+            # Another start can join the run of a subject, so that run shares no box.
+            if is_called and not subject and starter._shared_sandbox:
+                arguments[_SHARED_SANDBOX_INPUT_KEY] = starter._shared_sandbox
             is_unattended = starter._is_unattended if starter else is_fallback
             if is_unattended:
                 arguments[_UNATTENDED_INPUT_KEY] = True
@@ -2471,6 +2650,7 @@ def _bind_instance(
     instance.account = account
     instance.account_id = account.id
     instance._is_called = input_.pop(CALLED_INPUT_KEY, False)
+    instance._shared_sandbox = input_.pop(_SHARED_SANDBOX_INPUT_KEY, None)
     instance._is_unattended = input_.pop(_UNATTENDED_INPUT_KEY, False)
     instance.conversation_id = input_.pop(_CONVERSATION_INPUT_KEY, None)
     # The body's input validates again from its wire dict. A cron fires with no input. A
@@ -2489,6 +2669,10 @@ async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict)
         account = await Account.get_for_run(session, input_.get(_ACCOUNT_INPUT_KEY))
     instance, run_kwargs = _bind_instance(cls, subject=subject, input_=input_, account=account)
     instance._workflow_id = DBOS.workflow_id  # type: ignore[assignment]
+    if cls.manifest and cls.manifest.sandbox and not instance._shared_sandbox:
+        async with step_session() as session:
+            instance._shared_sandbox = await Run.get_first_id(session, instance._workflow_id)
+        instance._is_sandbox_owner = True
     # The workflow's span names the subject of the run, so that a trace store groups the
     # runs of a subject.
     attributes = {"druks.run_id": instance._workflow_id}
@@ -2515,7 +2699,7 @@ async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict)
     finally:
         current_account_id.reset(account_token)
         current_workflow.reset(token)
-        await instance._reap_run()
+        await instance._reap_run(is_ending=True)
         if instance._rig:
             # Not a step: DBOS starts no step in a cancelled run, and that run's key ends too.
             await instance._rig.revoke()
@@ -3016,7 +3200,11 @@ class Instruction:
         if subscription_id:
             gate = sandbox_gate.use(subscription_id, call_id)
         borrow = nullcontext()
-        if self.browser:
+        has_browser = bool(self.browser)
+        if is_multi_site and workflow._shared_sandbox:
+            # A shared box cannot hold the browser key of each call.
+            has_browser = False
+        if has_browser:
             borrow = AgentBrowser.lend(
                 self.browser,
                 self.browser_client,
@@ -3217,10 +3405,25 @@ class Instruction:
                 # other attempt resumes it.
                 scope = self.id
                 host_id = None
+                shared_host = None
                 if self.browser and not is_multi_site:
                     scope = call_id
                 else:
-                    host_id = await workflow._lease_host(config, refs, env)
+                    shared_host = await workflow._lease_shared_host(
+                        config,
+                        refs,
+                        env,
+                        agent=self.id,
+                        skills=skills,
+                        include_plugins=self.include_plugins,
+                        workspace=workspace,
+                        connections=connections,
+                        running_host_id=running_call.sandbox_host_id if running_call else None,
+                    )
+                    if shared_host:
+                        host_id = shared_host.id
+                    else:
+                        host_id = await workflow._lease_host(config, refs, env)
                 box = workflow._workspace(
                     host_id=host_id,
                     step=scope,
@@ -3229,6 +3432,7 @@ class Instruction:
                     secrets=config.secrets,
                     secrets_hash=config.secrets_hash,
                     env=env,
+                    shared_host=shared_host,
                 )
 
             # When the call has a host to run on, record it as RUNNING, so that the live step
@@ -3282,7 +3486,11 @@ class Instruction:
                         workspace=runner,
                     )
                 if last_failure:
-                    prompt = f"{prompt}\n\n{retry_prompt.format(failure=last_failure)}"
+                    # Only the prompt for the files that came back names where they are.
+                    retry = retry_prompt.format(
+                        failure=last_failure, work_root=runner.host.work_root
+                    )
+                    prompt = f"{prompt}\n\n{retry}"
                 if resume_from:
                     await set_run_phase("agent_running")
                     attempt = runner.host.resume_agent(

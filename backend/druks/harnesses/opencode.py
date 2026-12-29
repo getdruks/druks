@@ -196,6 +196,8 @@ class OpenCodeHarness(Harness):
         schema: dict[str, object],
         run_id: str,
         ssh_username: str,
+        # The directory that the agent works in. Empty for the work root of the box.
+        work_root: str = "",
         include_plugins: bool = True,
         add_dirs: tuple[str, ...] = (),
         extra_env: dict[str, str] | None = None,
@@ -263,7 +265,7 @@ class OpenCodeHarness(Harness):
             "DRUKS_PROVIDER": provider,
             "DRUKS_MODEL": model,
             "DRUKS_EFFORTS": json.dumps(list_efforts_down_from(self.effort)),
-            "DRUKS_WORK_ROOT": get_work_root(ssh_username),
+            "DRUKS_WORK_ROOT": work_root or get_work_root(ssh_username),
             "DRUKS_DEADLINE_SECONDS": str(max(1, timeout - _ABORT_MARGIN_SECONDS)),
         }
         if "after_agent" in hooks:
@@ -277,16 +279,17 @@ class OpenCodeHarness(Harness):
             ),
             HomeCopy(self.skills_folder, get_settings().skills_dir, members=manifest.skills),
         )
+        copy = None
         if self.continued_session:
             in_vm_copy = f"{run_dir}/continued-{self.session_filename}"
             in_home = in_vm_copy.removeprefix(f"{get_remote_home(ssh_username)}/")
-            home += (HomeCopy(in_home, self.continued_session),)
+            copy = HomeCopy(in_home, self.continued_session)
             env["DRUKS_CONTINUED_SESSION"] = in_vm_copy
         return AgentInvocation(
             name=self.name,
             args=("sh", "-c", wrapper),
             stdin=prompt.encode("utf-8"),
-            credentials=Credentials(home=home),
+            credentials=Credentials(home=home, continued_session=copy),
             env=env,
             extra_artifact_filenames=(
                 "opencode.log",

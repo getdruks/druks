@@ -172,6 +172,8 @@ class ClaudeHarness(Harness):
         schema: dict[str, object],
         run_id: str,
         ssh_username: str,
+        # Accepted for signature parity: the host starts Claude Code in this directory.
+        work_root: str = "",
         include_plugins: bool = True,
         add_dirs: tuple[str, ...] = (),
         extra_env: dict[str, str] | None = None,
@@ -227,7 +229,7 @@ class ClaudeHarness(Harness):
             in_vm_copy = f"{in_vm_run_dir}/continued-{self.session_filename}"
             in_home = in_vm_copy.removeprefix(f"{get_remote_home(ssh_username)}/")
             copy = HomeCopy(in_home, self.continued_session)
-            credentials = Credentials(home=(*credentials.home, copy))
+            credentials = Credentials(home=credentials.home, continued_session=copy)
             claude_argv += ["--resume", in_vm_copy, "--fork-session"]
         # Grant tool access to the related-repo clones in the VM. Claude scopes
         # file tools to cwd + --add-dir; without these it can't read the

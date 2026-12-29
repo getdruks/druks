@@ -1284,11 +1284,24 @@ class WorkflowPart(Part):
     # The saved agent that does each step that an agent answers: its slug, or the read of
     # the input or the field that holds the slug.
     agent: WorkflowAgent | None = None
+    # One sandbox for the agents of the workflow and of the workflows that it calls.
+    sandbox: Literal["shared"] | None = None
     runs: Runs = Runs()
     needs: list[str] = []
     inputs: Inputs = []
     outputs: Annotated[Outputs, AfterValidator(refuse_writes)] = []
     steps: Steps
+
+    @field_validator("sandbox", mode="before")
+    @classmethod
+    def refuse_a_sandbox_that_is_not_shared(cls, sandbox) -> str:
+        if sandbox != "shared":
+            raise PydanticCustomError(
+                "sandbox_not_shared",
+                "'sandbox' takes only the value 'shared'. Write 'sandbox: shared', or "
+                "remove 'sandbox'.",
+            )
+        return sandbox
 
     @property
     def agent_read(self) -> tuple[str, str] | None:

@@ -202,7 +202,7 @@ async def test_survey_workspace_clones_the_subject_repo(druks_db, monkeypatch):
     workflow = Survey()
     workflow.subject = await Repository.create(repo="acme/widgets")
     workflow.account_id = None
-    host = SimpleNamespace(id="h1", ssh_username="exedev")
+    host = SimpleNamespace(id="h1", ssh_username="exedev", agent_folder="")
 
     workspace = workflow.workspace_class(await workflow.subject)
     workspace.host = host

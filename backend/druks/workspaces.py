@@ -1,5 +1,6 @@
 import functools
 import logging
+import shlex
 import subprocess
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, ClassVar
@@ -28,7 +29,7 @@ from druks.sandbox.datastructures import (
     SandboxSecret,
 )
 from druks.sandbox.exceptions import ExecFailed
-from druks.sandbox.layout import get_repo_root, get_work_root
+from druks.sandbox.layout import get_repo_root
 from druks.sandbox.models import SecretRef
 from druks.services.github import Github
 
@@ -76,6 +77,11 @@ class Workspace:
     def host_id(self) -> str:
         return self.host.id
 
+    @property
+    def repo(self) -> str | None:
+        """The repository that the box clones. None for a workspace with no checkout."""
+        return None
+
     def get_agent_run_kwargs(self, **kwargs) -> dict:
         # Override to add what the run needs on this workspace, such as add_dirs.
         return kwargs
@@ -121,7 +127,22 @@ class Workspace:
     @property
     def working_directory(self) -> str:
         """The directory of the box where ``exec`` runs a command."""
-        return get_work_root(self.host.ssh_username)
+        return self.host.work_root
+
+    async def prepare_folder(self) -> None:
+        """Empty the folder of the agent, in a box that agents share. Druks calls it
+        before each call that starts an agent there, after ``prepare()`` readied the box
+        for the first of them. The call then finds no file of the call before it."""
+        folder = shlex.quote(self.host.work_root)
+        result = await self.host.exec(
+            ["sh", "-c", f"rm -rf {folder} && mkdir -p {folder}"], timeout=60.0
+        )
+        if result.returncode:
+            raise ExecFailed(
+                f"failed to empty the folder of the agent: "
+                f"exit={result.returncode} stderr={result.stderr.strip()}",
+                exit_code=result.returncode,
+            )
 
     async def run_agent(
         self,
@@ -281,7 +302,7 @@ class RepoWorkspace(Workspace):
 
     @property
     def repo_path(self) -> str:
-        return get_repo_root(self.host.ssh_username)
+        return get_repo_root(self.host.ssh_username, self.host.agent_folder)
 
     @property
     def working_directory(self) -> str:
@@ -351,6 +372,17 @@ class RepoWorkspace(Workspace):
     async def prepare(self) -> None:
         await self.clone()
         await self.set_git_identity()
+
+    async def prepare_folder(self) -> None:
+        """Also give the folder a new checkout from the one clone of the box, at
+        ``commit``. An agent that changes its checkout then moves no other agent's."""
+        await super().prepare_folder()
+        await checkout.add_worktree(
+            self.host,
+            repo_path=get_repo_root(self.host.ssh_username),
+            target_path=self.repo_path,
+            commit=self.commit,
+        )
 
     async def exec(
         self, command: list[str], *, timeout: float, stdin: str = ""

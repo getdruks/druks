@@ -924,6 +924,29 @@ class Run(Base):
             return f"{task['item']} · {words}"
         return words
 
+    @staticmethod
+    async def get_first_id(session: AsyncSession, run_id: str) -> str:
+        """The id of the first run of the retry chain of the run ``run_id``: that run, or
+        the first run that it retries."""
+        return await session.scalar(
+            select(workflow_status.c.workflow_uuid).where(
+                workflow_status.c.workflow_uuid.in_(retry_chain(run_id)),
+                workflow_status.c.forked_from.is_(None),
+            )
+        )
+
+    @classmethod
+    async def has_active_retry(cls, session: AsyncSession, run_id: str) -> bool:
+        """Whether a retry of the run ``run_id`` has not ended."""
+        retried = workflow_status.alias()
+        retry_id = await session.scalar(
+            select(cls.id)
+            .join(retried, retried.c.workflow_uuid == cls.id)
+            .where(retried.c.forked_from == run_id, cls.state.in_(ACTIVE_STATES))
+            .limit(1)
+        )
+        return bool(retry_id)
+
     async def get_first_started_at(self) -> datetime:
         """When the first run of the retry chain started: this run, or the first run that
         it retries."""

@@ -82,12 +82,13 @@ INVALID_OUTPUT_RETRY_PROMPT = (
 )
 
 # Appended in place of USAGE_LIMIT_RETRY_PROMPT when Druks put back the files that the agent
-# wrote in its working directory, outside the checkouts of Druks.
+# wrote in ``work_root``, its working directory, outside the checkouts of Druks.
 USAGE_LIMIT_FILES_BACK_RETRY_PROMPT = (
     "This is a retry. A usage or rate limit of the provider stopped your last attempt at "
     "this task.\n\n"
     "This session holds your work up to the limit. The workspace is new. The files that you "
-    "wrote in ~/work are back, but not ~/work/repo and ~/work/related: a change there that "
-    "you did not push is gone, and so is a file that you wrote outside ~/work. Do the rest "
-    "of the task, and do not repeat work that is still there."
+    "wrote in {work_root} are back, but not the checkouts that Druks made there, such as "
+    "{work_root}/repo: a change in a checkout that you did not push is gone, and so is a "
+    "file that you wrote outside {work_root}. Do the rest of the task, and do not repeat "
+    "work that is still there."
 )

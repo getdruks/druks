@@ -651,8 +651,8 @@ async def test_a_continued_call_gets_a_copy_of_the_session(tmp_path: Path) -> No
         ssh_username="exedev",
     )
 
-    assert invocation.credentials.home[2:] == (
-        HomeCopy("work/runs/run-1/continued-export.json", continued),
+    assert invocation.credentials.continued_session == HomeCopy(
+        "work/runs/run-1/continued-export.json", continued
     )
     assert invocation.env is not None
     assert invocation.env["DRUKS_CONTINUED_SESSION"] == (

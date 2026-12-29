@@ -45,6 +45,7 @@ class _FakeSandbox:
     def __init__(self, host_id: str = "host-xyz") -> None:
         self.id = host_id  # mirrors real Host.id (== record.id)
         self.ssh_username = "root"  # mirrors real Host.ssh_username
+        self.shared_lock = ""  # mirrors real Host.shared_lock: the box of one agent
         self.exec_log: list[tuple[list[str], float]] = []
         self.uploads: list[_FakeUpload] = []
         self.secrets: list[tuple[str, str]] = []  # (secret, remote)
@@ -274,6 +275,63 @@ async def test_push_copies_a_host_tree_recursively(tmp_path: Path):
     )
 
     assert [upload.remote for upload in sandbox.uploads] == ["/home/exedev/.claude/plugins/cache"]
+
+
+class _SharedSandbox(_FakeSandbox):
+    """A box that agents share. It holds the marker of the home files after a call made
+    the marker."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.shared_lock = "lock:sandbox:shared:run-1"
+        self.has_marker = False
+
+    async def exec(
+        self, command: list[str], *, timeout: float = 30.0
+    ) -> subprocess.CompletedProcess[str]:
+        if command[0] == "test":
+            return subprocess.CompletedProcess(command, 0 if self.has_marker else 1, "", "")
+        if command[0] == "touch":
+            self.has_marker = True
+        return await super().exec(command, timeout=timeout)
+
+
+async def test_calls_that_start_together_in_a_shared_box_write_the_common_files_once(
+    tmp_path: Path,
+):
+    sandbox = _SharedSandbox()
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    sessions = []
+    for name in ("first", "second"):
+        sessions.append(tmp_path / f"{name}.jsonl")
+        sessions[-1].write_text("{}")
+
+    await asyncio.gather(
+        *(
+            credentials.push(
+                sandbox,  # type: ignore[arg-type]
+                Credentials(
+                    home=(
+                        HomeFile(".claude/settings.json", "{}"),
+                        HomeCopy(".claude/skills", skills),
+                    ),
+                    continued_session=HomeCopy(
+                        f"work/runs/{session.stem}/continued.jsonl", session
+                    ),
+                ),
+            )
+            for session in sessions
+        )
+    )
+
+    # The second call changes no file that the agent of the first call reads.
+    assert sandbox.secrets == [("{}", "/root/.claude/settings.json")]
+    assert sorted(upload.remote for upload in sandbox.uploads) == [
+        "/root/.claude/skills",
+        "/root/work/runs/first/continued.jsonl",
+        "/root/work/runs/second/continued.jsonl",
+    ]
 
 
 async def test_clone_runs_plain_clone_fetch_and_checkout():

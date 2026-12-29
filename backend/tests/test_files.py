@@ -211,7 +211,7 @@ async def test_a_file_uploads_into_the_call_directory(druks_db, tmp_path, monkey
     """A hydrated handle uploads to the call's own directory on the box. The upload returns
     its path there."""
     file = await _hydrate_file(druks_db, monkeypatch)
-    host = MagicMock(ssh_username="root")
+    host = MagicMock(ssh_username="root", agent_folder="")
     host.upload_file = AsyncMock()
 
     remote = await file.upload(host, "call-2")

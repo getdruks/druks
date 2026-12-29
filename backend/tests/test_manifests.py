@@ -12,7 +12,7 @@ import yaml
 from druks import cli
 from druks.durable import FatalError
 from druks.files import File
-from druks.manifests import constants
+from druks.manifests import constants, spec
 from druks.manifests.check import check_manifests
 from druks.manifests.datastructures import NoBox
 from druks.manifests.exceptions import ManifestError
@@ -926,6 +926,55 @@ def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, c
 
     (refusal,) = [line for line in str(refused.value).splitlines() if reason in line]
     assert refusal.startswith(f"{path}: {key}")
+
+
+def in_app_file(manifest):
+    return manifest["workflows"][0]
+
+
+def in_workflow_file(manifest):
+    return manifest
+
+
+SANDBOX_FILES = [
+    ("peer-tracker.yaml", in_app_file, "workflows.0.sandbox"),
+    ("osv-scan-dependencies.yaml", in_workflow_file, "sandbox"),
+]
+
+
+@pytest.mark.parametrize(("name", "get_workflow"), [file[:2] for file in SANDBOX_FILES])
+def test_a_workflow_of_each_kind_of_file_takes_a_shared_sandbox(tmp_path, name, get_workflow):
+    def share(manifest):
+        get_workflow(manifest)["sandbox"] = "shared"
+
+    check_manifests(write_installation(tmp_path, name, share))
+
+
+@pytest.mark.parametrize(("name", "get_workflow", "key"), SANDBOX_FILES)
+@pytest.mark.parametrize("value", ["isolated", "Shared", True, None, ["shared"]])
+def test_the_check_refuses_each_sandbox_that_is_not_shared(
+    tmp_path, name, get_workflow, key, value
+):
+    def change(manifest):
+        get_workflow(manifest)["sandbox"] = value
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(write_installation(tmp_path, name, change))
+
+    assert str(refused.value).splitlines() == [
+        f"{tmp_path / name}: {key}: 'sandbox' takes only the value 'shared'. Write "
+        "'sandbox: shared', or remove 'sandbox'."
+    ]
+
+
+def test_a_workflow_with_no_sandbox_key_keeps_its_fingerprint():
+    manifest = yaml.safe_load(EXAMPLES["osv-scan-dependencies.yaml"])
+    plain = spec.Workflow.model_validate(manifest)
+    shared = spec.Workflow.model_validate({**manifest, "sandbox": "shared"})
+
+    # The fingerprint is a digest of the keys that the file gives.
+    assert "sandbox" not in plain.model_dump_json(exclude_defaults=True)
+    assert plain.get_fingerprint({}) != shared.get_fingerprint({})
 
 
 def test_the_check_counts_an_input_named_like_the_field_once_and_lets_a_step_file_take_two(

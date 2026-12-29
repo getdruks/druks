@@ -186,7 +186,8 @@ class File:
 
     async def upload(self, host: "Host", agent_call_id: str) -> str:
         """Put the file in the call's own directory on the box. Return its path there."""
-        remote = f"{get_files_root(host.ssh_username)}/{agent_call_id}/{self.id}/{self.name}"
+        files_root = get_files_root(host.ssh_username, host.agent_folder)
+        remote = f"{files_root}/{agent_call_id}/{self.id}/{self.name}"
         await host.upload_file(local=get_file_storage().path(self.id), remote=remote)
         return remote
 
