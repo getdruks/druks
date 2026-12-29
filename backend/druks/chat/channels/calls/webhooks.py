@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.agents.models import Agent
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.models import Conversation, Message
 from druks.chat.service import get_agent
@@ -88,25 +89,33 @@ class TwilioCalls(TwilioWebhook):
         token goes in the path."""
         session = db_session()
         connection = await Twilio.get_for_number(session, self.data["To"])
-        if connection and await Voice.is_connected():
-            caller = self.data["From"]
-            # Twilio sends a word, such as "anonymous", in place of a hidden number. Each
-            # such call is a new person, so hidden callers share no history.
-            has_number = caller.startswith("+")
-            conversation = await Conversation.get_or_create_for_user(
-                session,
-                connection,
-                account_id=connection.account_id,
-                source=ConversationSource.CALL,
-                user_id=caller if has_number else self.data["CallSid"],
-                user_name="",
-                user_phone=caller if has_number else "",
-                thread_id=self.data["CallSid"],
-            )
-            url = get_stream_url(get_call_token(conversation))
-            twiml = f'<Response><Connect><Stream url="{url}"/></Connect><Hangup/></Response>'
-            return Response(content=twiml, media_type="text/xml")
-        return Response(content="<Response><Reject/></Response>", media_type="text/xml")
+        rejected = Response(content="<Response><Reject/></Response>", media_type="text/xml")
+        if not connection or not await Voice.is_connected():
+            return rejected
+        agent_id = None
+        if "app" not in connection.identity:
+            agent = await Agent.get_for_number(session, connection.id)
+            if not agent:
+                return rejected
+            agent_id = agent.id
+        caller = self.data["From"]
+        # Twilio sends a word, such as "anonymous", in place of a hidden number. Each
+        # such call is a new person, so hidden callers share no history.
+        has_number = caller.startswith("+")
+        conversation = await Conversation.get_or_create_for_user(
+            session,
+            connection,
+            account_id=connection.account_id,
+            agent_id=agent_id,
+            source=ConversationSource.CALL,
+            user_id=caller if has_number else self.data["CallSid"],
+            user_name="",
+            user_phone=caller if has_number else "",
+            thread_id=self.data["CallSid"],
+        )
+        url = get_stream_url(get_call_token(conversation))
+        twiml = f'<Response><Connect><Stream url="{url}"/></Connect><Hangup/></Response>'
+        return Response(content=twiml, media_type="text/xml")
 
 
 class CallsEvents(Webhook):
@@ -134,7 +143,7 @@ class CallsEvents(Webhook):
 
     async def on_pickup(self) -> Response:
         """Give the calls server what the call needs, once: the prompt, the caller's facts,
-        the Bot's key, the Voice card, and the timers."""
+        the number's key, the Voice card, and the timers."""
         session = db_session()
         conversation = self.conversation
         # The key holds no secret. It only marks the call as picked up.

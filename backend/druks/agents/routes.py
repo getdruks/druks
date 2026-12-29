@@ -268,7 +268,7 @@ async def check_channels(
             is_new = not saved or (saved.room_id, saved.connection_id) != address
             if is_new and channel.room_id:
                 await check_channel(channel.room_id)
-            elif is_new:
+            elif is_new and channel.source == ConversationSource.WHATSAPP:
                 await check_number(session, channel.connection_id)
 
 

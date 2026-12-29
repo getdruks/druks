@@ -137,6 +137,7 @@
               "services/tavily",
               "services/telegram",
               "services/tiktok",
+              "services/twilio",
               "services/typeform",
               "services/umami",
               "services/vercel",

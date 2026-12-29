@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarClock, CircleStop, Copy, Hash, MessageSquare } from 'lucide-react'
+import { CalendarClock, CircleStop, Copy, Hash, MessageSquare, Phone } from 'lucide-react'
 
 import { api } from '../api/client'
 import type { Account, Agent } from '../api/types'
@@ -17,6 +17,7 @@ export function AgentDeleteDialog({ agent, account, onClose, onDeleted }: {
   const [error, setError] = useState<string | null>(null)
   useEffect(() => { dialog.current!.showModal() }, [])
   const [copy, setCopy] = useState<Agent | null>(null)
+  const phone = agent.channels.find((channel) => channel.source === 'call')
   const running = usage.data?.runs.running ?? 0
   const waiting = usage.data?.runs.waiting ?? 0
   const waitsForYou = usage.data?.runs.waitingForYou === waiting
@@ -51,6 +52,7 @@ export function AgentDeleteDialog({ agent, account, onClose, onDeleted }: {
         queryClient.invalidateQueries({ queryKey: ['agents'], exact: true }),
         queryClient.invalidateQueries({ queryKey: ['chat'] }),
         queryClient.invalidateQueries({ queryKey: ['agentRooms'] }),
+        queryClient.invalidateQueries({ queryKey: ['unlinkedNumbers'] }),
       ])
       onDeleted()
     } catch (caught) {
@@ -70,6 +72,7 @@ export function AgentDeleteDialog({ agent, account, onClose, onDeleted }: {
         <li><CircleStop size={16} aria-hidden="true" /><span>{running} running {running === 1 ? 'run' : 'runs'} and {waiting} {waiting === 1 ? 'run that waits' : 'runs that wait'} for {waitsForYou ? 'your' : 'an'} answer stop now.</span></li>
         <li><CalendarClock size={16} aria-hidden="true" /><span>{usage.data.schedules.length} {usage.data.schedules.length === 1 ? 'schedule stops' : 'schedules stop'}{scheduleOwners ? `: ${scheduleOwners}` : ''}.</span></li>
         {usage.data.channelId && <li><Hash size={16} aria-hidden="true" /><span>In #{usage.data.channelName}, @Druks answers as plain Druks again.</span></li>}
+        {phone && <li><Phone size={16} aria-hidden="true" /><span>Druks stops answering calls to {phone.name}.</span></li>}
         <li><MessageSquare size={16} aria-hidden="true" /><span>Its {usage.data.conversations.length} {usage.data.conversations.length === 1 ? 'conversation is' : 'conversations are'} deleted, for everyone who had one.</span></li>
       </ul>}
       {copy && <p role="status">{copy.name} was created for Only you.</p>}

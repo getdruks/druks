@@ -8,7 +8,7 @@ import { AgentDeleteDialog } from './AgentDeleteDialog'
 
 const owner: Account = { id: 'owner', username: 'Sam Lee', role: 'member', isDefault: false }
 const coworker: Account = { ...owner, id: 'other', username: 'Ana Ruiz' }
-const agent: Agent = { id: 'review', name: 'Security engineer', slug: 'security-engineer', description: '', instructions: '', skills: [], services: ['github'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: owner.id, picture: null, channels: [{ id: 'room', source: 'slack', roomId: 'C1', connectionId: null, instructions: '', name: '#security' }], parentId: null, fileName: null }
+const agent: Agent = { id: 'review', name: 'Security engineer', slug: 'security-engineer', description: '', instructions: '', skills: [], services: ['github'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: owner.id, picture: null, channels: [{ id: 'room', source: 'slack', roomId: 'C1', connectionId: null, instructions: '', name: '#security' }, { id: 'phone', source: 'call', roomId: null, connectionId: 'P1', instructions: '', name: '+15550100' }], parentId: null, fileName: null }
 const usage = {
   runs: { running: 1, waiting: 1, waitingForYou: 0 },
   conversations: Array.from({ length: 18 }, () => ({ account: coworker })),
@@ -32,6 +32,7 @@ it('shows all consequences, offers a copy first, and waits for confirmation', as
   expect(await screen.findByText('1 running run and 1 run that waits for your answer stop now.')).toBeTruthy()
   expect(screen.getByText("2 schedules stop: yours and Ana Ruiz's.")).toBeTruthy()
   expect(screen.getByText('In #security, @Druks answers as plain Druks again.')).toBeTruthy()
+  expect(screen.getByText('Druks stops answering calls to +15550100.')).toBeTruthy()
   expect(screen.getByText('Its 18 conversations are deleted, for everyone who had one.')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Duplicate first' })).toBeTruthy()
   expect(remove).not.toHaveBeenCalled()

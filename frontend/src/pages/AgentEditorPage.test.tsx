@@ -68,10 +68,11 @@ beforeEach(() => {
     { id: 'C3', name: 'sales', agentId: null, agentName: null },
   ])
   vi.spyOn(api, 'getAppSettings').mockResolvedValue({ allowedEfforts: [], channels: [], apps: [] })
+  vi.spyOn(api, 'unlinkedNumbers').mockResolvedValue([])
   vi.spyOn(api, 'agents').mockResolvedValue([])
   vi.spyOn(api, 'agentUsage').mockResolvedValue({
     runs: { running: 0, waiting: 0, waitingForYou: 0 },
-    conversations: [{ account: member }, { account: other }],
+    conversations: [{ account: member }, { account: other }, { account: null }],
     schedules: [{ id: 'own', tool: 'own_review', cron: '0 9 * * *', account: member }, { id: 'theirs', tool: 'daily_review', cron: '0 8 * * *', account: other }],
     channelId: 'C1', channelName: 'security',
   })
@@ -572,6 +573,51 @@ it('lets an admin give an agent a public number that no other agent answers', as
   ] })))
 })
 
+it('lets an admin add a phone number and instructions and shows a refused save', async () => {
+  vi.mocked(api.unlinkedNumbers).mockResolvedValue([{ sid: 'PN1', number: '+15550100' }])
+  const refusal = 'This number is already linked. Remove it first.'
+  const update = vi.spyOn(api, 'updateAgent').mockRejectedValue(new Error(refusal))
+  renderEditor(admin, agent.id, '?tab=channels')
+  fireEvent.click(await screen.findByRole('button', { name: 'Add channel' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Add a channel' }))
+  expect(dialog.getByRole('option', { name: 'Phone' })).toHaveProperty('selected', true)
+  expect(dialog.getByText('Anyone who calls this number talks to Reviewer.')).toBeTruthy()
+  expect(dialog.getByText("A voice model speaks on a call. It reads the agent's instructions and these.")).toBeTruthy()
+  fireEvent.change(dialog.getByLabelText('Number'), { target: { value: 'PN1' } })
+  fireEvent.change(dialog.getByLabelText(/Instructions for this channel/), { target: { value: 'Ask for the date.' } })
+  fireEvent.click(dialog.getByRole('button', { name: 'Add channel' }))
+
+  const phone = within(screen.getByText('Phone').closest('li')!)
+  expect(phone.getByText('+15550100')).toBeTruthy()
+  expect(phone.getByText('Answers anyone who calls this number.')).toBeTruthy()
+  expect(phone.getByText('“Ask for the date.”')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent', refusal)
+  expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ channels: expect.arrayContaining([
+    { source: 'call', roomId: null, connectionId: null, sid: 'PN1', instructions: 'Ask for the date.' },
+  ]) }))
+})
+
+it('keeps the linked number when an admin switches back to it before saving', async () => {
+  const phone = { id: 'phone', source: 'call' as const, roomId: null, connectionId: 'N1', name: '+15550100', instructions: '' }
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [phone] })
+  vi.mocked(api.unlinkedNumbers).mockResolvedValue([{ sid: 'PN2', number: '+15550101' }])
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  renderEditor(admin, agent.id, '?tab=channels')
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit Phone' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Edit the phone number' }))
+  expect(dialog.getByRole('option', { name: phone.name })).toHaveProperty('selected', true)
+  const free = await dialog.findByRole('option', { name: '+15550101' })
+  fireEvent.change(dialog.getByLabelText('Number'), { target: { value: free.getAttribute('value') } })
+  fireEvent.change(dialog.getByLabelText('Number'), { target: { value: 'N1' } })
+  fireEvent.change(dialog.getByLabelText(/Instructions for this channel/), { target: { value: 'Be brief.' } })
+  fireEvent.click(dialog.getByRole('button', { name: 'Done' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ channels: [
+    { source: 'call', roomId: null, connectionId: 'N1', instructions: 'Be brief.' },
+  ] })))
+})
+
 it('keeps unsaved fields through a remount and clears the draft on discard', async () => {
   const first = renderEditor()
   fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Unsaved helper' } })
@@ -713,7 +759,7 @@ it.each(['create', 'save', 'discard', 'delete'])('finishes %s when browser stora
   fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Changed' } })
   fireEvent.click(screen.getByRole('button', { name: { create: 'Create agent', save: 'Save changes', discard: 'Discard', delete: 'Delete agent' }[action] }))
   if (action === 'delete') {
-    await screen.findByText(/Its 2 conversations are deleted/)
+    await screen.findByText(/Its 3 conversations are deleted/)
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete agent' }))
   }
   if (action === 'discard') {

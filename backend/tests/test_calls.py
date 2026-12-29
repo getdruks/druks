@@ -12,15 +12,18 @@ from conftest import bind_ambient_session, connect_service
 from druks import registry
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
+from druks.agents.models import Agent
 from druks.apps import App
 from druks.chat import Bot, service
 from druks.chat.bots import service as bot_service
 from druks.chat.channels.calls import webhooks
 from druks.chat.channels.calls.channel import CallsChannel
-from druks.chat.constants import PARKED_FOR_REVIEW_MESSAGE
+from druks.chat.channels.calls.constants import CALL_PROMPT
+from druks.chat.constants import INTERNAL_MESSAGES_PROMPT, PARKED_FOR_REVIEW_MESSAGE
 from druks.chat.enums import MessageState
 from druks.chat.models import Conversation
 from druks.notifications.services import validate_in_app_answer
+from druks.prompts import render_prompt
 from druks.secrets.models import VaultSecret
 from druks.services.twilio import Twilio
 from druks.services.twilio.client import TwilioClient
@@ -29,6 +32,8 @@ from druks.teams.models import Team
 from druks.testing import seed_run
 from druks_field_notes.workflows import Summarize
 from sqlalchemy import func, select
+from test_agent_files import RELEASE
+from test_agents import AGENT
 
 CALLER = "+15550199"
 CALLS_URL = "https://hooks.test/_external/twilio/calls/"
@@ -43,12 +48,13 @@ def helpdesk(monkeypatch, declared_apps):
 
     installed = registry.iter_apps()
     monkeypatch.setattr(registry, "iter_apps", lambda: [*installed, Helpdesk])
+    monkeypatch.setattr(service, "render_prompt", AsyncMock(return_value="Help with tickets."))
     yield Helpdesk
 
 
 @pytest.fixture
 def twilio(monkeypatch):
-    """A fake Twilio account that holds one number, PN1, and Druks's public address."""
+    """A fake Twilio account and Druks's public address."""
     calls = []
     settings = SimpleNamespace(
         sandbox=Sandbox(),
@@ -56,7 +62,7 @@ def twilio(monkeypatch):
         timezone="UTC",
     )
     for module in (
-        "druks.chat.channels.calls.routes",
+        "druks.chat.channels.calls.channel",
         "druks.chat.channels.calls.webhooks",
         "druks.services.twilio.webhooks",
         "druks.mcp.inbound",
@@ -65,6 +71,8 @@ def twilio(monkeypatch):
 
     async def request(client, method, path, **values):
         calls.append((method, path, values.get("data")))
+        if path == "/IncomingPhoneNumbers/PN2.json":
+            return {"sid": "PN2", "phone_number": "+15550101"}
         return {"sid": "PN1", "phone_number": "+15550100"}
 
     monkeypatch.setattr(TwilioClient, "request", request)
@@ -72,8 +80,7 @@ def twilio(monkeypatch):
 
 
 @pytest.fixture
-async def voice(druks_db, helpdesk, monkeypatch):
-    """The Voice card and the Bot's prompt that a pickup reads."""
+async def voice(druks_db):
     bind_ambient_session(druks_db)
     await connect_service(
         "voice",
@@ -84,7 +91,16 @@ async def voice(druks_db, helpdesk, monkeypatch):
         },
         secrets={"api_key": "sk-voice"},
     )
-    monkeypatch.setattr(service, "render_prompt", AsyncMock(return_value="Help with tickets."))
+
+
+@pytest.fixture
+async def phone_agent(druks_db, druks_client, twilio):
+    bind_ambient_session(druks_db)
+    await connect_service("twilio", identity={"account_sid": "AC1"}, secrets={"api_key": "t"})
+    channel = {"source": "call", "sid": "PN1", "instructions": "Ask one question at a time."}
+    response = await druks_client.post("/api/agents", json={**AGENT, "channels": [channel]})
+    assert response.status_code == 201
+    return response.json()
 
 
 def twilio_signature(url, fields):
@@ -162,6 +178,179 @@ async def test_a_linked_number_sends_its_calls_to_druks_until_it_is_removed(
     assert connection.revoked_at
 
 
+async def test_saving_a_phone_channel_links_the_number_without_an_app(
+    druks_db, twilio, phone_agent
+):
+    [channel] = phone_agent["channels"]
+    connection = await druks_db.get(VaultSecret, channel["connectionId"])
+    assert channel["name"] == "+15550100"
+    assert connection.identity == {"number": channel["name"], "sid": "PN1"}
+    assert connection.account.kind == AccountKind.BOT
+    assert twilio[-1] == (
+        "POST",
+        "/IncomingPhoneNumbers/PN1.json",
+        {"VoiceUrl": CALLS_URL, "VoiceMethod": "POST"},
+    )
+
+
+async def test_a_save_keeps_the_link_when_only_the_instructions_change(
+    druks_client, twilio, phone_agent
+):
+    [channel] = phone_agent["channels"]
+    channel["instructions"] = "Ask for the date."
+    twilio.clear()
+
+    response = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
+
+    assert response.json()["channels"] == [channel]
+    assert not twilio
+
+
+async def test_replacing_the_phone_number_frees_the_first_number(
+    druks_db, druks_client, twilio, phone_agent
+):
+    phone_agent["channels"] = [{"source": "call", "sid": "PN2"}]
+    twilio.clear()
+
+    response = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
+
+    [channel] = response.json()["channels"]
+    assert channel["name"] == "+15550101"
+    assert await Twilio.list_linked_sids(druks_db) == {"PN2"}
+    assert {path: data["VoiceUrl"] for method, path, data in twilio if method == "POST"} == {
+        "/IncomingPhoneNumbers/PN1.json": "",
+        "/IncomingPhoneNumbers/PN2.json": CALLS_URL,
+    }
+
+
+async def test_a_save_cannot_link_a_number_twice(druks_client, twilio, phone_agent):
+    twilio.clear()
+    phone_agent["channels"] = [{"source": "call", "sid": "PN1"}]
+
+    response = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "This number is already linked. Remove it first."
+    assert not twilio
+
+
+@pytest.mark.parametrize("change", ["remove", "delete", "private"])
+async def test_losing_the_phone_channel_frees_the_number(
+    druks_db, druks_client, twilio, phone_agent, change
+):
+    url = f"/api/agents/{phone_agent['id']}"
+    if change == "delete":
+        response = await druks_client.delete(url)
+    else:
+        response = await druks_client.put(
+            url, json={**phone_agent, "isPrivate": change == "private", "channels": []}
+        )
+
+    assert response.is_success
+    assert not await Twilio.list_linked_sids(druks_db)
+    assert twilio[-1] == (
+        "POST",
+        "/IncomingPhoneNumbers/PN1.json",
+        {"VoiceUrl": "", "VoiceMethod": "POST"},
+    )
+
+
+async def test_a_save_that_the_file_of_the_agent_refuses_links_no_number(
+    manifests, druks_db, druks_client, twilio
+):
+    bind_ambient_session(druks_db)
+    await connect_service("twilio", identity={"account_sid": "AC1"}, secrets={"api_key": "t"})
+    path = manifests / "release.md"
+    path.write_text(RELEASE)
+    await Agent.load_files(druks_db)
+    [agent] = (await druks_client.get("/api/agents")).json()
+    path.write_text(RELEASE + "\n")
+
+    response = await druks_client.put(
+        f"/api/agents/{agent['id']}",
+        json={**agent, "channels": [{"source": "call", "sid": "PN1"}]},
+    )
+
+    assert response.status_code == 422
+    assert twilio == []
+
+
+async def test_an_agents_number_answers_with_the_guest_agent_and_channel_instructions(
+    druks_db, druks_client, phone_agent, voice
+):
+    [channel] = phone_agent["channels"]
+    connection = await druks_db.get(VaultSecret, channel["connectionId"])
+    answer = await ring(druks_client, CallSid="CA1", From=CALLER, To=channel["name"])
+    [conversation] = await Conversation.list_for_connection(druks_db, connection.id)
+    assert conversation.agent_id == phone_agent["id"]
+    assert conversation.account_id == connection.account_id
+
+    token = answer.text.partition("/_calls/")[2].partition('"')[0]
+    pickup = (await pick_up(druks_client, token)).json()
+
+    prompt = pickup["prompt"]
+    assert prompt.startswith(await render_prompt("chat/bots/guest.md"))
+    assert prompt.index(conversation.agent.prompt) < prompt.index(channel["instructions"])
+    assert prompt.endswith(f"{INTERNAL_MESSAGES_PROMPT}\n\n{CALL_PROMPT}")
+    key = await PersonalAccessToken.authenticate(druks_db, pickup["mcp"]["bearer"])
+    assert key.allowed_tools == []
+
+
+async def test_a_number_without_an_app_or_channel_rejects_the_call(
+    druks_db, druks_client, twilio, voice
+):
+    await link(druks_db, app=None)
+    answer = await ring(druks_client, CallSid="CA1", From=CALLER, To="+15550100")
+    assert answer.text == "<Response><Reject/></Response>"
+
+
+async def test_only_a_person_who_sees_the_agent_can_read_its_calls_and_lines(
+    druks_db, druks_client, phone_agent, voice
+):
+    [channel] = phone_agent["channels"]
+    await ring(druks_client, CallSid="CA1", From=CALLER, To=channel["name"])
+    [conversation] = await Conversation.list_for_connection(druks_db, channel["connectionId"])
+    await conversation.create_message(druks_db, "Can I book a visit?")
+    calls = f"/api/chat/services/twilio/numbers/{channel['connectionId']}/calls"
+    lines = f"{calls}/{conversation.id}"
+    assert (await druks_client.get(calls)).json()[0]["id"] == conversation.id
+    assert (await druks_client.get(lines)).json()[0]["text"] == "Can I book a visit?"
+
+    agent = await druks_db.get(Agent, phone_agent["id"])
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    agent.owner_id = owner.id
+    agent.is_private = True
+    await druks_db.flush()
+
+    assert (await druks_client.get(calls)).status_code == 404
+    assert (await druks_client.get(lines)).status_code == 404
+
+
+async def test_the_access_warning_counts_a_call_without_naming_a_coworker(
+    druks_client, phone_agent, voice
+):
+    [channel] = phone_agent["channels"]
+    await ring(druks_client, CallSid="CA1", From=CALLER, To=channel["name"])
+
+    usage = await druks_client.get(f"/api/agents/{phone_agent['id']}/usage")
+
+    assert usage.json()["conversations"] == [{"account": None}]
+
+
+async def test_an_agent_number_has_no_bot_to_pair_with(druks_client, phone_agent):
+    [channel] = phone_agent["channels"]
+    url = f"/api/chat/connections/{channel['connectionId']}"
+    assert (await druks_client.post(f"{url}/pairing")).status_code == 404
+    assert (await druks_client.post(f"{url}/one-time-code")).status_code == 404
+
+
+async def test_disconnecting_twilio_removes_the_phone_channel(druks_client, phone_agent):
+    response = await druks_client.delete("/api/services/twilio")
+    assert response.status_code == 204
+    agent = await druks_client.get(f"/api/agents/{phone_agent['id']}")
+    assert agent.json()["channels"] == []
+
+
 async def test_disconnecting_twilio_removes_its_numbers_first(druks_db, druks_client, twilio):
     await Account.get_or_create(druks_db, "op@example.com")
     connection = await link(druks_db)
@@ -208,7 +397,7 @@ async def test_a_call_to_a_linked_number_streams_to_the_calls_server(
 
 
 async def test_callers_who_hide_their_number_share_no_history(
-    druks_db, druks_client, twilio, voice
+    druks_db, druks_client, twilio, voice, helpdesk
 ):
     await link(druks_db)
     tokens = []
@@ -223,7 +412,7 @@ async def test_callers_who_hide_their_number_share_no_history(
     assert (pickup["facts"]["caller"], pickup["facts"]["earlier_lines"]) == ("", [])
 
 
-async def test_a_pickup_hands_over_the_call_once(druks_db, druks_client, twilio, voice):
+async def test_a_pickup_hands_over_the_call_once(druks_db, druks_client, twilio, voice, helpdesk):
     connection = await link(druks_db)
     first_token = webhooks.get_call_token(await call(druks_db, connection, "CA1"))
     for sequence, role, text in [(1, "user", "Is my ticket open?"), (2, "assistant", "It is.")]:
@@ -356,7 +545,7 @@ async def test_the_numbers_of_an_app_that_is_not_installed_are_not_found(
 
 
 async def test_a_failed_run_from_a_call_waits_for_the_callers_next_call(
-    druks_db, druks_client, twilio, voice
+    druks_db, druks_client, twilio, voice, helpdesk
 ):
     connection = await link(druks_db)
     first_call = await call(druks_db, connection, "CA1")

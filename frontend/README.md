@@ -208,14 +208,20 @@ The model picker groups choices by harness and keeps both the harness and
 model. Settings keeps its provider groups. `/api/agents/billing` resolves the
 payer with the same configuration as execution. For an admin, `/api/agents/rooms`
 lists the Slack channels and the agent that answers in each one. The editor also
-reads the numbers of public Bots. The agent read gives the address and instructions
+reads the WhatsApp numbers of public Bots and the free phone numbers from
+`GET /api/chat/services/twilio/numbers/unlinked`. **Phone** offers the agent's
+own number and the free numbers. Save sends `connectionId` to keep the number
+or `sid` to link a free one. The Save bar shows a refusal from Twilio.
+The agent read gives the address and instructions
 of each channel to the owner too. Save sends the full `channels` list. A private
 agent sends an empty list. Try it uses no channels. The skill dialog reads
 `api.skillCollections`. Its choices are the skills enabled in Settings → Skills.
 
 When an agent changes from Everyone to Only you, `/api/agents/:id/usage`
-supplies accounts per conversation and the affected schedules. It does not expose
-conversation ids or titles. The delete dialog uses the same read, with live run
+lists the affected schedules and one entry per conversation. A conversation
+under a number's account has `account: null`. It counts in the delete dialog
+and adds no coworker to the access warning. The read gives no conversation
+ids or titles. The delete dialog uses the same read, with live run
 counts. Duplicate opens `/agents/new?duplicate=:id`. See
 [Talk to an agent](../docs/chat.md#talk-to-an-agent) for access, billing,
 drafts, and what Save changes.

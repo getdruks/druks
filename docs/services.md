@@ -95,7 +95,7 @@ person, Druks tells that person in the Inbox.
 | [Tavily](/services/tavily) | `tavily` | An API key | `api.tavily.com` |
 | [Telegram](/services/telegram) | `telegram` | A bot token | |
 | [TikTok](/services/tiktok) | `tiktok` | An OAuth client | |
-| [Twilio](/configuration#calls) | `twilio` | An auth token | |
+| [Twilio](/services/twilio) | `twilio` | An auth token | |
 | [Typeform](/services/typeform) | `typeform` | A personal access token | `<API host>` |
 | [Umami](/services/umami) | `umami` | An API key | |
 | [Vercel](/services/vercel) | `vercel` | An access token | `api.vercel.com` |
