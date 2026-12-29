@@ -10,7 +10,6 @@ import json
 import logging
 import sys
 import time
-from importlib.metadata import version
 from pathlib import Path
 
 import httpx
@@ -35,7 +34,7 @@ from druks.manifests.exceptions import ManifestError, TableChangeError
 from druks.mcp.server import check_agent_tools, refresh_tools
 from druks.settings import Settings, get_settings
 
-from . import boxes, constants, secrets, signature
+from . import boxes, constants, packages, secrets, signature
 from .apps import connect_box
 from .client import BoxClient
 from .database import get_tables_url
@@ -67,11 +66,6 @@ def is_starting() -> bool:
     """Whether this installation has an apps box that web is not connected to yet. In that
     time web knows no run and no route of an app of the box."""
     return bool(get_settings().apps_box_image) and not _declared
-
-
-def get_release() -> str:
-    """The release that a new box serves: the version of Druks."""
-    return version("druks")
 
 
 def read_files(folder: Path) -> dict[str, str]:
@@ -364,6 +358,34 @@ async def _wait_until_ready(client: BoxClient) -> None:
             return
 
 
+async def _check_folder(settings: Settings, record: dict) -> dict[Path, spec.Manifest]:
+    """The files of the manifests folder, with the services of core and the packages of
+    ``record``. It raises each refusal of each file."""
+    return await asyncio.to_thread(
+        check_manifests,
+        [],
+        settings.manifests_dir,
+        package_folders=packages.list_folders(settings.data_dir, record),
+    )
+
+
+async def _install_packages(
+    client: BoxClient, settings: Settings, record: dict, source: bytes, repository: str, commit: str
+) -> dict:
+    """Let the new box of ``client`` install the packages of ``record``, and build
+    ``source``, the ``commit`` of ``repository``. Return the new record."""
+    wheels = packages.read_wheels(settings.data_dir, record)
+    packages.check_size([source, *wheels.values()])
+    try:
+        built, installed = await client.put_packages(
+            source, wheels, is_resolved=packages.is_resolved(record)
+        )
+    except (BoxDownError, FatalError) as error:
+        raise InstallError(str(error)) from error
+    added = {"repository": repository, "commit": commit, "wheel": built} if built else None
+    return packages.save_wheels(settings.data_dir, record, installed, added)
+
+
 async def _change_tables(
     client: BoxClient, manifests: dict[Path, spec.Manifest], *, is_confirmed: bool
 ) -> dict:
@@ -415,7 +437,16 @@ async def _change_tables(
     }
 
 
-async def install(api: FastAPI, *, is_strict: bool = True, is_confirmed: bool = False) -> dict:
+async def install(
+    api: FastAPI,
+    *,
+    is_strict: bool = True,
+    is_confirmed: bool = False,
+    repository: str = "",
+    commit: str = "",
+    token: str = "",
+    removed_package: str = "",
+) -> dict:
     """Install the manifests folder as it is: check it, start a new box with its files,
     change the tables, and let web use the new box. Return what the install did.
 
@@ -423,7 +454,11 @@ async def install(api: FastAPI, *, is_strict: bool = True, is_confirmed: bool = 
     app that does not load in the new box refuses the install. An install that is not
     ``is_strict`` takes the other apps: the start of web does this, so that one app does not
     stop each of them. Only an install that ``is_confirmed`` runs a change of a table in
-    which Squawk found a risk."""
+    which Squawk found a risk.
+
+    ``commit`` of ``repository`` is a Python package that the install adds, or a new version
+    of one, and ``token`` opens a private repository. ``removed_package`` is the name of one
+    that goes away. Each other package stays."""
     settings = get_settings()
     if not settings.apps_box_image:
         raise InstallError(
@@ -433,14 +468,31 @@ async def install(api: FastAPI, *, is_strict: bool = True, is_confirmed: bool = 
     started_at = time.monotonic()
     async with lock(constants.INSTALL_LOCK):
         folder = settings.manifests_dir
-        # The check of core, with the services of core. It raises each refusal of each file.
-        manifests = await asyncio.to_thread(check_manifests, [], folder)
-        files = read_files(folder)
-        new_box = {"box_id": uuid7().hex, "release": get_release()}
+        record = packages.read_record(settings.data_dir)
+        source = b""
+        if removed_package:
+            record = packages.remove_package(record, removed_package)
+        if repository:
+            source = await packages.fetch_source(repository, commit, token)
+            record = packages.drop_repository(record, repository)
+        if not (removed_package or repository):
+            # A refusal of a file then needs no box.
+            manifests = await _check_folder(settings, record)
+            files = read_files(folder)
+        new_box = {"box_id": uuid7().hex, "release": packages.get_release([])}
         new_box |= await boxes.start_box(settings, new_box["box_id"], new_box["release"])
         try:
             client = _make_client(settings, new_box)
             await _wait_until_ready(client)
+            if source or record["packages"]:
+                record = await _install_packages(
+                    client, settings, record, source, repository, commit
+                )
+                new_box["release"] = packages.get_release(record["wheels"])
+                client = _make_client(settings, new_box)
+            if removed_package or repository:
+                manifests = await _check_folder(settings, record)
+                files = read_files(folder)
             try:
                 manifest = await client.put_files(files)
             except FatalError as error:
@@ -466,6 +518,7 @@ async def install(api: FastAPI, *, is_strict: bool = True, is_confirmed: bool = 
             await boxes.stop_box(settings, new_box)
             raise
         # web uses the new box from here on, also when a later step fails.
+        packages.save_record(settings.data_dir, record)
         _save_box(settings, new_box)
         try:
             cancelled = await _refresh_web(api)
@@ -480,6 +533,10 @@ async def install(api: FastAPI, *, is_strict: bool = True, is_confirmed: bool = 
         "apps": [app.name for app in _declared["apps"]],
         "failed_apps": failed_apps,
         "workflows": [workflow["kind"] for workflow in manifest["workflows"]],
+        "packages": [
+            {key: package[key] for key in ("name", "repository", "commit")}
+            for package in record["packages"]
+        ],
         **tables,
         "cancelled_runs": cancelled,
         "seconds": round(time.monotonic() - started_at, 1),
@@ -505,8 +562,10 @@ async def ensure_box(api: FastAPI) -> None:
         else:
             if health["files"] != get_digest(read_files(settings.manifests_dir)):
                 reason = "the files of the folder changed"
-            elif box["release"] != get_release():
-                reason = "Druks has another version"
+            elif box["release"] != packages.get_release(
+                packages.read_record(settings.data_dir)["wheels"]
+            ):
+                reason = "Druks has another version, or the box has other packages"
             elif _declared:
                 return
             else:
@@ -517,7 +576,7 @@ async def ensure_box(api: FastAPI) -> None:
             logger.info("The apps box runs: %s", await install(api, is_strict=False))
         else:
             # The start of web did not reach the box, which runs.
-            manifests = await asyncio.to_thread(check_manifests, [], settings.manifests_dir)
+            manifests = await _check_folder(settings, packages.read_record(settings.data_dir))
             switch_to_box(api, box, await client.get_manifest(), manifests)
             await _refresh_web(api)
     except Exception:
@@ -530,16 +589,27 @@ async def ensure_box(api: FastAPI) -> None:
 @router.post("/install", include_in_schema=False)
 async def post_install(
     request: Request,
-    confirm: bool = Body(False, embed=True),
+    confirm: bool = Body(False),
+    repository: str = Body(""),
+    commit: str = Body(""),
+    token: str = Body(""),
+    remove: str = Body(""),
     bearer: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> dict:
     """Run an install for ``druks apps install``, and answer what it did. The bearer of the
     command is the only credential here. A refusal of the install is a 422 with its reason."""
-    token = bearer.credentials if bearer else ""
+    given = bearer.credentials if bearer else ""
     expected = secrets.get_install_token(get_settings())
-    if not hmac.compare_digest(token.encode(), expected.encode()):
+    if not hmac.compare_digest(given.encode(), expected.encode()):
         raise HTTPException(status_code=403)
     try:
-        return await install(request.app, is_confirmed=confirm)
+        return await install(
+            request.app,
+            is_confirmed=confirm,
+            repository=repository,
+            commit=commit,
+            token=token,
+            removed_package=remove,
+        )
     except (ManifestError, InstallError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

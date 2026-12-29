@@ -514,6 +514,12 @@ The command prints the reason, and the apps run as before:
   its password. Run the installer again. On a
   [Postgres that Compose does not run](deployment.md#a-postgres-that-compose-does-not-run),
   the log of `druks init-db` gives the SQL for an administrator.
+- **"Git cannot get the commit …"** is followed by the error of Git. Make sure that
+  the commit is pushed. A private repository needs `--token-stdin`.
+- **"The apps box cannot build the package"**, **"The apps box cannot install the
+  packages"** and **"The apps box cannot download the dependencies of the
+  packages"** are followed by the error of the tool. See the rules for
+  [a Python package](deployment.md#install-a-python-package).
 - **"The new apps box did not answer in 90 seconds"** means that Drukbox started
   no box, or that the box stopped. `docker compose logs drukbox` shows the end of
   the log of the box.

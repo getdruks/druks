@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from druks import models, registry, services
 from druks.apps import App
+from druks.apps_box.packages import list_folders, read_record
 from druks.manifests.check import check_manifests
 from druks.settings import get_settings
 
@@ -69,7 +70,11 @@ def load_installed_apps(
     if manifests is None:
         discover_apps(errors)
         folder = folder or settings.manifests_dir
-        manifests = check_manifests([], installation=folder if folder.is_dir() else None)
+        manifests = check_manifests(
+            [],
+            installation=folder if folder.is_dir() else None,
+            package_folders=list_folders(settings.data_dir, read_record(settings.data_dir)),
+        )
     installed = {entry.name for entry in entry_points(group=_GROUP)}
     files = {manifest.name: path for path, manifest in manifests.items() if manifest.kind == "App"}
     for name in tables:

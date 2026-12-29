@@ -6,8 +6,10 @@ and moves the running web to the box. The boxes of these tests are processes."""
 
 import asyncio
 import os
+import shutil
 import subprocess
 import sys
+import sysconfig
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -28,7 +30,7 @@ from dbos._dbos import _get_or_create_dbos_registry
 from druks import workflows
 from druks.accounts.models import Account
 from druks.api import server
-from druks.apps_box import actions, boxes, constants, events, install, secrets
+from druks.apps_box import actions, boxes, constants, events, install, packages, secrets
 from druks.apps_box.client import BoxClient
 from druks.apps_box.constants import STARTING
 from druks.apps_box.exceptions import BoxDownError, InstallError
@@ -64,6 +66,7 @@ from sqlalchemy import NullPool, create_engine, inspect, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_apps_box import apps_engine, get_environment, get_free_port  # noqa: F401
 from test_apps_box_durable import run_to_end, start, wait_for
+from test_apps_box_packages import commit_package
 from web_pages import make_api
 
 PG_BASE = os.environ.get("DRUKS_TEST_PG", "postgresql://druks:druks@localhost:5432")
@@ -183,6 +186,7 @@ class Boxes:
         self.config = folder / "druks.toml"
         self.config.write_text(WITHOUT_PROOF_APP)
         self.processes: dict[str, subprocess.Popen] = {}
+        self.has_own_python = False
         (folder / "site").mkdir()
 
     async def start(self, settings: Settings, box_id: str, release: str) -> dict:
@@ -192,14 +196,35 @@ class Boxes:
             "DRUKS_APPS_BOX_SECRET": secrets.get_box_secret(settings, box_id),
             "DRUKS_CONFIG": str(self.config),
         }
+        python = sys.executable
+        if self.has_own_python:
+            python = str(self._make_python(self.folder / box_id))
+            environment["UV_OFFLINE"] = "1"
         with (self.folder / f"{box_id}.log").open("w") as log:
             self.processes[box_id] = subprocess.Popen(
-                [sys.executable, "-m", "druks.cli", *serve],
+                [python, "-m", "druks.cli", *serve],
                 env=environment,
                 stdout=log,
                 stderr=subprocess.STDOUT,
             )
         return {"url": f"http://127.0.0.1:{port}", "host_id": box_id}
+
+    def _make_python(self, folder: Path) -> Path:
+        """A Python with the packages of the suite, in which a box can install others."""
+        packages_folder = Path(sysconfig.get_path("purelib"))
+        own_folder = folder / packages_folder.relative_to(sys.prefix)
+        own_folder.mkdir(parents=True)
+        for path in packages_folder.iterdir():
+            if path.suffix == ".dist-info":
+                # uv does not see a package whose folder is a link.
+                shutil.copytree(path, own_folder / path.name, copy_function=os.symlink)
+            else:
+                (own_folder / path.name).symlink_to(path)
+        (folder / "bin").mkdir()
+        python = folder / "bin" / "python"
+        python.symlink_to(Path(sys.prefix) / "bin" / "python")
+        shutil.copy(Path(sys.prefix) / "pyvenv.cfg", folder)
+        return python
 
     async def stop(self, settings: Settings, box: dict) -> None:
         process = self.processes.pop(box["host_id"])
@@ -680,8 +705,8 @@ async def test_a_run_waits_for_the_box_that_declares_its_workflow(installation, 
 async def test_the_route_of_the_command_takes_only_its_bearer(installation, client, monkeypatch):
     calls = []
 
-    async def run_install(api, *, is_confirmed):
-        calls.append(is_confirmed)
+    async def run_install(api, **options):
+        calls.append(options)
         if len(calls) == 2:
             raise InstallError("The new apps box did not answer.")
         return {"apps": ["jotter"]}
@@ -699,9 +724,30 @@ async def test_the_route_of_the_command_takes_only_its_bearer(installation, clie
     failed = await client.post(
         "/api/apps-box/install",
         headers={"Authorization": f"Bearer {token}"},
-        json={"confirm": True},
+        json={
+            "confirm": True,
+            "repository": "https://git.example/guests",
+            "commit": "c0",
+            "token": "key",
+            "remove": "acme-old",
+        },
     )
-    assert calls == [False, True]
+    assert calls == [
+        {
+            "is_confirmed": False,
+            "repository": "",
+            "commit": "",
+            "token": "",
+            "removed_package": "",
+        },
+        {
+            "is_confirmed": True,
+            "repository": "https://git.example/guests",
+            "commit": "c0",
+            "token": "key",
+            "removed_package": "acme-old",
+        },
+    ]
     assert (failed.status_code, failed.json()["detail"]) == (
         422,
         "The new apps box did not answer.",
@@ -793,3 +839,70 @@ async def test_an_install_puts_a_service_file_and_its_watcher_in_place_with_no_r
     (folder / "note-new-orders.yaml").unlink()
     await install.install(installation.web)
     assert not get_workflow("acme-new-orders")
+
+
+GUESTS = """\
+apiVersion: druks/v1
+kind: App
+name: guests
+description: Greets the guests.
+python: acme_guests
+"""
+
+
+async def test_an_install_takes_the_python_package_of_an_app_from_a_repository(
+    installation, client, folder, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(installation.boxes, "has_own_python", True)
+    data_dir = installation.settings.data_dir
+    repository = tmp_path / "guests"
+    address = f"file://{repository}"
+    first = commit_package(repository, "Hello")
+    (folder / "guests.yaml").write_text(GUESTS)
+
+    async def read_greeting() -> object:
+        return (await client.get("/api/guests/greeting")).json()
+
+    done = await install.install(installation.web, repository=address, commit=first)
+
+    assert done["packages"] == [{"name": "acme-guests", "repository": address, "commit": first}]
+    assert await read_greeting() == "Hello"
+
+    # A new box, here for one that is gone, installs the saved wheel and needs no repository.
+    repository.rename(tmp_path / "away")
+    box = install.read_box(installation.settings)
+    installation.boxes.processes[box["host_id"]].kill()
+    installation.boxes.processes[box["host_id"]].wait(timeout=30)
+    await install.ensure_box(installation.web)
+    again = install.read_box(installation.settings)
+    assert (again["box_id"] != box["box_id"], again["release"]) == (True, box["release"])
+    assert await read_greeting() == "Hello"
+    (tmp_path / "away").rename(repository)
+
+    second = commit_package(repository, "Welcome")
+    await install.install(installation.web, repository=address, commit=second)
+
+    assert await read_greeting() == "Welcome"
+    changed = install.read_box(installation.settings)
+    assert changed["release"] != box["release"]
+    # The start of web reads the same release, so it keeps the box.
+    await install.ensure_box(installation.web)
+    assert install.read_box(installation.settings) == changed
+    [wheel] = [path for path in (data_dir / constants.PACKAGES_FOLDER).iterdir() if path.is_dir()]
+    record = packages.read_record(data_dir)
+    assert list(record["wheels"]) == [wheel.name]
+
+    # Druks keeps the versions of its own dependencies.
+    unfit = commit_package(repository, "Hi", dependencies=["pydantic<2"])
+    with pytest.raises(InstallError, match="pydantic<2"):
+        await install.install(installation.web, repository=address, commit=unfit)
+    with pytest.raises(ManifestError, match="'acme_guests' names no installed package"):
+        await install.install(installation.web, removed_package="acme_guests")
+    assert await read_greeting() == "Welcome"
+    assert packages.read_record(data_dir) == record
+
+    (folder / "guests.yaml").unlink()
+    removed = await install.install(installation.web, removed_package="acme_guests")
+
+    assert (removed["apps"], removed["packages"]) == (["jotter"], [])
+    assert not packages.read_record(data_dir)["wheels"]

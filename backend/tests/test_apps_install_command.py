@@ -37,11 +37,12 @@ class Web(BaseHTTPRequestHandler):
         pass
 
 
-def run_command(tmp_path, port: int, *flags: str) -> subprocess.CompletedProcess:
+def run_command(tmp_path, port: int, *flags: str, given: str = "") -> subprocess.CompletedProcess:
     environment = os.environ | {"DRUKS_WEB_PORT": str(port), "DRUKS_DATA_DIR": str(tmp_path)}
     return subprocess.run(
         [sys.executable, "-m", "druks.cli", "apps", "install", *flags],
         env=environment,
+        input=given,
         capture_output=True,
         text=True,
         timeout=120,
@@ -54,7 +55,10 @@ def test_the_command_asks_web_with_its_bearer_and_shows_the_refusal_or_the_resul
     threading.Thread(target=web.serve_forever, daemon=True).start()
     try:
         refused = run_command(tmp_path, web.server_port)
-        done = run_command(tmp_path, web.server_port, "--confirm")
+        package = ["--repository", "https://git.example/guests", "--commit", "c0", "--token-stdin"]
+        done = run_command(
+            tmp_path, web.server_port, "--confirm", *package, "--remove", "acme-old", given="key\n"
+        )
         failed = run_command(tmp_path, web.server_port)
     finally:
         web.shutdown()
@@ -65,7 +69,18 @@ def test_the_command_asks_web_with_its_bearer_and_shows_the_refusal_or_the_resul
         "druks apps install: greet.yaml: 'nonsense' names no type."
     )
     assert (done.returncode, json.loads(done.stdout)) == (0, {"apps": ["jotter"], "seconds": 5.1})
-    assert Web.bodies == [{"confirm": False}, {"confirm": True}, {"confirm": False}]
+    nothing = {"confirm": False, "repository": "", "commit": "", "token": "", "remove": ""}
+    assert Web.bodies == [
+        nothing,
+        {
+            "confirm": True,
+            "repository": "https://git.example/guests",
+            "commit": "c0",
+            "token": "key",
+            "remove": "acme-old",
+        },
+        nothing,
+    ]
     # An error of web is no text of a refusal, and the log of web has it.
     assert failed.returncode == 1
     assert failed.stderr.strip().endswith(

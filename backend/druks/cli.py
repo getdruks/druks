@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from datetime import date
 
 import druks.settings
@@ -179,7 +180,31 @@ def main() -> None:
         action="store_true",
         help="Run the changes of the tables also when Squawk finds a risk in them.",
     )
+    install_parser.add_argument(
+        "--repository",
+        default="",
+        help="The https:// address of a Git repository with a Python package to install.",
+    )
+    install_parser.add_argument(
+        "--commit", default="", help="The full id of the commit of --repository."
+    )
+    install_parser.add_argument(
+        "--token-stdin",
+        action="store_true",
+        help="Read a token for a private --repository from standard input. Druks does not save it.",
+    )
+    install_parser.add_argument(
+        "--remove",
+        metavar="package",
+        default="",
+        help="The name of a Python package to remove, which an earlier install added.",
+    )
     args = parser.parse_args()
+    if args.command == "apps" and args.action == "install":
+        if bool(args.repository) != bool(args.commit):
+            install_parser.error("--repository and --commit go together.")
+        if args.token_stdin and not args.repository:
+            install_parser.error("--token-stdin needs --repository.")
 
     # Doctor must run before any shared setup that could itself crash
     # on a misconfigured install — its whole point is to diagnose that
@@ -238,6 +263,7 @@ def main() -> None:
         from pathlib import Path
 
         from .apps import loader
+        from .apps_box.packages import list_folders, read_record
         from .manifests.check import check_manifests
         from .manifests.exceptions import ManifestError
 
@@ -265,7 +291,14 @@ def main() -> None:
         loader.register_enabled_services(druks.settings.list_enabled_services())
         loader.discover_apps()
         try:
-            manifests = check_manifests(paths, installation=installation, lint=not args.no_lint)
+            manifests = check_manifests(
+                paths,
+                installation=installation,
+                lint=not args.no_lint,
+                package_folders=list_folders(installation.parent, read_record(installation.parent))
+                if installation
+                else (),
+            )
         except ManifestError as error:
             raise SystemExit(f"druks check manifest:\n{error}") from error
         for file in args.files:
@@ -319,8 +352,14 @@ def main() -> None:
             answer = httpx.post(
                 f"{url}/api/apps-box/install",
                 headers={"Authorization": f"Bearer {get_install_token(settings)}"},
-                json={"confirm": args.confirm},
-                # A box can take a minute and a half to start.
+                json={
+                    "confirm": args.confirm,
+                    "repository": args.repository,
+                    "commit": args.commit,
+                    "token": sys.stdin.read().strip() if args.token_stdin else "",
+                    "remove": args.remove,
+                },
+                # A box can take a minute and a half to start, and minutes to build a package.
                 timeout=600,
             )
         except httpx.TransportError as error:

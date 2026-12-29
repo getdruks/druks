@@ -211,6 +211,55 @@ UPDATE jotter_jot SET title = backup.title
   WHERE backup.id = jotter_jot.id;
 ```
 
+### Install a Python package
+
+The `python` package of an
+[App file](manifest-files.md#python-code-of-an-app-file) comes from a commit of a
+Git repository:
+
+```bash
+docker compose exec web druks apps install \
+  --repository https://github.com/acme/acme-reports \
+  --commit 5b1775a0c3f2d4e6a8b0c2d4e6f8a0b2c4d6e8f0
+```
+
+The commit is its full id. The root of the repository has the `pyproject.toml` of
+the package. The same command with another commit installs another version. Put the
+App file in the folder before you run the command, or later: one install takes both.
+
+`web` fetches the source and runs none of its code. The new box builds the wheel and
+installs it together with the packages of the earlier installs. `web` keeps each
+wheel in `<DRUKS_DATA_DIR>/apps-packages/`, and each later box installs the same
+ones, with no Git server and no package index.
+
+For a private repository, give a token that can read it. Druks does not save it, so
+give it again with the next commit:
+
+```bash
+docker compose exec -T web druks apps install \
+  --repository https://github.com/acme/acme-reports \
+  --commit 5b1775a0c3f2d4e6a8b0c2d4e6f8a0b2c4d6e8f0 \
+  --token-stdin < token.txt
+```
+
+To remove a package, first remove the App file that names it. Then:
+
+```bash
+docker compose exec web druks apps install --remove acme-reports
+```
+
+The rules for a package:
+
+- All packages share one Python with Druks. A package that needs another version
+  of a dependency of Druks, or of another package, is refused.
+- Each dependency comes from PyPI as a wheel. The box has no compiler, and it does
+  not read `tool.uv.sources`.
+- The wheels of all packages with their dependencies have at most 100 MB.
+
+After an upgrade of Druks, the new box finds the dependencies again, because Druks
+can have other versions. This needs PyPI. When a package no longer fits, `web`
+keeps the box that runs. Its log has the reason.
+
 ### At a start of `web`
 
 `web` asks the box what it runs, and uses it when the box serves the files of the

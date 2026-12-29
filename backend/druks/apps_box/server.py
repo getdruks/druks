@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+from base64 import b64encode
 from typing import Annotated
 
 from fastapi import Body, FastAPI, Request
@@ -18,12 +19,14 @@ from druks.workflows import Workflow
 
 from . import requests, schemas
 from .copies import save_copies
-from .exceptions import CallRefusedError, FilesRefusedError
+from .exceptions import CallRefusedError, FilesRefusedError, InstallError
 from .loader import load_files
+from .packages import check_size, get_release
 from .polls import poll
 from .runs import take_step
 from .signature import HEALTH_PATH, PROTOCOL, SignatureMiddleware
 from .tables import list_changes
+from .wheels import install_wheels
 
 # The box writes each file in a folder, so a name holds no path.
 FileName = Annotated[str, StringConstraints(pattern=r"^[^/\x00]+\.yaml$")]
@@ -34,9 +37,28 @@ class Release:
 
     def __init__(self, name: str) -> None:
         self.name = name
+        self.has_packages = False
         self.digest = ""
         self.manifest: dict = {}
         self.refusals: list[str] = []
+
+    async def install(self, call: schemas.PackagesCall) -> dict:
+        """Install the packages of ``call``, which name the release from then on."""
+        if self.has_packages or self.digest:
+            raise CallRefusedError(
+                409, "has_packages", "The box has its packages. Start a new box for others."
+            )
+        self.has_packages = True
+        built, wheels = await install_wheels(call.source, call.wheels, is_resolved=call.is_resolved)
+        try:
+            check_size(wheels.values())
+        except InstallError as error:
+            raise CallRefusedError(422, "package_refused", str(error)) from error
+        self.name = get_release(hashlib.sha256(wheel).hexdigest() for wheel in wheels.values())
+        return {
+            "built": built,
+            "wheels": {name: b64encode(wheel).decode() for name, wheel in wheels.items()},
+        }
 
     def load(self, files: dict[str, str]) -> dict:
         """The manifest of ``files``. The same files again give the same answer."""
@@ -123,6 +145,10 @@ def create_app(release_name: str) -> SignatureMiddleware:
     @app.get(HEALTH_PATH)
     async def get_health() -> dict:
         return release.get_health()
+
+    @app.put("/_druks/packages")
+    async def put_packages(call: schemas.PackagesCall) -> dict:
+        return await release.install(call)
 
     # The load holds the event loop, so a second call waits for the first one.
     @app.put("/_druks/files")

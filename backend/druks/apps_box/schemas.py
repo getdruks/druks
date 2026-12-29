@@ -1,8 +1,8 @@
 from datetime import datetime
-from typing import ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, Base64Bytes, BaseModel, JsonValue
+from pydantic import AwareDatetime, Base64Bytes, BaseModel, JsonValue, StringConstraints
 
 from druks.durable.schemas import SubjectStatus
 
@@ -14,6 +14,15 @@ class AnyInput(BaseModel, extra="allow"):
 class RunReference(BaseModel):
     kind: str
     release: str
+
+
+class PackagesCall(BaseModel):
+    """The Python packages of the installation, for a new box."""
+
+    # The tar of a repository, or nothing.
+    source: Base64Bytes
+    wheels: dict[Annotated[str, StringConstraints(pattern=r"^[^/\x00]+\.whl$")], Base64Bytes]
+    is_resolved: bool
 
 
 class AppReference(BaseModel):
