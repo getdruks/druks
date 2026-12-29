@@ -43,13 +43,14 @@ logger = logging.getLogger(__name__)
 
 
 async def get_bot_connection(session: AsyncSession, connection_id: str) -> VaultSecret | None:
-    """A live connection owned by a bot account."""
+    """A live connection of an app's Bot."""
     connection = await session.get(VaultSecret, connection_id)
     if (
         connection
         and connection.kind == SecretKind.SESSION
         and connection.is_live
         and connection.account.kind == AccountKind.BOT
+        and "app" in connection.identity
     ):
         return connection
     return

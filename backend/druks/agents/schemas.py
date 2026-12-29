@@ -29,18 +29,24 @@ class AgentDraft(BaseModel):
 
 
 class AgentChannelRequest(BaseModel):
-    source: Literal[ConversationSource.SLACK, ConversationSource.WHATSAPP]
+    source: Literal[ConversationSource.SLACK, ConversationSource.WHATSAPP, ConversationSource.CALL]
     room_id: NonBlank | None = Field(default=None, alias="roomId")
     connection_id: NonBlank | None = Field(default=None, alias="connectionId")
+    sid: NonBlank | None = Field(default=None, exclude_if=lambda sid: not sid)
     instructions: str = ""
 
     @model_validator(mode="after")
     def check_address(self) -> Self:
-        is_slack = self.source == ConversationSource.SLACK
-        if is_slack and (not self.room_id or self.connection_id):
-            raise ValueError("A Slack channel has a `roomId` and no `connectionId`.")
-        if not is_slack and (not self.connection_id or self.room_id):
-            raise ValueError("A number has a `connectionId` and no `roomId`.")
+        if self.source == ConversationSource.SLACK:
+            if not self.room_id or self.connection_id or self.sid:
+                raise ValueError("A Slack channel needs only a `roomId`. Select a Slack channel.")
+        elif self.source == ConversationSource.CALL:
+            if self.room_id or bool(self.connection_id) == bool(self.sid):
+                raise ValueError(
+                    "A phone number needs a `connectionId` or a `sid`. Give exactly one."
+                )
+        elif not self.connection_id or self.room_id or self.sid:
+            raise ValueError("A WhatsApp number needs only a `connectionId`. Select a number.")
         return self
 
 
@@ -140,7 +146,7 @@ class AgentListResponse(AgentResponse):
 class AgentConversationResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 
-    account: AccountResponse
+    account: AccountResponse | None
 
 
 class AgentRunUsageResponse(Schema):

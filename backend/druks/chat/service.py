@@ -95,7 +95,7 @@ from druks.workspaces import Workspace
 
 from . import constants
 from .bots.base import Bot
-from .bots.constants import ADMIN_PROMPT, ADMIN_TOOLS, THREAD_PROMPT, THREAD_TOOLS
+from .bots.constants import ADMIN_PROMPT, ADMIN_TOOLS, GUEST_PROMPT, THREAD_PROMPT, THREAD_TOOLS
 from .bridge import Bridge
 from .enums import ConversationKind, MessageRole, MessageState
 from .exceptions import (
@@ -219,12 +219,12 @@ async def get_agent(
     *,
     sign_ins: Sequence[dict] = (),
     lessons: Sequence[Lesson] = (),
-) -> tuple[str, str, AllowedTools]:
-    """The conversation's agent: its Bot's id, its system prompt, and the tools its key
+) -> tuple[str | None, str, AllowedTools]:
+    """The conversation's agent: its Bot's id if it has one, its prompt, and the tools its key
     allows. ``sign_ins`` are the facts of ``list_sign_ins``, for an operator."""
     account_type = conversation.account.kind
     bot = _get_bot(conversation)
-    template = bot.prompt
+    template = bot.prompt if bot else GUEST_PROMPT
     if account_type == AccountKind.BOT_ADMIN:
         template = ADMIN_PROMPT
     is_shared_thread = bool(conversation.thread_id) and conversation.channel.has_readable_threads
@@ -265,7 +265,7 @@ async def get_agent(
         )
         prompt = f"{prompt}\n\n{instruction}"
     return (
-        bot.id,
+        bot.id if bot else None,
         f"{prompt}\n\n{constants.INTERNAL_MESSAGES_PROMPT}",
         get_agent_tools(conversation),
     )
@@ -275,6 +275,8 @@ def get_agent_tools(conversation: Conversation) -> AllowedTools:
     """The tools that the key of the conversation's agent allows."""
     account_type = conversation.account.kind
     bot = _get_bot(conversation)
+    if not bot:
+        return ()
     tools = Toolkit.ALL
     if account_type == AccountKind.BOT:
         tools = tuple(get_tool_name(name, [bot.app], {bot.app}) for name in bot.user_tools)
@@ -287,11 +289,14 @@ def get_agent_tools(conversation: Conversation) -> AllowedTools:
     return tools
 
 
-def _get_bot(conversation: Conversation) -> Bot:
+def _get_bot(conversation: Conversation) -> Bot | None:
     # A web conversation belongs to Chat.
     app = "chat"
     if conversation.connection:
-        app = conversation.connection.identity.get("app", app)
+        identity = conversation.connection.identity
+        if "number" in identity and "app" not in identity:
+            return
+        app = identity.get("app", app)
     return get_app(app).bot
 
 
