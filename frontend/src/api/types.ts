@@ -1182,9 +1182,10 @@ export interface AgentService {
 }
 
 export interface AgentChannelInput {
-  source: 'slack' | 'whatsapp'
+  source: 'slack' | 'whatsapp' | 'call'
   roomId: string | null
   connectionId: string | null
+  sid?: string
   instructions: string
 }
 
@@ -1202,7 +1203,7 @@ export interface AgentRoom {
 
 export interface AgentUsage {
   runs: { running: number; waiting: number; waitingForYou: number }
-  conversations: { account: Account }[]
+  conversations: { account: Account | null }[]
   schedules: { id: string; tool: string; cron: string; account: Account }[]
   channelId: string | null
   channelName: string | null

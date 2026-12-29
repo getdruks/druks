@@ -16,6 +16,7 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import AGENT_EVENT, PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
 from druks.agents.enums import AgentKind
+from druks.chat.channels.calls.channel import CallsChannel
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.models import Conversation, Message
 from druks.core.models import SoftDelete, Uuid7Pk
@@ -36,6 +37,7 @@ from druks.models import Model
 from druks.prompts.resolver import render_prompt
 from druks.schedules.models import Schedule
 from druks.services.sign_ins import list_sign_in_names
+from druks.services.twilio import Twilio
 from druks.settings import get_settings
 from druks.skills.models import Skill
 from druks.user_settings.models import InstallationSettings
@@ -445,8 +447,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         # The agent of a file has no owner, and none of these.
         if owner:
             await agent.set_parent(session, editor=owner, parent_id=parent_id)
-            await agent.set_channels(session, editor=owner, channels=channels)
             await agent.set_picture(session, editor=owner, picture=picture)
+            await agent.set_channels(session, editor=owner, channels=channels)
         session.add(agent)
         await session.flush()
         return agent
@@ -534,10 +536,6 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             # flush.
             self.owner_id = owner_id
             self.is_private = is_private
-            if becomes_private:
-                self.channels.clear()
-            else:
-                await self.set_channels(session, editor=editor, channels=channels)
             other = await Agent.get_for_name(session, name)
             if other and other.id != self.id:
                 raise ValidationError(f"An agent named {name!r} already exists.")
@@ -557,6 +555,11 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 await asyncio.to_thread(
                     folder.read_agent_file, freed_ancestor.file_name, freed_ancestor.file_hash
                 )
+            if becomes_private:
+                await self.unlink_phone_number(session)
+                self.channels.clear()
+            else:
+                await self.set_channels(session, editor=editor, channels=channels)
             await self.write_file(session)
             if freed_ancestor:
                 await freed_ancestor.write_file(session)
@@ -746,29 +749,42 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         """Replace the agent's channels. A source that stays keeps its row, because
         SQLAlchemy inserts a new row before it deletes the old one of the same source."""
         saved = {channel.source: channel for channel in self.channels}
-        requested = {values["source"]: values for values in channels}
+        requested = {values["source"]: dict(values) for values in channels}
         if len(requested) != len(channels):
             raise ValidationError("Two channels have the same source. Choose one.")
         is_changed = saved.keys() != requested.keys() or any(
-            getattr(saved[source], name) != value
+            name == "sid" or getattr(saved[source], name) != value
             for source, values in requested.items()
             for name, value in values.items()
         )
         if is_changed and not editor.is_admin:
             raise PermissionDenied("Only an admin can change an agent's channels.")
-        for values in channels:
+        for source, values in requested.items():
             if values.get("room_id"):
                 if self.is_private:
                     raise ValidationError("Only an agent for Everyone can have a Slack channel.")
                 other = await Agent.get_for_channel(session, values["room_id"])
                 if other and other.id != self.id:
                     raise ValidationError(f"The channel already belongs to {other.name!r}.")
-            else:
-                if self.is_private:
-                    raise ValidationError("Only an agent for Everyone can answer a number.")
+            elif self.is_private:
+                raise ValidationError("Only an agent for Everyone can answer a number.")
+            elif source == ConversationSource.WHATSAPP:
                 other = await Agent.get_for_number(session, values["connection_id"])
                 if other and other.id != self.id:
                     raise ValidationError(f"The number already belongs to {other.name!r}.")
+        phone = requested.get(ConversationSource.CALL)
+        if phone and (sid := phone.pop("sid", None)):
+            connection = await CallsChannel.link_number(session, sid=sid)
+            await self.unlink_phone_number(session)
+            phone["connection_id"] = connection.id
+        elif phone:
+            current = saved.get(ConversationSource.CALL)
+            if not current or current.connection_id != phone["connection_id"]:
+                raise ValidationError(
+                    "This agent does not have that phone number. Choose a free number."
+                )
+        else:
+            await self.unlink_phone_number(session)
         for source, channel in saved.items():
             if source not in requested:
                 self.channels.remove(channel)
@@ -778,6 +794,11 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                     setattr(saved[source], name, value)
             else:
                 self.channels.append(AgentChannel(**values))
+
+    async def unlink_phone_number(self, session: AsyncSession) -> None:
+        if channel := self.get_channel(ConversationSource.CALL):
+            connection = await Twilio.get_connection(session, channel.connection_id)
+            await Twilio.unlink(session, connection, "user")
 
     async def set_picture(
         self, session: AsyncSession, *, editor: Account, picture: str | None
@@ -806,6 +827,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         # free again by then: a second wait for that lock could wait on a save of the agent.
         if self.kind == AgentKind.PUBLISHED:
             async with Agent.lock_with_folder(session, self.id):
+                await self.unlink_phone_number(session)
                 if self.file_name:
                     await asyncio.to_thread(folder.remove_agent_file, self.file_name)
                     self.file_name = None
@@ -870,17 +892,16 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 )
             )
         ).one()
+        # A call counts for deletion, but only a coworker can lose access.
+        participants = await session.scalars(
+            select(Account)
+            .select_from(Conversation)
+            .outerjoin(Conversation.account.and_(Account.kind == AccountKind.OPERATOR))
+            .where(Conversation.agent_id == self.id, Conversation.is_active)
+            .order_by(Conversation.created_at, Conversation.id)
+        )
         return {
-            "conversations": list(
-                await session.scalars(
-                    select(Conversation)
-                    .where(
-                        Conversation.agent_id == self.id,
-                        Conversation.is_active,
-                    )
-                    .order_by(Conversation.created_at, Conversation.id)
-                )
-            ),
+            "conversations": [{"account": person} for person in participants],
             "schedules": await Schedule.list_for_agent(session, self.id),
             "runs": counts,
         }

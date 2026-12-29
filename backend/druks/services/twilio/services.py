@@ -2,7 +2,7 @@ import secrets
 from contextlib import suppress
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
@@ -21,7 +21,7 @@ class Twilio(Service):
     connection."""
 
     description = "Answers calls on your Twilio phone numbers."
-    docs = "https://docs.druks.ai/configuration#calls"
+    docs = "https://docs.druks.ai/services/twilio"
     required = False
 
     class Settings(BaseModel):
@@ -50,18 +50,27 @@ class Twilio(Service):
 
     @classmethod
     async def link(
-        cls, session: AsyncSession, owner: Account, *, app: str, sid: str, calls_url: str
+        cls,
+        session: AsyncSession,
+        owner: Account,
+        *,
+        sid: str,
+        calls_url: str,
+        app: str | None = None,
     ) -> VaultSecret:
         """Save the number with a new signing secret, then point its calls at ``calls_url``.
         If Twilio refuses the URL, the caller's rollback removes the row."""
         client = await cls.get_client(session)
         number = await client.get_number(sid)
+        identity = {"number": number["phone_number"], "sid": sid}
+        if app:
+            identity["app"] = app
         # A new row for each link, so a removed number keeps its calls.
         connection = VaultSecret(
             kind=SecretKind.SESSION,
             audience=Audience.service(cls.slug),
             account_id=owner.id,
-            identity={"app": app, "number": number["phone_number"], "sid": sid},
+            identity=identity,
             secrets={"signing_secret": secrets.token_urlsafe(32)},
         )
         session.add(connection)
@@ -81,6 +90,9 @@ class Twilio(Service):
     @classmethod
     async def disconnect(cls, session: AsyncSession) -> None:
         """Unlink every number first. Clearing a voice URL needs the account's auth token."""
+        # Agent imports Twilio to link its phone number.
+        from druks.agents.models import AgentChannel  # noqa: PLC0415
+
         for connection in await session.scalars(
             select(VaultSecret).where(
                 VaultSecret.kind == SecretKind.SESSION,
@@ -89,6 +101,10 @@ class Twilio(Service):
             )
         ):
             await cls.unlink(session, connection, "service_disconnected")
+            if "app" not in connection.identity:
+                await session.execute(
+                    delete(AgentChannel).where(AgentChannel.connection_id == connection.id)
+                )
         await super().disconnect(session)
 
     @classmethod

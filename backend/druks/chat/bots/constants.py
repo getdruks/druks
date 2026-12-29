@@ -10,6 +10,7 @@ ADMIN_TOOLS = (
 )
 # The admin's system prompt, a template of the chat app.
 ADMIN_PROMPT = "chat/bots/admin.md"
+GUEST_PROMPT = "chat/bots/guest.md"
 # A Bot's tools and prompt paragraph in a group, beside its own.
 THREAD_TOOLS = ("chat_read_thread", "chat_read_file")
 THREAD_PROMPT = (

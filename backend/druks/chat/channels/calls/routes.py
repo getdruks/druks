@@ -4,8 +4,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from sqlalchemy import Row
 
 from druks.accounts.dependencies import current_admin_account, current_session_account
-from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
+from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.chat.enums import BotAccess, ConversationSource
 from druks.chat.models import Conversation
@@ -13,11 +13,9 @@ from druks.exceptions import ObjectNotFound
 from druks.registry import get_app
 from druks.secrets.models import VaultSecret
 from druks.services.twilio import Twilio
-from druks.settings import get_settings
 from druks.teams.dependencies import check_app, require_named_app_access
 
 from .channel import CallsChannel
-from .exceptions import CallsLinkError
 from .schemas import CallResponse, LineResponse, LinkedNumberResponse, UnlinkedNumberResponse
 
 router = APIRouter(prefix="/services/twilio", dependencies=[Depends(current_session_account)])
@@ -26,12 +24,18 @@ router = APIRouter(prefix="/services/twilio", dependencies=[Depends(current_sess
 async def require_number_access(
     request: Request, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> None:
-    """The caller must be able to use the app of the phone number. The route answers
-    an unknown number."""
-    connection = await Twilio.get_connection(session, request.path_params["number_id"])
-    if connection:
-        not_found_error = ObjectNotFound("number", {"id": connection.id})
-        await check_app(account, connection.identity["app"], not_found_error)
+    """The caller must be able to use the number's app or see its agent."""
+    number_id = request.path_params["number_id"]
+    connection = await Twilio.get_connection(session, number_id)
+    not_found_error = ObjectNotFound("number", {"id": number_id})
+    if not connection:
+        raise not_found_error
+    if app := connection.identity.get("app"):
+        await check_app(account, app, not_found_error)
+    else:
+        agent = await Agent.get_for_number(session, number_id)
+        if not agent or not agent.is_visible_to(account):
+            raise not_found_error
 
 
 @router.get(
@@ -74,24 +78,15 @@ async def link_number(
         raise HTTPException(
             404, f"App {app!r} declares no public Bot. Select an app that declares a public Bot."
         )
-    webhook_base = get_settings().urls.webhook_base
-    if not webhook_base:
-        raise CallsLinkError(
-            "Druks has no public address that Twilio can send calls to. "
-            "Set urls.webhook_host or urls.endpoint."
-        )
-    if sid in await Twilio.list_linked_sids(session):
-        raise CallsLinkError("This number is already linked. Remove it first.")
-    owner = await Account.create_for_bot(session, AccountKind.BOT)
-    calls_url = f"{webhook_base}/_external/twilio/calls/"
-    return await Twilio.link(session, owner, app=app, sid=sid, calls_url=calls_url)
+    return await CallsChannel.link_number(session, sid=sid, app=app)
 
 
 @router.delete(
     "/numbers/{number_id}", status_code=204, dependencies=[Depends(current_admin_account)]
 )
 async def remove_number(session: SessionDep, number_id: str) -> None:
-    if connection := await Twilio.get_connection(session, number_id):
+    connection = await Twilio.get_connection(session, number_id)
+    if connection and "app" in connection.identity:
         # The delete is idempotent. A second delete finds the number removed.
         if connection.is_live:
             await Twilio.unlink(session, connection, "user")
@@ -106,11 +101,8 @@ async def remove_number(session: SessionDep, number_id: str) -> None:
     dependencies=[Depends(require_number_access)],
 )
 async def list_calls(session: SessionDep, number_id: str) -> list[Row]:
-    """A number's calls. Its bot account owns them. Every operator who can use the
-    number's app can read them."""
-    if await Twilio.get_connection(session, number_id):
-        return await CallsChannel.list_calls(session, number_id)
-    raise HTTPException(404, "The number does not exist. Choose one of the numbers of the app.")
+    """The calls that the number's account owns."""
+    return await CallsChannel.list_calls(session, number_id)
 
 
 @router.get(

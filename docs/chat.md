@@ -10,8 +10,8 @@ not park. Chat does not add entries to Activity.
 
 Only the creator can read a conversation or receive its live events. Operators
 do not see the chats of an app's WhatsApp numbers. The people who hold the
-number's phone read them there. There is one exception. An operator who can use
-an app can read the calls of its phone numbers. See [Read a call](#read-a-call).
+number's phone read them there. Phone calls are an exception. An operator who
+can use the number's agent or app can [read its calls](#read-a-call).
 
 Chat runs on Claude, Codex, or OpenCode. The Bot's harness, model, billing, and
 effort come from Chat's row in **Settings → Bots**. A field that you
@@ -284,10 +284,11 @@ outside Druks. All three tabs share one draft. You can use **Try it** on each ta
 
 The agent reads its name, description, and instructions in every chat and task.
 Only an admin can add, change, or remove a channel. For an agent for **Everyone**,
-select **Channels** and **Add channel**. Choose a Slack channel or the WhatsApp
-number of a public Bot. You can add instructions for each channel. The agent reads
-them after its own instructions, only in chats of that source. Web chat, **Try it**,
-workflows, and schedules use no channel instructions.
+select **Channels** and **Add channel**. Choose a Slack channel, the WhatsApp
+number of a public Bot, or a [phone number](#calls). You can add one of each.
+The agent reads a channel's instructions after its own, only in conversations
+of that source.
+Web chat, **Try it**, workflows, and schedules use no channel instructions.
 
 When you create an agent on the page, Druks makes its slug from its name. `Release manager`
 gets `release-manager`. The file of a workflow names the agent by its slug, as
@@ -588,8 +589,8 @@ The agent, its conversations, and its schedules keep their rows and links with a
 into a deleted conversation. Runs keep their pages. Their reports start no chat turn.
 Druks refuses new messages and run retries for a deleted conversation. An open Chat
 page shows that the agent was deleted. Its messages and files are no longer available.
-The Slack channel, the WhatsApp number, the agent name, and its slug become free. There is
-no restore or hard delete.
+The Slack channel, WhatsApp number, phone number, agent name, and slug become
+free. There is no restore or hard delete.
 
 **Duplicate**, on the list and the agent page, opens New agent with `Copy of` before
 the name. It copies the description, instructions, skills, services, harness, and model.
@@ -2047,30 +2048,22 @@ agent answers as instructions. Everything else in the thread is context.
 
 ## Calls
 
-People can phone an app's Bot. Each call is its own conversation. Only an app
-with a public [Bot](writing-an-app.md#answer-whatsapp-with-a-bot) takes calls.
-Connect the Twilio and Voice cards first: see [Calls](configuration.md#calls).
+Anyone can call an agent or an app's public [Bot](writing-an-app.md#answer-whatsapp-with-a-bot).
+Each call starts a conversation under the number's own account. This account
+has no sign-ins. A voice model speaks on the call.
 
 ### Link a number
 
-1. Open the app's settings and select **Channels**. The phone numbers show once
-   the Voice card is connected.
-2. Pick one of your Twilio numbers and select **Add number**.
+An admin can [link a Twilio number](services/twilio.md#link-a-number) directly
+to an agent for **Everyone**. The agent needs no app or Bot. Druks links the
+number when you save. If you change the number, Druks frees the old one.
+Druks also frees the number when you remove the channel, make the agent
+private, or delete it.
 
-Druks creates a bot account for the number and sets the number's voice URL in
-Twilio to Druks. The bot account never signs in. The picker lists only numbers
-that are not linked yet. It also skips a number that a TwiML App or a SIP trunk
-handles, because Twilio ignores the voice URL of such a number.
-
-A phone number has no admin. No agent turn runs on a call. When a call
-starts a run that asks a question, an account that can use the app can answer
-it. The Inbox does not list these questions. They belong to the bot account of
-the number.
-
-**Remove** clears the number's voice URL in Twilio. Druks stops answering
-its calls. The number and its calls stay as history. If you link the number
-again, it gets a new connection. If you disconnect the Twilio card, Druks
-removes every linked number first.
+An app with a public Bot can have its own phone numbers. A phone number has
+no admin. No chat turn runs on a call. If a Bot starts a run that asks a
+question, an account that can use the app can answer it. The question belongs
+to the number's account and does not appear in the Inbox.
 
 ### What happens on a call
 
@@ -2080,12 +2073,17 @@ removes every linked number first.
 3. The voice model answers. It first says that it is an automated assistant
    and that Druks transcribes the call.
 
-Druks rejects a call to a number that is not linked, and a call while the Voice
+Druks rejects a call if no agent or app answers the number or if the Voice
 card is disconnected.
 
-The voice model works from the Bot's prompt. It can call the tools in the Bot's
-`user_tools`, as often as the call needs. It offers only what those tools
-can do. It also knows:
+On an agent's number, the voice model first reads the rules for guests.
+It then reads the agent's instructions, the instructions for **Phone**, and
+the rules for calls. It gets no lessons or Druks tools.
+
+On an app's number, the voice model uses the Bot's prompt and the tools in
+the Bot's `user_tools`. It offers only what those tools can do.
+
+For each call, Druks gives the voice model these facts.
 
 - The caller's number and the number they called.
 - The local time.
@@ -2104,17 +2102,20 @@ silence, or after 5 minutes.
 
 ### Read a call
 
-An operator who can use the number's app can read its calls:
+An operator who can see the number's agent can read its calls and transcripts
+while the channel belongs to that agent. Use the channel's `connectionId` for
+`number_id` in `GET /api/chat/services/twilio/numbers/{number_id}/calls`.
+Append `/{call_id}` to read one transcript.
+
+An operator who can use the number's app can read its calls on the app page.
 
 1. Open the app's settings and select **Channels**.
 2. Find the number. Its calls are below it, newest first. Each one shows the
    caller's number, the start time, and the length.
 3. Select a call to read its transcript.
 
-A call belongs to the number's bot account. Nobody signs in as that
-account. As a result, every operator who can use the app can read calls. Other
-conversations are for their creator only. A removed number keeps its calls. An
-access token cannot read calls. The Chat page does not show them.
+The app keeps the calls of a removed number. An access token cannot read
+calls. The Chat page does not show them.
 
 ## MCP
 

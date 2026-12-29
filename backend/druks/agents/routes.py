@@ -188,8 +188,10 @@ async def list_agent_responses(session: AsyncSession, agents: list[Agent]) -> li
                 row["channel_name"] = rooms.get(channel.room_id)
                 name = f"#{row['channel_name'] or channel.room_id}"
             else:
-                row["number"] = numbers[channel.connection_id]
-                name = row["number"] or channel.connection_id
+                number = numbers[channel.connection_id]
+                name = number or channel.connection_id
+                if channel.source == ConversationSource.WHATSAPP:
+                    row["number"] = number
             row["channels"].append(
                 {
                     "id": channel.id,
@@ -272,7 +274,7 @@ async def check_channels(
                 continue
             if channel.room_id:
                 await check_channel(channel.room_id)
-            else:
+            elif channel.source == ConversationSource.WHATSAPP:
                 await check_number(session, channel.connection_id)
 
 

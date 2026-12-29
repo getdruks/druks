@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
-import { ArrowLeft, BookOpen, Hash, Image, Info, Lock, MessageCircle, Plug, Plus, Search, Sparkles, TriangleAlert, Upload, Users, X } from 'lucide-react'
+import { ArrowLeft, BookOpen, Hash, Image, Info, Lock, MessageCircle, Phone, Plug, Plus, Search, Sparkles, TriangleAlert, Upload, Users, X } from 'lucide-react'
 import { Link, useLocation, useSearch } from 'wouter'
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import { chatApi } from '../chat/api'
 import type { Account, Agent, AgentBilling, AgentChannelInput, AgentDraft, AgentListEntry, AgentService, AgentUsage, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
@@ -30,9 +30,14 @@ const FIELD_LABELS: Record<keyof AgentDraft, string> = {
 const DRAFT_FIELDS = Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]
 
 const CHANNEL_SOURCES = [
-  { source: 'slack', name: 'Slack', icon: Hash, answers: 'Answers your team. It works as the person who asks, with their apps and sign-ins.' },
-  { source: 'whatsapp', name: 'WhatsApp', icon: MessageCircle, answers: 'Answers anyone who writes to this number.' },
+  { source: 'slack', name: 'Slack', icon: Hash, edit: 'Edit the Slack channel', answers: 'Answers your team. It works as the person who asks, with their apps and sign-ins.' },
+  { source: 'whatsapp', name: 'WhatsApp', icon: MessageCircle, edit: 'Edit the WhatsApp number', answers: 'Answers anyone who writes to this number.' },
+  { source: 'call', name: 'Phone', icon: Phone, edit: 'Edit the phone number', answers: 'Answers anyone who calls this number.' },
 ] as const
+
+function channelAddress({ roomId, connectionId, sid }: AgentChannelInput) {
+  return roomId ?? connectionId ?? sid
+}
 
 function channelInput({ source, roomId, connectionId, instructions }: AgentChannelInput) {
   return { source, roomId, connectionId, instructions }
@@ -211,8 +216,13 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
       queryKey: ['wahaSessions', app.name], queryFn: () => api.wahaSessions(app.name), enabled: canEditChannels,
     })),
   })
-  const numbersQueries = [appsQuery, agentsQuery, ...sessionsQueries]
+  const phoneNumbers = useQuery({
+    queryKey: ['unlinkedNumbers'], queryFn: api.unlinkedNumbers, enabled: canEditChannels, retry: false,
+  })
+  const isTwilioDisconnected = phoneNumbers.error instanceof ApiError && phoneNumbers.error.status === 409
+  const numbersQueries = [appsQuery, agentsQuery, ...sessionsQueries, ...(isTwilioDisconnected ? [] : [phoneNumbers])]
   const numbers = agentsQuery.isSuccess ? sessionsQueries.flatMap((query) => query.data ?? []) : []
+  const phone = agent?.channels.find((entry) => entry.source === 'call')
   const addresses = {
     slack: (roomsQuery.data ?? []).map((room) => ({
       id: room.id, name: `#${room.name}`, label: `#${room.name}`,
@@ -223,6 +233,10 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
       const holder = agents.find((other) => other.id !== agent?.id && other.channels.some((entry) => entry.connectionId === id))
       return [{ id, name: number, label: name ? `${number} · ${name}` : number, holder: holder?.name }]
     }),
+    call: [
+      ...(phone ? [{ id: phone.connectionId!, name: phone.name, label: phone.name, holder: null }] : []),
+      ...(phoneNumbers.isSuccess ? phoneNumbers.data : []).map(({ sid, number }) => ({ id: sid, name: number, label: number, holder: null })),
+    ],
   }
   const channels = draft.isPrivate ? [] : draft.channels
   const availableSources = canEditChannels ? CHANNEL_SOURCES.filter(({ source }) =>
@@ -230,8 +244,9 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const sourceCount = channels.length + availableSources.length
   const editing = channels.find((entry) => entry.source === channel?.source)
   const isSlack = channel?.source === 'slack'
-  const addressId = channel?.roomId ?? channel?.connectionId
-  const originalAddressId = editing?.roomId ?? editing?.connectionId
+  const isPhone = channel?.source === 'call'
+  const addressId = channel && channelAddress(channel)
+  const originalAddressId = editing && channelAddress(editing)
   const channelChoices = channel ? addresses[channel.source] : []
   const selectedAddress = channelChoices.find((choice) => choice.id === addressId)
   const billingQuery = useQuery({
@@ -268,8 +283,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   }
 
   function channelName(entry: AgentChannelInput) {
-    const saved = agent?.channels.find((item) => item.roomId === entry.roomId && item.connectionId === entry.connectionId)
-    const id = entry.roomId ?? entry.connectionId
+    const id = channelAddress(entry)
+    const saved = agent?.channels.find((item) => item.source === entry.source && channelAddress(item) === id)
     return saved?.name ?? addresses[entry.source].find((address) => address.id === id)?.name ?? id
   }
 
@@ -403,6 +418,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
         queryClient.invalidateQueries({ queryKey: ['agentSchedules', saved.id] }),
         queryClient.invalidateQueries({ queryKey: ['agentUsage', saved.id] }),
         queryClient.invalidateQueries({ queryKey: ['agentRooms'] }),
+        queryClient.invalidateQueries({ queryKey: ['unlinkedNumbers'] }),
       ])
       navigate(canTalkToAgent(account, saved) ? `/agents/${saved.id}${agent ? '' : '?created=1'}` : '/agents')
     } catch (caught) {
@@ -637,8 +653,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
                 })}
               </ul>
             ) : <p className="agents-note">People reach this agent in Druks only.</p>}
-            {canEditChannels && sourceCount < CHANNEL_SOURCES.length && roomsQuery.isSuccess && numbersQueries.every((query) => query.isSuccess) && (
-              <p className="agents-note">No Slack channel or number is free. To add a channel, invite the bot to a Slack channel, or link a WhatsApp number to a public Bot.</p>
+            {canEditChannels && !availableSources.length && channels.length < CHANNEL_SOURCES.length && roomsQuery.isSuccess && numbersQueries.every((query) => query.isSuccess) && (
+              <p className="agents-note">No channel is free. Invite the bot to a Slack channel, link a WhatsApp number to a public Bot, or connect Twilio with a free phone number.</p>
             )}
             {canEditChannels && roomsQuery.isError && <span role="alert">Could not load Slack channels. <Button size="compact" onClick={() => void roomsQuery.refetch()}>Try again</Button></span>}
             {canEditChannels && numbersQueries.some((query) => query.isError) && <span role="alert">Could not load numbers. <Button size="compact" onClick={() => numbersQueries.forEach((query) => void query.refetch())}>Try again</Button></span>}
@@ -655,7 +671,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
       {deleting && agent && <AgentDeleteDialog agent={agent} account={account} onClose={() => setDeleting(false)} onDeleted={() => navigate('/agents')} />}
       {channel && (
         <Dialog
-          title={editing ? isSlack ? 'Edit the Slack channel' : 'Edit the WhatsApp number' : 'Add a channel'}
+          title={editing ? CHANNEL_SOURCES.find(({ source }) => source === editing.source)!.edit : 'Add a channel'}
           submit={editing ? 'Done' : 'Add channel'}
           busy={busy}
           disabled={!addressId || (selectedAddress ? Boolean(selectedAddress.holder) : addressId !== originalAddressId)}
@@ -676,7 +692,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
             <div className="druks-field-group agents-field">
               <label htmlFor="agent-source">Channel</label>
               <Select id="agent-source" value={channel.source} onChange={(event) => setChannel({
-                ...channel, source: event.target.value as AgentChannelInput['source'], roomId: null, connectionId: null,
+                source: event.target.value as AgentChannelInput['source'], roomId: null, connectionId: null, instructions: channel.instructions,
               })}>
                 {availableSources.map(({ source, name }) => <option key={source} value={source}>{name}</option>)}
               </Select>
@@ -684,9 +700,14 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
           )}
           <div className="druks-field-group agents-field">
             <label htmlFor="agent-address">{isSlack ? 'Slack channel' : 'Number'}</label>
-            <Select id="agent-address" value={addressId ?? ''} onChange={(event) => setChannel({
-              ...channel, [isSlack ? 'roomId' : 'connectionId']: event.target.value,
-            })}>
+            <Select id="agent-address" value={addressId ?? ''} onChange={(event) => {
+              const id = event.target.value
+              const isFreeNumber = isPhone && id !== phone?.connectionId
+              setChannel({
+                ...channel, roomId: isSlack ? id : null, connectionId: isSlack || isFreeNumber ? null : id,
+                sid: isFreeNumber ? id : undefined,
+              })
+            }}>
               <option value="" disabled>{isSlack ? 'Choose a Slack channel' : 'Choose a number'}</option>
               {editing && originalAddressId && !channelChoices.some((choice) => choice.id === originalAddressId) && (
                 <option value={originalAddressId}>{channelName(editing)}</option>
@@ -697,12 +718,15 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
             </Select>
             <span className="druks-field-help">{isSlack
               ? 'In this channel, a message to @Druks that names no other agent goes to this agent.'
+              : isPhone ? `Anyone who calls this number talks to ${draft.name || 'this agent'}.`
               : "Each person who writes to this public Bot's number talks to this agent."}</span>
           </div>
           <div className="druks-field-group agents-field">
             <label htmlFor="agent-channel-instructions">Instructions for this channel <span className="agents-optional">· optional</span></label>
             <span className="druks-field"><textarea id="agent-channel-instructions" rows={3} value={channel.instructions} onChange={(event) => setChannel({ ...channel, instructions: event.target.value })} /></span>
-            <span className="druks-field-help">The agent reads these after its own instructions, only on this channel.</span>
+            <span className="druks-field-help">{isPhone
+              ? "A voice model speaks on a call. It reads the agent's instructions and these."
+              : 'The agent reads these after its own instructions, only on this channel.'}</span>
           </div>
         </Dialog>
       )}
@@ -802,9 +826,10 @@ function InstructionDiff({ instructions, improved, disabled, onAccept, onDiscard
 function AccessWarning({ usage, billing, ownerId, account }: {
   usage: UseQueryResult<AgentUsage>; billing: UseQueryResult<AgentBilling>; ownerId: string; account: Account
 }) {
-  const otherConversations = (usage.data?.conversations ?? []).filter((entry) => entry.account.id !== ownerId)
   const otherSchedules = (usage.data?.schedules ?? []).filter((entry) => entry.account.id !== ownerId)
-  const affectedAccounts = [...new Map([...otherConversations, ...otherSchedules].map((entry) => [entry.account.id, entry.account])).values()]
+  const coworkers = [...(usage.data?.conversations ?? []), ...otherSchedules].flatMap(({ account }) =>
+    account && account.id !== ownerId ? [account] : [])
+  const affectedAccounts = [...new Map(coworkers.map((person) => [person.id, person])).values()]
   return (
     <div className="druks-callout druks-callout--warning agents-callout" role="status">
       <TriangleAlert size={20} aria-hidden="true" />
@@ -814,7 +839,7 @@ function AccessWarning({ usage, billing, ownerId, account }: {
         {usage.isError && <p role="alert">Could not load the access warning. <Button size="compact" onClick={() => void usage.refetch()}>Try again</Button></p>}
         {usage.data && (
           <ul>
-            <li>{affectedAccounts.length ? <>{affectedAccounts.length} {affectedAccounts.length === 1 ? 'coworker who uses it loses' : 'coworkers who use it lose'} it, in Druks and in Slack. <span>({affectedAccounts.map((entry) => entry.username).join(', ')})</span></> : 'No other account has conversations or schedules with this agent.'}</li>
+            <li>{affectedAccounts.length ? <>{affectedAccounts.length} {affectedAccounts.length === 1 ? 'coworker who uses it loses' : 'coworkers who use it lose'} it, in Druks and in Slack. <span>({affectedAccounts.map((entry) => entry.username).join(', ')})</span></> : 'No coworker has conversations or schedules with this agent.'}</li>
             {otherSchedules.map((schedule) => {
               const cadence = scheduleCadence(schedule.cron)
               return (

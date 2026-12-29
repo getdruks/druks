@@ -202,6 +202,35 @@ async def test_create_accepts_a_picture_and_an_admin_channel(tmp_path: Path, dru
     assert forbidden.status_code == 403
 
 
+async def test_a_phone_channel_cannot_take_a_connection_from_outside_the_agent(
+    druks_db, druks_client
+):
+    channel = {"source": "call", "connectionId": "another-number"}
+    response = await druks_client.post("/api/agents", json={**AGENT, "channels": [channel]})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "This agent does not have that phone number. Choose a free number."
+    )
+
+
+async def test_only_an_admin_can_link_a_free_number_to_a_public_agent(tmp_path: Path, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    agent = {**AGENT, "channels": [{"source": "call", "sid": "PN1"}]}
+
+    with header_client(tmp_path) as client:
+        member = client.post("/api/agents", json=agent, headers={IDENTITY_HEADER: owner.username})
+        private = client.post(
+            "/api/agents",
+            json={**agent, "isPrivate": True},
+            headers={IDENTITY_HEADER: admin.username},
+        )
+
+    assert member.status_code == 403
+    assert private.json()["detail"] == "Only an agent for Everyone can answer a number."
+
+
 @pytest.mark.parametrize("editor", ["owner", "admin"])
 async def test_private_save_stops_other_accounts_schedules_and_clears_the_channel(
     tmp_path: Path, druks_db, monkeypatch, editor: str

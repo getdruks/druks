@@ -1,10 +1,16 @@
 from sqlalchemy import Row, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.accounts.enums import AccountKind
+from druks.accounts.models import Account
 from druks.chat.channels.base import Channel
 from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation, Message
+from druks.secrets.models import VaultSecret
+from druks.services.twilio import Twilio
+from druks.settings import get_settings
 
+from .exceptions import CallsLinkError
 from .services import Voice
 
 
@@ -12,6 +18,22 @@ class CallsChannel(Channel):
     name = ConversationSource.CALL
     service = Voice
     has_turns = False
+
+    @staticmethod
+    async def link_number(
+        session: AsyncSession, *, sid: str, app: str | None = None
+    ) -> VaultSecret:
+        webhook_base = get_settings().urls.webhook_base
+        if not webhook_base:
+            raise CallsLinkError(
+                "Druks has no public address that Twilio can send calls to. "
+                "Set urls.webhook_host or urls.endpoint."
+            )
+        if sid in await Twilio.list_linked_sids(session):
+            raise CallsLinkError("This number is already linked. Remove it first.")
+        owner = await Account.create_for_bot(session, AccountKind.BOT)
+        calls_url = f"{webhook_base}/_external/twilio/calls/"
+        return await Twilio.link(session, owner, app=app, sid=sid, calls_url=calls_url)
 
     @classmethod
     async def list_calls(cls, session: AsyncSession, number_id: str) -> list[Row]:
