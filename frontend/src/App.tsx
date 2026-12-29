@@ -26,7 +26,7 @@ import { ActionMessageProvider } from './components/MessageBar'
 import { Page } from './components/Page'
 import { SettingsPages } from './components/SettingsPages'
 import { Sidebar } from './components/Sidebar'
-import { hrefForLink, pageFilterSearch, pageQueryKey } from './druksui/pages'
+import { hrefForLink, pageFilterSearch, pageQueryKey, readPageSnapshot } from './druksui/pages'
 import { dashboardPoll } from './lib/dashboard'
 import { inboxWaitingQuery } from './lib/inbox'
 import { type ActionMessage, ActionMessageContext, AppPathContext } from './lib/shell'
@@ -335,14 +335,13 @@ function AppShell({
   const matchingUrls = pageUrls.filter(matchesPage).sort((left, right) => right.length - left.length)
   let currentPage = matchingUrls[0]
   const openAppName = openApp?.name ?? ''
-  // AppPage reads the open page and keeps it in the cache. The shell watches that entry
-  // and reads nothing.
+  const openPagePath = rawPath.slice(base.length + openAppName.length + 1)
+  const openPageFilters = pageFilterSearch(search)
+  // AppPage reads the open page and keeps it in the cache. The shell only watches that
+  // entry. Its options replace those of AppPage, so a retry runs this queryFn.
   const openPage = useQuery<PageSnapshot>({
-    queryKey: pageQueryKey(
-      openAppName,
-      rawPath.slice(base.length + openAppName.length + 1),
-      pageFilterSearch(search),
-    ),
+    queryKey: pageQueryKey(openAppName, openPagePath, openPageFilters),
+    queryFn: () => readPageSnapshot(openAppName, openPagePath, openPageFilters),
     enabled: false,
   })
   const listLink = openPage.data?.parents?.[0]

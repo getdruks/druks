@@ -1,4 +1,5 @@
 import { createContext } from 'react'
+import { api } from '../api/client'
 import { getAppUI, type SubjectTarget } from '../apps/registry'
 
 import type { Block, Follows, Link, Operation, PageEntry, PageSnapshot } from '../api/types'
@@ -153,6 +154,12 @@ export function pageQueryKey(
   search: string,
 ): ['page', string, string, string] {
   return ['page', app, path, search]
+}
+
+/** The read of the query that `pageQueryKey` names. The page and the shell give that one
+ * query its function, so both take it from here. */
+export function readPageSnapshot(app: string, path: string, search: string): Promise<PageSnapshot> {
+  return search ? api.readPage(app, path, search) : api.readPage(app, path)
 }
 
 /** Every subject this snapshot watches: the page's own, and each named

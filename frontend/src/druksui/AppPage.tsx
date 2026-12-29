@@ -37,6 +37,7 @@ import {
   PagesContext,
   pageWatches,
   parentOf,
+  readPageSnapshot,
   tabsFor,
 } from './pages'
 import { SubjectStream } from './SubjectStream'
@@ -50,7 +51,7 @@ function usePageSnapshot(app: string, path: string, filters: string) {
   const queryClient = useQueryClient()
   const key = useMemo(() => pageQueryKey(app, path, filters), [app, path, filters])
   const readPage = useCallback(
-    () => (filters ? api.readPage(app, path, filters) : api.readPage(app, path)),
+    () => readPageSnapshot(app, path, filters),
     [app, path, filters],
   )
   const snapshot = useQuery({
@@ -164,12 +165,14 @@ function usePageSnapshot(app: string, path: string, filters: string) {
   const needsFreshRead = hasCachedPage && (!!snapshot.data.redirect || formsNeedFreshValues(snapshot.data.blocks))
   const refreshError = failure?.key === key ? failure.error : undefined
   // The row of a cached page can be deleted, and then the page has nothing true to show.
-  const isDeleted = refreshError instanceof ApiError && refreshError.status === 404
+  const isDeleted = isNotFound(refreshError)
   const hasRefreshFailed = !!refreshError && (needsFreshRead || isDeleted)
+  // A failed read keeps the page that the person already sees, unless the row is gone.
+  const data = needsFreshRead || isDeleted || isNotFound(snapshot.error) ? undefined : snapshot.data
   return {
-    data: needsFreshRead || isDeleted ? undefined : snapshot.data,
+    data,
     isLoading: snapshot.isLoading || (needsFreshRead && !hasRefreshFailed),
-    isError: hasRefreshFailed || (!hasCachedPage && snapshot.isError),
+    isError: hasRefreshFailed || (snapshot.isError && !data),
     error: hasRefreshFailed ? refreshError : snapshot.error,
     reread,
     refresh,
@@ -260,6 +263,12 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     )
   }
   if (snapshot.isError || !snapshot.data) {
+    if (isNotFound(snapshot.error)) {
+      // A 404 says what Druks did not find. A 422 names the parameter for a developer.
+      const said = snapshot.error.detail
+      const reason = typeof said === 'string' ? said : 'Someone deleted it, or the address has a wrong id.'
+      return appError(app, reason, () => snapshot.retry(), 'This page does not exist')
+    }
     const detail = snapshot.error instanceof Error ? snapshot.error.message : ''
     return appError(app, detail, () => snapshot.retry())
   }
@@ -519,12 +528,24 @@ function hasSplit(blocks: Block[]): boolean {
   return blocks.length === 1 && sole?.block === 'columns' && sole.layout === 'split'
 }
 
-function appError(app: string, detail: string, retry: () => void): ReactNode {
+function isNotFound(error: unknown): error is ApiError {
+  if (!(error instanceof ApiError)) return false
+  if (error.status === 404) return true
+  const problems = error.status === 422 && Array.isArray(error.detail) ? error.detail as { loc?: unknown[] }[] : []
+  return problems.length > 0 && problems.every((problem) => problem.loc?.[0] === 'path')
+}
+
+function appError(
+  app: string,
+  detail: string,
+  retry: () => void,
+  message = `${appLabel(app)} could not render this page`,
+): ReactNode {
   return (
     <Page inset className="dui-page">
       <EmptyState
         glyph="!"
-        msg={`${appLabel(app)} could not render this page`}
+        msg={message}
         sub={detail || undefined}
         action={
           <button type="button" className="dui-retry druks-button" onClick={retry}>
