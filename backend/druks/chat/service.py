@@ -716,13 +716,12 @@ async def deliver_lesson_answer(
             await lesson.send(session)
             body = constants.LESSON_SENT_MESSAGE
             if lesson.state == LessonState.WITHDRAWN:
-                body = constants.LESSON_OWNER_HAS_IT_MESSAGE
+                body = constants.LESSON_KNOWN_MESSAGE
         elif lesson.state == LessonState.UNSENT:
             await lesson.withdraw(session)
             body = constants.LESSON_WITHDRAWN_MESSAGE
-        elif conversation.agent.owner_id != conversation.account_id:
-            # The person owned the agent when Druks asked. Only the owner decides now.
-            body = constants.LESSON_OWNER_DECIDES_MESSAGE
+        elif not conversation.account.can_edit(conversation.agent):
+            body = constants.LESSON_PERMISSION_MESSAGE
         elif is_first:
             await lesson.accept(session, decided_by=conversation.account)
             body = constants.LESSON_ACCEPTED_MESSAGE
@@ -740,34 +739,6 @@ async def deliver_lesson_answer(
     )
     await session.commit()
     await send_assistant_message(session, conversation, answered)
-
-
-async def show_lesson_notices(session: AsyncSession, conversation: Conversation) -> None:
-    """Show the agent's owner, in their direct conversation with the agent, each proposal
-    from another person that no conversation of the owner showed yet."""
-    agent = conversation.agent
-    if agent and agent.owner_id == conversation.account_id and not conversation.thread_id:
-        for lesson in await Lesson.list_unnoticed_proposals(session, agent):
-            if await claim_lesson_notice(lesson):
-                body = await get_lesson_text(session, constants.LESSON_NOTICE_MESSAGE, lesson)
-                body += constants.LESSON_ON_PAGE_MESSAGE + get_lesson_link(lesson)
-                notice = await conversation.create_message(
-                    session, body, role=MessageRole.ASSISTANT, lesson_id=lesson.id
-                )
-                await session.commit()
-                await send_assistant_message(session, conversation, notice)
-
-
-async def claim_lesson_notice(lesson: Lesson) -> bool:
-    """Whether this delivery is the first one to show the notice of the lesson."""
-    return bool(
-        await get_client().set(
-            constants.LESSON_NOTICE_CLAIM_KEY.format(lesson=lesson.id),
-            "1",
-            nx=True,
-            ex=constants.LESSON_NOTICE_CLAIM_SECONDS,
-        )
-    )
 
 
 async def claim_start(message: Message) -> bool:
@@ -816,7 +787,9 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             lessons = []
             if conversation.agent:
                 # One delivery sends several turns, and each turn reads the agent again.
+                # It reads the account too, because its role decides on a lesson.
                 await session.refresh(conversation.agent)
+                await session.refresh(conversation.account)
                 services = conversation.agent.services
                 # The agent can change owner or turn private after the conversation began.
                 if not conversation.agent.is_visible_to(conversation.account):
@@ -831,7 +804,6 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                         await deliver_start(session, conversation, message)
                     if message.state == MessageState.REPLIED:
                         continue
-                    await show_lesson_notices(session, conversation)
                 # A server the operator has not connected must not stop the chat.
                 mcp_servers, secret_refs = await Workspace.get_all_mcp_servers(
                     session,
@@ -1601,9 +1573,21 @@ async def queue_question(
 async def ask_about_lesson(
     session: AsyncSession, conversation: Conversation, lesson: Lesson
 ) -> None:
-    """Ask the conversation's person about the proposed lesson, in a reply of the agent.
-    The owner's own flagged proposal asks nothing: the reply links to the agent's page."""
-    text = await get_lesson_text(session, constants.LESSON_PROPOSAL_MESSAGE, lesson)
+    """Ask the person who made the correction. A flagged proposal needs a decision
+    outside the chat."""
+    text = constants.LESSON_PROPOSAL_MESSAGE.format(rule=quote_rule(lesson.text))
+    if lesson.replaces:
+        replaced = await session.scalars(
+            select(Lesson.text).where(Lesson.id.in_(lesson.replaces)).order_by(Lesson.created_at)
+        )
+        text += constants.LESSON_REPLACES_MESSAGE.format(
+            rules="\n\n".join(map(quote_rule, replaced))
+        )
+    if outside_read := lesson.outside_read:
+        tool = constants.LESSON_OUTSIDE_TOOL.format(tool=outside_read["tool"])
+        if server := outside_read["server"]:
+            tool += constants.LESSON_OUTSIDE_SERVER.format(server=server)
+        text += constants.LESSON_OUTSIDE_MESSAGE.format(tool=tool)
     # An older question's button would otherwise answer this one.
     await close_questions(session, conversation.id)
     ask = get_lesson_question(lesson)
@@ -1611,7 +1595,11 @@ async def ask_about_lesson(
     is_shown = bool(ask and channel and channel.shows_question(ask))
     body = text
     if not ask:
-        body += constants.LESSON_OUTSIDE_ON_PAGE_MESSAGE + get_lesson_link(lesson)
+        body += constants.LESSON_OUTSIDE_ON_PAGE_MESSAGE
+        if endpoint := get_settings().urls.endpoint.rstrip("/"):
+            body += constants.LESSON_PAGE_LINK.format(
+                endpoint=endpoint, agent=lesson.agent_id, lesson=lesson.id
+            )
     elif channel and not is_shown:
         body += "\n\n" + get_question_text(ask)
     reply = await conversation.create_message(
@@ -1627,25 +1615,6 @@ async def ask_about_lesson(
         await queue_reply(session, reply)
 
 
-async def get_lesson_text(session: AsyncSession, intro: str, lesson: Lesson) -> str:
-    """``intro`` with the lesson's rule, then the rules that it replaces, and what the
-    conversation of a flagged lesson read."""
-    text = intro.format(rule=quote_rule(lesson.text))
-    if lesson.replaces:
-        replaced = await session.scalars(
-            select(Lesson.text).where(Lesson.id.in_(lesson.replaces)).order_by(Lesson.created_at)
-        )
-        text += constants.LESSON_REPLACES_MESSAGE.format(
-            rules="\n\n".join(map(quote_rule, replaced))
-        )
-    if outside_read := lesson.outside_read:
-        tool = constants.LESSON_OUTSIDE_TOOL.format(tool=outside_read["tool"])
-        if server := outside_read["server"]:
-            tool += constants.LESSON_OUTSIDE_SERVER.format(server=server)
-        text += constants.LESSON_OUTSIDE_MESSAGE.format(tool=tool)
-    return text
-
-
 def get_lesson_question(lesson: Lesson) -> dict | None:
     """What Druks asks the person whose correction proposed the lesson. No chat answer
     accepts or declines a flagged proposal."""
@@ -1657,15 +1626,6 @@ def get_lesson_question(lesson: Lesson) -> dict | None:
         )
     if lesson.state == LessonState.PROPOSED and not lesson.is_flagged:
         return constants.LESSON_ACCEPT_QUESTION
-
-
-def get_lesson_link(lesson: Lesson) -> str:
-    """The link to the lesson on its agent's page, or nothing without an endpoint."""
-    if endpoint := get_settings().urls.endpoint.rstrip("/"):
-        return constants.LESSON_PAGE_LINK.format(
-            endpoint=endpoint, agent=lesson.agent_id, lesson=lesson.id
-        )
-    return ""
 
 
 def quote_rule(rule: str) -> str:

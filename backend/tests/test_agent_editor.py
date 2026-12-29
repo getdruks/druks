@@ -4,7 +4,10 @@ from unittest.mock import AsyncMock
 import pytest
 from conftest import IDENTITY_HEADER, connect_anthropic_subscription, header_client
 from druks.accounts.models import Account
+from druks.agents.models import Agent
+from druks.agents.schemas import AgentDraft
 from druks.chat.models import Conversation
+from druks.exceptions import ValidationError
 from druks.schedules.models import Schedule
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -20,6 +23,55 @@ AGENT = {
     "model": "anthropic/claude-opus-4-7",
     "isPrivate": False,
 }
+
+
+async def test_only_an_admin_can_remove_the_owner_and_change_the_agent_afterwards(
+    tmp_path: Path, druks_db
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    as_admin = {IDENTITY_HEADER: admin.username}
+    as_member = {IDENTITY_HEADER: member.username}
+
+    with header_client(tmp_path) as client:
+        agent = client.post("/api/agents", json=AGENT, headers=as_member).json()
+        url = f"/api/agents/{agent['id']}"
+        update = {**agent, "ownerId": None}
+        assert client.put(url, json=update, headers=as_member).status_code == 403
+        assert client.put(url, json=update, headers=as_admin).status_code == 200
+        public = client.get(url, headers=as_member).json()
+        assert public["owner"] is None
+        assert public["ownerId"] is None
+        assert client.put(url, json=agent, headers=as_member).status_code == 403
+        private = client.put(url, json={**update, "isPrivate": True}, headers=as_admin)
+        assert private.status_code == 422
+        assert "needs an owner" in private.json()["detail"]
+        assert client.put(url, json=agent, headers=as_admin).json()["ownerId"] == member.id
+
+
+async def test_a_private_agent_needs_an_owner_at_creation(druks_db):
+    draft = AgentDraft.model_validate({**AGENT, "isPrivate": True})
+    with pytest.raises(ValidationError, match="needs an owner"):
+        await Agent.create(druks_db, owner=None, **draft.model_dump())
+
+
+async def test_only_a_public_preview_can_have_no_owner(tmp_path: Path, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    member = await Account.get_or_create(druks_db, "member@example.com")
+    draft = {**AGENT, "ownerId": None}
+    with header_client(tmp_path) as client:
+        url = "/api/agents/previews"
+        refused = client.post(
+            url, json={"draft": draft}, headers={IDENTITY_HEADER: member.username}
+        )
+        assert refused.status_code == 403
+        client.headers[IDENTITY_HEADER] = admin.username
+        preview = client.post(url, json={"draft": draft})
+        saved = await druks_db.get(Agent, preview.json()["agentId"])
+        assert saved.owner_id is None
+        private = client.post(url, json={"draft": {**draft, "isPrivate": True}, "startOver": True})
+        assert private.status_code == 422
+        assert "needs an owner" in private.json()["detail"]
 
 
 async def test_only_setting_a_parent_needs_edit_rights_on_both_agents(tmp_path: Path, druks_db):
@@ -238,6 +290,13 @@ async def test_billing_read_matches_execution_for_owner_shared_key_and_unattende
         public = client.get(
             "/api/agents/billing", params={**query, "isPrivate": False}, headers=headers
         )
+        del query["ownerId"]
+        no_owner = client.get(
+            "/api/agents/billing", params={**query, "isPrivate": False}, headers=headers
+        )
+        refused = client.get(
+            "/api/agents/billing", params={**query, "isPrivate": True}, headers=headers
+        )
         await VaultSecret.paste(
             druks_db, Audience.provider("anthropic"), "test-key", pasted_by=admin
         )
@@ -256,6 +315,9 @@ async def test_billing_read_matches_execution_for_owner_shared_key_and_unattende
         },
     }
     assert public.json()["account"]["id"] == admin.id
+    assert no_owner.json() == public.json()
+    assert refused.status_code == 422
+    assert "needs an owner" in refused.json()["detail"]
     assert shared.json() == {"method": "api_key", "providerLabel": "Anthropic", "account": None}
 
 

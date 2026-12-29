@@ -34,6 +34,7 @@ from druks.exceptions import ObjectNotFound, PermissionDenied
 from druks.files import FileField
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
+from druks.lessons.enums import LessonState
 from druks.mcp.constants import DRUKS_SERVER_NAME
 from druks.mcp.models import McpServer
 from druks.models import Base, Model
@@ -111,7 +112,7 @@ class Message(Base, Uuid7Pk):
     question: Mapped[dict | None] = mapped_column(JSONB, default=None)
     # What the reply asks the person to start: each tool, with its arguments.
     unconfirmed_starts: Mapped[list[dict] | None] = mapped_column(JSONB(none_as_null=True))
-    # The lesson that the reply asks its person about, or tells the agent's owner of.
+    # The lesson that the reply refers to.
     lesson_id: Mapped[str | None] = mapped_column(
         ForeignKey("agent_lessons.id", ondelete="SET NULL"), default=None
     )
@@ -151,14 +152,22 @@ class Message(Base, Uuid7Pk):
     @classmethod
     def select_open_questions(cls, account_id: str) -> sqlalchemy.Select:
         """The questions that the agents of the account's web chats asked, each with its
-        chat, newest first. A later message that the person wrote answers a question."""
+        chat, newest first. A later message that the person wrote answers a question. So
+        does a decision on the lesson that the question is about."""
+        # Lesson imports Agent, which imports this module.
+        from druks.lessons.models import Lesson  # noqa: PLC0415
+
         answer = aliased(cls)
+        pending = select(Lesson.id).where(
+            Lesson.state.in_((LessonState.UNSENT, LessonState.PROPOSED))
+        )
         return (
             select(cls, Conversation)
             .join(Conversation, Conversation.id == cls.conversation_id)
             .where(
                 # A message with no question can hold the JSON null.
                 cls.question["question"].as_string().is_not(None),
+                sqlalchemy.or_(cls.lesson_id.is_(None), cls.lesson_id.in_(pending)),
                 Conversation.account_id == account_id,
                 Conversation.source == ConversationSource.WEB,
                 Conversation.kind != ConversationKind.PREVIEW,
@@ -230,7 +239,7 @@ class Message(Base, Uuid7Pk):
         """The lessons of ``account_id``'s corrections that the replies since the person's
         previous message ask about, newest first. A newer reply that asks something else
         takes the answer."""
-        # The lessons package loads this module.
+        # Lesson imports Agent, which imports this module.
         from druks.lessons.models import Lesson  # noqa: PLC0415
 
         position = tuple_(Message.created_at, Message.id)

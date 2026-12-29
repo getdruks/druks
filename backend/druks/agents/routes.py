@@ -8,7 +8,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.dependencies import current_admin_account, current_session_account
-from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import schemas
 from druks.agents.models import Agent
@@ -125,7 +124,9 @@ async def list_agent_details(
     owners = {
         owner.id: owner
         for owner in await session.scalars(
-            select(Account).where(Account.id.in_([agent.owner_id for agent in agents]))
+            select(Account).where(
+                Account.id.in_([agent.owner_id for agent in agents if agent.owner_id])
+            )
         )
     }
     labels = {}
@@ -160,7 +161,7 @@ async def list_agent_details(
             {
                 **schemas.AgentResponse.model_validate(agent).model_dump(),
                 "parent_id": parent_ids_by_agent.get(agent.id),
-                "owner": owners[agent.owner_id],
+                "owner": owners[agent.owner_id] if agent.owner_id else None,
                 "model_label": labels.get(agent.model, agent.model.partition("/")[2]),
                 "activity": activity[agent.id],
                 "billing": billing,
@@ -252,15 +253,13 @@ async def get_agent_billing(
     harness: str,
     model: str,
     is_private: bool = Query(alias="isPrivate"),
-    owner_id: str = Query(alias="ownerId"),
+    owner_id: str | None = Query(None, alias="ownerId", min_length=1),
     account: Account = Depends(current_session_account),
 ) -> dict:
     agent = Agent(harness=harness, model=model, is_private=is_private, owner_id=owner_id)
+    await Agent.check_owner(session, owner_id=owner_id, is_private=is_private)
     if is_private and not account.can_edit(agent):
         raise PermissionDenied("Only an admin can read another owner's plan.")
-    owner = await session.get(Account, owner_id)
-    if not owner or owner.kind != AccountKind.OPERATOR:
-        raise ValidationError("Choose an operator account as the owner.")
     try:
         return await agent.get_billing(session)
     except HarnessError as error:

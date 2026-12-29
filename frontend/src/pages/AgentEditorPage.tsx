@@ -160,6 +160,12 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   }, [])
   const isAdmin = account.role === 'admin'
   const becomesPrivate = Boolean(agent && !agent.isPrivate && draft.isPrivate)
+  let privateAccessHelp = ''
+  if (agent?.fileName) {
+    privateAccessHelp = 'This agent comes from a file on the server, so it is for Everyone.'
+  } else if (!draft.ownerId) {
+    privateAccessHelp = 'Choose an owner before you make this agent private.'
+  }
   const usageQuery = useQuery({
     queryKey: ['agentUsage', agent?.id], queryFn: () => api.agentUsage(agent!.id), enabled: becomesPrivate,
   })
@@ -423,7 +429,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
           <fieldset className="agents-choices" disabled={busy}>
             <legend className="mcp-sr-only">Who can use it</legend>
             <label className="druks-choice-card">
-              <input type="radio" name="access" value="private" checked={draft.isPrivate} disabled={Boolean(agent?.fileName)} aria-describedby={agent?.fileName ? 'agent-access-help' : undefined} onChange={() => change({ isPrivate: true })} />
+              <input type="radio" name="access" value="private" checked={draft.isPrivate} disabled={Boolean(privateAccessHelp)} aria-describedby={privateAccessHelp ? 'agent-access-help' : undefined} onChange={() => change({ isPrivate: true })} />
               <Lock aria-hidden="true" />
               <span className="druks-choice-card__title">Only {draft.ownerId === account.id ? 'you' : 'the owner'}</span>
               <span className="druks-choice-card__text">{draft.ownerId === account.id ? 'Only you can see it. It runs on your own Claude or ChatGPT plan, or on the shared API key for a tool that takes no plan.' : "Only the owner can see it. It runs on the owner's Claude or ChatGPT plan, or on the shared API key for a tool that takes no plan."}</span>
@@ -435,7 +441,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               <span className="druks-choice-card__text">Everyone can find it and chat with it, in Druks and in Slack. It runs on the shared API key.</span>
             </label>
           </fieldset>
-          {agent?.fileName && <p className="druks-field-help" id="agent-access-help">This agent comes from a file on the server, so it is for Everyone.</p>}
+          {privateAccessHelp && <p className="druks-field-help" id="agent-access-help">{privateAccessHelp}</p>}
           {!draft.isPrivate && (<>
             <div className="druks-field-group agents-field">
               <label htmlFor="agent-channel">Slack channel <span className="agents-optional">· optional, set by an admin</span></label>
@@ -475,16 +481,17 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               </div>
             )}
           </>)}
-          {becomesPrivate && <AccessWarning usage={usageQuery} billing={billingQuery} ownerId={draft.ownerId} account={account} />}
+          {becomesPrivate && draft.ownerId && <AccessWarning usage={usageQuery} billing={billingQuery} ownerId={draft.ownerId} account={account} />}
           {agent && (
             <div className="druks-field-group agents-field">
               <label htmlFor="agent-owner">Owner</label>
               {isAdmin ? (
-                <Select id="agent-owner" value={draft.ownerId} disabled={busy} onChange={(event) => change({ ownerId: event.target.value })}>
+                <Select id="agent-owner" value={draft.ownerId ?? ''} disabled={busy} onChange={(event) => change({ ownerId: event.target.value || null })}>
+                  {!draft.isPrivate && <option value="">No owner</option>}
                   {accounts.map((entry) => <option key={entry.id} value={entry.id}>{entry.username}{entry.id === account.id ? ' (you)' : ''}</option>)}
                 </Select>
               ) : <output id="agent-owner">{accounts.find((entry) => entry.id === draft.ownerId)?.username}</output>}
-              <span className="druks-field-help">{draft.isPrivate ? 'Only the owner can change this agent.' : 'The owner and the admins can change this agent.'} Only an admin gives it to someone else.</span>
+              <span className="druks-field-help">{draft.isPrivate ? 'Only the owner can change this agent.' : draft.ownerId ? 'The owner and the admins can change this agent.' : 'Only admins can change this agent.'} Only an admin can change the owner.</span>
             </div>
           )}
         </section>

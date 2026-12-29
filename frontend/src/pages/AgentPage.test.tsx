@@ -232,6 +232,14 @@ describe('AgentPage', () => {
     expect(screen.getByText('In WhatsApp · One change')).toBeTruthy()
   })
 
+  it('shows a member an agent with no owner without edit controls', async () => {
+    vi.mocked(api.agent).mockResolvedValue({ ...agent, ownerId: null, owner: null })
+    mount(member)
+    expect(await screen.findByText('No owner')).toBeTruthy()
+    expect(screen.getByText(/Only admins can change it/)).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Edit' })).toBeNull()
+  })
+
   it('shows a coworker the owner and controls only on their own schedules', async () => {
     vi.mocked(api.agentSchedules).mockResolvedValue([schedule, { ...schedule, id: 'mine', accountId: member.id, accountUsername: member.username, task: 'Check the gate' }])
     mount(member)

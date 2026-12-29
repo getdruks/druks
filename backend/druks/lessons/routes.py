@@ -26,8 +26,8 @@ router = APIRouter(prefix="/api/agents", tags=["agents"])
 async def list_agent_lessons(
     agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> list[dict]:
-    """The accepted lessons, for everyone who can open the agent. The owner and an admin
-    also get the sent proposals and the declined, retired and moved lessons."""
+    """Everyone who can open the agent gets its accepted lessons. People who can change
+    the agent also get the proposals and the declined, retired and moved lessons."""
     agent = await Agent.get_for_account(session, agent_id, account)
     states = [LessonState.ACCEPTED]
     can_edit = account.can_edit(agent)

@@ -287,7 +287,9 @@ says. A rename keeps the slug. Druks refuses a name whose slug another agent has
 reaches no other. A new agent lists none. Each row shows your own sign-in at that
 service.
 Choose **Only you** for a private agent or **Everyone** for a public agent, above the
-model.
+model. You own the agent that you create. Only an admin gives it to someone else. For an
+agent for **Everyone**, an admin can also select **No owner**: then only the admins change
+the agent. A private agent always has an owner.
 For an agent from an [Agent file](manifest-files.md#an-agent-file), the form keeps
 **Everyone** selected and disables **Only you**. **Save changes** also writes the
 file on the server. **Try it** uses a separate draft and leaves the file alone.
@@ -335,8 +337,8 @@ edit, decline, withdrawal, retirement, rollback and move, with the ids of the le
 and the agent. The line
 of a proposal and of an acceptance gives how many lessons it replaces, their
 characters, and the characters of the new lesson. The line of an acceptance also says
-whether the owner changed the text, and the line of a withdrawal says whether the person
-withdrew the lesson or Druks did, because the owner has the rule already.
+whether the person who accepted it changed the text, and the line of a withdrawal says
+whether the person withdrew the lesson or Druks did, because the agent has the rule already.
 
 A review of a conversation with the agent proposes lessons. A review is due when the
 person replied to the agent after the last review: they wrote after an answer of the
@@ -366,9 +368,8 @@ the newest message when the 30 minutes began. It reads at most the 50 newest of 
 with up to 20 earlier messages as context, and at most 2,000 characters of each
 message: a longer message keeps its head and its tail. Older new messages beyond the 50 count as
 reviewed, and no review reads them. The review also reads the agent's accepted
-lessons, the proposals that wait for the owner, and the ones that the owner
-declined. It also reads the rules that the same person has not sent to the owner,
-or has kept back. It proposes at most one change, and most reviews propose none.
+lessons, the proposals that wait for a decision, and the declined ones. It also reads
+the rules that the same person has not sent, or has kept back. It proposes at most one change, and most reviews propose none.
 Its prompt tells the model to take a rule only from what the person wrote, never
 from the agent's replies or the content that they quote. The model skips a request
 for one task unless the person marks it as general, with words such as "always" or
@@ -380,8 +381,8 @@ correction. Druks reviews only the conversations of operators with an agent that
 they can still see, so a review stops once the agent turns private. A person who writes
 to a public number writes under the number's bot account, which many people share,
 so their conversations get no review. Druks drops a proposal that repeats, in any
-case and spacing, a lesson that the agent reads, that waits for the owner, that
-the owner declined, or that moved to the instructions. It also drops a proposal
+case and spacing, a lesson that the agent reads, that waits for a decision, that
+was declined, or that moved to the instructions. It also drops a proposal
 that repeats a rule that the same person has not sent, or has kept back. Another
 person's rule that was not sent does not stop the same rule from someone else.
 Druks also drops a proposal that replaces a lesson that is not accepted, names a
@@ -402,24 +403,27 @@ newer reply of the agent that asks something takes the answer, and the question 
 the rule then has no answer in the chat. Druks records the answer and replies
 itself, and no turn of the agent runs. When Druks refuses the answer, such as an
 **OK** that the cap stops, the next message can still answer by typing a choice, though
-the buttons are gone. When the owner decided the proposal on the agent page after
-Druks asked, Druks replies that it is decided. Any other message goes to the agent,
+the buttons are gone. When someone decided the proposal in the Inbox or on the agent
+page after Druks asked, Druks replies that it is decided. Any other message goes to the agent,
 and the question then has no answer in the chat.
 
-- **The owner's own correction:** one **OK** accepts the rule. **Decline** declines
-  it. A flagged proposal, below, asks nothing. The proposal also waits on the agent
-  page until the owner decides there. When the agent changed owner after Druks
-  asked, the answer decides nothing, and the new owner decides on the agent page.
+The people who can change the agent decide on its proposals: its owner and the
+admins, or only the admins for an agent with no owner.
+
+- **The correction of a person who can change the agent:** one **OK** accepts the
+  rule. **Decline** declines it. A flagged proposal, below, asks nothing. The proposal
+  also waits on the agent page until someone decides there. When the person can no
+  longer change the agent after Druks asked, the answer decides nothing.
 - **Another person's correction:** Druks first asks that person whether to send the
-  rule to the owner. The rule goes, and the call that flagged the proposal, but
-  never the conversation itself. **Yes** sends it to
-  the agent page, where the owner accepts, edits or declines it. When the owner has
+  rule to the people who can change the agent. The rule goes, with the name of the
+  person and the call that flagged the proposal, but never the conversation itself.
+  **Yes** sends it to them, and they accept, edit or decline it. When the agent has
   the same rule already, Druks withdraws the proposal instead and says so, without
-  saying what the owner did with the rule. **No** withdraws it: the rule ends there,
-  and the owner never sees it. Until the person answers,
-  the proposal is unsent, and the owner can neither see nor decide it. Druks asks
+  saying what happened to the rule. **No** withdraws it: the rule ends there,
+  and nobody else sees it. Until the person answers,
+  the proposal is unsent, and nobody else can see or decide it. Druks asks
   only once. A proposal whose person never answers, or whose question a newer question
-  of the agent took, stays unsent and never reaches the owner.
+  of the agent took, stays unsent.
 
 A review flags its proposal when the agent read outside content in the messages that
 the review read. Outside content is what people outside the installation can
@@ -450,31 +454,30 @@ the name of its MCP server. The agent page shows the call as the chat shows a to
 call, and it opens to the input. The reply about a flagged proposal names the tool
 and its server, and no answer in a chat accepts or declines it:
 
-- **The owner's own correction:** the agent's reply asks nothing. It links to the
-  proposal on the agent page, where the owner accepts, edits or declines it. A message
-  after it goes to the agent.
-- **Another person's correction:** Druks asks that person whether to send the rule to
-  the owner, as for any proposal. The rule and the call go, not the
-  conversation. After **Yes**, the owner gets the notice below and decides on the
-  agent page.
+- **The correction of a person who can change the agent:** the agent's reply asks
+  nothing. It links to the proposal on the agent page, where the person accepts, edits
+  or declines it. A message after it goes to the agent.
+- **Another person's correction:** Druks asks that person whether to send the rule,
+  as for any proposal. The rule and the call go, not the conversation.
 
-When the owner next writes to the agent in a direct conversation, Druks shows them a
-notice of each proposal that another person sent, before the agent answers. A
-conversation in a shared room, such as a Slack thread, shows no notice, so the
-notices wait for a direct one. The notice shows the exact rule, the rules that it
-replaces and, for a flagged proposal, the tool and its server. It links to the
-proposal on the agent page, where the owner decides. Druks shows each notice once, in
-one of the owner's conversations with the agent. An owner who never writes to the
-agent in a direct conversation gets no notice, and the proposal waits on the agent
-page.
+A proposal is an item in [Inbox → Needs you](concepts.md#inbox) for each person
+who can change the agent. The correction of such a person is a proposal at once.
+Another person's correction is one after that person sends it. The item shows the
+rule, who made the correction and when. **Accept** and **Decline** decide it, and a
+link opens the proposal on the agent page, where the person can also edit it. A
+flagged proposal has no **Accept** in the Inbox: the agent page shows the call, and
+the person accepts it there. A proposal that replaces accepted lessons has none
+either: the agent page shows them. The first decision closes the item for everyone.
+A decision after that gets the reason that Druks refused it. A proposal that a web
+chat of the person asks about is that question in the Inbox, not a second item.
 
 **Lessons** on [the agent page](#the-agent-page) shows each accepted lesson with
 who made the correction and who accepted it. It links the conversation that the
 lesson came from only for a person who can open that conversation. Everyone who
 can open the agent reads its accepted lessons, as the agent's calls do.
 
-Only the owner and an admin see the proposals and change the lessons. Each change
-records who made it. **Declined, retired and moved** lists the lessons that left the
+Only the people who can change the agent see the proposals and change the lessons.
+Each change records who made it. **Declined, retired and moved** lists the lessons that left the
 agent, with who declined, retired or moved each one. A lesson that a newer one replaced
 names no one: the newer lesson records who accepted it.
 
@@ -482,8 +485,8 @@ names no one: the newer lesson records who accepted it.
   to accept your text instead. A proposal shows the lessons that it replaces, and
   accepting it retires them. A proposal from a conversation that read outside
   content, such as a ticket or a web page, says so, and shows the call that read it:
-  the tool's title and its input. A link from a notice in a chat marks the proposal on
-  the page.
+  the tool's title and its input. A link from the Inbox or from a chat marks the
+  proposal on the page.
 - **Decline** a proposal: the agent never reads it, and no review proposes its rule
   again. A proposal whose replaced lessons changed since can only be declined, and it
   ends retired, so a later review can propose its rule again.
@@ -589,7 +592,8 @@ stays open. **Delete agent** then deletes the original.
 
 The Agents page opens with **All** selected. It shows all the agents you can use.
 Select **Yours** to see your agents or **From coworkers** to see public agents
-that other people own. Search matches names and descriptions. Each filter shows
+that other people own. An agent with no owner is only under **All**. Search matches
+names and descriptions. Each filter shows
 the number of matches. Only the owner can open a private agent, even with a
 direct link. This rule also applies to admins.
 

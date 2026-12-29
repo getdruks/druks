@@ -118,7 +118,7 @@ class MessageResponse(Schema):
     state: enums.MessageState | None
     tool_calls: list[dict]
     question: QuestionResponse | None
-    # The saved agent's lesson that the reply asks the person about, or tells the owner of.
+    # The lesson that the reply refers to.
     lesson_id: str | None
     is_internal: bool
     file: FileSummary | None

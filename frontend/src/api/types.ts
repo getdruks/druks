@@ -41,7 +41,18 @@ interface WorkflowQuestion {
   parents: Link[]
 }
 
-export type NeedsYouItem = InboxNotice | (WorkflowQuestion & { question: string }) | {
+interface InboxLesson {
+  id: string
+  agentId: string
+  agentName: string
+  text: string
+  correctedBy: string
+  askedAt: string
+  isFlagged: boolean
+  replaces: string[]
+}
+
+export type NeedsYouItem = InboxNotice | InboxLesson | (WorkflowQuestion & { question: string }) | {
   id: string
   conversation: string
   askedAt: string
@@ -1148,7 +1159,7 @@ export interface AgentInput {
   harness: string
   model: string
   isPrivate: boolean
-  ownerId: string
+  ownerId: string | null
   parentId: string | null
   channelId: string | null
   numberId: string | null
@@ -1198,7 +1209,7 @@ export interface Agent extends AgentDraft {
 }
 
 export interface AgentListEntry extends Agent {
-  owner: Account
+  owner: Account | null
   modelLabel: string
   activity: { runs: number; costUsd: number; people: number; lastAskAt: string | null }
   billing: AgentBilling | null

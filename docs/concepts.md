@@ -126,9 +126,9 @@ that policy on subjectless background runs.
 ## Inbox
 
 Druks opens the Inbox at `/` after you [set up a model](chat.md).
-**Needs you** lists your open questions and notices that need action,
-newest first. The Inbox tile and the tab count the same items. A zero
-count stays hidden.
+**Needs you** lists open questions, proposed lessons and notices that
+need your action. The newest items come first. The Inbox tile and the tab
+count the same items. A zero count stays hidden.
 
 - A workflow can ask you a question if you can use its app or it comes
   from a Workflow file. You see questions for your account and the default
@@ -137,6 +137,10 @@ count stays hidden.
   when two workflows ask about the same row.
 - A question from an agent in one of your web chats opens that chat. Your
   next message there closes the question. Draft previews stay out of the list.
+- You can decide on a [lesson](chat.md#lessons) if you can change the agent.
+  Select **Accept** or **Decline**, or open the agent page to edit the rule.
+  If your web chat already asks about the lesson, you see only the question.
+  A decision removes the item from everyone's Inbox.
 - A notice from **Druks** tells you when a login will expire or a subscription
   has disconnected. Select **Open Providers** and sign in again to clear
   the notices for that login. A notice also tells you when a service ended

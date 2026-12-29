@@ -34,6 +34,13 @@ it('keeps the agent draft out of the billing URL', async () => {
     '/api/agents/billing?harness=claude&model=anthropic%2Fopus&isPrivate=true&ownerId=owner',
     expect.anything(),
   )
+
+  await api.agentBilling({ ...draft, isPrivate: false, ownerId: null })
+
+  expect(fetchMock).toHaveBeenLastCalledWith(
+    '/api/agents/billing?harness=claude&model=anthropic%2Fopus&isPrivate=false',
+    expect.anything(),
+  )
 })
 
 describe('API error messages', () => {

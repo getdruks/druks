@@ -56,7 +56,7 @@ export function AgentsPage({ account }: { account: Account }) {
     },
     {
       name: 'From coworkers',
-      results: matches.filter((agent) => agent.ownerId !== account.id),
+      results: matches.filter((agent) => agent.ownerId && agent.ownerId !== account.id),
       emptyText: 'No coworker has an agent for Everyone yet.',
     },
   ]
@@ -173,10 +173,10 @@ export function AgentsPage({ account }: { account: Account }) {
                       {!agent.parentId && <span className="wf-sub">{harnessLabel(agent.harness)}</span>}
                     </td>
                     <td>
-                      <div className="wf-person">
+                      {agent.owner ? <div className="wf-person">
                         <span className="druks-avatar druks-avatar--small" aria-hidden="true">{initials(agent.owner.username)}</span>
                         <span>{agent.ownerId === account.id ? 'You' : agent.owner.username}</span>
-                      </div>
+                      </div> : 'No owner'}
                       {agent.isPrivate && (
                         <span className="wf-sub">
                           <Lock size={13} aria-hidden="true" />Only you{agent.billing && ` · ${payerLabel(agent.billing, account.id)}`}

@@ -127,6 +127,14 @@ it('counts and opens my agents under the agent of a coworker without counting th
   expect(screen.queryByText(inbox.name)).toBeNull()
 })
 
+it('lists an agent with no owner only under All', async () => {
+  vi.spyOn(api, 'agents').mockResolvedValue([{ ...writer, owner: null, ownerId: null }])
+  mount()
+  expect(await screen.findByRole('cell', { name: 'No owner' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Yours 0' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'From coworkers 0' })).toBeTruthy()
+})
+
 it('filters the search results by owner and counts matches by name and description', async () => {
   vi.spyOn(api, 'agents').mockResolvedValue([reviewer, inbox, writer])
   mount()

@@ -6,11 +6,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
 from druks.accounts.models import Account
+from druks.agents.enums import AgentKind
+from druks.agents.models import Agent
 from druks.browser.models import BrowserProfile
 from druks.chat.models import Message
 from druks.durable.enums import RunState
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.harnesses.providers import get_providers, provider_label
+from druks.lessons.enums import LessonState
+from druks.lessons.models import Lesson
 from druks.manifests import pages, workflow_pages
 from druks.notifications.models import Notification
 from druks.registry import get_workflow, iter_apps, service_registry
@@ -46,7 +50,12 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
     notice_count = Notification.select_open_notices(account).with_only_columns(
         func.count(Notification.id)
     )
-    personal = select(question_count.scalar_subquery() + notice_count.scalar_subquery())
+    lesson_count = select_lesson_proposals(account).with_only_columns(func.count(Lesson.id))
+    personal = select(
+        question_count.scalar_subquery()
+        + notice_count.scalar_subquery()
+        + lesson_count.scalar_subquery()
+    )
     total = (await session.execute(personal)).scalar_one()
     by_app: Counter[str] = Counter()
     by_page: Counter[str] = Counter()
@@ -126,6 +135,49 @@ async def list_chat_questions(
     return [
         schemas.InboxChatQuestion.model_validate(row) for row in await session.execute(questions)
     ]
+
+
+def select_lesson_proposals(account: Account) -> Select:
+    """The proposed lessons of the agents that the account can change. A proposal that a
+    web chat of the account asks about is a chat question, not a second item."""
+    asked = (
+        Message.select_open_questions(account.id)
+        .with_only_columns(Message.id)
+        .where(Message.lesson_id == Lesson.id)
+        .order_by(None)
+    )
+    proposals = (
+        select(
+            Lesson.id,
+            Lesson.agent_id,
+            Agent.name.label("agent_name"),
+            Lesson.text,
+            Account.username.label("corrected_by"),
+            Lesson.created_at.label("asked_at"),
+            Lesson.outside_read.is_not(None).label("is_flagged"),
+            Lesson.replaces,
+        )
+        .join(Agent, Agent.id == Lesson.agent_id)
+        .join(Account, Account.id == Lesson.corrected_by)
+        .where(
+            Lesson.state == LessonState.PROPOSED,
+            Agent.is_active,
+            Agent.kind == AgentKind.PUBLISHED,
+            Agent.is_visible_to(account),
+            ~asked.exists(),
+        )
+    )
+    # Account.can_edit, as a filter.
+    if not account.is_admin:
+        proposals = proposals.where(Agent.owner_id == account.id)
+    return proposals
+
+
+async def list_lesson_proposals(
+    session: AsyncSession, account: Account
+) -> list[schemas.InboxLesson]:
+    rows = await session.execute(select_lesson_proposals(account))
+    return [schemas.InboxLesson.model_validate(row) for row in rows]
 
 
 def join_logins(notices: Select) -> Select:

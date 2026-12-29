@@ -8,11 +8,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.accounts.models import Account
 from druks.mcp import models as mcp_models
 from druks.mcp.enums import Credential
+from druks.mcp.helpers import get_host_service
 from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 
 from .base import Connection
+
+
+async def list_sign_in_names(session: AsyncSession) -> set[str]:
+    """The names that ``list_sign_ins`` gives every account: each enabled MCP server and
+    each service whose sign-in rides into the sandbox. It reads no sign-in, so it needs
+    no account."""
+    names = {
+        service.slug
+        for service in service_registry.all()
+        if service.host and await service.has_sign_in()
+    }
+    for server in await mcp_models.McpServer.list_enabled(session):
+        service = get_host_service(server["url"])
+        names.add(service.slug if service else server["name"])
+    return names
 
 
 async def list_sign_ins(

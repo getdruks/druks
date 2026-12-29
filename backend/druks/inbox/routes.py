@@ -29,6 +29,7 @@ async def list_needs_you(
         *await reads.list_workflow_questions(session, account),
         *await reads.list_chat_questions(session, account),
         *await reads.list_login_notices(session, account),
+        *await reads.list_lesson_proposals(session, account),
     ]
     return sorted(items, key=attrgetter("asked_at"), reverse=True)
 

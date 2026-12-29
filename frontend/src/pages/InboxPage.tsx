@@ -16,7 +16,7 @@ import { dashboardPoll } from '../lib/dashboard'
 import { eventLine } from '../lib/feed'
 import { calendarDaysSince, clockTime, dayAndTime } from '../lib/format'
 import { subscriptionPlan } from '../lib/harnessDisplay'
-import { doneQuery, needsYouQuery, updatesQuery } from '../lib/inbox'
+import { doneQuery, needsYouQuery, refreshInbox, updatesQuery } from '../lib/inbox'
 import { useFormatters } from '../lib/preferences'
 import { ActionMessageContext } from '../lib/shell'
 import { connectPath, editPath } from '../lib/workflows'
@@ -286,6 +286,7 @@ function itemText(item: InboxItem, username: string, timezone: string): { source
   if ('doneAt' in item) return doneText(item, username, timezone)
   if ('at' in item) return updateText(item, timezone)
   if ('reason' in item) return noticeText(item, timezone)
+  if ('agentId' in item) return { source: 'Agents', title: item.agentName, action: 'Review a lesson' }
   if ('conversation' in item) return { source: 'Chat', title: item.title, action: 'Answer in Chat' }
   return { source: item.app ? appLabel(item.app) : 'Workflow', title: item.title, action: item.question }
 }
@@ -353,6 +354,39 @@ function NoticeDetail({ item, username }: { item: ItemWith<'reason'>, username: 
           </div>
         </section>
       )}
+    </>
+  )
+}
+
+function LessonDetail({ item, onAnswer }: { item: ItemWith<'agentId'>, onAnswer: DetailProps['onAnswer'] }) {
+  const client = useQueryClient()
+  const decision = useMutation({
+    mutationFn: (action: 'accept' | 'decline') => api.changeLesson(item.agentId, item.id, action),
+    onSuccess: (_, action) => {
+      onAnswer(item, action === 'accept' ? 'Lesson accepted.' : 'Lesson declined.')
+      refreshInbox(client)
+      void client.invalidateQueries({ queryKey: ['agentLessons', item.agentId] })
+    },
+  })
+  return (
+    <>
+      <h2 className="ib-h">{item.agentName}</h2>
+      <section className="dui-decision dui-question">
+        <header>
+          <h2>Proposed lesson</h2>
+          <DayAndTime time={item.askedAt} />
+        </header>
+        <p className="ib-body">{item.text}</p>
+        <p>Corrected by {item.correctedBy}</p>
+        {item.isFlagged && <p>The conversation read outside content. Accept the lesson on the agent page, which shows what it read.</p>}
+        {item.replaces.length > 0 && <p>It replaces accepted lessons. Accept it on the agent page, which shows them.</p>}
+        <div className="review-controls">
+          {!item.isFlagged && item.replaces.length === 0 && <button className="druks-button druks-button--primary" disabled={decision.isPending} onClick={() => decision.mutate('accept')}>Accept</button>}
+          <button className="druks-button" disabled={decision.isPending} onClick={() => decision.mutate('decline')}>Decline</button>
+          <Link className="druks-button" href={`/agents/${item.agentId}?lesson=${item.id}`}>Open on the agent page</Link>
+        </div>
+        {decision.isError && <p role="alert">{decision.error.message}</p>}
+      </section>
     </>
   )
 }
@@ -467,6 +501,7 @@ function WorkflowDetail({ item, apps, username, isClosed, onAnswer }: DetailProp
 
 function ItemDetail({ item, ...props }: DetailProps & { item: InboxItem }) {
   if ('reason' in item) return <NoticeDetail item={item} username={props.username} />
+  if ('agentId' in item) return <LessonDetail item={item} onAnswer={props.onAnswer} />
   if ('conversation' in item) return <ChatDetail item={item} />
   if ('file' in item) return <FileDetail item={item} />
   if ('collection' in item) return <SkillsDetail item={item} />
