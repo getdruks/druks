@@ -258,7 +258,12 @@ class Entry(Part):
 
     @model_validator(mode="after")
     def refuse_many_of_a_single_type(self) -> "Entry":
-        contents = {"user": "one user of Druks", "file": "one file", "approval": "one approval"}
+        contents = {
+            "user": "one user of Druks",
+            "guest": "one guest",
+            "file": "one file",
+            "approval": "one approval",
+        }
         if self.many and self.type in contents:
             raise PydanticCustomError(
                 "many_of_a_single_type",
@@ -456,7 +461,7 @@ class Field(Entry):
         """Whether an event can give this field a value."""
         if self.is_counted:
             return False
-        return self.type not in ("user", "file", "approval") and not (
+        return self.type not in ("user", "guest", "file", "approval") and not (
             self.many and self.type in records
         )
 
@@ -473,6 +478,18 @@ class Field(Entry):
                 "with a few values.",
                 {"name": self.name},
             )
+        return self
+
+    @model_validator(mode="after")
+    def refuse_guest_options(self) -> "Field":
+        if self.type == "guest":
+            for option in ("key", "editable", "choices"):
+                if getattr(self, option):
+                    raise PydanticCustomError(
+                        "guest_option",
+                        "Druks fills the guest field '{name}'. Remove '{option}'.",
+                        {"name": self.name, "option": option},
+                    )
         return self
 
     @model_validator(mode="after")
@@ -751,6 +768,10 @@ class Record(Part):
         return next((field for field in self.fields if field.key), None)
 
     @property
+    def guest_field(self) -> Field | None:
+        return next((field for field in self.fields if field.type == "guest"), None)
+
+    @property
     def title_field(self) -> Field | None:
         return next((field for field in self.fields if field.title), None)
 
@@ -846,6 +867,17 @@ class Record(Part):
         return self
 
     @model_validator(mode="after")
+    def refuse_two_guest_fields(self) -> "Record":
+        guests = [field.name for field in self.fields if field.type == "guest"]
+        if len(guests) > 1:
+            raise PydanticCustomError(
+                "two_guest_fields",
+                "The fields {names} each have the type 'guest'. Keep one guest field.",
+                {"names": " and ".join(guests)},
+            )
+        return self
+
+    @model_validator(mode="after")
     def refuse_two_titles(self) -> "Record":
         titles = [field.name for field in self.fields if field.title]
         if len(titles) > 1:
@@ -901,11 +933,12 @@ class Value(Entry):
 
     @field_validator("type")
     @classmethod
-    def refuse_approval(cls, type_name: str | None) -> str | None:
-        if type_name == "approval":
+    def refuse_record_only_types(cls, type_name: str | None) -> str | None:
+        if type_name in ("approval", "guest"):
             raise PydanticCustomError(
-                "approval_outside_record",
-                "Only a field of a record can have the type 'approval'. Use another type.",
+                f"{type_name}_outside_record",
+                "Only a field of a record can have the type '{type}'. Use another type.",
+                {"type": type_name},
             )
         return type_name
 

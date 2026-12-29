@@ -19,13 +19,16 @@ from dbos import DBOS
 from druks import cli, ui
 from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account, current_session_account
-from druks.accounts.enums import Role
+from druks.accounts.enums import AccountKind, Role
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.agents.routes import router as agents_router
 from druks.api import artifacts, runs, subjects
 from druks.apps import loader
 from druks.browser import BrowserClient
+from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
+from druks.chat.constants import CONVERSATION_HEADER
+from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation
 from druks.durable.dbos_state import workflow_status
 from druks.durable.exceptions import FatalError
@@ -71,6 +74,7 @@ from druks.registry import (
 )
 from druks.sandbox.datastructures import SandboxSecret
 from druks.secrets.datastructures import Audience
+from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
 from druks.services.exceptions import ServiceNotConnectedError
@@ -1735,14 +1739,291 @@ async def load_mailboxes(manifests, session, name):
 
 
 @contextlib.asynccontextmanager
-async def call_as(account):
+async def call_as(account, conversation=None):
     """A client of the web app that ``account`` calls, as the request of a person sets it."""
     token = current_account_id.set(account.id)
     try:
         async with asgi_client(mount_app_files(account)) as client:
+            if conversation:
+                client.headers[CONVERSATION_HEADER] = conversation.id
             yield client
     finally:
         current_account_id.reset(token)
+
+
+GUEST_SHELVES = SHELVES.replace(
+    "    fields:\n", "    fields:\n      - {name: patron, type: guest}\n", 2
+)
+
+
+@pytest.fixture
+async def guest_call(druks_db):
+    account = await Account.create_for_bot(druks_db, AccountKind.BOT)
+    call = Conversation(account=account, source=ConversationSource.CALL, user_id="call-1")
+    druks_db.add(call)
+    await druks_db.flush()
+    return call
+
+
+async def test_an_add_takes_the_guest_from_the_call_and_a_step_reads_it_as_text(
+    manifests, declared_services, druks_db, guest_call
+):
+    records = await load_records(manifests, druks_db, "guest_add", GUEST_SHELVES)
+    async with call_as(guest_call.account, guest_call) as client:
+        added = await client.post(
+            "/api/guest_add/actions/records/book/add", json={"title": "Dune", "patron": "other"}
+        )
+
+    book = records.Book
+    row = await read_record(druks_db, records, book.record, book.records, added.json()["id"])
+    assert row["patron"] == guest_call.user_id
+
+
+async def test_a_guest_lists_only_their_rows_before_the_page_limit(
+    manifests, declared_services, druks_db, guest_call
+):
+    records = await load_records(manifests, druks_db, "guest_list", GUEST_SHELVES)
+    shelves = "/api/guest_list/actions/records/shelf"
+    await add_row(druks_db, records.Shelf, {"code": "own", "patron": guest_call.user_id})
+    await add_row(druks_db, records.Shelf, {"code": "other", "patron": "call-2"})
+    operator = await Account.get_or_create(druks_db, "ana@example.com")
+    async with call_as(operator) as client:
+        await client.post(f"{shelves}/add", json={"code": "team", "patron": guest_call.user_id})
+        team = await client.get(shelves)
+    async with call_as(guest_call.account, guest_call) as client:
+        page = await client.get(shelves, params={"limit": 1})
+
+    assert [row["fields"]["patron"] for row in team.json()["rows"]] == [None, "call-2", "call-1"]
+    assert [row["key"] for row in page.json()["rows"]] == ["own"]
+    assert not page.json()["next_cursor"]
+
+
+async def test_a_call_and_a_message_from_the_same_phone_have_one_guest(
+    manifests, declared_services, druks_db, guest_call
+):
+    await load_records(manifests, druks_db, "guest_phone", GUEST_SHELVES)
+    guest_call.user_phone = "+15550100101"
+    number = await Account.create_for_bot(druks_db, AccountKind.BOT)
+    chat = Conversation(
+        account=number,
+        source=ConversationSource.WHATSAPP,
+        user_id="ana@lid",
+        user_phone=guest_call.user_phone,
+    )
+    druks_db.add(chat)
+    await druks_db.flush()
+    shelves = "/api/guest_phone/actions/records/shelf"
+
+    async with call_as(guest_call.account, guest_call) as client:
+        await client.post(f"{shelves}/add", json={"code": "top"})
+    async with call_as(number, chat) as client:
+        page = await client.get(shelves)
+
+    assert [row["key"] for row in page.json()["rows"]] == ["top"]
+
+
+async def test_another_guests_row_and_a_row_with_no_guest_answer_as_an_unknown_row(
+    manifests, declared_services, druks_db, guest_call
+):
+    records = await load_records(manifests, druks_db, "guest_rows", GUEST_SHELVES)
+    other = await add_row(druks_db, records.Book, {"title": "Dune", "patron": "call-2"})
+    team = await add_row(druks_db, records.Book, {"title": "Home"})
+    async with call_as(guest_call.account, guest_call) as client:
+        for row_id in (other, team):
+            book = f"/api/guest_rows/actions/records/book/{row_id}"
+            edit = await client.patch(f"{book}/edit", json={"stage": "read"})
+            start = await client.post(f"{book}/workflows/read_book/start")
+            remove = await client.delete(book)
+
+            for answer in (edit, start, remove):
+                assert answer.status_code == 404
+                assert answer.json()["detail"] == (
+                    f"Druks has no book with the id {row_id}. Give the id of a row."
+                )
+
+
+async def test_a_guest_cannot_use_any_action_on_a_record_without_a_guest_field(
+    manifests, declared_services, druks_db, guest_call
+):
+    records = await load_records(manifests, druks_db, "guest_closed", SHELVES)
+    row = await add_row(druks_db, records.Book, {"title": "Dune"})
+    books = "/api/guest_closed/actions/records/book"
+    async with call_as(guest_call.account, guest_call) as client:
+        answers = [
+            await client.get(books),
+            await client.post(f"{books}/add", json={"title": "Home"}),
+            await client.patch(f"{books}/{row}/edit", json={"stage": "read"}),
+            await client.post(f"{books}/{row}/workflows/read_book/start"),
+            await client.delete(f"{books}/{row}"),
+        ]
+
+    assert [answer.status_code for answer in answers] == [403] * 5
+
+
+async def test_a_guest_cannot_start_a_workflow_without_a_record(
+    manifests, declared_services, druks_db, guest_call
+):
+    await load_records(manifests, druks_db, "guest_start", SHELVES)
+    async with call_as(guest_call.account, guest_call) as client:
+        answer = await client.post(
+            "/api/guest_start/actions/workflows/count_shelves/start", json={"floor": "two"}
+        )
+
+    assert answer.status_code == 403
+
+
+async def test_a_guest_needs_a_conversation_with_a_person(
+    manifests, declared_services, druks_db, guest_call
+):
+    await load_records(manifests, druks_db, "guest_chat", SHELVES)
+    chat = await Conversation.create(druks_db, account_id=guest_call.account_id)
+    books = "/api/guest_chat/actions/records/book"
+
+    async with call_as(guest_call.account) as client:
+        outside = await client.get(books)
+        empty = await client.get(books, headers={CONVERSATION_HEADER: chat.id})
+
+    assert outside.status_code == empty.status_code == 409
+
+
+async def test_a_numbers_admin_cannot_act_as_a_guest_of_the_number(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "guest_admin", GUEST_SHELVES)
+    admin = await Account.create_for_bot(druks_db, AccountKind.BOT_ADMIN)
+    number = await Account.create_for_bot(druks_db, AccountKind.BOT)
+    connection = await VaultSecret.store(
+        druks_db, SecretKind.SESSION, WAHA_AUDIENCE, secrets={}, account_id=number.id
+    )
+    chat = Conversation(
+        account=number, connection=connection, source=ConversationSource.WHATSAPP, user_id="ana"
+    )
+    admin_chat = Conversation(
+        account=admin, connection=connection, source=ConversationSource.WHATSAPP, user_id="admin"
+    )
+    druks_db.add_all([chat, admin_chat])
+    await druks_db.flush()
+
+    async with call_as(admin, chat) as client:
+        answer = await client.get("/api/guest_admin/actions/records/book")
+        own = await client.get(
+            "/api/guest_admin/actions/records/book", headers={CONVERSATION_HEADER: admin_chat.id}
+        )
+
+    assert answer.status_code == 404
+    assert own.status_code == 200
+
+
+async def test_a_guest_cannot_name_another_guests_row_by_key(
+    manifests, declared_services, druks_db, guest_call
+):
+    workflow = """
+  - name: compare
+    record: Book
+    runs: {onDemand: true}
+    inputs:
+      - {name: other, type: Shelf}
+      - {name: options, fields: [{name: alternative, type: Shelf}], optional: true}
+    steps: [{name: check, run: "true"}]
+"""
+    records = await load_records(manifests, druks_db, "guest_keys", GUEST_SHELVES + workflow)
+    await add_row(druks_db, records.Shelf, {"code": "top", "patron": "call-2"})
+    await add_row(druks_db, records.Shelf, {"code": "base", "patron": guest_call.user_id})
+    row = await add_row(druks_db, records.Book, {"title": "Dune", "patron": guest_call.user_id})
+    books = "/api/guest_keys/actions/records/book"
+    start = f"{books}/{row}/workflows/compare/start"
+
+    async with call_as(guest_call.account, guest_call) as client:
+        add = await client.post(f"{books}/add", json={"title": "Home", "shelf": "top"})
+        edit = await client.patch(f"{books}/{row}/edit", json={"shelf": "top"})
+        other = await client.post(start, json={"other": "top"})
+        nested = await client.post(start, json={"other": "base", "options": {"alternative": "top"}})
+        own = await client.post(start, json={"other": "base"})
+
+    for answer in (add, edit, other, nested):
+        assert answer.status_code == 422
+        assert "the key 'top', and it names no row" in answer.json()["detail"]
+    assert own.status_code == 202
+
+
+async def test_a_guest_list_hides_the_link_and_the_owner_of_another_guest(
+    manifests, declared_services, druks_db, guest_call
+):
+    records = await load_records(manifests, druks_db, "guest_links", GUEST_SHELVES)
+    shelf = await add_row(druks_db, records.Shelf, {"code": "top", "patron": "call-2"})
+    await add_row(
+        druks_db,
+        records.Book,
+        {"title": "Home", "patron": guest_call.user_id, "_shelf_id": shelf, "shelf": shelf},
+    )
+
+    async with call_as(guest_call.account, guest_call) as client:
+        page = await client.get("/api/guest_links/actions/records/book")
+
+    [book] = page.json()["rows"]
+    assert (book["owner"], book["fields"]["shelf"]) == (None, None)
+
+
+async def test_a_guest_field_is_text_on_the_page_and_in_neither_form(
+    manifests, declared_services, druks_db
+):
+    shelves = GUEST_SHELVES.replace("label, type: text", "label, type: text, editable: true")
+    records = await load_records(manifests, druks_db, "guest_pages", shelves)
+    row = await add_row(druks_db, records.Shelf, {"code": "top", "patron": "call-1"})
+    pages = "/api/guest_pages/pages/shelf"
+    async with asgi_client(mount_app_files()) as client:
+        listing = (await client.get(pages)).json()
+        add = (await client.get(f"{pages}/add")).json()
+        detail = (await client.get(f"{pages}/{row}")).json()
+
+    headers, [cells] = read_table(listing, "shelf")
+    form, inputs = read_row_form(detail)
+    assert cells[headers.index("Patron")] == "call-1"
+    assert [field["name"] for field in add["blocks"][0]["fields"]] == ["code"]
+    assert list(inputs) == ["label"]
+    [fact] = [field for field in form["fields"] if field["label"] == "Patron"]
+    assert fact["value"]["text"] == "call-1"
+
+
+async def test_an_event_cannot_fill_a_guest_field_of_the_same_name(manifests, druks_db, pinger):
+    records = await load_records(
+        manifests,
+        druks_db,
+        "guest_event",
+        PINGS.replace("    saves:", "      - {name: owner, type: guest}\n    saves:"),
+    )
+
+    await take_event(druks_db, "pinger.pinged", {"host": "web", "owner": "Ana", "fields": []})
+
+    table = records.Ping.__table__
+    assert (await druks_db.execute(select(table.c.host, table.c.owner))).one() == ("web", None)
+
+
+async def test_no_tool_takes_the_guest_even_in_a_list_of_rows(
+    manifests, declared_services, druks_db
+):
+    workflow = """
+  - name: review
+    record: Shelf
+    runs: {onDemand: true}
+    inputs: [{name: drafts, type: Book, many: true}]
+    steps: [{name: check, run: "true"}]
+"""
+    await load_records(manifests, druks_db, "guest_tools", GUEST_SHELVES + workflow)
+    app = get_app("guest_tools")
+    api = FastAPI()
+    api.include_router(actions.get_routes(app, app.manifest))
+
+    schema = api.openapi()
+
+    for body in schema["components"]["schemas"].values():
+        assert "patron" not in body.get("properties", {})
+    for path in schema["paths"].values():
+        for operation in path.values():
+            assert all(
+                parameter["name"] not in ("guest", CONVERSATION_HEADER)
+                for parameter in operation.get("parameters", [])
+            )
 
 
 async def test_connection_summaries_show_only_the_callers_sign_ins(

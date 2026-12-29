@@ -16,11 +16,12 @@ TYPES = (
     "repository",
     "agent",
     "user",
+    "guest",
     "file",
     "approval",
 )
 # An approval covers the values that a person saw: no person, and no other approval.
-COVERABLE_TYPES = tuple(name for name in TYPES if name not in ("user", "approval"))
+COVERABLE_TYPES = tuple(name for name in TYPES if name not in ("user", "guest", "approval"))
 # The types whose value is no text, so no choice can be one of their values.
 TYPES_WITH_NO_TEXT = ("number", "boolean", "time", "user", "file", "approval")
 # What stops a step or a poll that acts as a person, when the card of the service holds a key
