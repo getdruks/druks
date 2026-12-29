@@ -19,6 +19,8 @@ RECORD_KEYS = {
     "labelAdded": "labelsAdded",
     "labelRemoved": "labelsRemoved",
 }
+# Gmail's history also lists a sent mail and each saved draft as a new message.
+NOT_RECEIVED_LABELS = {"SENT", "DRAFT", "SPAM", "TRASH"}
 # The elements of HTML whose text a mail does not show, and those that end a line.
 HIDDEN_TAGS = {"script", "style", "title"}
 LINE_TAGS = {"p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"}
@@ -163,36 +165,34 @@ class GmailClient(GoogleClient):
             query["pageToken"] = page["nextPageToken"]
 
     async def list_new_messages(
-        self, position: str | None, *, label: str = "INBOX"
+        self, position: str | None, *, label: str | None = None
     ) -> tuple[str, list[dict]]:
+        """The position to go on from, and the mail that arrived since ``position``: the mail
+        under ``label``, or else each mail that the mailbox received."""
         position, changes = await self.list_changes(position, kind="messageAdded", label=label)
         message_ids = dict.fromkeys(change["message"]["id"] for change in changes)
-        mails = [await self.get_message(message_id, has_body=False) for message_id in message_ids]
-        return position, [mail for mail in mails if mail]
+        messages = [
+            await self._get_message(message_id, has_body=False) for message_id in message_ids
+        ]
+        mails = []
+        for message in filter(None, messages):
+            label_ids = message.get("labelIds", [])
+            # Gmail puts a mail that a person sends to their own address under SENT and INBOX.
+            is_received = "INBOX" in label_ids or NOT_RECEIVED_LABELS.isdisjoint(label_ids)
+            if label or is_received:
+                mails.append(read_mail(message))
+        return position, mails
 
     async def get_message(self, message_id: str, *, has_body: bool = True) -> dict | None:
         """The headers, the snippet and the text of a mail, or None when a person deleted it.
         The text is ``body``, as ``read_body`` reads it. With ``has_body=False``, Gmail
         sends only the headers and the snippet, and the mail has no ``body``."""
-        # The metadata format does not promise the snippet, and a poll reads no body.
-        if has_body:
-            fields = "id,threadId,snippet,payload"
-        else:
-            fields = "id,threadId,snippet,payload/headers"
-        try:
-            message = await self.request(
-                "GET",
-                f"{MAILBOX}/messages/{message_id}",
-                params={"format": "full", "fields": fields},
-            )
-        except GoogleError as error:
-            if error.status_code == 404:
-                return None
-            raise
-        mail = read_mail(message)
-        if has_body:
-            mail["body"] = read_body(message.get("payload", {}))
-        return mail
+        message = await self._get_message(message_id, has_body=has_body)
+        if message:
+            mail = read_mail(message)
+            if has_body:
+                mail["body"] = read_body(message.get("payload", {}))
+            return mail
 
     async def get_thread(self, thread_id: str) -> dict | None:
         """The ``subject`` of a thread, the sender of its last mail in ``last_sender``, and
@@ -204,7 +204,7 @@ class GmailClient(GoogleClient):
             )
         except GoogleError as error:
             if error.status_code == 404:
-                return None
+                return
             raise
         mails = []
         texts = []
@@ -306,6 +306,24 @@ class GmailClient(GoogleClient):
         for mailbox_label in answer["labels"]:
             if label in (mailbox_label["name"], mailbox_label["id"]):
                 return mailbox_label["id"]
+
+    async def _get_message(self, message_id: str, *, has_body: bool) -> dict | None:
+        """A mail as Gmail gives it, with its labels, or None when a person deleted it."""
+        # The metadata format does not promise the snippet, and a poll reads no body.
+        if has_body:
+            fields = "id,threadId,labelIds,snippet,payload"
+        else:
+            fields = "id,threadId,labelIds,snippet,payload/headers"
+        try:
+            return await self.request(
+                "GET",
+                f"{MAILBOX}/messages/{message_id}",
+                params={"format": "full", "fields": fields},
+            )
+        except GoogleError as error:
+            if error.status_code == 404:
+                return
+            raise
 
     async def _get_history_id(self) -> str:
         profile = await self.request("GET", f"{MAILBOX}/profile")

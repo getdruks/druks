@@ -63,13 +63,17 @@ def star(message_id):
     return change(message_id, "INBOX", labelIds=["STARRED"])
 
 
-def mail(message_id):
-    return {
+def mail(message_id, *labels):
+    message = {
         "id": message_id,
         "threadId": f"thread-{message_id}",
         "snippet": f"Mail {message_id}",
         "payload": {"headers": [{"name": "From", "value": f"{message_id}@example.org"}]},
     }
+    # Gmail gives no labelIds for a mail with no label.
+    if labels:
+        message["labelIds"] = list(labels)
+    return message
 
 
 def refusal(status, message):
@@ -95,9 +99,10 @@ class Mailbox:
         self.history.append({"id": str(self.history_id), **changes})
         return str(self.history_id)
 
-    def receive(self, *message_ids, label="INBOX"):
-        self.messages.update({message_id: mail(message_id) for message_id in message_ids})
-        return self.record(messagesAdded=[change(message_id, label) for message_id in message_ids])
+    def receive(self, *message_ids, labels=("INBOX",)):
+        self.messages.update({message_id: mail(message_id, *labels) for message_id in message_ids})
+        changes = [change(message_id, *labels) for message_id in message_ids]
+        return self.record(messagesAdded=changes)
 
     def delete(self, message_id):
         del self.messages[message_id]
@@ -273,8 +278,8 @@ async def test_a_burst_over_the_limit_comes_in_whole_records_over_two_polls(sign
 async def test_a_poll_with_no_new_mail_goes_on_to_the_position_of_gmail(sign_in):
     mailbox = Mailbox()
     position = str(mailbox.history_id)
-    mailbox.receive("spam", label="SPAM")
-    mailbox.record(labelsAdded=[change("spam", "INBOX", labelIds=["INBOX"])])
+    mailbox.receive("spam", labels=["SPAM"])
+    mailbox.record(labelsAdded=[change("spam", "SPAM", labelIds=["STARRED"])])
     gmail = await sign_in(mailbox)
 
     assert await gmail.list_new_messages(position) == (str(mailbox.history_id), [])
@@ -318,8 +323,8 @@ async def test_a_label_name_filters_the_history_by_its_id_in_each_mailbox(gmail_
     position = str(first.history_id)
     for mailbox in (first, second, third):
         mailbox.receive("news")
-    first.receive("receipt", label="Label_3")
-    second.receive("receipt", label="Label_9")
+    first.receive("receipt", labels=["Label_3"])
+    second.receive("receipt", labels=["Label_9"])
     clients = [await sign_in(mailbox) for mailbox in (first, second, third)]
 
     assert [
@@ -344,7 +349,7 @@ async def test_a_label_name_filters_the_history_by_its_id_in_each_mailbox(gmail_
 async def test_an_empty_label_name_names_no_label(sign_in):
     mailbox = Mailbox()
     position = str(mailbox.history_id)
-    mailbox.receive("spam", label="SPAM")
+    mailbox.receive("spam", labels=["SPAM"])
     gmail = await sign_in(mailbox)
 
     assert await gmail.list_changes(position, kind="messageAdded", label="") == (
@@ -399,7 +404,7 @@ async def test_get_message_gives_the_addresses_the_subject_and_the_snippet_of_a_
         "body": None,
     }
     assert not await gmail.get_message("deleted")
-    fields = {"format": ["full"], "fields": ["id,threadId,snippet,payload"]}
+    fields = {"format": ["full"], "fields": ["id,threadId,labelIds,snippet,payload"]}
     assert [(path, query) for _, path, query in gmail_api.requests] == [
         (f"messages/{message_id}", fields) for message_id in ("full", "bare", "deleted")
     ]
@@ -471,10 +476,28 @@ async def test_list_new_messages_reads_each_new_mail_once_in_history_order(gmail
     assert position == str(mailbox.history_id)
     assert [mail["message_id"] for mail in mails] == ["b", "a", "c"]
     assert all("body" not in mail for mail in mails)
-    fields = {"format": ["full"], "fields": ["id,threadId,snippet,payload/headers"]}
+    fields = {"format": ["full"], "fields": ["id,threadId,labelIds,snippet,payload/headers"]}
     assert [
         (path, query) for _, path, query in gmail_api.requests if path.startswith("messages/")
     ] == [(f"messages/{message_id}", fields) for message_id in ("b", "a", "deleted", "c")]
+
+
+async def test_list_new_messages_gives_the_mail_that_the_mailbox_received(sign_in):
+    mailbox = Mailbox()
+    position = str(mailbox.history_id)
+    mailbox.receive("inbox")
+    mailbox.receive("labelled", labels=["Label_3"])
+    mailbox.receive("archived", labels=[])
+    for label in ("SENT", "DRAFT", "SPAM", "TRASH"):
+        mailbox.receive(label.lower(), labels=[label])
+    mailbox.receive("to-self", labels=["SENT", "INBOX"])
+    gmail = await sign_in(mailbox)
+
+    _, received = await gmail.list_new_messages(position)
+    _, spam = await gmail.list_new_messages(position, label="SPAM")
+
+    assert [mail["message_id"] for mail in received] == ["inbox", "labelled", "archived", "to-self"]
+    assert [mail["message_id"] for mail in spam] == ["spam"]
 
 
 def thread_mail(message_id, sender, recipient, sent_at, text, **headers):
