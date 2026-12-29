@@ -1,26 +1,40 @@
 """The tables of the App files in the apps database. A new apps box lists what they need, and
 core runs the changes with the login of the tables: no box changes a table."""
 
+import asyncio
 import io
+import json
+from asyncio.subprocess import PIPE
+from datetime import UTC, datetime
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations, ops
-from psycopg.sql import SQL, Identifier
+from psycopg.sql import SQL, Identifier, Literal
 from sqlalchemy import Connection, inspect, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from sqlalchemy.schema import AddConstraint, CreateTable
 
+from druks.manifests.constants import LONGEST_NAME
 from druks.manifests.exceptions import TableChangeError
 from druks.manifests.tables import list_table_changes
 from druks.registry import iter_apps
 
-from . import schemas
+from . import constants, schemas
 from .copies import add_copies, read_copies
 from .database import COPIED_TABLES, get_login_name
 
 # Postgres takes at most 65535 values in one statement.
 _IDS_IN_ONE_READ = 1000
+# How the SQL of each kind of change starts, and that of a link of a new table.
+_STARTS = {
+    "create_table": ("CREATE TABLE {table} (",),
+    "add_empty_column": ("ALTER TABLE {table} ADD ",),
+    "change": ("ALTER TABLE {table} ", "UPDATE {table} SET "),
+    "link": ("ALTER TABLE {table} ADD ",),
+}
+# A second statement, and a comment, which can turn off a rule of Squawk.
+_REFUSED_IN_SQL = (";", "--", "/*")
 
 
 def list_changes(connection: Connection) -> dict:
@@ -95,8 +109,8 @@ def _write_operation(connection: Connection, operation: ops.MigrateOperation) ->
 
 def check_changes(changes: list[dict], apps: list[str]) -> None:
     """Raise ``TableChangeError`` for a change that is not on a table of one of ``apps``, the
-    apps with an App file, or whose SQL is not one statement on that table. The box writes
-    the SQL, and the box runs the code of the apps."""
+    apps with an App file, or whose SQL is not one statement of its kind on that table. The
+    box writes the SQL, and the box runs the code of the apps."""
     for change in changes:
         table = change["table"]
         if change["app"] not in apps or not table.startswith(f"{change['app']}_"):
@@ -105,9 +119,23 @@ def check_changes(changes: list[dict], apps: list[str]) -> None:
                 f"the App file '{change['app']}'. Druks changed no table. Read the code of "
                 "the apps for what changes the tables of another app, and remove it."
             )
-        starts = (f"CREATE TABLE {table} (", f"ALTER TABLE {table} ", f"UPDATE {table} SET ")
-        for statement in [*change["sql"], *(link["sql"] for link in change.get("links", []))]:
-            if not statement.startswith(starts) or ";" in statement:
+        if change["kind"] == "create_table" and len(change["sql"]) != 1:
+            # Without its one CREATE TABLE, the table can be one that exists.
+            raise TableChangeError(
+                f"The apps box asks for the new table '{table}' with {len(change['sql'])} "
+                "statements in place of one. Druks changed no table. Run the same version of "
+                "Druks in web and in the box."
+            )
+        statements = [(change["kind"], statement) for statement in change["sql"]]
+        statements += [("link", link["sql"]) for link in change.get("links", [])]
+        for kind, statement in statements:
+            starts = tuple(start.format(table=table) for start in _STARTS.get(kind, ()))
+            if (
+                not statement.startswith(starts)
+                or any(mark in statement for mark in _REFUSED_IN_SQL)
+                # Druks writes each statement on one line. Squawk counts the lines.
+                or statement != " ".join(statement.split())
+            ):
                 raise TableChangeError(
                     f"The apps box asks for a change of the table '{table}' that Druks does "
                     f"not run: {statement} Druks changed no table. Run the same version of "
@@ -115,7 +143,52 @@ def check_changes(changes: list[dict], apps: list[str]) -> None:
                 )
 
 
-async def apply_changes(core: AsyncConnection, apps: AsyncConnection, changes: list[dict]) -> None:
+async def examine_changes(changes: list[dict]) -> list[str]:
+    """Give the SQL of ``changes``, which ``check_changes`` passed, to Squawk, and return a
+    line for each finding. A new table has no rows and no reader, so Squawk does not get its
+    SQL. A change with a finding gets the kind ``change``, whatever kind the box gave, so
+    core backs up its table. Raise ``TableChangeError`` when Squawk did not examine the
+    SQL."""
+    examined = [
+        (change, statement)
+        for change in changes
+        if change["kind"] != "create_table"
+        for statement in change["sql"]
+    ]
+    if not examined:
+        return []
+    # One statement on each line, so the line of a finding names its statement.
+    script = "\n".join(f"{statement};" for _, statement in examined)
+    try:
+        squawk = await asyncio.create_subprocess_exec(
+            *constants.SQUAWK, stdin=PIPE, stdout=PIPE, stderr=PIPE
+        )
+    except OSError as error:
+        raise TableChangeError(
+            f"Squawk, which examines each change of a table, does not start: {error}. Druks "
+            "changed no table. Run the installer again."
+        ) from error
+    output, log = await squawk.communicate(script.encode())
+    try:
+        findings = json.loads(output)
+    except json.JSONDecodeError as error:
+        reason = " ".join((output + log).decode(errors="replace").split())
+        raise TableChangeError(
+            "Squawk did not examine the changes of the tables. It ended with the code "
+            f"{squawk.returncode}: {reason} Druks changed no table. Run the "
+            "installer again."
+        ) from error
+    lines = []
+    for finding in findings:
+        change, statement = examined[finding["line"]]
+        change["kind"] = "change"
+        lines.append(f"{statement}: {finding['rule_name']}: {finding['message']}")
+    return lines
+
+
+async def apply_changes(
+    core: AsyncConnection, apps: AsyncConnection, changes: list[dict]
+) -> list[str]:
     """Run ``changes``, which ``check_changes`` passed, in the transaction of ``apps`` that the
     caller holds. A failure there changes no table.
 
@@ -127,6 +200,9 @@ async def apply_changes(core: AsyncConnection, apps: AsyncConnection, changes: l
     database has, gets its rows from there, with the accounts, the sign-ins and the files
     that they name. This moves an App file from web to the box. The tables of core stay as
     they are, with each column that the file no longer has.
+
+    Before a change that is not one of ``SAFE_KINDS``, back up the table. Return the name
+    of each backup.
 
     Raise ``TableChangeError`` when the database refuses a statement."""
     in_apps = set(await apps.run_sync(lambda connection: inspect(connection).get_table_names()))
@@ -149,6 +225,12 @@ async def apply_changes(core: AsyncConnection, apps: AsyncConnection, changes: l
     await _copy_linked_rows(core, apps, moved_tables)
     # Two records can link each other, so the links come after the rows.
     await _run(apps, [link["sql"] for change in new_tables for link in change["links"]])
+    backups = [
+        await _back_up_table(apps, table)
+        for table in sorted(
+            {change["table"] for change in changes if change["kind"] not in constants.SAFE_KINDS}
+        )
+    ]
     await _run(
         apps,
         [
@@ -158,10 +240,45 @@ async def apply_changes(core: AsyncConnection, apps: AsyncConnection, changes: l
             for statement in change["sql"]
         ],
     )
+    return backups
+
+
+async def _back_up_table(apps: AsyncConnection, table: str) -> str:
+    """Back up the rows of ``table`` for a person who restores them by hand, and drop the
+    backups of it that are too old to keep. Return the name of the backup."""
+    time = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
+    # Postgres cuts a longer name, so a backup of a table with a long name has only its start.
+    # The comment holds the whole name.
+    name = f"{table[: LONGEST_NAME - len(time) - 1]}_{time}"
+    schema = Identifier(constants.BACKUP_SCHEMA)
+    names = {"backup": SQL(".").join([schema, Identifier(name)]), "table": Identifier(table)}
+    statements = [
+        # A request that still runs can write a row after the backup and before the change.
+        SQL("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE").format(**names),
+        SQL("CREATE TABLE {backup} AS TABLE {table}").format(**names),
+        SQL("COMMENT ON TABLE {backup} IS {of}").format(backup=names["backup"], of=Literal(table)),
+    ]
+    await _run(apps, [statement.as_string() for statement in statements])
+    found = await apps.scalars(
+        text(
+            "SELECT relname FROM pg_class WHERE relnamespace = to_regnamespace(:schema)"
+            " AND obj_description(oid, 'pg_class') = :table ORDER BY relname DESC"
+        ),
+        {"schema": constants.BACKUP_SCHEMA, "table": table},
+    )
+    kept = [SQL(".").join([schema, Identifier(backup)]) for backup in found.all()]
+    await _run(
+        apps,
+        [
+            SQL("DROP TABLE {backup}").format(backup=backup).as_string()
+            for backup in kept[constants.BACKUPS_KEPT :]
+        ],
+    )
+    return f"{constants.BACKUP_SCHEMA}.{name}"
 
 
 async def _run(apps: AsyncConnection, statements: list[str]) -> None:
-    """Run SQL that the box wrote."""
+    """Run SQL that the box wrote, or that backs up a table before it."""
     for statement in statements:
         try:
             # The driver reads a percent sign as the start of a parameter.

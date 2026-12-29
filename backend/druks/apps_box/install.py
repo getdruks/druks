@@ -14,7 +14,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Request
 from fastapi.dependencies import models as fastapi_models
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import NullPool
@@ -41,7 +41,7 @@ from .client import BoxClient
 from .database import get_tables_url
 from .events import connect_events, disconnect_events
 from .exceptions import BoxDownError, InstallError
-from .tables import apply_changes, check_changes
+from .tables import apply_changes, check_changes, examine_changes
 
 logger = logging.getLogger(__name__)
 
@@ -364,9 +364,13 @@ async def _wait_until_ready(client: BoxClient) -> None:
             return
 
 
-async def _change_tables(client: BoxClient, manifests: dict[Path, spec.Manifest]) -> list[str]:
+async def _change_tables(
+    client: BoxClient, manifests: dict[Path, spec.Manifest], *, is_confirmed: bool
+) -> dict:
     """Run the changes of the tables that the new box of ``client`` lists for the App files
-    of ``manifests``, in one transaction of the apps database. Return their SQL.
+    of ``manifests``, in one transaction of the apps database. Return their SQL and the
+    backups of the tables that core made first. A finding of Squawk refuses the changes,
+    unless the operator confirmed them.
 
     The box of before serves while core adds a table or a column that takes an empty value.
     For each other change, the requests to it wait until web uses the new box."""
@@ -376,15 +380,25 @@ async def _change_tables(client: BoxClient, manifests: dict[Path, spec.Manifest]
     for line in listed["kept"]:
         logger.info(line)
     changes = listed["changes"]
+    backups = []
     tables_engine = create_async_engine(get_tables_url(get_settings()), poolclass=NullPool)
     try:
         # The names of the apps come from the check of core, and not from the box.
         check_changes(changes, [file.name for file in manifests.values() if file.kind == "App"])
+        findings = "\n".join(await examine_changes(changes))
+        if findings and not is_confirmed:
+            raise InstallError(
+                f"Squawk found a risk in the changes of the tables:\n{findings}\n"
+                "Druks changed no table. To run these changes, run "
+                "`druks apps install --confirm`."
+            )
+        if findings:
+            logger.warning("The operator confirmed these findings of Squawk:\n%s", findings)
         if _client and any(change["kind"] not in constants.SAFE_KINDS for change in changes):
             _client.hold_requests()
         if changes:
             async with durable_engine.step_session() as session, tables_engine.begin() as apps:
-                await apply_changes(await session.connection(), apps, changes)
+                backups = await apply_changes(await session.connection(), apps, changes)
     except TableChangeError as error:
         raise InstallError(str(error)) from error
     except OperationalError as error:
@@ -395,17 +409,21 @@ async def _change_tables(client: BoxClient, manifests: dict[Path, spec.Manifest]
         ) from error
     finally:
         await tables_engine.dispose()
-    return [statement for change in changes for statement in change["sql"]]
+    return {
+        "table_changes": [statement for change in changes for statement in change["sql"]],
+        "table_backups": backups,
+    }
 
 
-async def install(api: FastAPI, *, is_strict: bool = True) -> dict:
+async def install(api: FastAPI, *, is_strict: bool = True, is_confirmed: bool = False) -> dict:
     """Install the manifests folder as it is: check it, start a new box with its files,
     change the tables, and let web use the new box. Return what the install did.
 
     A refusal raises ``ManifestError`` or ``InstallError``, and the box of before serves. An
     app that does not load in the new box refuses the install. An install that is not
     ``is_strict`` takes the other apps: the start of web does this, so that one app does not
-    stop each of them."""
+    stop each of them. Only an install that ``is_confirmed`` runs a change of a table in
+    which Squawk found a risk."""
     settings = get_settings()
     if not settings.apps_box_image:
         raise InstallError(
@@ -439,7 +457,7 @@ async def install(api: FastAPI, *, is_strict: bool = True) -> dict:
                         for name, error in failed_apps.items()
                     )
                 )
-            table_changes = await _change_tables(client, manifests)
+            tables = await _change_tables(client, manifests, is_confirmed=is_confirmed)
             old_box = read_box(settings)
             switch_to_box(api, new_box, manifest, manifests)
         except BaseException:
@@ -462,7 +480,7 @@ async def install(api: FastAPI, *, is_strict: bool = True) -> dict:
         "apps": [app.name for app in _declared["apps"]],
         "failed_apps": failed_apps,
         "workflows": [workflow["kind"] for workflow in manifest["workflows"]],
-        "table_changes": table_changes,
+        **tables,
         "cancelled_runs": cancelled,
         "seconds": round(time.monotonic() - started_at, 1),
     }
@@ -511,7 +529,9 @@ async def ensure_box(api: FastAPI) -> None:
 
 @router.post("/install", include_in_schema=False)
 async def post_install(
-    request: Request, bearer: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme)
+    request: Request,
+    confirm: bool = Body(False, embed=True),
+    bearer: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> dict:
     """Run an install for ``druks apps install``, and answer what it did. The bearer of the
     command is the only credential here. A refusal of the install is a 422 with its reason."""
@@ -520,6 +540,6 @@ async def post_install(
     if not hmac.compare_digest(token.encode(), expected.encode()):
         raise HTTPException(status_code=403)
     try:
-        return await install(request.app)
+        return await install(request.app, is_confirmed=confirm)
     except (ManifestError, InstallError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

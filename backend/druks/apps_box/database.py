@@ -12,6 +12,8 @@ from sqlalchemy.exc import ProgrammingError
 
 from druks.settings import Settings
 
+from .constants import BACKUP_SCHEMA
+
 logger = logging.getLogger(__name__)
 
 DRUKBOX_DATABASE = "drukbox"
@@ -117,6 +119,16 @@ def create_apps_database(core: Engine, apps: Engine) -> bool:
     with apps.begin() as connection:
         # The login of the tables makes the tables of the apps.
         _execute(connection, "GRANT CREATE, USAGE ON SCHEMA public TO {tables}", **names)
+        # That login also makes the backups of the tables that an install changes. The login
+        # of the box has no right in their schema.
+        backup = Identifier(BACKUP_SCHEMA)
+        _execute(connection, "CREATE SCHEMA IF NOT EXISTS {backup}", backup=backup)
+        _execute(
+            connection,
+            "GRANT CREATE, USAGE ON SCHEMA {backup} TO {tables}",
+            backup=backup,
+            tables=names["tables"],
+        )
         # These hold for each table and sequence that the login of core makes later.
         _execute(
             connection,
