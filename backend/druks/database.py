@@ -41,7 +41,9 @@ def run_migrations(database_url: str, apps_database_url: str) -> None:
         command.upgrade(config, "head")
         protect_table(apps, version_table)
     with core.begin() as connection:
-        change_file_tables(connection)
+        for app in iter_apps():
+            if app.manifest:
+                change_file_tables(connection, app)
 
 
 def list_migration_histories(database_url: str):

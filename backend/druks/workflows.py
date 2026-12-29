@@ -1487,8 +1487,9 @@ class Workflow:
     # refuses a run above the limit. 0 sets no limit. The loader sets it for a workflow of
     # a file.
     _max_depth: ClassVar[int] = 0
-    # The type of each ``user`` and each ``file`` input of a workflow of a file whose steps run
-    # in the apps box. Core checks them at a start, because the box has no users and no files.
+    # The type of each input that names a user, a file or a sign-in, for a workflow of a file
+    # whose steps run in the apps box. Core checks the users and the files at a start, and
+    # sends the box a copy of each row that an input names.
     _checked_inputs: ClassVar[dict[str, str]] = {}
     # What core knows of the ``subject`` of a workflow of the apps box, whose class is only in
     # the box: its ``type``, and whether it ``has_owner``, the only account that sees it.
@@ -1617,7 +1618,7 @@ class Workflow:
         # run() takes no input.
         self.input: BaseModel | None = None
         # The dispatcher binds the authenticated or default account before execution.
-        self._account: Account | None = None
+        self.account: Account
         self.account_id: str
         # The chat conversation of the run: the one whose tool call started the run, or
         # the one that Druks made for a run that no chat started.
@@ -1631,20 +1632,6 @@ class Workflow:
         # The run's rig, once a call of this process used it. A replay holds none and never
         # releases a rig that a later call of the run made.
         self._rig: AgentRig | None = None
-
-    @property
-    def account(self) -> Account:
-        """The account that the run belongs to."""
-        if self._account:
-            return self._account
-        raise WorkflowError(
-            "self.account is not available here: the apps box has no row of an account. Use "
-            "self.account_id."
-        )
-
-    @account.setter
-    def account(self, account: Account) -> None:
-        self._account = account
 
     async def announce(self, topic: str, **facts) -> None:
         """Record a domain fact, then notify subscribers in a separate checkpoint. A fact
@@ -2813,18 +2800,16 @@ def _make_step(kind: str, name: str, method: Callable, retries: int) -> Callable
 
 
 def _bind_instance(
-    cls: type[Workflow], subject: dict | None, input_: dict, *, account: Account | None
+    cls: type[Workflow], subject: dict | None, input_: dict, *, account: Account
 ) -> tuple[Workflow, dict]:
     """Return a workflow instance with its subject and validated input. Also return the
-    keyword arguments that its body takes. The apps box has no ``account``, and sets the id
-    itself."""
+    keyword arguments that its body takes."""
     instance = cls()
     instance._subject = subject
     input_ = dict(input_)
     input_.pop(_ACCOUNT_INPUT_KEY, None)
-    if account:
-        instance.account = account
-        instance.account_id = account.id
+    instance.account = account
+    instance.account_id = account.id
     instance._is_called = input_.pop(CALLED_INPUT_KEY, False)
     instance._is_unattended = input_.pop(_UNATTENDED_INPUT_KEY, False)
     instance.conversation_id = input_.pop(_CONVERSATION_INPUT_KEY, None)

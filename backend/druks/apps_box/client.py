@@ -5,6 +5,7 @@ import json
 import logging
 import socket
 import time
+from collections.abc import Awaitable, Callable
 
 import httpx
 
@@ -41,11 +42,15 @@ class BoxClient:
         self.release = release
         self.secret = secret
 
-    async def take_step(self, run_id: str, call: dict) -> dict:
+    async def take_step(
+        self, run_id: str, call: dict, read_copies: Callable[[], Awaitable[dict]]
+    ) -> dict:
         """The answer of the box to ``call``, a ``StepCall``. This does not stop a call that
         goes on."""
         try:
-            return await self._post_until_answered(f"/_druks/runs/{run_id}/step", call)
+            return await self._post_until_answered(
+                f"/_druks/runs/{run_id}/step", call, read_copies=read_copies
+            )
         except BoxDownError as error:
             raise FatalError(
                 f"The apps box does not answer: {error}. Retry the run when the box is up again."
@@ -92,15 +97,23 @@ class BoxClient:
         return (await self._post("/_druks/timers", request, timeout=READ_SECONDS))["timers"]
 
     async def _post_until_answered(
-        self, path: str, call: dict, *, timeout: float | None = None
+        self,
+        path: str,
+        call: dict,
+        *,
+        read_copies: Callable[[], Awaitable[dict]] | None = None,
+        timeout: float | None = None,
     ) -> dict:
-        """The answer of the box to ``call``. While the box does not answer, this calls again.
+        """The answer of the box to ``call``. While the box does not answer, this calls again,
+        each time with what ``read_copies`` gives then.
         It gives up when a call fails ``GIVE_UP_SECONDS`` after the first one that failed. The
         time starts again after a call that went on for as long as that, because the box was
         up."""
         first_failure = None
         wait = 1
         while True:
+            if read_copies:
+                call = call | {"copies": await read_copies()}
             started = time.monotonic()
             try:
                 return await self._post(path, call, timeout=timeout)
