@@ -148,16 +148,18 @@ def is_given(name, record, records, values) -> bool:
     return path[0] in values or bool(record and has_field(record, path, records))
 
 
-def check_stored_field(record, records, name, key):
+def check_stored_field(record, records, name, key, *, is_write: bool = False):
     """Yield a refusal when ``name``, a field of ``record`` or a path through its links
     and its lists, names a counted field. A workflow and an event read and write only
-    what a table holds."""
+    what a table holds. A step cannot write the guest field."""
     for part in name.split("."):
         field = spec.find_field(record, records, [part])
         if not field:
             break
         if field.is_counted:
             yield key, f"Druks counts '{name}' only on a page. Name a field that a table holds."
+        if is_write and field.type == "guest":
+            yield key, f"A step cannot write the guest field '{name}'. Remove it from the output."
         record = records.get(field.type)
 
 
@@ -357,7 +359,9 @@ def check_output_value(output, key, declaration, records, uses):
 
             for index, row in enumerate(output.value):
                 for name in row:
-                    yield from check_stored_field(record, records, name, f"{key}.{index}.{name}")
+                    yield from check_stored_field(
+                        record, records, name, f"{key}.{index}.{name}", is_write=True
+                    )
                 for name in sorted(row.keys() - fields):
                     yield (
                         f"{key}.{index}.{name}",
@@ -1208,6 +1212,15 @@ class Installation:
         for number, record in enumerate(app.records):
             if record.saves:
                 yield from self.check_saves(record, f"records.{number}.saves", records, owners)
+            if record.guest_field and (record.saves or record.name not in app.subjects):
+                yield (
+                    f"records.{number}.fields",
+                    f"Nothing fills the guest field '{record.guest_field.name}'. Druks "
+                    f"fills it when a guest adds a row, and nobody adds a row of "
+                    f"'{record.name}': a person adds rows only to a record that a workflow "
+                    "works on and that has no 'saves'. Give the record such a workflow, "
+                    "or remove the field.",
+                )
         named = {workflow.name: workflow for workflow in app.workflows}
         for number, workflow in enumerate(app.workflows):
             place = f"workflows.{number}."
@@ -1554,10 +1567,11 @@ class Installation:
             for name in field.covers:
                 covered_type = types.get(name)
 
-                if covered_type == "user":
+                if covered_type in ("user", "guest"):
                     yield (
                         f"{key}.of",
-                        f"An approval cannot cover the user field '{name}'. Remove it from 'of'.",
+                        f"An approval cannot cover the {covered_type} field '{name}'. "
+                        "Remove it from 'of'.",
                     )
                 elif (
                     covered_type not in constants.COVERABLE_TYPES
@@ -2095,8 +2109,8 @@ class Installation:
                         f"'writes' names '{name}', an approval. A step cannot write an "
                         f"approval. Remove '{name}' from 'writes'.",
                     )
-                elif field.is_counted:
-                    yield from check_stored_field(listed, records, name, key)
+                else:
+                    yield from check_stored_field(listed, records, name, key, is_write=True)
         else:
             yield (
                 key,
@@ -2221,10 +2235,11 @@ class Installation:
             )
             yield from self.check_value(entry, f"{place}inputs.{index}", records)
             yield from self.check_sign_in_input(entry, f"{place}inputs.{index}")
-            if entry.name in fields and fields[entry.name].type == "approval":
+            if entry.name in fields and fields[entry.name].type in ("approval", "guest"):
+                kind = "a guest" if fields[entry.name].type == "guest" else "an approval"
                 yield (
                     f"{place}inputs.{index}",
-                    f"The input '{entry.name}' names an approval field. Remove the input.",
+                    f"The input '{entry.name}' names {kind} field. Remove the input.",
                 )
             elif not spec.find_declaration(entry, list(fields.values())):
                 yield (
@@ -2772,7 +2787,7 @@ class Installation:
             else:
                 answers = self.list_answers(step, instructions)
             for answer in answers:
-                yield from check_stored_field(record, records, answer.name, key)
+                yield from check_stored_field(record, records, answer.name, key, is_write=True)
                 yield from self.check_sign_in_answer(answer, key, sign_ins)
                 field = fields.get(answer.name)
                 if field and field.type == "approval" and (not step.run or answer.is_typed):
@@ -3167,6 +3182,12 @@ class Installation:
                 )
         inputs = {entry.name for entry in workflow.inputs}
         for index, output in enumerate(workflow.outputs):
+            declaration = spec.find_declaration(output, givers)
+            if declaration and declaration.type == "guest":
+                yield (
+                    f"{place}outputs.{index}",
+                    f"The output '{output.name}' names a guest field. Remove the output.",
+                )
             yield from check_stored_field(
                 records.get(workflow.record), records, output.name, f"{place}outputs.{index}"
             )
