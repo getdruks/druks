@@ -55,7 +55,7 @@ class FacebookPagesClient(MetaAccountsClient):
                 "POST",
                 f"/{account}/photos",
                 headers=headers,
-                json={"url": file.get_public_url(), "caption": text},
+                json={"url": file.get_signed_url(), "caption": text},
             )
             post_id = photo["post_id"]
         else:
@@ -63,7 +63,7 @@ class FacebookPagesClient(MetaAccountsClient):
             video = await FacebookVideoClient(self.access_tokens[account]).request(
                 "POST",
                 f"/{account}/videos",
-                data={"description": text, "file_url": file.get_public_url()},
+                data={"description": text, "file_url": file.get_signed_url()},
                 files={"thumb": (cover.name, await cover.read_bytes(), cover.content_type)}
                 if cover
                 else None,

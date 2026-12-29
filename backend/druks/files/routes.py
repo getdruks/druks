@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 
 from druks.api.dependencies import SessionDep
 from druks.files.constants import INLINE_CONTENT_TYPES
-from druks.files.datastructures import get_public_signature
+from druks.files.datastructures import get_url_signature
 from druks.files.models import FileRecord
 from druks.files.storage import get_file_storage
 from druks.models import Base
@@ -17,12 +17,12 @@ external_router = APIRouter(prefix="/_external/files", tags=["files"])
 
 
 @external_router.get("/{file_id}")
-async def get_public_file(
+async def get_signed_file(
     session: SessionDep, file_id: str, request: Request, expires: int, signature: str
 ) -> Response:
-    """The file ``file_id`` with no sign-in, for a link of ``File.get_public_url`` until it
+    """The file ``file_id`` with no sign-in, for a link of ``File.get_signed_url`` until it
     ends."""
-    expected = get_public_signature(file_id, expires)
+    expected = get_url_signature(file_id, expires)
 
     if (
         not hmac.compare_digest(signature.encode(), expected.encode())

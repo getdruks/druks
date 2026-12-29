@@ -41,11 +41,11 @@ class InstagramClient(MetaAccountsClient):
         self.check_post_media(file, cover)
         body: dict = {"caption": text}
         if file.content_type in self.picture_types:
-            body["image_url"] = file.get_public_url()
+            body["image_url"] = file.get_signed_url()
         else:
-            body.update(media_type="REELS", video_url=file.get_public_url(), share_to_feed=True)
+            body.update(media_type="REELS", video_url=file.get_signed_url(), share_to_feed=True)
             if cover:
-                body["cover_url"] = cover.get_public_url()
+                body["cover_url"] = cover.get_signed_url()
         container = await self.request("POST", f"/{account}/media", headers=headers, json=body)
         async for container_status in self.stream_answers(
             account, f"/{container['id']}", fields="status_code,status"

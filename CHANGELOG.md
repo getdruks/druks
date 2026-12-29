@@ -40,7 +40,7 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - A step of a manifest file publishes a post with `facebook_pages.publish_post`
   or `instagram.publish_post`. It gives the key that comments carry, the
   permanent address of the post and the time when Meta published it.
-- `File.get_public_url()` gives a link that opens a file with no sign-in for
+- `File.get_signed_url()` gives a link that opens a file with no sign-in for
   one hour, for a provider that reads the file from its address.
 - An event in `runs.onEvent` of a manifest file takes `actor`. The workflow
   starts as the person whose id `actor` gives, or one time for each id of a

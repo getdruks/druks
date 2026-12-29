@@ -55,14 +55,14 @@ async def test_file_route_is_identity_gated(druks_db, tmp_path):
 
 
 @pytest.fixture
-async def public_files(druks_db, tmp_path):
+async def signed_files(druks_db, tmp_path):
     api = header_app(tmp_path, urls={"webhook_host": "files.example.com"})
     async with asgi_client(api) as client:
         yield client
 
 
 @pytest.fixture
-async def video(public_files):
+async def video(signed_files):
     return await File.create(
         name="clip.mp4",
         content_type="video/mp4",
@@ -72,11 +72,11 @@ async def video(public_files):
     )
 
 
-async def test_a_public_link_serves_a_video_range_without_an_account(public_files, video):
-    url = video.get_public_url()
+async def test_a_signed_link_serves_a_video_range_without_an_account(signed_files, video):
+    url = video.get_signed_url()
     assert url.startswith(f"https://files.example.com/_external/files/{video.id}?")
 
-    response = await public_files.get(url, headers={"Range": "bytes=3-6"})
+    response = await signed_files.get(url, headers={"Range": "bytes=3-6"})
 
     assert response.status_code == 206
     assert response.headers["content-type"] == "video/mp4"
@@ -84,18 +84,18 @@ async def test_a_public_link_serves_a_video_range_without_an_account(public_file
     assert response.content == b"3456"
 
 
-async def test_a_public_link_ends_after_one_hour(public_files, video, monkeypatch):
+async def test_a_signed_link_ends_after_one_hour(signed_files, video, monkeypatch):
     now = Base.utc_now()
     monkeypatch.setattr(Base, "utc_now", lambda: now)
-    url = video.get_public_url()
+    url = video.get_signed_url()
 
     now += timedelta(minutes=59, seconds=59)
-    assert (await public_files.get(url)).content == b"0123456789"
+    assert (await signed_files.get(url)).content == b"0123456789"
     now += timedelta(seconds=1)
-    assert (await public_files.get(url)).status_code == 404
+    assert (await signed_files.get(url)).status_code == 404
 
 
-async def test_a_signature_covers_only_one_file(public_files, video):
+async def test_a_signature_covers_only_one_file(signed_files, video):
     other = await File.create(
         name="other.mp4",
         content_type="video/mp4",
@@ -103,32 +103,32 @@ async def test_a_signature_covers_only_one_file(public_files, video):
         app="field_notes",
         uploaded_by=None,
     )
-    url = video.get_public_url().replace(video.id, other.id)
+    url = video.get_signed_url().replace(video.id, other.id)
 
-    assert (await public_files.get(url)).status_code == 404
+    assert (await signed_files.get(url)).status_code == 404
 
 
-async def test_a_digest_under_the_key_of_the_secrets_opens_no_file(public_files, video):
+async def test_a_digest_under_the_key_of_the_secrets_opens_no_file(signed_files, video):
     expires = int((Base.utc_now() + timedelta(minutes=5)).timestamp())
     key = get_settings().secrets_key.get_secret_value().encode()
     digest = hmac.new(key, f"{video.id}:{expires}".encode(), hashlib.sha256).hexdigest()
     url = f"/_external/files/{video.id}?expires={expires}&signature={digest}"
 
-    assert (await public_files.get(url)).status_code == 404
-    assert (await public_files.get(video.get_public_url())).status_code == 200
+    assert (await signed_files.get(url)).status_code == 404
+    assert (await signed_files.get(video.get_signed_url())).status_code == 200
 
 
-async def test_a_signature_covers_the_expiry(public_files, video):
-    url = video.get_public_url().replace("expires=", "expires=9")
+async def test_a_signature_covers_the_expiry(signed_files, video):
+    url = video.get_signed_url().replace("expires=", "expires=9")
 
-    assert (await public_files.get(url)).status_code == 404
+    assert (await signed_files.get(url)).status_code == 404
 
 
-async def test_a_public_link_does_not_open_a_deleted_file(public_files, video):
-    url = video.get_public_url()
+async def test_a_signed_link_does_not_open_a_deleted_file(signed_files, video):
+    url = video.get_signed_url()
     await video.delete()
 
-    assert (await public_files.get(url)).status_code == 404
+    assert (await signed_files.get(url)).status_code == 404
 
 
 async def test_file_route_serves_inline_safe_content_with_revalidation(druks_db, druks_client):
