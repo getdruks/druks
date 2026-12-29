@@ -35,7 +35,7 @@ class Replay(BoxCall):
     gives the answer raises ``CancelledError``, so that the body does not go on past it."""
 
     def __init__(self, run_id: str, call: StepCall) -> None:
-        super().__init__(run_id, account_id=call.account_id)
+        super().__init__(run_id, account_id=call.account_id, overrides=call.first_overrides)
         self.call = call
         self.history = call.history
         self.position = 0
@@ -65,6 +65,8 @@ class Replay(BoxCall):
                 self._mismatch(position, expected=f"step {receipt.name}", found=f"step {name}")
             self.end("step", position=position, name=name, result=receipt.result)
 
+        # The step ends this call, so the body reads no newer value.
+        self.overrides = self.call.overrides
         try:
             result = await run()
         except durable_exceptions.FatalError as error:

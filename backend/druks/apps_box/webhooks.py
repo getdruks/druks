@@ -10,7 +10,9 @@ from uuid_utils.compat import uuid7
 
 from druks.accounts.context import current_delivery
 from druks.apps import App
+from druks.durable.engine import step_session
 from druks.exceptions import PermissionDenied
+from druks.user_settings.models import SettingsOverride
 from druks.webhooks import Webhook
 from druks.webhooks.deliveries import release_delivery
 
@@ -79,6 +81,8 @@ class BoxWebhook(Webhook):
     async def _ask(self, asks: str) -> dict:
         """The answer of the box to a ``WebhookRequest``."""
         delivery = current_delivery.get()
+        async with step_session() as session:
+            overrides = await SettingsOverride.get_app_overrides(session, self.app.name)
         # The box finds the answer that it saved for a delivery by this id.
         id = f"{delivery.provider}:{delivery.key}" if delivery and delivery.key else str(uuid7())
         request = {
@@ -88,6 +92,7 @@ class BoxWebhook(Webhook):
             # The box checks the signature with the headers, so it gets each one.
             **describe_http(self.request, self.raw_body, self.request.headers.items()),
             "account_id": None,
+            "overrides": overrides,
             "refuses_starts": False,
             "caller": {"conversation_id": None, "schedule_id": None, "schedule_item": None},
             "asks": asks,

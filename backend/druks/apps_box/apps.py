@@ -33,7 +33,7 @@ from . import instructions, pages, steps
 from .actions import do_actions
 from .calls import to_json_value
 from .client import BoxClient
-from .copies import read_run_copies
+from .copies import read_current
 from .errors import dump_error, load_error
 from .events import connect_events
 from .exceptions import BoxDownError
@@ -68,6 +68,7 @@ def declare_apps(box: BoxClient, manifest: dict) -> None:
                 "description": app["description"],
                 "has_app_file": app["has_app_file"],
                 "_box_sign_in_events": app["sign_in_events"],
+                "_box_settings": app["settings"],
                 "_box_subscriber_events": [
                     taken["topic"] for taken in app["subscriptions"] if taken["is_python"]
                 ],
@@ -230,6 +231,7 @@ async def run_in_box(self: workflows.Workflow, /, **_input) -> object:
                 # DBOS starts the run of a tick, so ``start()`` stamps no release on it.
                 "release": await run.get_release() or self._release,
                 "settings": await SettingsOverride.get_workflow_overrides(session, self.kind),
+                "first_overrides": await SettingsOverride.get_app_overrides(session, self.app),
                 "started_at": (await run.get_first_started_at()).isoformat(),
                 "since": since.isoformat() if since else None,
                 "timezone": self.account.local_timezone,
@@ -436,7 +438,7 @@ async def take_step(run: workflows.Workflow, call: dict) -> dict:
     them are those of a step in web."""
     tries = 0
     while True:
-        answer = await run.box.take_step(run.workflow_id, call, partial(read_run_copies, run, call))
+        answer = await run.box.take_step(run.workflow_id, call, partial(read_current, run, call))
         if answer["op"] != "error" or not answer["retryable"] or tries == answer["retries"]:
             return answer
         await asyncio.sleep(2**tries)

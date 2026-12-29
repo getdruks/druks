@@ -223,7 +223,16 @@ class SettingsOverride(Base):
     @classmethod
     async def get_workflow_overrides(cls, session: AsyncSession, kind: str) -> dict:
         """The value of each setting of the workflow that an operator changed, by name."""
-        prefix = f"workflow:{kind}:"
+        return await cls._get_values(session, f"workflow:{kind}:")
+
+    @classmethod
+    async def get_app_overrides(cls, session: AsyncSession, app: str | None) -> dict:
+        """The value of each setting of the app that an operator changed, by name. A Workflow
+        file has no app, and no settings."""
+        return await cls._get_values(session, f"app:{app}:") if app else {}
+
+    @classmethod
+    async def _get_values(cls, session: AsyncSession, prefix: str) -> dict:
         rows = await session.scalars(select(cls).where(cls.key.startswith(prefix, autoescape=True)))
         return {row.key.removeprefix(prefix): row.value for row in rows}
 

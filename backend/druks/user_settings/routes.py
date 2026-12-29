@@ -3,11 +3,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
-from druks.apps_box.exceptions import BoxDownError
+from druks.apps_box.routes import refuse_settings_without_box
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Reminder
 from druks.durable.engine import apply_schedules
-from druks.durable.exceptions import FatalError
 from druks.harnesses.base import Harness
 from druks.harnesses.config import check_agent_configs
 from druks.harnesses.providers import get_provider
@@ -161,8 +160,8 @@ async def get_app_settings(
 async def get_app_setting_choices(app: str) -> dict[str, list[dict[str, str]]]:
     """The live choices of an app's settings. The settings page asks for them when it
     opens the app."""
-    settings_model = get_app(app).settings_model
-    return await reads.list_live_choices(settings_model) if settings_model else {}
+    with refuse_settings_without_box(app):
+        return await get_app(app).list_setting_choices()
 
 
 @router.patch(
@@ -211,16 +210,8 @@ async def update_app_settings(
                     "declares.",
                 )
             for field, value in changes.items():
-                try:
+                with refuse_settings_without_box(workflow.app):
                     await workflow.override_setting(field, value)
-                except BoxDownError as error:
-                    raise HTTPException(
-                        status_code=503,
-                        detail=f"The app {workflow.app} does not answer now, and no change is "
-                        "saved. Try again in a minute.",
-                    ) from error
-                except FatalError as error:
-                    raise HTTPException(status_code=502, detail=str(error)) from error
         for app_name, changes in body.app_settings.items():
             try:
                 app = get_app(app_name)
@@ -230,12 +221,14 @@ async def update_app_settings(
                     detail=f"Druks has no app {app_name!r}. Select an installed app.",
                 ) from error
             for field, value in changes.items():
-                await app.override_setting(field, value)
+                with refuse_settings_without_box(app.name):
+                    await app.override_setting(field, value)
             changed_apps.append(app)
         settings_problems = {}
         for app in changed_apps:
-            if problems := (await app.settings()).clean():
-                settings_problems[app.name] = problems
+            with refuse_settings_without_box(app.name):
+                if problems := await app.list_settings_problems():
+                    settings_problems[app.name] = problems
     except ValueError as error:
         # Druks answers 422 for a domain rejection. override_setting and App.settings() redact each
         # value that they refuse. No secret thus gets into the message.

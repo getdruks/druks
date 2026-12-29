@@ -75,6 +75,18 @@ def write_app(
 
 
 def write_probe(site: Path) -> None:
+    """Install the apps ``probe`` and ``dials``."""
+    write_app(
+        site,
+        "dials",
+        app=DIALS_APP,
+        models=DIALS_MODELS,
+        workflows=DIALS_WORKFLOWS,
+        routes=DIALS_ROUTES,
+        pages=DIALS_PAGES,
+        webhooks=DIALS_WEBHOOKS,
+        subscribers=DIALS_SUBSCRIBERS,
+    )
     write_app(
         site,
         "probe",
@@ -316,6 +328,17 @@ class Sweep(Workflow):
 """
 
 
+HAS_SECRET_SETTING = """\
+from druks.apps import App, AppSettings, Secret
+
+
+class Declared(App):
+    name = "has_secret_setting"
+
+    class Settings(AppSettings):
+        size: int = 1
+        token: Secret
+"""
 HAS_SECRET = """\
 from druks.workflows import Workflow
 from pydantic import BaseModel, SecretStr
@@ -334,6 +357,7 @@ def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
     write_app(site, "broken_import", workflows=BROKEN_WORKFLOWS)
     write_app(site, "has_dispatch", workflows=HAS_DISPATCH)
     write_app(site, "has_secret", workflows=HAS_SECRET)
+    write_app(site, "has_secret_setting", app=HAS_SECRET_SETTING)
     write_app(site, "has_task", tasks=TASK)
     write_app(site, "no_return_type", workflows=NO_RETURN_TYPE)
     write_app(site, "returns_row", models=ROW, workflows=RETURNS_A_ROW)
@@ -359,6 +383,7 @@ def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
         "field_notes",
         "has_dispatch",
         "has_secret",
+        "has_secret_setting",
         "has_task",
         "no_return_type",
         "returns_row",
@@ -367,11 +392,12 @@ def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
     assert apps["broken_import"]["error"] == "RuntimeError: no such library"
     assert "has_dispatch.sweep has every and dispatch()" in apps["has_dispatch"]["error"]
     assert "The setting token of the workflow has_secret.post" in apps["has_secret"]["error"]
+    assert "The setting token of the app has_secret_setting" in apps["has_secret_setting"]["error"]
     assert "@task tidy" in apps["has_task"]["error"]
     assert "Count.count() declares no return type" in apps["no_return_type"]["error"]
     assert "Find.run() returns" in apps["returns_row"]["error"]
     assert (apps["works"]["status"], apps["works"]["version"]) == ("loaded", "1.2")
-    assert apps["field_notes"]["status"] == "loaded"
+    assert "of the app field_notes is a secret" in apps["field_notes"]["error"]
 
     workflows = {workflow["kind"]: workflow for workflow in apps["bulletin"]["workflows"]}
     assert set(workflows) == {"bulletin.write", "bulletin.deliver"}
@@ -437,7 +463,7 @@ load_files(json.load(sys.stdin))
 tables = [
     table
     for name, table in Base.metadata.tables.items()
-    if name.startswith(("bulletin_", "probe_", "diary_", "errands_", "guests_", "inbox_"))
+    if name.startswith(("bulletin_", "probe_", "dials_", "diary_", "errands_", "guests_", "inbox_"))
 ]
 Base.metadata.create_all(
     create_engine_from_url(settings.database_url.get_secret_value()), tables=tables
@@ -781,6 +807,140 @@ async def counter_state(counter_id: int, activity: bool = False):
     if activity:
         return ui.Page("Activity", blocks=[ui.SubjectActivity(found)])
     return ui.Page(str(await found.get_status()))
+"""
+# An app with settings, which each part of it reads.
+DIALS_APP = """\
+from typing import Annotated, Literal
+
+from druks.apps import App, AppSettings, Choices
+from pydantic import Field
+
+
+async def list_rooms():
+    level = (await Declared.settings()).level
+    if level == 77:
+        raise ValueError("the key is s3cret")
+    return [{"value": name, "label": name} for name in ("hall", f"room-{level}")]
+
+
+class Declared(App):
+    name = "dials"
+    navigation = ("dials",)
+
+    class Settings(AppSettings):
+        level: int = Field(default=1, title="Level", description="How loud it is.", lt=100)
+        unit: Literal[1, 10] = 1
+        room: Annotated[str, Choices(list_rooms)] = ""
+
+        def clean(self):
+            if self.level == 66:
+                raise ValueError("the key is s3cret")
+            if self.level == 13:
+                return {"level": f"13 of {self.unit} is unlucky"}
+            return {}
+"""
+DIALS_MODELS = """\
+from druks.db import StoredSubject
+from druks.durable.schemas import SubjectSummary
+from sqlalchemy.orm import Mapped
+
+from dials_code.app import Declared
+
+
+class Dial(StoredSubject):
+    level: Mapped[int]
+
+    @classmethod
+    async def list_summaries(cls, account):
+        level = (await Declared.settings()).level
+        return [SubjectSummary(id="1", key=f"level {level}")]
+"""
+DIALS_WORKFLOWS = """\
+from druks.contrib.software_factory.app import SoftwareFactory
+from druks.workflows import Gate, Workflow, step
+
+from dials_code.app import Declared
+from dials_code.models import Dial
+
+
+class Turned(Gate):
+    name = "turned"
+
+
+class Turn(Workflow):
+    subject = Dial
+
+    async def run_multistep(self) -> dict:
+        before = await self.read()
+        await Turned.wait()
+        return {"before": before, "step": await self.read(), "body": await read_level()}
+
+    @step
+    async def read(self) -> int:
+        return await read_level()
+
+
+async def read_level() -> int:
+    return (await Declared.settings()).level
+
+
+class ReadOthers(Workflow):
+    async def run_multistep(self) -> None:
+        await SoftwareFactory.settings()
+"""
+DIALS_ROUTES = """\
+from fastapi import APIRouter
+
+from dials_code.app import Declared
+
+router = APIRouter(prefix="/reads")
+
+
+@router.get("/level", operation_id="read_dials_level")
+async def read_level() -> int:
+    return (await Declared.settings()).level
+"""
+DIALS_PAGES = """\
+from druks import ui
+
+from dials_code.app import Declared
+
+
+@ui.page("/")
+async def dials():
+    return ui.Page(f"Level {(await Declared.settings()).level}")
+"""
+DIALS_WEBHOOKS = """\
+from druks.webhooks import Webhook
+
+from dials_code.app import Declared
+
+
+class Turns(Webhook):
+    provider = "dials"
+    category = "turns"
+
+    async def request_is_authentic(self) -> bool:
+        return True
+
+    def get_delivery_key(self) -> None: ...
+
+    def get_action(self) -> str:
+        return "turn"
+
+    async def on_turn(self) -> dict:
+        return {"level": (await Declared.settings()).level}
+"""
+DIALS_SUBSCRIBERS = """\
+from druks.signals import subscribe
+
+from dials_code.app import Declared
+from dials_code.models import Dial
+
+
+@subscribe("dials.turned")
+async def save_level(**facts) -> None:
+    await Dial.create(level=(await Declared.settings()).level)
 """
 PROBE_WORKFLOWS = """\
 import asyncio
@@ -1736,7 +1896,7 @@ def apps_engine() -> Iterator[Engine]:
 
 @pytest.fixture(scope="module")
 def box(tmp_path_factory, apps_engine) -> Iterator[Box]:
-    """A box with Bulletin, the apps ``probe`` and ``diary``, and their tables."""
+    """A box with Bulletin, the apps ``probe``, ``dials`` and ``diary``, and their tables."""
     folder = tmp_path_factory.mktemp("runs")
     write_probe(folder / "site")
     write_app(folder / "site", "broken_import", workflows=BROKEN_WORKFLOWS)

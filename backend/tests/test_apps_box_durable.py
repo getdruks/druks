@@ -10,7 +10,7 @@ import socket
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from types import SimpleNamespace
@@ -32,6 +32,7 @@ from conftest import (
     snapshot_webhooks,
 )
 from dbos import DBOS, WorkflowStatus
+from druks import doctor
 from druks.accounts.context import (
     Delivery,
     current_account_id,
@@ -42,6 +43,7 @@ from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.api import runs
+from druks.apps.loader import mount
 from druks.apps_box import actions, events, routes, steps
 from druks.apps_box import client as box_client
 from druks.apps_box.apps import connect_box
@@ -49,7 +51,9 @@ from druks.apps_box.client import BoxClient
 from druks.apps_box.copies import read_run_copies
 from druks.apps_box.exceptions import BoxDownError
 from druks.apps_box.models import Action, Receipt
+from druks.chat.app import Chat
 from druks.chat.constants import CONVERSATION_HEADER
+from druks.chat.enums import MessageRole
 from druks.chat.models import Conversation, Message
 from druks.chat.workflows import ImproveInstructions
 from druks.database import configure_session, get_session, session_scope
@@ -119,6 +123,7 @@ from druks.workflows import (
 )
 from druks.workspaces import RepoWorkspace
 from fastapi import FastAPI, HTTPException
+from httpx import Response
 from sqlalchemy import NullPool, create_engine, delete, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
@@ -443,6 +448,227 @@ async def test_an_operator_changes_the_settings_of_a_workflow_of_the_box(
     assert counter.read() == 80
     await save(size=None, unit=None)
     assert await read() == {}
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def dials(engine, client):
+    """The settings of ``dials``: ``save`` them as an admin does on the Settings page, and
+    ``read`` what core stores."""
+
+    async def save(**changes) -> object:
+        return await client.patch("/api/settings/apps", json={"appSettings": {"dials": changes}})
+
+    async def read() -> dict:
+        async with get_session(engine) as session:
+            return await SettingsOverride.get_app_overrides(session, "dials")
+
+    async with session_scope(engine) as session:
+        await (await Account.get_or_create(session, "admin@example.com")).set_role(Role.ADMIN)
+    client.headers[IDENTITY_HEADER] = "admin@example.com"
+    yield SimpleNamespace(save=save, read=read, app=get_app("dials"))
+    async with session_scope(engine) as session:
+        for field in ("level", "unit", "room"):
+            await SettingsOverride.set_app_setting(session, "dials", field, None, is_secret=False)
+
+
+async def test_each_part_of_an_app_of_the_box_reads_a_changed_setting(
+    engine, client, apps_engine, dials
+):
+    assert (await client.get("/api/dials/reads/level")).json() == 1
+
+    saved = await dials.save(level=5)
+
+    assert saved.status_code == 200, saved.text
+    assert (await client.get("/api/dials/reads/level")).json() == 5
+    assert (await client.get("/api/dials/pages")).json()["title"] == "Level 5"
+    board = await client.get("/api/dials/dial")
+    assert "level 5" in board.text
+    assert (await client.post("/_external/dials/turns", json={})).json() == {"level": 5}
+    async with session_scope(engine):
+        await publish("dials.turned")
+    await wait_for_jobs()
+    with apps_engine.connect() as connection:
+        assert connection.scalars(text("SELECT level FROM dials_dial")).all() == [5]
+
+
+async def test_a_step_reads_a_setting_that_changed_in_a_wait_and_the_body_the_old_one(
+    engine, dials
+):
+    await dials.save(level=5)
+    run_id = await start(engine, "dials.turn", {"type": "dial", "id": "1"})
+    asked = await park(engine, run_id, "turned")
+    await dials.save(level=7)
+    await asked.resume()
+
+    run = await wait_for(engine, run_id, RunState.FINISHED, RunState.FAILED)
+
+    assert await get_output(run) == {"before": 5, "step": 7, "body": 5}
+
+
+async def test_an_app_of_the_box_reads_no_settings_of_another_app(engine):
+    run = await run_to_end(engine, "dials.read_others")
+
+    assert "The settings of the app software_factory are not available here" in run.failure
+
+
+async def test_an_admin_changes_the_settings_of_an_app_of_the_box(client, dials):
+    saved = await dials.save(level=5, unit="10", room="room-5")
+
+    assert saved.status_code == 200, saved.text
+    [entry] = [app for app in saved.json()["apps"] if app["name"] == "dials"]
+    fields = {field["name"]: field for field in entry["settings"]}
+    level = fields["level"]
+    assert (level["label"], level["value"], level["default"]) == ("Level", 5, 1)
+    # The form sends the text of a choice, and the box gives the value of the Literal.
+    stored = {"level": 5, "unit": 10, "room": "room-5"}
+    assert await dials.read() == stored
+    choices = await client.get("/api/settings/apps/choices?app=dials")
+    assert [choice["value"] for choice in choices.json()["room"]] == ["", "hall", "room-5"]
+
+    for changes, reason in (
+        ({"level": 100}, "level: Input should be less than 100"),
+        ({"room": "room-1"}, "'room-1' is not one of the listed choices"),
+        ({"level": 13}, "{'dials': {'level': '13 of 10 is unlucky'}}"),
+        ({"depth": 3}, "dials has no setting 'depth'"),
+    ):
+        refused = await dials.save(**changes)
+        assert (refused.status_code, reason in str(refused.json()["detail"])) == (422, True), reason
+    assert await dials.read() == stored
+
+
+async def test_settings_that_the_box_cannot_check_do_not_change(client, dials, monkeypatch):
+    await dials.save(level=5)
+    # The error of the code can hold a secret, so the answer has only its type.
+    failed = "The settings of the app dials failed: its own code raised ValueError"
+    refused = await dials.save(level=66)
+    assert (refused.status_code, failed in refused.json()["detail"]) == (502, True)
+    assert "s3cret" not in refused.text
+    assert await dials.read() == {"level": 5}
+    await dials.save(level=77)
+    for answer in (
+        await dials.save(room="hall"),
+        await client.get("/api/settings/apps/choices?app=dials"),
+    ):
+        assert (answer.status_code, failed in answer.json()["detail"]) == (502, True)
+
+    down = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r1", secret=SECRET)
+    monkeypatch.setattr(dials.app, "box", down)
+    for answer in (
+        await dials.save(level=6),
+        await dials.save(level=None),
+        await client.get("/api/settings/apps/choices?app=dials"),
+    ):
+        assert (answer.status_code, "does not answer now" in answer.text) == (503, True)
+    shown = (await client.get("/api/settings/apps")).json()["apps"]
+    [entry] = [app for app in shown if app["name"] == "dials"]
+    assert entry["settings"][0]["value"] == 77
+    assert await dials.read() == {"level": 77}
+
+
+async def test_the_tools_card_shows_and_saves_a_setting_of_an_app_of_the_box(
+    engine, dials, monkeypatch
+):
+    api = make_api()
+    mount(api, Chat, Chat.discover())
+    async with session_scope(engine) as session:
+        admin = await Account.get_or_create(session, "admin@example.com")
+        onboarding = await Conversation.create_onboarding(session, account_id=admin.id)
+
+    def describe(field: str, value: int | str) -> dict:
+        return {
+            "services": [{"slug": "github", "is_required": False, "purpose": "Read."}],
+            "settings": [{"app": "dials", "field": field, "value": value}],
+        }
+
+    async def connect(field: str, value: int | str) -> Response:
+        """Make the card, as the agent of the chat does."""
+        headers = {CONVERSATION_HEADER: onboarding.id}
+        return await client.put(
+            "/api/chat/onboarding/tools", json=describe(field, value), headers=headers
+        )
+
+    async with asgi_client(api) as client:
+        client.headers[IDENTITY_HEADER] = "admin@example.com"
+        made = await connect("level", 13)
+        assert made.status_code == 200, made.text
+        too_high = await connect("level", 100)
+        unknown = await connect("depth", 1)
+        # Another setting of the card can bring the choice, so only the save checks it.
+        assert (await connect("room", "room-9")).status_code == 200
+        text_value = await connect("unit", "10")
+        assert (text_value.status_code, "takes 10, and not '10'" in text_value.text) == (422, True)
+        assert (too_high.status_code, "less than 100" in too_high.text) == (422, True)
+        assert (unknown.status_code, "no setting depth" in unknown.text) == (422, True)
+
+        cards = {}
+        async with session_scope(engine) as session:
+            conversation = await session.get_one(Conversation, onboarding.id)
+            for level in (13, 9):
+                call = {
+                    "toolCallId": "connect",
+                    "title": "mcp__druks__chat_connect",
+                    "_meta": {"claudeCode": {"toolName": "mcp__druks__chat_connect"}},
+                    "rawInput": describe("level", level),
+                    "textOffset": 0,
+                }
+                card = await conversation.create_message(
+                    session,
+                    "Connect these.",
+                    role=MessageRole.ASSISTANT,
+                    tool_calls=[call],
+                    harness="claude",
+                )
+                cards[level] = card.id
+
+        async def save(level: int) -> Response:
+            path = f"/api/chat/onboarding/tools/{cards[level]}/settings"
+            return await client.put(path, json={"app": "dials", "field": "level"})
+
+        unlucky = await save(13)
+        assert (unlucky.status_code, unlucky.json()["detail"]) == (
+            422,
+            {"level": "13 of 1 is unlucky"},
+        )
+        with monkeypatch.context() as outage:
+            down = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r1", secret=SECRET)
+            outage.setattr(dials.app, "box", down)
+            assert (await save(9)).status_code == 503
+            assert (await connect("level", 9)).status_code == 503
+            shown = await client.get(f"/api/chat/pages/tools/{cards[9]}")
+        assert await dials.read() == {}
+        assert "Level: 9" in shown.text and "Saved" not in shown.text
+
+        assert (await save(9)).status_code == 204
+        assert await dials.read() == {"level": 9}
+        assert "Saved" in (await client.get(f"/api/chat/pages/tools/{cards[9]}")).text
+
+
+async def test_the_doctor_checks_the_settings_of_an_app_of_the_box(
+    engine, dials, tmp_path, monkeypatch
+):
+    @asynccontextmanager
+    async def get_engine(settings):
+        yield engine
+
+    monkeypatch.setattr(doctor, "_check_engine", get_engine)
+    monkeypatch.setattr(doctor, "iter_apps", lambda: [dials.app])
+
+    async def check() -> tuple[bool, str]:
+        [result] = await doctor.check_apps(get_settings())
+        return result.ok, result.detail
+
+    assert await check() == (True, "coherent")
+    async with session_scope(engine) as session:
+        await SettingsOverride.set_app_setting(session, "dials", "level", 13, is_secret=False)
+        await SettingsOverride.set_app_setting(session, "dials", "room", "attic", is_secret=False)
+    assert await check() == (
+        False,
+        "Level: 13 of 1 is unlucky; room: 'attic' is not one of the listed choices",
+    )
+    down = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r1", secret=SECRET)
+    monkeypatch.setattr(dials.app, "box", down)
+    is_ok, detail = await check()
+    assert (is_ok, "check raised: ConnectError" in detail) == (False, True)
 
 
 async def test_a_run_of_a_file_reads_when_the_run_before_it_started(engine, place):
@@ -2478,7 +2704,8 @@ async def test_core_sends_what_its_last_answer_names(engine, ana, account_id):
         {"op": "call", "result": None},
     ):
         call = {"subject": None, "input": {}, "history": [answer]}
-        copies = await read_run_copies(run, call)
+        async with get_session(engine) as session:
+            copies = await read_run_copies(session, run, call)
         found.append(
             (
                 {account["username"] for account in copies["accounts"]},
