@@ -1188,11 +1188,18 @@ export interface AgentChannelInput {
   connectionId: string | null
   sid?: string
   instructions: string
+  guestApps?: string[]
 }
 
 export interface AgentChannel extends AgentChannelInput {
   id: string
   name: string
+  guestApps: string[]
+}
+
+export interface GuestApp {
+  name: string
+  title: string
 }
 
 export interface AgentRoom {

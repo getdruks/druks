@@ -34,7 +34,7 @@ from druks.manifests import folder, spec
 from druks.manifests.constants import FOLDER_LOCK
 from druks.models import Model
 from druks.prompts.resolver import render_prompt
-from druks.registry import channel_registry
+from druks.registry import app_registry, channel_registry
 from druks.schedules.models import Schedule
 from druks.services.sign_ins import list_sign_in_names
 from druks.settings import get_settings
@@ -42,6 +42,7 @@ from druks.skills.models import Skill
 from druks.user_settings.models import InstallationSettings
 
 if TYPE_CHECKING:
+    from druks.apps import App
     from druks.lessons.models import Lesson
     from druks.workflows import Workflow
 
@@ -64,6 +65,19 @@ class AgentChannel(Model, Uuid7Pk):
         ForeignKey("vault.id", ondelete="RESTRICT"), unique=True
     )
     instructions: Mapped[str] = mapped_column(sqlalchemy.Text, default="", server_default="")
+    guest_apps: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
+
+    @staticmethod
+    def list_guest_apps() -> list[type["App"]]:
+        """The apps that a channel can name: each has a record with a guest field."""
+        return [app for app in app_registry.all() if app.has_app_file and app.guest_operations]
+
+    @property
+    def installed_guest_apps(self) -> list[type["App"]]:
+        # A named app that is gone, or that lost its guest field, gives a guest nothing.
+        return [app for app in self.list_guest_apps() if app.name in self.guest_apps]
 
 
 class Agent(Model, Uuid7Pk, SoftDelete):
@@ -233,7 +247,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             select(cls).where(cls.is_active, cls.kind == AgentKind.PUBLISHED, cls.slug == slug)
         )
 
-    def get_channel(self, source: ConversationSource) -> AgentChannel | None:
+    def get_channel(self, source: str) -> AgentChannel | None:
         return next((channel for channel in self.channels if channel.source == source), None)
 
     @classmethod
@@ -752,6 +766,12 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         requested = {values["source"]: dict(values) for values in channels}
         if len(requested) != len(channels):
             raise ValidationError("Two channels have the same source. Choose one.")
+        # A read gives only the apps that are installed. A save that sends them back
+        # changes nothing, so the channel keeps the name of an app that is gone.
+        for source in requested.keys() & saved.keys():
+            installed = [app.name for app in saved[source].installed_guest_apps]
+            if requested[source].get("guest_apps") == installed:
+                del requested[source]["guest_apps"]
         is_changed = saved.keys() != requested.keys() or any(
             name == "sid" or getattr(saved[source], name) != value
             for source, values in requested.items()
@@ -760,6 +780,13 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         if is_changed and not editor.is_admin:
             raise PermissionDenied("Only an admin can change an agent's channels.")
         for source, values in requested.items():
+            if names := values.get("guest_apps"):
+                available = {app.name for app in AgentChannel.list_guest_apps()}
+                for name in names:
+                    if name not in available:
+                        raise ValidationError(
+                            f"Guests cannot use {name!r}. Choose an app with a guest field."
+                        )
             if values.get("room_id"):
                 if self.is_private:
                     raise ValidationError("Only an agent for Everyone can have a Slack channel.")

@@ -15,7 +15,7 @@ import { AgentEditorPage } from './AgentEditorPage'
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const member: Account = { id: 'member', username: 'member@example.com', isDefault: false, role: 'member' }
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
-const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channels: [{ id: 'room', source: 'slack', roomId: 'C1', connectionId: null, instructions: '', name: '#security' }], parentId: null, fileName: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', workflows: [] }
+const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channels: [{ id: 'room', source: 'slack', roomId: 'C1', connectionId: null, instructions: '', guestApps: [], name: '#security' }], parentId: null, fileName: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', workflows: [] }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600 }
 
@@ -68,6 +68,7 @@ beforeEach(() => {
     { id: 'C3', name: 'sales', agentId: null, agentName: null },
   ])
   vi.spyOn(api, 'getAppSettings').mockResolvedValue({ allowedEfforts: [], channels: [], apps: [] })
+  vi.spyOn(api, 'guestApps').mockResolvedValue([])
   vi.spyOn(api, 'unlinkedNumbers').mockResolvedValue([])
   vi.spyOn(api, 'agents').mockResolvedValue([])
   vi.spyOn(api, 'agentUsage').mockResolvedValue({
@@ -484,6 +485,7 @@ it('keeps edits on all three tabs for one save and keeps the other search parame
   fireEvent.click(screen.getByRole('button', { name: 'Edit Slack' }))
   const dialog = screen.getByRole('dialog', { name: 'Edit the Slack channel' })
   expect(within(dialog).queryByLabelText('Channel')).toBeNull()
+  expect(within(dialog).queryByText('Apps a guest can use')).toBeNull()
   fireEvent.change(within(dialog).getByLabelText(/Instructions for this channel/), { target: { value: 'Use threads.' } })
   fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
   expect(screen.getByText('Unsaved changes: name, skills, channels')).toBeTruthy()
@@ -493,7 +495,7 @@ it('keeps edits on all three tabs for one save and keeps the other search parame
   await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
   expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({
     name: 'Proofreader', skills: [],
-    channels: [{ source: 'slack', roomId: 'C1', connectionId: null, instructions: 'Use threads.' }],
+    channels: [{ source: 'slack', roomId: 'C1', connectionId: null, instructions: 'Use threads.', guestApps: [] }],
   }))
 })
 
@@ -519,6 +521,7 @@ it('shows members the channels without admin controls', async () => {
   expect(screen.queryByRole('button', { name: 'Add channel' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Edit Slack' })).toBeNull()
   expect(api.agentRooms).not.toHaveBeenCalled()
+  expect(api.guestApps).not.toHaveBeenCalled()
   expect(api.getAppSettings).not.toHaveBeenCalled()
 })
 
@@ -554,23 +557,57 @@ it('lets an admin give an agent a public number that no other agent answers', as
     { ...number, id: 'N2', number: '+41000000002', name: null },
   ])
   vi.mocked(api.agents).mockResolvedValue([{ ...agent, id: 'agent-2', name: 'Writer', channels: [
-    { id: 'number', source: 'whatsapp', roomId: null, connectionId: 'N1', name: '+41000000001', instructions: '' },
+    { id: 'number', source: 'whatsapp', roomId: null, connectionId: 'N1', name: '+41000000001', instructions: '', guestApps: [] },
   ] }])
   const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
   renderEditor(admin, agent.id, '?tab=channels')
   fireEvent.click(await screen.findByRole('button', { name: 'Add channel' }))
   const dialog = screen.getByRole('dialog', { name: 'Add a channel' })
   expect(within(dialog).getByLabelText('Channel')).toHaveProperty('value', 'whatsapp')
+  expect(await within(dialog).findByText('No app has a record for guests.')).toBeTruthy()
   expect(within(dialog).getByRole('option', { name: '+41000000001 · Support · Writer answers there' })).toHaveProperty('disabled', true)
   fireEvent.change(within(dialog).getByLabelText('Number'), { target: { value: 'N2' } })
   fireEvent.click(within(dialog).getByRole('button', { name: 'Add channel' }))
   expect(screen.getByText('· 2 of 2')).toBeTruthy()
+  expect(screen.getByText('Answers anyone who writes to this number. A guest can use no app. The Bot of this number keeps its own tools.')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Add channel' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ channels: [
-    { source: 'slack', roomId: 'C1', connectionId: null, instructions: '' },
+    { source: 'slack', roomId: 'C1', connectionId: null, instructions: '', guestApps: [] },
     { source: 'whatsapp', roomId: null, connectionId: 'N2', instructions: '' },
   ] })))
+})
+
+it('lets an admin choose the apps guests can use on a phone number', async () => {
+  vi.mocked(api.unlinkedNumbers).mockResolvedValue([{ sid: 'PN1', number: '+15550100' }])
+  vi.mocked(api.guestApps).mockResolvedValue([
+    { name: 'book_room', title: 'Book Room' },
+    { name: 'loans', title: 'Loans' },
+  ])
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  renderEditor(admin, agent.id, '?tab=channels')
+  fireEvent.click(await screen.findByRole('button', { name: 'Add channel' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Add a channel' }))
+  fireEvent.change(dialog.getByLabelText('Number'), { target: { value: 'PN1' } })
+  expect(dialog.getByText("On this number, Reviewer works as the number's own account: no sign-ins, and a guest sees only their own rows.")).toBeTruthy()
+  const apps = within(dialog.getByRole('group', { name: 'Apps a guest can use' }))
+  expect(apps.getByText('A guest reaches no app.')).toBeTruthy()
+  fireEvent.click(await apps.findByRole('checkbox', { name: /Book Room/ }))
+  expect(apps.getByText('1 of 2')).toBeTruthy()
+  expect(apps.getByText('A guest reaches 1 app, and no other.')).toBeTruthy()
+  fireEvent.click(apps.getByRole('checkbox', { name: /Loans/ }))
+  expect(apps.getByText('A guest reaches 2 apps, and no other.')).toBeTruthy()
+  fireEvent.click(dialog.getByRole('button', { name: 'Add channel' }))
+  expect(screen.getByText('Answers anyone who calls this number. A guest can use Book Room and Loans.')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit Phone' }))
+  const edit = within(screen.getByRole('dialog', { name: 'Edit the phone number' }))
+  fireEvent.click(edit.getByRole('checkbox', { name: /Loans/ }))
+  fireEvent.click(edit.getByRole('button', { name: 'Done' }))
+  expect(screen.getByText('Answers anyone who calls this number. A guest can use Book Room.')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ channels: expect.arrayContaining([
+    expect.objectContaining({ sid: 'PN1', guestApps: ['book_room'] }),
+  ]) })))
 })
 
 it('lets an admin add a phone number and instructions and shows a refused save', async () => {
@@ -589,7 +626,7 @@ it('lets an admin add a phone number and instructions and shows a refused save',
 
   const phone = within(screen.getByText('Phone').closest('li')!)
   expect(phone.getByText('+15550100')).toBeTruthy()
-  expect(phone.getByText('Answers anyone who calls this number.')).toBeTruthy()
+  expect(phone.getByText('Answers anyone who calls this number. A guest can use no app.')).toBeTruthy()
   expect(phone.getByText('“Ask for the date.”')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   expect(await screen.findByRole('alert')).toHaveProperty('textContent', refusal)
@@ -599,7 +636,7 @@ it('lets an admin add a phone number and instructions and shows a refused save',
 })
 
 it('keeps the linked number when an admin switches back to it before saving', async () => {
-  const phone = { id: 'phone', source: 'call' as const, roomId: null, connectionId: 'N1', name: '+15550100', instructions: '' }
+  const phone = { id: 'phone', source: 'call' as const, roomId: null, connectionId: 'N1', name: '+15550100', instructions: '', guestApps: ['book_room'] }
   vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [phone] })
   vi.mocked(api.unlinkedNumbers).mockResolvedValue([{ sid: 'PN2', number: '+15550101' }])
   const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
@@ -614,7 +651,7 @@ it('keeps the linked number when an admin switches back to it before saving', as
   fireEvent.click(dialog.getByRole('button', { name: 'Done' }))
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ channels: [
-    { source: 'call', roomId: null, connectionId: 'N1', instructions: 'Be brief.' },
+    { source: 'call', roomId: null, connectionId: 'N1', instructions: 'Be brief.', guestApps: ['book_room'] },
   ] })))
 })
 

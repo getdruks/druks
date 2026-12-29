@@ -1701,6 +1701,7 @@ does not start. See
 ### A guest in a row
 
 A guest is a person outside the team who writes to a number or calls it.
+An admin chooses [the apps a guest can use](chat.md#apps-a-guest-can-use) on each number.
 Give the record one field of type `guest` to identify the person who owns a row.
 
 ```yaml

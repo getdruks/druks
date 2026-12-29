@@ -294,7 +294,13 @@ async def test_a_save_replaces_the_agents_channels(tmp_path: Path, druks_db, mon
         cleared = client.get(url, headers=headers)
 
     assert saved["channels"] == [
-        {**channel, "id": agent["channels"][0]["id"], "name": "#desk", "connectionId": None}
+        {
+            **channel,
+            "id": agent["channels"][0]["id"],
+            "name": "#desk",
+            "connectionId": None,
+            "guestApps": [],
+        }
     ]
     assert cleared.json()["channels"] == []
 

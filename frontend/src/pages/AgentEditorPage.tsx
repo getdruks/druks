@@ -4,6 +4,7 @@ import { ArrowLeft, BookOpen, Hash, Image, Info, Lock, MessageCircle, Phone, Plu
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api, ApiError } from '../api/client'
+import { appLabel } from '../apps/registry'
 import { chatApi } from '../chat/api'
 import type { Account, Agent, AgentBilling, AgentChannelInput, AgentDraft, AgentListEntry, AgentService, AgentUsage, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
@@ -34,13 +35,15 @@ const CHANNEL_SOURCES = [
   { source: 'whatsapp', name: 'WhatsApp', icon: MessageCircle, edit: 'Edit the WhatsApp number', answers: 'Answers anyone who writes to this number.' },
   { source: 'call', name: 'Phone', icon: Phone, edit: 'Edit the phone number', answers: 'Answers anyone who calls this number.' },
 ] as const
+// A WhatsApp number belongs to a public Bot, and a guest keeps the tools of that Bot.
+const BOT_TOOLS_NOTE = ' The Bot of this number keeps its own tools.'
 
 function channelAddress({ roomId, connectionId, sid }: AgentChannelInput) {
   return roomId ?? connectionId ?? sid
 }
 
-function channelInput({ source, roomId, connectionId, instructions }: AgentChannelInput) {
-  return { source, roomId, connectionId, instructions }
+function channelInput({ source, roomId, connectionId, instructions, guestApps }: AgentChannelInput) {
+  return { source, roomId, connectionId, instructions, guestApps }
 }
 
 function billingText(billing: AgentBilling, isPrivate: boolean, viewerId: string, becomesPrivate: boolean) {
@@ -194,6 +197,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     queryKey: ['agentRooms'], queryFn: api.agentRooms, enabled: canEditChannels, retry: false,
   })
   const appsQuery = useQuery({ queryKey: ['appSettings'], queryFn: api.getAppSettings, enabled: canEditChannels })
+  const guestApps = useQuery({ queryKey: ['guestApps'], queryFn: api.guestApps, enabled: canEditChannels })
   const agentsQuery = useQuery({ queryKey: ['agents'], queryFn: api.agents })
   const agents = agentsQuery.data ?? []
   const childCount = agent ? agents.filter((other) => other.parentId === agent.id).length : 0
@@ -246,6 +250,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const editing = channels.find((entry) => entry.source === channel?.source)
   const isSlack = channel?.source === 'slack'
   const isPhone = channel?.source === 'call'
+  const chosenApps = channel?.guestApps ?? []
   const addressId = channel && channelAddress(channel)
   const originalAddressId = editing && channelAddress(editing)
   const channelChoices = channel ? addresses[channel.source] : []
@@ -640,12 +645,16 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               <ul className="agents-channels">
                 {CHANNEL_SOURCES.map(({ source, name, icon: Icon, answers }) => {
                   const entry = channels.find((item) => item.source === source)
-                  return entry && (
+                  if (!entry) return null
+                  const titles = (entry.guestApps ?? []).map((name) =>
+                    guestApps.data?.find((app) => app.name === name)?.title ?? appLabel(name))
+                  const apps = new Intl.ListFormat('en-GB').format(titles)
+                  return (
                     <li key={source}>
                       <Icon size={18} aria-hidden="true" />
                       <div>
                         <p><strong>{name}</strong> {channelName(entry)}</p>
-                        <p>{answers}</p>
+                        <p>{answers}{source !== 'slack' && ` A guest can use ${apps || 'no app'}.`}{source === 'whatsapp' && BOT_TOOLS_NOTE}</p>
                         <p>{entry.instructions ? `“${entry.instructions}”` : 'No instructions for this channel.'}</p>
                       </div>
                       {isAdmin && <Button variant="quiet" size="compact" aria-label={`Edit ${name}`} disabled={busy} onClick={() => setChannel(entry)}>Edit</Button>}
@@ -673,6 +682,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
       {channel && (
         <Dialog
           title={editing ? CHANNEL_SOURCES.find(({ source }) => source === editing.source)!.edit : 'Add a channel'}
+          description={isPhone ? `Anyone who calls this number talks to ${draft.name || 'this agent'}.` : undefined}
           submit={editing ? 'Done' : 'Add channel'}
           busy={busy}
           disabled={!addressId || (selectedAddress ? Boolean(selectedAddress.holder) : addressId !== originalAddressId)}
@@ -719,7 +729,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
             </Select>
             <span className="druks-field-help">{isSlack
               ? 'In this channel, a message to @Druks that names no other agent goes to this agent.'
-              : isPhone ? `Anyone who calls this number talks to ${draft.name || 'this agent'}.`
+              : isPhone ? `On this number, ${draft.name || 'this agent'} works as the number's own account: no sign-ins, and a guest sees only their own rows.`
               : "Each person who writes to this public Bot's number talks to this agent."}</span>
           </div>
           <div className="druks-field-group agents-field">
@@ -729,6 +739,32 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               ? "A voice model speaks on a call. It reads the agent's instructions and these."
               : 'The agent reads these after its own instructions, only on this channel.'}</span>
           </div>
+          {!isSlack && (
+            <section className="agents-pick-group" role="group" aria-labelledby="guest-apps">
+              <h3><span id="guest-apps">Apps a guest can use</span>{guestApps.data && <span>{chosenApps.length} of {guestApps.data.length}</span>}</h3>
+              {guestApps.isPending && <p role="status">Loading apps…</p>}
+              {guestApps.isError && <p role="alert">Could not load apps. <Button size="compact" onClick={() => void guestApps.refetch()}>Try again</Button></p>}
+              {guestApps.data?.length === 0 && <p role="status">No app has a record for guests.</p>}
+              {guestApps.data?.map((app) => (
+                <label className="agents-pick" key={app.name}>
+                  <input
+                    className="druks-checkbox"
+                    type="checkbox"
+                    checked={chosenApps.includes(app.name)}
+                    onChange={(event) => {
+                      const names = event.target.checked ? [...chosenApps, app.name] : chosenApps.filter((name) => name !== app.name)
+                      setChannel({ ...channel, guestApps: names })
+                    }}
+                  />
+                  <strong>{app.title}</strong>
+                  <span>{appsQuery.data?.apps.find((entry) => entry.name === app.name)?.description}</span>
+                </label>
+              ))}
+              <span className="druks-field-help">{chosenApps.length
+                ? `A guest reaches ${chosenApps.length} ${chosenApps.length === 1 ? 'app' : 'apps'}, and no other.`
+                : 'A guest reaches no app.'}{channel.source === 'whatsapp' && BOT_TOOLS_NOTE}</span>
+            </section>
+          )}
         </Dialog>
       )}
       {servicesOpen && <ServicesDialog services={services} chosen={draft.services} name={draft.name || 'The agent'} onChange={(chosen) => change({ services: chosen })} onClose={() => setServicesOpen(false)} />}

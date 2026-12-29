@@ -41,6 +41,8 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Added
 
+- On **Channels**, an admin can choose the apps a guest can use on each
+  WhatsApp or phone number of an agent. A guest reaches only their own rows.
 - An admin can give an agent a Twilio phone number on **Channels**. Anyone
   who calls the number talks to the agent. The agent needs no app or Bot.
 - A field of a record in an App file can have the type `guest`. It holds the

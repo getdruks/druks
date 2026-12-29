@@ -96,6 +96,35 @@ def is_visible_to_guest(
     return false()
 
 
+def list_record_actions(
+    record: spec.Record, records: dict[str, spec.Record], subjects: set[str]
+) -> list[str]:
+    actions = []
+    if record.name in subjects and not record.saves:
+        actions.append("add")
+    if list_edit_entries(record, records):
+        actions.append("edit")
+    if record.name in subjects:
+        actions.append("remove")
+    return [*actions, "list"]
+
+
+def list_guest_operations(manifest: spec.App) -> list[str]:
+    """The ids of the operations of ``manifest`` that a guest can use: the actions of
+    each record with a guest field, and the start of each workflow on such a record."""
+    records = {record.name: record for record in manifest.records}
+    guest_records = [record for record in manifest.records if record.guest_field]
+    operations = [
+        get_record_operation(action, record)
+        for record in guest_records
+        for action in list_record_actions(record, records, manifest.subjects)
+    ]
+    for workflow in manifest.workflows:
+        if workflow.runs.on_demand and records.get(workflow.record) in guest_records:
+            operations.append(get_start_operation(workflow))
+    return operations
+
+
 def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
     """The actions of the App file of ``app``. A record that a workflow of the file works
     on has an add and a remove. A record with ``saves`` has no add, because only its
@@ -108,11 +137,12 @@ def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
     records = {record.name: record for record in manifest.records}
     subjects = manifest.subjects
     for record in manifest.records:
-        if record.name in subjects and not record.saves:
+        actions = list_record_actions(record, records, subjects)
+        if "add" in actions:
             declare_add(router, app, record, manifest, records)
-        if list_edit_entries(record, records):
+        if "edit" in actions:
             declare_edit(router, app, record, manifest, records)
-        if record.name in subjects:
+        if "remove" in actions:
             declare_remove(router, app, record, manifest, records)
         declare_list(router, app, record, records)
     for workflow in manifest.workflows:

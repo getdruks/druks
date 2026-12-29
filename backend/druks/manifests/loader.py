@@ -142,6 +142,7 @@ def declare_app(
             "package": package,
             "has_app_file": True,
             "manifest": manifest,
+            "guest_operations": actions.list_guest_operations(manifest),
             "_get_action_routes": classmethod(lambda app: actions.get_routes(app, manifest)),
             "discover": classmethod(pages.discover),
             "on_startup": classmethod(steps.set_held_timers),
