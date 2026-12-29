@@ -149,6 +149,8 @@ class File:
     def get_signed_url(self) -> str:
         """A link that opens this file with no sign-in, for ``SIGNED_URL_LIFETIME``. A step
         gives it to a provider that reads the file from its address."""
+        # The key of the box is another one, so its signature would open nothing.
+        _check_contents_are_here()
         base = get_settings().urls.webhook_base
 
         if not base:
