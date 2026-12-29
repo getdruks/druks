@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
@@ -5,6 +6,7 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, WebSocket
+from fastapi.websockets import WebSocketState
 from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -223,7 +225,20 @@ async def login_window_socket(websocket: WebSocket, profile_id: str) -> None:
             "No sign-in window is open for this profile. Reload the page to open a new one.",
         )
         return
-    await stream_screen(websocket, window.host_id)
+    try:
+        async with asyncio.timeout(window.seconds_left):
+            await stream_screen(websocket, window.host_id)
+    except TimeoutError:
+        reason = (
+            "This sign-in window waited too long, and Druks closed it. Reload the page to "
+            "open a new one."
+        )
+        logger.warning(
+            "Closed the sign-in window socket of browser profile %s: %s", profile_id, reason
+        )
+        if websocket.application_state == WebSocketState.CONNECTING:
+            await websocket.accept()
+        await websocket.close(code=1008, reason=reason)
 
 
 async def _refuse_login_window(websocket: WebSocket, profile_id: str, reason: str) -> None:

@@ -45,9 +45,11 @@ ELEMENT_NAME_MAX_LENGTH = 80
 # The keys that a recording names. Any other key can be a letter of a password.
 NAMED_KEYS = ("Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown")
 
-# A login window keeps only this Redis record; if the operator walks away it
-# lapses and the container's own lease reaps the browser — nothing sweeps.
+# A login window keeps only this Redis record. It lapses 30 minutes after the window
+# opens. The lease of the window's box ends one minute later, so Drukbox reaps the box
+# then, and a record never names a reaped box.
 LOGIN_WINDOW_TTL_SECONDS = 30 * 60
+LOGIN_WINDOW_LEASE_SECONDS = LOGIN_WINDOW_TTL_SECONDS + 60
 LOGIN_WINDOW_KEY_PREFIX = "browser_login_window:"
 
 VNC_PORT = 5900

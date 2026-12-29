@@ -5,6 +5,7 @@ import shutil
 import signal
 import subprocess
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -12,6 +13,7 @@ import pytest
 from druks.accounts.dependencies import require_operator
 from druks.accounts.models import Account
 from druks.browser import login, sessions
+from druks.browser.constants import LOGIN_WINDOW_LEASE_SECONDS
 from druks.browser.enums import BrowserSessionStatus
 from druks.browser.exceptions import BrowserExportError, BrowserLoginWindowGoneError
 from druks.browser.login import LoginWindow, is_same_origin
@@ -66,11 +68,19 @@ class FakeSandboxClient:
         self.browsers: list[FakeSandbox] = []
         self.provisions: list[dict[str, str]] = []
         self.released: list[str] = []
+        self.expiries: dict[str, datetime] = {}
 
     async def provision(
         self, *, machine: Machine, template: str, egress: str, lease_seconds: int
     ) -> FakeSandbox:
-        self.provisions.append({"machine": machine, "template": template, "egress": egress})
+        self.provisions.append(
+            {
+                "machine": machine,
+                "template": template,
+                "egress": egress,
+                "lease_seconds": lease_seconds,
+            }
+        )
         browser = FakeSandbox(f"browser-{len(self.browsers) + 1}")
         self.browsers.append(browser)
         return browser
@@ -78,6 +88,9 @@ class FakeSandboxClient:
     @asynccontextmanager
     async def attach(self, *, host_id: str):
         yield next(browser for browser in self.browsers if browser.id == host_id)
+
+    async def set_expiry(self, *, host_id: str, expires_at: datetime) -> None:
+        self.expiries[host_id] = expires_at
 
     async def release(self, *, host_id: str) -> None:
         self.released.append(host_id)
@@ -436,16 +449,25 @@ async def test_login_launch_quotes_values_so_a_bad_one_cannot_inject(tmp_path, m
 async def test_open_seeds_a_blank_profile_and_records_the_container(window_runtime):
     client = window_runtime
     session = await create_session()
+    lease = timedelta(seconds=LOGIN_WINDOW_LEASE_SECONDS)
+    opened_after = datetime.now(UTC)
 
     await LoginWindow.open(session)
 
     browser = client.browsers[0]
+    # The box outlives the record, however long the browser took to start.
+    assert opened_after + lease <= client.expiries[browser.id] <= datetime.now(UTC) + lease
     assert "session-launch --headed >" in browser.launch_command
     state = json.loads(browser.files["/work/session/state.json"])
     assert state == {"cookies": [], "origins": []}
     assert (await LoginWindow.get_for_profile(session.id)).host_id == browser.id
     assert client.provisions == [
-        {"machine": Machine(provider="docker"), "template": "browser-template", "egress": "public"}
+        {
+            "machine": Machine(provider="docker"),
+            "template": "browser-template",
+            "egress": "public",
+            "lease_seconds": LOGIN_WINDOW_LEASE_SECONDS,
+        }
     ]
 
 

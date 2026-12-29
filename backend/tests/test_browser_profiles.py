@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 
@@ -8,12 +9,14 @@ from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.apps import App
 from druks.browser import routes
+from druks.browser.constants import LOGIN_WINDOW_KEY_PREFIX
 from druks.browser.enums import BrowserSessionStatus
 from druks.browser.models import BrowserPermission, BrowserProfile, BrowserState
 from druks.browser.sessions import BrowserSession
 from druks.chat.models import Conversation
 from druks.db import db_session
 from druks.models import Base
+from druks.redis import get_client
 from druks.testing import configure_app_for_test, make_settings
 from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
@@ -233,6 +236,44 @@ async def test_the_sign_in_window_socket_says_why_it_closes(people, member, capl
         f"Refused the sign-in window socket of browser profile {profile.id} from origin "
         "http://attacker.test: You opened Druks at an address that it does not expect."
         in caplog.text
+    )
+
+
+async def stream_until_cancelled(websocket, host_id) -> None:
+    await websocket.accept()
+    await asyncio.Event().wait()
+
+
+async def attach_until_cancelled(websocket, host_id) -> None:
+    """A slow attach: the time runs out before the socket is accepted."""
+    await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize("stream", [stream_until_cancelled, attach_until_cancelled])
+async def test_the_sign_in_window_socket_closes_when_the_window_waited_too_long(
+    people, member, caplog, monkeypatch, stream
+):
+    profile = await make_profile(member, "pad.example")
+    await get_client().set(
+        f"{LOGIN_WINDOW_KEY_PREFIX}{profile.id}", json.dumps({"host_id": "box-1"}), ex=1
+    )
+    monkeypatch.setattr(routes, "stream_screen", stream)
+
+    with (
+        people.websocket_connect(
+            f"/api/browsers/profiles/{profile.id}/login-window/ws", headers=as_person(member)
+        ) as ws,
+        pytest.raises(WebSocketDisconnect) as closed,
+    ):
+        ws.receive_text()
+
+    reason = (
+        "This sign-in window waited too long, and Druks closed it. Reload the page to open a "
+        "new one."
+    )
+    assert (closed.value.code, closed.value.reason) == (1008, reason)
+    assert (
+        f"Closed the sign-in window socket of browser profile {profile.id}: {reason}" in caplog.text
     )
 
 

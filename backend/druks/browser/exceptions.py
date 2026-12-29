@@ -216,4 +216,6 @@ class BrowserLoginWindowGoneError(BrowserApiError):
     status_code = 410
 
     def __init__(self) -> None:
-        super().__init__("This login window is no longer open.")
+        super().__init__(
+            "This sign-in window is no longer open. Reload the page to open a new one."
+        )
