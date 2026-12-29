@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 from collections.abc import AsyncIterable, AsyncIterator
 from typing import TYPE_CHECKING, BinaryIO
 
@@ -8,17 +9,23 @@ from pydantic_core import CoreSchema, core_schema
 
 from druks.core.models import uuid7_str
 from druks.db import db_session
-from druks.files.constants import FILE_URL_PREFIX, MAX_FILE_BYTES
+from druks.files.constants import FILE_URL_PREFIX, MAX_FILE_BYTES, PUBLIC_URL_LIFETIME
 from druks.files.exceptions import FileTooLargeError, FileUnavailableError
 from druks.files.models import FileRecord
 from druks.files.storage import get_file_storage
 from druks.models import Base
 from druks.sandbox.layout import get_files_root
+from druks.settings import get_settings
 
 if TYPE_CHECKING:
     from druks.sandbox.host import Host
 
 _FILE_PATH_DESCRIPTION = "Write the file in your workspace and report its path."
+
+
+def sign_file_url(file_id: str, expires: int) -> str:
+    key = get_settings().secrets_key.get_secret_value().encode()
+    return hmac.new(key, f"public-file:{file_id}:{expires}".encode(), hashlib.sha256).hexdigest()
 
 
 class File:
@@ -126,6 +133,18 @@ class File:
     @property
     def url(self) -> str:
         return f"{FILE_URL_PREFIX}{self.id}"
+
+    def get_public_url(self) -> str:
+        """Give a service a short-lived link to this file."""
+        base = get_settings().urls.webhook_base
+
+        if not base:
+            raise FileUnavailableError(
+                "Druks has no public address. Set urls.webhook_host or urls.endpoint."
+            )
+        expires = int((Base.utc_now() + PUBLIC_URL_LIFETIME).timestamp())
+        signature = sign_file_url(self.id, expires)
+        return f"{base}/_external/files/{self.id}?expires={expires}&signature={signature}"
 
     async def _open(self) -> BinaryIO:
         record = await db_session().get(FileRecord, self.id)

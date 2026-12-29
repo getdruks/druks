@@ -5,6 +5,7 @@ import time
 from datetime import UTC, datetime
 from importlib import import_module
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 from urllib.parse import parse_qsl, urlparse
 
 import httpx
@@ -13,6 +14,7 @@ import pytest
 from conftest import MANAGER_KEY, bind_ambient_session, connect_service
 from cryptography.hazmat.primitives.asymmetric import rsa
 from druks.db import db_session
+from druks.files import File
 from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -383,6 +385,112 @@ async def test_a_reply_from_an_account_that_instagram_does_not_cover_sends_nothi
         "that you manage, and install Instagram again."
     )
     assert meta.requests == []
+
+
+@pytest.mark.usefixtures("manager_keys")
+@pytest.mark.parametrize(
+    ("file", "cover"),
+    [
+        (File(id="shop", content_type="image/jpeg"), None),
+        (
+            File(id="shop", content_type="video/quicktime"),
+            File(id="cover", content_type="image/jpeg"),
+        ),
+    ],
+    ids=["picture", "reel"],
+)
+async def test_instagram_publishes_ready_media_with_the_key_of_its_comments(
+    installed, instagram, meta, published, file, cover, monkeypatch
+):
+    client = await instagram.get_client()
+    pause = AsyncMock()
+    monkeypatch.setattr("druks.services.meta.client.sleep", pause)
+    meta.answers = [
+        httpx.Response(200, json={"id": "123"}),
+        httpx.Response(200, json={"status_code": "IN_PROGRESS"}),
+        httpx.Response(200, json={"status_code": "FINISHED"}),
+        httpx.Response(200, json={"id": MEDIA}),
+        httpx.Response(
+            200,
+            json={
+                "id": MEDIA,
+                "permalink": "https://www.instagram.com/p/shop/",
+                "timestamp": "2026-12-18T09:05:02+0000",
+            },
+        ),
+    ]
+
+    result = await client.publish_post(ACCOUNT, "Our new shop", file, cover)
+
+    create, first, second, publish, read = meta.requests
+    assert (create.method, str(create.url)) == ("POST", f"{GRAPH}/{ACCOUNT}/media")
+    body = json.loads(create.content)
+    assert body["caption"] == "Our new shop"
+    if cover:
+        assert body["media_type"] == "REELS"
+        assert body["share_to_feed"]
+        assert body["video_url"].startswith("https://instance.test/_external/files/shop?")
+        assert body["cover_url"].startswith("https://instance.test/_external/files/cover?")
+    else:
+        assert body["image_url"].startswith("https://instance.test/_external/files/shop?")
+    for check in (first, second):
+        assert (check.method, str(check.url)) == ("GET", f"{GRAPH}/123?fields=status_code")
+    pause.assert_awaited_once_with(60)
+    assert (publish.method, str(publish.url)) == ("POST", f"{GRAPH}/{ACCOUNT}/media_publish")
+    assert json.loads(publish.content) == {"creation_id": "123"}
+    assert (read.method, read.url.path) == ("GET", f"/v27.0/{MEDIA}")
+    assert read.url.params["fields"] == "permalink,timestamp"
+    for request in meta.requests:
+        assert request.headers["Authorization"] == f"Bearer {TOKENS[ACCOUNT]}"
+
+    meta.answers = [httpx.Response(200, json={"timestamp": "2026-12-18T09:15:00+0000"})]
+    comment = commented()
+    async with asgi_client(configure_app_for_test(settings=installed)) as api:
+        await api.post(EVENTS, content=comment, headers=signed(comment))
+    [(_, facts)] = published
+    assert result == {
+        "live_post": facts["live_post"],
+        "url": "https://www.instagram.com/p/shop/",
+        "published_at": datetime(2026, 12, 18, 9, 5, 2, tzinfo=UTC),
+    }
+
+
+@pytest.mark.parametrize(
+    ("file", "cover", "reason"),
+    [
+        (None, None, "file"),
+        (File(content_type="image/png"), None, "image/png"),
+        (File(content_type="video/webm"), None, "video/webm"),
+        (File(content_type="video/mp4"), File(content_type="image/png"), "image/png"),
+    ],
+)
+async def test_instagram_refuses_invalid_media_before_it_creates_a_container(
+    installed, instagram, meta, file, cover, reason
+):
+    client = await instagram.get_client()
+    with pytest.raises(MetaError, match=reason):
+        await client.publish_post(ACCOUNT, "Our new shop", file, cover)
+    assert not meta.requests
+
+
+@pytest.mark.parametrize("status", ["ERROR", "EXPIRED", "IN_PROGRESS"])
+async def test_instagram_reports_the_status_of_a_container_that_it_cannot_publish(
+    installed, instagram, meta, monkeypatch, status
+):
+    client = await instagram.get_client()
+    pause = AsyncMock()
+    monkeypatch.setattr("druks.services.meta.client.sleep", pause)
+    checks = 6 if status == "IN_PROGRESS" else 1
+    meta.answers = [httpx.Response(200, json={"id": "123"})]
+    meta.answers.extend(httpx.Response(200, json={"status_code": status}) for _ in range(checks))
+
+    with pytest.raises(MetaError, match=status):
+        await client.publish_post(
+            ACCOUNT, "Our new shop", File(id="shop", content_type="video/mp4")
+        )
+
+    assert pause.await_args_list == [call(60)] * (checks - 1)
+    assert not meta.answers
 
 
 @pytest.mark.usefixtures("manager_keys")

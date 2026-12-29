@@ -200,6 +200,9 @@ replaces them. **Disconnect** on the card ends the grant in Druks, not in Meta.
 
 ### What the Instagram grant permits
 
+The grant lets a workflow publish pictures and reels on each account of the
+card.
+
 The grant is the access token of the Page of each account of the card. A token
 reaches its own Page and the Instagram account that is linked to it, with the
 permissions above. It does not end. Druks does not keep the token of the person
@@ -306,6 +309,45 @@ the comment is older than seven days, the run fails with the reason of Meta.
 Druks does not check Meta's rules itself. See
 [A step that calls a client](/manifest-files#a-step-that-calls-a-client).
 
+### Publish a post from a step
+
+`instagram.publish_post` publishes now. Give `account` the ID of an Instagram
+account on the card. Give `text` the caption. For `file`, give a JPEG picture
+or an MP4 or MOV video. Instagram publishes a video as a reel. For a video,
+you can give a JPEG picture as `cover`.
+
+This step saves the answer on a record with the text fields `live_post` and
+`url` and the time field `published_at`.
+
+```yaml
+- name: publish
+  call: instagram.publish_post
+  once: true
+  with:
+    account: "{{ record.account }}"
+    text: "{{ record.text }}"
+    file: "{{ record.file }}"
+    cover: "{{ record.cover }}"
+  outputs:
+    - {name: live_post}
+    - {name: url}
+    - {name: published_at, type: time}
+```
+
+`live_post` matches the key in each comment event for the post. On Instagram
+it is `instagram:<media ID>`. `url` is the permanent address of the post.
+`published_at` is the time when Meta published it, in UTC.
+
+Meta reads the file from Druks. Make the webhook address of Druks reachable
+from the internet. Each link gives anyone who has it access to one file for
+one hour. Druks waits up to five minutes for Instagram to prepare the file.
+See Meta's [publishing guide](https://developers.facebook.com/documentation/instagram-platform/content-publishing)
+and [file requirements](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/media).
+
+Use [`once: true`](/manifest-files#a-step-that-calls-a-client) so a restart
+does not repeat a call that lost its answer. Check the account before you
+retry a failed run. A retry can publish the post twice.
+
 ### Instagram in a Python app
 
 `Instagram.get_client()`, from `druks.services.instagram`, gives the client of
@@ -368,6 +410,10 @@ The card shows the ID of each Page that it covers. A new install replaces them.
 
 ### What the Facebook Pages grant permits
 
+The grant lets a workflow publish text, pictures and videos on each Page of
+the card. The person who installs must have the task `CREATE_CONTENT` on
+the Page to publish there.
+
 The grant is the access token of each Page of the card. A token reaches its own
 Page with the permissions above, and does not end. Druks does not keep the
 token of the person who installed.
@@ -423,6 +469,22 @@ A step calls the client of `facebook_pages` as it calls the client of
 
 Each call gives the ID that Meta gives the message or the reply as
 `message_id`, and fails as the calls of Instagram do.
+
+### Publish a post from a step
+
+Use `facebook_pages.publish_post` as in
+[Publish a post from a step](#publish-a-post-from-a-step) for Instagram.
+Give `account` the ID of a Page on the card. For text alone, omit `file` and
+`cover`. For `file`, give a JPEG, PNG, BMP, GIF or TIFF picture, or an MP4 or
+MOV video. Only a video takes a `cover`. Use one of the picture types above.
+
+Meta reads the picture or video at the webhook address of Druks. Druks sends
+the cover with the video request. Druks waits up to five minutes for the
+Page to list the video post. The answer has the same fields as on Instagram.
+`live_post` is `facebook:<post ID>`, as in the comment event.
+See Meta's [Page posts](https://developers.facebook.com/documentation/pages-api/posts),
+[photos](https://developers.facebook.com/docs/graph-api/reference/page/photos/)
+and [videos](https://developers.facebook.com/docs/graph-api/reference/page/videos/).
 
 ### Facebook Pages in a Python app
 

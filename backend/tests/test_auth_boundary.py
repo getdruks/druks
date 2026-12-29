@@ -346,7 +346,9 @@ def test_the_exemptions_are_exactly_the_enumerated_ones(api_routes):
     for route in api_routes:
         if route.path in EXEMPT_API_PATHS or not route.path.startswith("/api/"):
             assert not _gated_by(route, current_account), route.path
-    assert any(route.path.startswith("/_external/") for route in api_routes)
+    paths = {route.path for route in api_routes}
+    assert "/_external/{hook_path:path}" in paths
+    assert "/_external/files/{file_id}" in paths
 
 
 def test_every_agent_tool_route_checks_the_conversation_header(api_routes):

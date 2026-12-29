@@ -4,7 +4,7 @@ from datetime import timedelta
 from io import BytesIO
 
 import pytest
-from conftest import IDENTITY_HEADER, header_client
+from conftest import IDENTITY_HEADER, header_app, header_client
 from druks.accounts.models import Account
 from druks.chat.models import Conversation
 from druks.core.models import uuid7_str
@@ -50,6 +50,73 @@ async def test_file_route_is_identity_gated(druks_db, tmp_path):
         response = await client.get("/api/files/missing")
 
     assert response.status_code == 401
+
+
+@pytest.fixture
+async def public_files(druks_db, tmp_path):
+    api = header_app(tmp_path, urls={"webhook_host": "files.example.com"})
+    async with asgi_client(api) as client:
+        yield client
+
+
+@pytest.fixture
+async def video(public_files):
+    return await File.create(
+        name="clip.mp4",
+        content_type="video/mp4",
+        content=b"0123456789",
+        app="field_notes",
+        uploaded_by=None,
+    )
+
+
+async def test_a_public_link_serves_a_video_range_without_an_account(public_files, video):
+    url = video.get_public_url()
+    assert url.startswith(f"https://files.example.com/_external/files/{video.id}?")
+
+    response = await public_files.get(url, headers={"Range": "bytes=3-6"})
+
+    assert response.status_code == 206
+    assert response.headers["content-type"] == "video/mp4"
+    assert response.headers["content-range"] == "bytes 3-6/10"
+    assert response.content == b"3456"
+
+
+async def test_a_public_link_ends_after_one_hour(public_files, video, monkeypatch):
+    now = Base.utc_now()
+    monkeypatch.setattr(Base, "utc_now", lambda: now)
+    url = video.get_public_url()
+
+    now += timedelta(minutes=59, seconds=59)
+    assert (await public_files.get(url)).content == b"0123456789"
+    now += timedelta(seconds=1)
+    assert (await public_files.get(url)).status_code == 404
+
+
+async def test_a_signature_covers_only_one_file(public_files, video):
+    other = await File.create(
+        name="other.mp4",
+        content_type="video/mp4",
+        content=b"private",
+        app="field_notes",
+        uploaded_by=None,
+    )
+    url = video.get_public_url().replace(video.id, other.id)
+
+    assert (await public_files.get(url)).status_code == 404
+
+
+async def test_a_signature_covers_the_expiry(public_files, video):
+    url = video.get_public_url().replace("expires=", "expires=9")
+
+    assert (await public_files.get(url)).status_code == 404
+
+
+async def test_a_public_link_does_not_open_a_deleted_file(public_files, video):
+    url = video.get_public_url()
+    await video.delete()
+
+    assert (await public_files.get(url)).status_code == 404
 
 
 async def test_file_route_serves_inline_safe_content_with_revalidation(druks_db, druks_client):

@@ -5,6 +5,7 @@ import time
 from datetime import UTC, datetime
 from importlib import import_module
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qsl, urlparse
 
 import httpx
@@ -13,6 +14,7 @@ import pytest
 from conftest import MANAGER_KEY, bind_ambient_session, connect_service
 from cryptography.hazmat.primitives.asymmetric import rsa
 from druks.db import db_session
+from druks.files import File
 from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -34,6 +36,11 @@ PAGE = "104735068921432"
 OTHER_PAGE = "109842381203385"
 PERSON = "6893720454003318"
 POST = "122101736312345678"
+PAGE_POST = {
+    "id": f"{PAGE}_{POST}",
+    "permalink_url": f"https://www.facebook.com/{PAGE}/posts/{POST}",
+    "created_time": "2026-12-18T09:05:02+0000",
+}
 COMMENT = f"{POST}_1294852117843170"
 PARENT = f"{POST}_1294852117843169"
 MESSAGE = "m_Wd4Nq0aRb2tPMWn9n4Q2eQ"
@@ -363,6 +370,132 @@ async def test_a_reply_that_facebook_pages_cannot_send_raises_the_reason(
 
     assert str(raised.value) == message
     assert len(meta.requests) == len(answers)
+
+
+@pytest.fixture
+async def live_post(installed, manager_keys, published):
+    body = commented()
+    async with asgi_client(configure_app_for_test(settings=installed)) as api:
+        await api.post(EVENTS, content=body, headers=signed(body))
+    [(_, comment)] = published
+    return {
+        "live_post": comment["live_post"],
+        "url": PAGE_POST["permalink_url"],
+        "published_at": datetime(2026, 12, 18, 9, 5, 2, tzinfo=UTC),
+    }
+
+
+@pytest.mark.parametrize(
+    ("file", "path", "answer"),
+    [
+        (None, "feed", {"id": PAGE_POST["id"]}),
+        (
+            File(id="photo", content_type="image/png"),
+            "photos",
+            {"id": "1357", "post_id": PAGE_POST["id"]},
+        ),
+    ],
+    ids=["text", "photo"],
+)
+async def test_a_page_post_has_the_key_of_its_comments(
+    facebook_pages, meta, live_post, file, path, answer
+):
+    client = await facebook_pages.get_client()
+    meta.answers = [httpx.Response(200, json=answer), httpx.Response(200, json=PAGE_POST)]
+
+    assert await client.publish_post(PAGE, "Our new shop", file) == live_post
+
+    sent, read = meta.requests
+    assert (sent.method, str(sent.url)) == ("POST", f"{GRAPH}/{PAGE}/{path}")
+    body = json.loads(sent.content)
+
+    if file:
+        assert body["caption"] == "Our new shop"
+        assert body["url"].startswith("https://instance.test/_external/files/photo?")
+    else:
+        assert body == {"message": "Our new shop"}
+    assert (read.method, read.url.path) == ("GET", f"/v27.0/{PAGE}_{POST}")
+    assert {"permalink_url", "created_time"} <= set(read.url.params["fields"].split(","))
+    for request in meta.requests:
+        assert request.headers["Authorization"] == f"Bearer {TOKENS[PAGE]}"
+
+
+async def test_a_page_finds_the_post_that_has_its_video(
+    facebook_pages, meta, live_post, monkeypatch
+):
+    client = await facebook_pages.get_client()
+    monkeypatch.setattr("druks.services.meta.client.sleep", AsyncMock())
+    video = File(id="video", content_type="video/mp4")
+    cover = await File.create(
+        name="cover.jpg",
+        content_type="image/jpeg",
+        content=b"cover bytes",
+        app="shop",
+        uploaded_by=None,
+    )
+    post = {**PAGE_POST, "attachments": {"data": [{"target": {"id": "2468"}}]}}
+    other = {"id": "123", "attachments": {"data": [{"target": {"id": "5678"}}]}}
+    meta.answers = [
+        httpx.Response(200, json={"id": "2468"}),
+        httpx.Response(200, json={"data": [other]}),
+        httpx.Response(200, json={"data": [other, post]}),
+        httpx.Response(200, json=PAGE_POST),
+    ]
+
+    assert await client.publish_post(PAGE, "Our new shop", video, cover) == live_post
+
+    sent, first, second, _ = meta.requests
+    assert (sent.method, str(sent.url)) == (
+        "POST",
+        f"https://graph-video.facebook.com/v27.0/{PAGE}/videos",
+    )
+    assert b'name="description"\r\n\r\nOur new shop' in sent.content
+    assert b'name="file_url"\r\n\r\nhttps://instance.test/_external/files/video?' in sent.content
+    assert b'name="thumb"; filename="cover.jpg"' in sent.content
+    assert b"Content-Type: image/jpeg\r\n\r\ncover bytes" in sent.content
+    for read in (first, second):
+        assert (read.method, read.url.path) == ("GET", f"/v27.0/{PAGE}/published_posts")
+        assert "attachments{target}" in read.url.params["fields"]
+    for request in meta.requests:
+        assert request.headers["Authorization"] == f"Bearer {TOKENS[PAGE]}"
+
+
+async def test_a_page_does_not_give_a_video_id_as_a_post_key(
+    installed, facebook_pages, meta, monkeypatch
+):
+    client = await facebook_pages.get_client()
+    monkeypatch.setattr("druks.services.meta.client.sleep", AsyncMock())
+    meta.answers = [httpx.Response(200, json={"id": "2468"})]
+    meta.answers.extend(httpx.Response(200, json={"data": [PAGE_POST]}) for _ in range(6))
+
+    with pytest.raises(MetaError, match="video 2468"):
+        await client.publish_post(PAGE, "Our new shop", File(id="video", content_type="video/mp4"))
+
+
+@pytest.mark.parametrize(
+    ("file", "cover", "reason"),
+    [
+        (File(content_type="text/plain"), None, "text/plain"),
+        (File(content_type="image/webp"), None, "image/webp"),
+        (File(content_type="video/mp4"), File(content_type="video/mp4"), "video/mp4"),
+        (File(content_type="image/jpeg"), File(content_type="image/jpeg"), "video"),
+        (None, File(content_type="image/jpeg"), "video"),
+    ],
+)
+async def test_a_page_refuses_invalid_media_before_it_posts(
+    installed, facebook_pages, meta, file, cover, reason
+):
+    client = await facebook_pages.get_client()
+    with pytest.raises(MetaError, match=reason):
+        await client.publish_post(PAGE, "Our new shop", file, cover)
+    assert not meta.requests
+
+
+async def test_a_page_post_fails_with_the_reason_from_meta(installed, facebook_pages, meta):
+    client = await facebook_pages.get_client()
+    meta.answers = [refused(400, message="You cannot publish to this Page", code=200)]
+    with pytest.raises(MetaError, match="You cannot publish to this Page"):
+        await client.publish_post(PAGE, "Our new shop")
 
 
 @pytest.mark.usefixtures("manager_keys")

@@ -1,15 +1,33 @@
 import asyncio
+import hmac
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import FileResponse
 
 from druks.api.dependencies import SessionDep
 from druks.files.constants import INLINE_CONTENT_TYPES
+from druks.files.datastructures import sign_file_url
 from druks.files.models import FileRecord
 from druks.files.storage import get_file_storage
+from druks.models import Base
 from druks.teams.dependencies import require_file_access
 
 router = APIRouter(prefix="/api/files", tags=["files"])
+external_router = APIRouter(prefix="/_external/files", tags=["files"])
+
+
+@external_router.get("/{file_id}")
+async def get_public_file(
+    session: SessionDep, file_id: str, request: Request, expires: int, signature: str
+) -> Response:
+    expected = sign_file_url(file_id, expires)
+
+    if (
+        not hmac.compare_digest(signature.encode(), expected.encode())
+        or expires <= Base.utc_now().timestamp()
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "file not found")
+    return await get_file(session, file_id, request)
 
 
 @router.get("/{file_id}", dependencies=[Depends(require_file_access)])
