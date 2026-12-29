@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CalendarClock, CircleStop, Copy, Hash, MessageSquare, Phone } from 'lucide-react'
 
 import { api } from '../api/client'
-import type { Account, Agent } from '../api/types'
+import type { Account, Agent, SavedAgent } from '../api/types'
 import { agentDraftKey, copyAgent } from '../lib/agents'
 import { Button } from './Control'
 
@@ -16,7 +16,7 @@ export function AgentDeleteDialog({ agent, account, onClose, onDeleted }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => { dialog.current!.showModal() }, [])
-  const [copy, setCopy] = useState<Agent | null>(null)
+  const [copy, setCopy] = useState<SavedAgent | null>(null)
   const phone = agent.channels.find((channel) => channel.source === 'call')
   const running = usage.data?.runs.running ?? 0
   const waiting = usage.data?.runs.waiting ?? 0

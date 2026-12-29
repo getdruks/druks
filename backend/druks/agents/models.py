@@ -79,6 +79,10 @@ class AgentChannel(Model, Uuid7Pk):
         # A named app that is gone, or that lost its guest field, gives a guest nothing.
         return [app for app in self.list_guest_apps() if app.name in self.guest_apps]
 
+    @property
+    def installed_guest_app_names(self) -> list[str]:
+        return [app.name for app in self.installed_guest_apps]
+
 
 class Agent(Model, Uuid7Pk, SoftDelete):
     """An agent a person saves with its own instructions, skills, services, harness and model.
@@ -766,8 +770,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         # A read gives only the apps that are installed. A save that sends them back
         # changes nothing, so the channel keeps the name of an app that is gone.
         for source in requested.keys() & saved.keys():
-            installed = [app.name for app in saved[source].installed_guest_apps]
-            if requested[source].get("guest_apps") == installed:
+            if requested[source].get("guest_apps") == saved[source].installed_guest_app_names:
                 del requested[source]["guest_apps"]
         is_changed = saved.keys() != requested.keys() or any(
             name == "sid" or getattr(saved[source], name) != value

@@ -1228,6 +1228,9 @@ export interface Agent extends AgentDraft {
   fileName: string | null
 }
 
+// A save answers with the agent, and its channels have no name.
+export type SavedAgent = Omit<Agent, 'channels'> & { channels: Omit<AgentChannel, 'name'>[] }
+
 export interface AgentListEntry extends Agent {
   owner: Account | null
   modelLabel: string

@@ -1503,11 +1503,12 @@ async def test_only_an_admin_gives_a_public_number_its_one_agent(druks_db, tmp_p
             headers=headers,
         )
         created = await client.post("/api/agents", json=agent, headers=headers)
+        read = await client.get(f"/api/agents/{created.json()['id']}", headers=headers)
         taken = await client.post("/api/agents", json={**agent, "name": "Billing"}, headers=headers)
 
     assert by_member.status_code == 403
     assert on_private.status_code == 422
-    [channel] = created.json()["channels"]
+    [channel] = read.json()["channels"]
     assert (channel["connectionId"], channel["name"]) == (connection.id, "+41000000000")
     assert taken.json()["detail"] == "The number already belongs to 'Support'."
 

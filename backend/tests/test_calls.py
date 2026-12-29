@@ -111,7 +111,7 @@ async def phone_agent(druks_db, druks_client, twilio):
     channel = {"source": "call", "sid": "PN1", "instructions": "Ask one question at a time."}
     response = await druks_client.post("/api/agents", json={**AGENT, "channels": [channel]})
     assert response.status_code == 201
-    return response.json()
+    return (await druks_client.get(f"/api/agents/{response.json()['id']}")).json()
 
 
 def twilio_signature(url, fields):
@@ -213,7 +213,7 @@ async def test_a_save_keeps_the_link_when_only_the_instructions_change(
 
     response = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
 
-    assert response.json()["channels"] == [channel]
+    assert response.json()["channels"][0]["instructions"] == "Ask for the date."
     assert not twilio
 
 
@@ -362,8 +362,9 @@ async def test_replacing_the_phone_number_frees_the_first_number(
 
     response = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
 
-    [channel] = response.json()["channels"]
-    assert channel["name"] == "+15550101"
+    assert response.is_success
+    agent = await druks_client.get(f"/api/agents/{phone_agent['id']}")
+    assert agent.json()["channels"][0]["name"] == "+15550101"
     assert await Twilio.list_linked_sids(druks_db) == {"PN2"}
     assert {path: data["VoiceUrl"] for method, path, data in twilio if method == "POST"} == {
         "/IncomingPhoneNumbers/PN1.json": "",

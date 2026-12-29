@@ -79,7 +79,18 @@ class AgentPreviewRequest(AgentDraft):
     owner_id: NonBlank | None = Field(alias="ownerId")
 
 
-class AgentFields(Schema):
+class AgentChannelResponse(Schema):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    source: ConversationSource
+    room_id: str | None
+    connection_id: str | None
+    instructions: str
+    guest_apps: list[str] = Field(validation_alias="installed_guest_app_names")
+
+
+class AgentResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
@@ -96,20 +107,11 @@ class AgentFields(Schema):
     is_private: bool
     parent_id: str | None
     picture: FileSummary | None
-
-
-class AgentChannelResponse(Schema):
-    id: str
-    source: ConversationSource
-    room_id: str | None
-    connection_id: str | None
-    instructions: str
-    guest_apps: list[str]
-    name: str
-
-
-class AgentResponse(AgentFields):
     channels: list[AgentChannelResponse]
+
+
+class AgentListChannelResponse(AgentChannelResponse):
+    name: str
 
 
 class AgentBillingResponse(Schema):
@@ -142,6 +144,7 @@ class AgentListResponse(AgentResponse):
     activity: AgentActivityResponse
     billing: AgentBillingResponse | None
     channel_name: str | None
+    channels: list[AgentListChannelResponse]
     # Each workflow that works as the agent, among those that the reader can use: its
     # file names the agent, or it read the agent from a value.
     workflows: list[AgentWorkflowResponse]
