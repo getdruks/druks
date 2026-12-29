@@ -264,14 +264,7 @@ async def list_workflow_updates(
     session: AsyncSession, account: Account
 ) -> list[schemas.WorkflowUpdate]:
     statement = select_workflow_updates(account, await account.list_workflow_names())
-    found = (await session.execute(statement)).all()
-    deleted = await pages.list_deleted_rows(found)
-    rows = [
-        row
-        for row in found
-        # Nobody can act on the failure of a deleted row.
-        if row.Run.is_running or (row.Run.app, row.subject_type, row.subject_id) not in deleted
-    ]
+    rows = (await session.execute(statement)).all()
     subjects = await pages.list_subject_fields(rows, account)
     retryable = await Run.list_retryable_ids(session, [row.Run for row in rows], account)
     names_with_page = workflow_pages.list_names_with_page(account)

@@ -9,6 +9,7 @@ from druks.api.server import app
 from druks.chat.enums import MessageState
 from druks.chat.models import Conversation
 from druks.contrib.software_factory.app import SoftwareFactory
+from druks.contrib.software_factory.datastructures import PullRequest
 from druks.contrib.software_factory.models import Project, ProjectRepo
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build, PullRequestReview
@@ -23,7 +24,7 @@ from druks.services.linear.exceptions import LinearAPIError
 from druks.teams.models import Team
 from druks.testing import configure_app_for_test, make_settings, seed_call, seed_run
 from druks_field_notes.app import FieldNotes
-from druks_field_notes.models import Note
+from druks_field_notes.models import Note, Repository
 from druks_field_notes.workflows import Summarize, Survey
 from fastapi.testclient import TestClient
 
@@ -653,14 +654,54 @@ async def test_list_open_subjects_excludes_historical_runs(client: TestClient, d
     ] == [current.id]
 
 
-async def test_list_open_subjects_caps_the_workflows(client: TestClient, druks_db):
-    for number in range(51):
-        note = await Note.create(body=f"open {number}")
-        await seed_run(druks_db, kind=Summarize.kind, subject=note)
+async def test_list_open_subjects_drops_only_the_failures_of_deleted_rows(
+    client: TestClient, druks_db
+):
+    scheduled_note = await Note.create(body="scheduled")
+    scheduled = await seed_run(
+        druks_db, kind=Summarize.kind, subject=scheduled_note, state="scheduled"
+    )
+    running_note = await Note.create(body="running")
+    running = await seed_run(druks_db, kind=Summarize.kind, subject=running_note)
+    parked_note = await Note.create(body="parked")
+    parked = await _park(druks_db, parked_note)
+    repository = await Repository.create(repo="acme/widgets")
+    await seed_run(druks_db, kind=Survey.kind, subject=repository, state="failed")
+    for row in (scheduled_note, running_note, parked_note, repository):
+        await row.delete()
+    review = await seed_run(
+        druks_db,
+        kind=PullRequestReview.kind,
+        subject=PullRequest(id="acme/widgets#7"),
+        state="failed",
+    )
 
     body = client.get("/api/open-subjects").json()
 
-    assert len(body["subjects"]) == 50
+    run_ids = {workflow["run"] for subject in body["subjects"] for workflow in subject["workflows"]}
+    assert run_ids == {scheduled.id, running.id, parked.id, review.id}
+
+
+async def test_list_open_subjects_caps_the_workflows(client: TestClient, druks_db):
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    runs = []
+    for number in range(51):
+        note = await Note.create(body=f"open {number}")
+        run = await seed_run(druks_db, kind=Summarize.kind, subject=note)
+        run.created_at = start + timedelta(seconds=number)
+        runs.append(run)
+    deleted_note = await Note.create(body="deleted")
+    deleted_failure = await seed_run(
+        druks_db, kind=Summarize.kind, subject=deleted_note, state="failed"
+    )
+    deleted_failure.created_at = start + timedelta(seconds=51)
+    await deleted_note.delete()
+
+    body = client.get("/api/open-subjects").json()
+
+    assert [
+        workflow["run"] for subject in body["subjects"] for workflow in subject["workflows"]
+    ] == [run.id for run in reversed(runs[-50:])]
 
 
 async def test_get_gate_then_answer_roundtrip(client: TestClient, druks_db, resume_spy):
