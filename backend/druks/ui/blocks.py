@@ -674,10 +674,11 @@ class StatusValue(PageValue):
 
 class SubjectStatus(PageValue):
     """Where the work on one subject stands. The shell shows "Needs you" when
-    the subject waits on the operator. It shows the phase of a run that starts or
-    waits, and ``working`` while a run is scheduled or its agent works. It shows
-    "Failed" with what stopped the work. Otherwise it shows ``default``. Druks reads
-    ``status`` each time it serves the value. A stored value keeps no status."""
+    the subject waits on the operator. It shows the phase of a run that starts,
+    waits, or runs a script step, and ``working`` while a run is scheduled or its agent
+    works. It shows "Failed" with what stopped the work. Otherwise it shows ``default``.
+    Druks reads ``status`` each time it serves the value. A stored value keeps no
+    status."""
 
     value: Literal["subject_status"] = "subject_status"
     subject: Subject

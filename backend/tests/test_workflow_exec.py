@@ -1,7 +1,7 @@
 import subprocess
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import DEFAULT, AsyncMock
 
 import pytest
 from conftest import connect_service
@@ -75,6 +75,24 @@ async def test_exec_runs_the_command_in_a_box_with_the_repo_cloned(survey):
         timeout=60,
         stdin='{"strict": 1}',
     )
+
+
+async def test_exec_shows_the_start_of_its_box_only_until_the_box_is_ready(survey, monkeypatch):
+    shown = []
+
+    async def set_run_phase(phase):
+        shown.append(phase)
+
+    def run(*args, **kwargs):
+        shown.append("the command runs")
+        return DEFAULT
+
+    monkeypatch.setattr("druks.workflows.set_run_phase", set_run_phase)
+    survey.box.exec.side_effect = run
+
+    await survey.workflow.exec(["true"])
+
+    assert shown == ["provisioning_vm", None, "the command runs", None]
 
 
 async def test_exec_gives_the_box_the_secrets_of_the_call_and_the_facts_of_their_cards(

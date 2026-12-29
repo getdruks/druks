@@ -472,10 +472,11 @@ Druks uses the one that finished last. The newer start breaks ties.
 
 - **Needs you** means a question needs an answer. No second line appears.
 - **Working** means the workflow is scheduled or in progress. Use `working`
-  to give it another word, such as "auditing". During startup or a wait, the
-  phase takes its place, such as "Waiting for a sandbox slot…". The next line
-  names the workflow and shows when it started, as in "Scout peer · started
-  2 min ago". Hover over the time to see the exact time.
+  to give it another word, such as "auditing". During startup, a wait, or a
+  script step, the phase takes its place, such as "Waiting for a sandbox slot…"
+  or the label of the step. The next line names the workflow and shows when it
+  started, as in "Scout peer · started 2 min ago". Hover over the time to see
+  the exact time.
 - **Failed** means the work failed or stopped after a cancellation.
   The next line gives the reason when one is available.
   When a workflow finishes successfully, it clears only its own failure.

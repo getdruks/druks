@@ -1871,7 +1871,7 @@ Druks serves the same `/api/night_watch/repository` surface for both subject
 types. This surface contains a board, detail pages, and a live stream. Druks
 mounts it for each declared subject. Each response contains your summary, the run
 status, the timeline, the agent calls, the artifacts, and the active question.
-While a run starts or waits, the status also holds its phase.
+While a run starts, waits, or runs a script step, the status also holds its phase.
 
 A workflow can declare a subject from another app, such as Software Factory's
 `PullRequest`. Your board then lists the subjects that your workflows keep open.

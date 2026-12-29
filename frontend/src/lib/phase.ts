@@ -1,7 +1,7 @@
 import { absTimeCompact } from './format'
 
 // The phases a run pushes while it starts, in words. A running agent call names
-// itself. Any other phase is the label of a wait, shown as it is.
+// itself. Any other phase is the label of a wait or of a script step, shown as it is.
 const PHASE_LINES: Record<string, string> = {
   provisioning_vm: 'Provisioning sandbox VM…',
   queued_for_vm: 'Waiting for a sandbox slot…',

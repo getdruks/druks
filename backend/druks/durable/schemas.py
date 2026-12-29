@@ -189,9 +189,9 @@ class SubjectStatus(Schema):
     # The last update of a finished, failed, cancelled or orphaned run.
     finished_at: datetime | None = None
     account_username: str | None = None
-    # The status run's live phase while it runs: a start-up step, a wait, or the
-    # agent at work. The shell supplies the words. A timed phase carries the time
-    # when it ends separately.
+    # The status run's live phase while it runs: a start-up step, a wait, a script
+    # step, or the agent at work. The shell supplies the words. A timed phase carries
+    # the time when it ends separately.
     phase: str | None = None
     phase_ends_at: datetime | None = None
 
