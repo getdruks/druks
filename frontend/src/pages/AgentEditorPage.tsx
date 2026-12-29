@@ -188,6 +188,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     privateAccessHelp = 'This agent comes from a file on the server, so it is for Everyone.'
   } else if (!draft.ownerId) {
     privateAccessHelp = 'Choose an owner before you make this agent private.'
+  } else if (draft.channels.length) {
+    privateAccessHelp = 'An agent with a channel is for Everyone. An admin removes its channels on the Channels tab.'
   }
   const usageQuery = useQuery({
     queryKey: ['agentUsage', agent?.id], queryFn: () => api.agentUsage(agent!.id), enabled: becomesPrivate,
@@ -243,11 +245,10 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
       ...(phoneNumbers.isSuccess ? phoneNumbers.data : []).map(({ sid, number }) => ({ id: sid, name: number, label: number, holder: null })),
     ],
   }
-  const channels = draft.isPrivate ? [] : draft.channels
   const availableSources = canEditChannels ? CHANNEL_SOURCES.filter(({ source }) =>
-    !channels.some((entry) => entry.source === source) && addresses[source].some((address) => !address.holder)) : []
-  const sourceCount = channels.length + availableSources.length
-  const editing = channels.find((entry) => entry.source === channel?.source)
+    !draft.channels.some((entry) => entry.source === source) && addresses[source].some((address) => !address.holder)) : []
+  const sourceCount = draft.channels.length + availableSources.length
+  const editing = draft.channels.find((entry) => entry.source === channel?.source)
   const isSlack = channel?.source === 'slack'
   const isPhone = channel?.source === 'call'
   const chosenApps = channel?.guestApps ?? []
@@ -280,7 +281,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const hiddenReasons = [...new Set(checkedChoices.filter((choice) => !choices.includes(choice)).map((choice) => `${choice.providerLabel} models on ${choice.harnessLabel}: ${choice.unavailableReason}`))]
   const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
   const changedFields = DRAFT_FIELDS.filter((field) =>
-    JSON.stringify(field === 'channels' ? channels : draft[field]) !== JSON.stringify(original[field]))
+    JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
 
   function tab(name: string) {
     const params = new URLSearchParams(search)
@@ -411,7 +412,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     setSaving(true)
     setError(null)
     try {
-      const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null, channels }
+      const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null }
       const saved = agent ? await api.updateAgent(agent.id, { ...input, ownerId }) : await api.createAgent(input)
       if (!agent && preview.agentId) void chatApi.deletePreview(preview.agentId).catch(() => {})
       storeDraft(original, '', false)
@@ -517,7 +518,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
             </label>
           </fieldset>
           {privateAccessHelp && <p className="druks-field-help" id="agent-access-help">{privateAccessHelp}</p>}
-          {becomesPrivate && draft.ownerId && <AccessWarning usage={usageQuery} billing={billingQuery} ownerId={draft.ownerId} account={account} phone={agent?.channels.find((channel) => channel.source === 'call')?.name} />}
+          {becomesPrivate && draft.ownerId && <AccessWarning usage={usageQuery} billing={billingQuery} ownerId={draft.ownerId} account={account} />}
           {agent && (
             <div className="druks-field-group agents-field">
               <label htmlFor="agent-owner">Owner</label>
@@ -630,7 +631,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
           <section className="druks-panel agents-section" aria-labelledby="s-channels">
             <div className="druks-section-header agents-section-head">
               <div>
-                <h2 id="s-channels">Channels <span className="agents-count">· {channels.length}{isAdmin && sourceCount > 0 && ` of ${sourceCount}`}</span></h2>
+                <h2 id="s-channels">Channels <span className="agents-count">· {draft.channels.length}{isAdmin && sourceCount > 0 && ` of ${sourceCount}`}</span></h2>
                 <p>Where people reach this agent outside Druks. Each channel adds its own instructions to the agent's.</p>
               </div>
               {availableSources.length > 0 && (
@@ -641,10 +642,10 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
             </div>
             {draft.isPrivate ? (
               <p className="agents-note">Only {owner} can use this agent, so it has no channels. To add one, choose Everyone on the Agent tab.</p>
-            ) : channels.length ? (
+            ) : draft.channels.length ? (
               <ul className="agents-channels">
                 {CHANNEL_SOURCES.map(({ source, name, icon: Icon, answers }) => {
-                  const entry = channels.find((item) => item.source === source)
+                  const entry = draft.channels.find((item) => item.source === source)
                   if (!entry) return null
                   const titles = (entry.guestApps ?? []).map((name) =>
                     guestApps.data?.find((app) => app.name === name)?.title ?? appLabel(name))
@@ -663,7 +664,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
                 })}
               </ul>
             ) : <p className="agents-note">People reach this agent in Druks only.</p>}
-            {canEditChannels && !availableSources.length && channels.length < CHANNEL_SOURCES.length && roomsQuery.isSuccess && numbersQueries.every((query) => query.isSuccess) && (
+            {canEditChannels && !availableSources.length && draft.channels.length < CHANNEL_SOURCES.length && roomsQuery.isSuccess && numbersQueries.every((query) => query.isSuccess) && (
               <p className="agents-note">No channel is free. Invite the bot to a Slack channel, link a WhatsApp number to a public Bot, or connect Twilio with a free phone number.</p>
             )}
             {canEditChannels && roomsQuery.isError && <span role="alert">Could not load Slack channels. <Button size="compact" onClick={() => void roomsQuery.refetch()}>Try again</Button></span>}
@@ -688,13 +689,13 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
           disabled={!addressId || (selectedAddress ? Boolean(selectedAddress.holder) : addressId !== originalAddressId)}
           onClose={() => setChannel(null)}
           onSubmit={() => {
-            const others = channels.filter((entry) => entry.source !== channel.source)
+            const others = draft.channels.filter((entry) => entry.source !== channel.source)
             change({ channels: [...others, channel].sort((a, b) => a.source.localeCompare(b.source)) })
             setChannel(null)
           }}
           extra={editing && (
             <button type="button" className="druks-button druks-button--quiet druks-button--danger druks-button--compact" onClick={() => {
-              change({ channels: channels.filter((entry) => entry.source !== channel.source) })
+              change({ channels: draft.channels.filter((entry) => entry.source !== channel.source) })
               setChannel(null)
             }}>Remove channel</button>
           )}
@@ -860,9 +861,8 @@ function InstructionDiff({ instructions, improved, disabled, onAccept, onDiscard
   )
 }
 
-function AccessWarning({ usage, billing, ownerId, account, phone }: {
+function AccessWarning({ usage, billing, ownerId, account }: {
   usage: UseQueryResult<AgentUsage>; billing: UseQueryResult<AgentBilling>; ownerId: string; account: Account
-  phone: string | undefined
 }) {
   const otherSchedules = (usage.data?.schedules ?? []).filter((entry) => entry.account.id !== ownerId)
   const coworkers = [...(usage.data?.conversations ?? []), ...otherSchedules].flatMap(({ account }) =>
@@ -886,8 +886,6 @@ function AccessWarning({ usage, billing, ownerId, account, phone }: {
                 </li>
               )
             })}
-            {usage.data.channelId && <li>In #{usage.data.channelName}, @Druks answers as plain Druks again.</li>}
-            {phone && <li>Druks stops answering calls to {phone}.</li>}
             <li>{billing.error?.message ?? (billing.data ? `It runs on ${payerLabel(billing.data, account.id)}${billing.data.method === 'subscription' ? ', not the shared key' : ''}.` : 'Checking who pays after this change…')}</li>
           </ul>
         )}

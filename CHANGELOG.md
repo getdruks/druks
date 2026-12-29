@@ -15,6 +15,9 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   `roomId` for Slack, a `sid` for a free phone number, or a `connectionId`
   for a linked number. `/api/agents/rooms` lists the Slack channels, in place of
   `/api/agents/channels`.
+- **An agent with a channel stays for Everyone.** A save no longer removes the
+  channels of an agent that changes to **Only you**: it refuses the change. An
+  admin removes the channels first.
 - **An App file with a record named `agent` does not load.** `agent` is now a
   type of a field and of an input, and a type is a reserved name for a record.
   Give the record another name.
