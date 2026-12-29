@@ -91,7 +91,7 @@ file in a collection.
 
 ## Give a provider a link to a file
 
-`File.get_public_url()` gives a link that opens the file with no sign-in.
+`File.get_signed_url()` gives a signed link that opens the file with no sign-in.
 Anyone who has the link reads the file, for one hour. Give the link only to a
 provider that reads the file from its address. The link starts with the
 webhook address of Druks, so the provider must reach that address from the

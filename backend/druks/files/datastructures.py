@@ -23,12 +23,12 @@ if TYPE_CHECKING:
 _FILE_PATH_DESCRIPTION = "Write the file in your workspace and report its path."
 
 
-def get_public_signature(file_id: str, expires: int) -> str:
-    """The signature of the public link to the file ``file_id`` that ends at ``expires``."""
+def get_url_signature(file_id: str, expires: int) -> str:
+    """The signature of the link to the file ``file_id`` that ends at ``expires``."""
     # A key of its own. Druks shows the digest of a text that a person gives under the key
     # of the secrets, so that key would let the person sign a link.
     secrets_key = get_settings().secrets_key.get_secret_value().encode()
-    key = hmac.new(constants.PUBLIC_URL_KEY_SALT, secrets_key, hashlib.sha256).digest()
+    key = hmac.new(constants.SIGNED_URL_KEY_SALT, secrets_key, hashlib.sha256).digest()
     return hmac.new(key, f"{file_id}:{expires}".encode(), hashlib.sha256).hexdigest()
 
 
@@ -138,8 +138,8 @@ class File:
     def url(self) -> str:
         return f"{constants.FILE_URL_PREFIX}{self.id}"
 
-    def get_public_url(self) -> str:
-        """A link that opens this file with no sign-in, for ``PUBLIC_URL_LIFETIME``. A step
+    def get_signed_url(self) -> str:
+        """A link that opens this file with no sign-in, for ``SIGNED_URL_LIFETIME``. A step
         gives it to a provider that reads the file from its address."""
         base = get_settings().urls.webhook_base
 
@@ -147,9 +147,9 @@ class File:
             raise FileUnavailableError(
                 "Druks has no public address. Set urls.webhook_host or urls.endpoint."
             )
-        expires = int((Base.utc_now() + constants.PUBLIC_URL_LIFETIME).timestamp())
-        signature = get_public_signature(self.id, expires)
-        path = f"{constants.PUBLIC_FILE_URL_PREFIX}{self.id}"
+        expires = int((Base.utc_now() + constants.SIGNED_URL_LIFETIME).timestamp())
+        signature = get_url_signature(self.id, expires)
+        path = f"{constants.SIGNED_FILE_URL_PREFIX}{self.id}"
         return f"{base}{path}?expires={expires}&signature={signature}"
 
     async def _open(self) -> BinaryIO:

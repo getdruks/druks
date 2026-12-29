@@ -91,12 +91,12 @@ async def test_create_stores_an_upload_and_its_record(druks_db):
     assert await file.read_bytes() == b"jpeg bytes"
 
 
-def test_a_public_link_needs_a_public_address(monkeypatch):
+def test_a_signed_link_needs_a_public_address(monkeypatch):
     monkeypatch.setattr(get_settings().urls, "endpoint", "")
     monkeypatch.setattr(get_settings().urls, "webhook_host", "")
 
     with pytest.raises(FileUnavailableError, match="webhook_host"):
-        File(id="clip").get_public_url()
+        File(id="clip").get_signed_url()
 
 
 async def test_create_refuses_an_oversized_upload(monkeypatch):
