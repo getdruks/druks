@@ -26,8 +26,8 @@ from druks.settings import get_settings
 
 from .actions import describe_action, do_actions
 from .client import BoxClient
+from .copies import find_names, read_copies
 from .exceptions import BoxDownError, BoxNotReachedError
-from .schemas import Caller
 from .steps import find_workflow
 
 # A route also gets the headers that it declares. Each other header stays in web, because an
@@ -90,11 +90,21 @@ def _make_endpoint(box: BoxClient, route: dict, app: type[App] | None):
         account: Account = Depends(current_account),
         conversation: Conversation | None = Depends(current_conversation),
     ) -> Response:
-        body = await _check_values(session, app, route["checked_values"], await request.body())
+        body, names = await _check_values(
+            session, app, route["checked_values"], await request.body()
+        )
+        copies = await read_copies(session, accounts=[account.id], **names)
         # The box and the actions can take long, and an action must find a new account.
         await session.commit()
         call = describe_request(
-            box, app, request, account, conversation, body=body, headers=route["headers"]
+            box,
+            app,
+            request,
+            account,
+            conversation,
+            copies=copies,
+            body=body,
+            headers=route["headers"],
         )
         answer = await send(box.send_request, app, call)
         await check_confirmation(session, conversation, answer)
@@ -111,6 +121,7 @@ def describe_request(
     account: Account,
     conversation: Conversation | None,
     *,
+    copies: dict,
     body: bytes = b"",
     headers: Iterable[str] = (),
 ) -> dict:
@@ -132,7 +143,7 @@ def describe_request(
             [(name, value) for name, value in request.headers.items() if name in sent_headers],
         ),
         "account_id": account.id,
-        "account": dump_caller(account),
+        "copies": copies,
         "refuses_starts": refuses_starts(conversation),
         "caller": {
             "conversation_id": conversation.id if conversation else None,
@@ -140,10 +151,6 @@ def describe_request(
             "schedule_item": current_schedule_item.get(),
         },
     }
-
-
-def dump_caller(account: Account) -> dict:
-    return Caller.model_validate(account).model_dump(mode="json")
 
 
 def describe_http(request: Request, body: bytes, headers: Iterable[tuple[str, str]]) -> dict:
@@ -168,18 +175,19 @@ async def check_confirmation(
 
 async def _check_values(
     session: AsyncSession, app: type[App] | None, checked_values: dict, body: bytes
-) -> bytes:
-    """``body`` with the values that only core can check, as core checked them. The box
-    refuses a body or a value that has the wrong form."""
+) -> tuple[bytes, dict[str, list[str]]]:
+    """``body`` with the values that only core can check, as core checked them, and what they
+    name, as ``find_names`` gives it. The box refuses a body or a value that has the wrong
+    form."""
     if not checked_values:
-        return body
+        return body, {}
     try:
         given = json.loads(body or b"{}")
     except ValueError:
-        return body
+        return body, {}
     # ast-grep-ignore: rule-3 -- a caller can send any JSON.
     if not isinstance(given, dict):
-        return body
+        return body, {}
     values = {}
     declarations = {}
     for name, checked in checked_values.items():
@@ -193,11 +201,10 @@ async def _check_values(
             continue
         declarations[name] = entry
     types = {name: entry.type for name, entry in declarations.items()}
-    types = {name: type_ for name, type_ in types.items() if type_ in ("user", "file")}
     await file_actions.check_users_and_files(session, app, types, values)
     values = await file_actions.check_repositories(values, declarations)
     values = await file_actions.check_sign_ins(session, values, declarations)
-    return json.dumps(given | values).encode()
+    return json.dumps(given | values).encode(), find_names(types, values)
 
 
 async def send(

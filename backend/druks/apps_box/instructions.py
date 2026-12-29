@@ -2,6 +2,7 @@
 the app: the prompt, and the contract that reads the answer."""
 
 import logging
+from functools import partial
 from types import SimpleNamespace
 
 from dbos import DBOS, StepOptions
@@ -19,6 +20,7 @@ from druks.schemas import InstructionOutput
 from druks.services.base import ScopedService, ServiceField
 from druks.workspaces import RepoWorkspace, Workspace
 
+from .copies import read_run_copies
 from .errors import load_error
 from .exceptions import RunFailedError
 from .schemas import SavedFile
@@ -80,7 +82,9 @@ async def ask_box(
     """What the box answers about ``operation`` while core does it. ``call`` is the call that
     the box answered with the operation."""
     question = {"op": operation["op"], "name": operation["name"], "asks": asks, **facts}
-    answer = await run.box.take_step(run.workflow_id, call | {"question": question})
+    answer = await run.box.take_step(
+        run.workflow_id, call | {"question": question}, partial(read_run_copies, run, call)
+    )
     if answer["op"] in ("failed", "mismatch"):
         raise get_end_error(answer)
     if "error" in answer:

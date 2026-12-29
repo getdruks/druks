@@ -217,12 +217,43 @@ def get_box_call() -> BoxCall | None:
     return current_replay.get() or current_route_call.get()
 
 
+def get_core_refusal(type_: str, name: str, value: str) -> str | None:
+    """Why core refused ``value``, a user or a file by its ``type_``, for the field ``name``
+    that the step writes. The body asked core just before the step. None in web."""
+    replay = current_replay.get()
+    if replay and replay.history and replay.history[-1]["op"] == "values":
+        for checked in replay.history[-1]["result"]:
+            if (checked["type"], checked["name"], checked["value"]) == (type_, name, value):
+                return checked["refusal"]
+
+
 def check_runs_are_here() -> None:
     """Refuse a read of the runs in the apps box. Only core has them."""
     if get_box_call():
         raise exceptions.NotInAppsBoxError(
             "The apps box has no runs, so get_status(), get_statuses() and list_open() do not "
             "work there. A page shows a status with ui.SubjectStatus."
+        )
+
+
+def check_accounts_are_here(read: str) -> None:
+    """Refuse ``read`` in the apps box, because it needs each account or each sign-in of
+    core. The box has copies of those that core named, so its answer could be wrong."""
+    if get_box_call():
+        raise exceptions.NotInAppsBoxError(
+            f"The apps box has only the accounts and the sign-ins that a request names, so {read} "
+            "does not work there. Account.get_current() works, and so does a read of the user or "
+            "the sign-in that a row holds."
+        )
+
+
+def check_contents_are_here() -> None:
+    """Refuse to store, read or delete a file in the apps box. Only core has the contents."""
+    if get_box_call():
+        raise exceptions.NotInAppsBoxError(
+            "The apps box has no content of a file, so File.save(), File.delete() and a read of "
+            "a stored file do not work there. Let an instruction give the file as its output, "
+            "and pass a stored file to an instruction."
         )
 
 

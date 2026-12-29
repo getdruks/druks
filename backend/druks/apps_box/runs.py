@@ -4,6 +4,7 @@ import asyncio
 import logging
 
 from druks.accounts.context import current_account_id
+from druks.accounts.models import Account
 from druks.durable.engine import step_session
 from druks.durable.exceptions import FatalError
 from druks.harnesses.exceptions import HarnessError
@@ -21,8 +22,11 @@ logger = logging.getLogger(__name__)
 async def take_step(workflow: type[Workflow], run_id: str, call: StepCall) -> dict:
     """The next operation of the run, with the actions of the run that core did not do yet. A
     cancel stops the step that runs, and waits for its end."""
+    # The body must not catch a failure of this read. The call fails, and core calls again.
+    async with step_session() as session:
+        account = await session.get_one(Account, call.account_id)
     replay = Replay(run_id, call)
-    body = asyncio.create_task(_run_body(workflow, replay))
+    body = asyncio.create_task(_run_body(workflow, replay, account))
     try:
         answer = await replay.answer
     finally:
@@ -40,15 +44,14 @@ async def take_step(workflow: type[Workflow], run_id: str, call: StepCall) -> di
     return answer
 
 
-async def _run_body(workflow: type[Workflow], replay: Replay) -> None:
+async def _run_body(workflow: type[Workflow], replay: Replay, account: Account) -> None:
     call = replay.call
     current_replay.set(replay)
-    current_account_id.set(call.account_id)
+    current_account_id.set(account.id)
     try:
         instance, run_kwargs = _bind_instance(
-            workflow, subject=call.subject, input_=call.input, account=None
+            workflow, subject=call.subject, input_=call.input, account=account
         )
-        instance.account_id = call.account_id
         instance._workflow_id = replay.id
         current_workflow.set(instance)
         replay.finish(await getattr(instance, workflow._body_method)(**run_kwargs))

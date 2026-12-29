@@ -18,13 +18,15 @@ from druks.apps_box.secrets import open_apps_database
 from druks.database import create_engine_from_url, run_migrations
 from druks.settings import Settings
 from druks.testing import TEST_DATABASE_URL, make_settings, worker_name
-from sqlalchemy import NullPool, make_url, text
+from sqlalchemy import NullPool, inspect, make_url, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 CORE = worker_name("box_test_core")
 APPS = worker_name("box_test_apps")
 BOX = f"{APPS}_box"
+# The tables with copies of the rows of core.
+COPIED = ("accounts", "vault", "files")
 KEYS = [base64.b64encode(bytes([number]) * 32).decode() for number in (1, 2)]
 
 
@@ -128,10 +130,37 @@ async def test_the_box_changes_rows_of_the_apps_database_and_nothing_else(tmp_pa
     with apps.connect() as connection:
         connection.exec_driver_sql("DROP TABLE later")
         context = MigrationContext.configure(
-            connection, opts={"version_table": "alembic_version_apps_box"}
+            connection,
+            opts={
+                "version_table": "alembic_version_apps_box",
+                "include_name": lambda name, kind, _: kind != "table" or name not in COPIED,
+            },
         )
         assert not compare_metadata(context, AppsBase.metadata)
     apps.dispose()
+
+
+async def test_the_copied_tables_have_the_columns_of_core(tmp_path, server) -> None:
+    settings = _settings(tmp_path, server)
+    _migrate(settings)
+    core, apps = _engines(settings)
+
+    def list_columns(engine) -> dict[str, dict[str, str]]:
+        inspector = inspect(engine)
+        return {
+            table: {
+                column["name"]: column["type"].compile(engine.dialect)
+                for column in inspector.get_columns(table)
+            }
+            for table in COPIED
+        }
+
+    try:
+        # A new column of core needs a migration of the apps database.
+        assert list_columns(apps) == list_columns(core)
+    finally:
+        core.dispose()
+        apps.dispose()
 
 
 async def test_init_db_finishes_without_the_rights_to_make_the_apps_database(
