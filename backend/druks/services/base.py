@@ -384,10 +384,17 @@ class Service:
         return {}
 
     @classmethod
-    async def list_accounts(cls) -> dict[str, str]:
-        """Return the names of the accounts of this install by ID, in a stable order.
-        Override this method to let a manifest field hold an account ID."""
+    async def list_granted_accounts(cls) -> dict[str, str]:
+        """The accounts at the provider that the person who installed the service granted
+        to Druks: the name of each account by its ID, in a stable order. A service that has
+        such accounts overrides this method. A field of a manifest file that is typed with
+        the service holds the ID of one of them."""
         return {}
+
+    @classmethod
+    def has_granted_accounts(cls) -> bool:
+        """Whether an install of the service grants Druks accounts at the provider."""
+        return cls.list_granted_accounts.__func__ is not Service.list_granted_accounts.__func__
 
     @classmethod
     def connect_fields(cls) -> list[dict]:

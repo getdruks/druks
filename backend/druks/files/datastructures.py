@@ -9,7 +9,7 @@ from pydantic_core import CoreSchema, core_schema
 
 from druks.core.models import uuid7_str
 from druks.db import db_session
-from druks.files.constants import FILE_URL_PREFIX, MAX_FILE_BYTES, PUBLIC_URL_LIFETIME
+from druks.files import constants
 from druks.files.exceptions import FileTooLargeError, FileUnavailableError
 from druks.files.models import FileRecord
 from druks.files.storage import get_file_storage
@@ -23,9 +23,13 @@ if TYPE_CHECKING:
 _FILE_PATH_DESCRIPTION = "Write the file in your workspace and report its path."
 
 
-def sign_file_url(file_id: str, expires: int) -> str:
-    key = get_settings().secrets_key.get_secret_value().encode()
-    return hmac.new(key, f"public-file:{file_id}:{expires}".encode(), hashlib.sha256).hexdigest()
+def get_public_signature(file_id: str, expires: int) -> str:
+    """The signature of the public link to the file ``file_id`` that ends at ``expires``."""
+    # A key of its own. Druks shows the digest of a text that a person gives under the key
+    # of the secrets, so that key would let the person sign a link.
+    secrets_key = get_settings().secrets_key.get_secret_value().encode()
+    key = hmac.new(constants.PUBLIC_URL_KEY_SALT, secrets_key, hashlib.sha256).digest()
+    return hmac.new(key, f"{file_id}:{expires}".encode(), hashlib.sha256).hexdigest()
 
 
 class File:
@@ -75,9 +79,9 @@ class File:
             with temporary_file.open("wb") as target:
                 async for chunk in self.stream():
                     size += len(chunk)
-                    if size > MAX_FILE_BYTES:
+                    if size > constants.MAX_FILE_BYTES:
                         raise FileTooLargeError(
-                            f"{self.name} exceeds the cap of {MAX_FILE_BYTES} bytes. "
+                            f"{self.name} exceeds the cap of {constants.MAX_FILE_BYTES} bytes. "
                             "Pass a smaller file."
                         )
                     await asyncio.to_thread(target.write, chunk)
@@ -132,19 +136,21 @@ class File:
 
     @property
     def url(self) -> str:
-        return f"{FILE_URL_PREFIX}{self.id}"
+        return f"{constants.FILE_URL_PREFIX}{self.id}"
 
     def get_public_url(self) -> str:
-        """Give a service a short-lived link to this file."""
+        """A link that opens this file with no sign-in, for ``PUBLIC_URL_LIFETIME``. A step
+        gives it to a provider that reads the file from its address."""
         base = get_settings().urls.webhook_base
 
         if not base:
             raise FileUnavailableError(
                 "Druks has no public address. Set urls.webhook_host or urls.endpoint."
             )
-        expires = int((Base.utc_now() + PUBLIC_URL_LIFETIME).timestamp())
-        signature = sign_file_url(self.id, expires)
-        return f"{base}/_external/files/{self.id}?expires={expires}&signature={signature}"
+        expires = int((Base.utc_now() + constants.PUBLIC_URL_LIFETIME).timestamp())
+        signature = get_public_signature(self.id, expires)
+        path = f"{constants.PUBLIC_FILE_URL_PREFIX}{self.id}"
+        return f"{base}{path}?expires={expires}&signature={signature}"
 
     async def _open(self) -> BinaryIO:
         record = await db_session().get(FileRecord, self.id)

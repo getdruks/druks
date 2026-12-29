@@ -1,5 +1,4 @@
 import asyncio
-from collections.abc import Sequence
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from operator import itemgetter
@@ -10,7 +9,7 @@ from urllib.parse import quote
 import httpx
 
 from druks.files import File
-from druks.services.client import ServiceClient
+from druks.services.client import SocialMediaClient
 
 from .exceptions import PostizError
 
@@ -30,7 +29,6 @@ POST_SETTINGS = {
         "brand_organic_toggle": False,
     },
 }
-RESULTS_PER_POLL = 10
 # Each figure of a result, and the labels that the networks give it in Postiz.
 FIGURES = {
     "views": ("Views", "Impressions"),
@@ -40,7 +38,7 @@ FIGURES = {
 }
 
 
-class PostizClient(ServiceClient):
+class PostizClient(SocialMediaClient):
     """The public API of one Postiz organization, as its API key."""
 
     name = "Postiz"
@@ -255,81 +253,27 @@ class PostizClient(ServiceClient):
             "GET", f"/analytics/post/{quote(post_id, safe='')}", params={"date": 7}
         )
 
-    async def list_due_results(
-        self, position: dict | None, *, hours: Sequence[float] = (48, 168)
-    ) -> tuple[dict, list[dict]]:
-        """The results of the published posts that reached an age in ``hours`` after
-        ``position``, and the position after them. An age counts from the ``publishDate`` of
-        the post. A post with no ``releaseId``, or with the ``releaseId`` ``missing``, gives no
-        result. Neither does a post that repeats: Postiz lists it once for each time that it
+    async def list_published_posts(self, since: datetime, until: datetime) -> list[dict]:
+        """A post with no ``releaseId``, or with the ``releaseId`` ``missing``, is none of
+        them. Neither is a post that repeats: Postiz lists it once for each time that it
         repeats, each with the same ``id`` and the ``releaseId`` of the last time, so no age
-        of it has figures of its own. A post that reached more than one age gives one result,
-        for the newest age, because Postiz has only the figures of now. A poll reads the
-        figures of at most ``RESULTS_PER_POLL`` posts, the posts that became due first, and
-        the rest come with the next position. Without a position, the position of now and no
-        result, so a post gives no result for an age that it reached before.
-        A TikTok post gives no result until its ID contains only digits.
+        of it has figures of its own. A TikTok post is one of them when its ID contains
+        only digits."""
+        posts = []
+        for post in await self.list_posts(since.isoformat(), until.isoformat()):
+            live_post = self._get_live_post(post)
+            if live_post and not post.get("intervalInDays"):
+                published_at = datetime.fromisoformat(post["publishDate"])
+                posts.append({**post, "live_post": live_post, "published_at": published_at})
+        return posts
 
-        The position holds ``since``: each age that a post reached before it is done. It is
-        the time of the poll when no post waits, and else the time when the first waiting
-        post became due. It also holds ``done``, the newest age done of each post that the
-        search of the poll found, so that no poll gives an age twice."""
-        now = datetime.now(UTC)
-        if not position:
-            return {"since": now.isoformat(), "done": {}}, []
-        ages = sorted(hours)
-        since = datetime.fromisoformat(position["since"])
-        posts = await self.list_posts(
-            (since - timedelta(hours=ages[-1])).isoformat(),
-            (now - timedelta(hours=ages[0])).isoformat(),
-        )
-        due = []
-        for post in posts:
-            published = datetime.fromisoformat(post["publishDate"])
-            reached = [
-                age
-                for age in ages
-                if age > position["done"].get(post["id"], 0)
-                and since <= published + timedelta(hours=age) <= now
-            ]
-            if (
-                reached
-                and not post.get("intervalInDays")
-                and (live_post := self._get_live_post(post))
-            ):
-                due_at = published + timedelta(hours=reached[0])
-                due.append(
-                    {
-                        "id": post["id"],
-                        "live_post": live_post,
-                        "hours": reached[-1],
-                        "due_at": due_at,
-                    }
-                )
-        due.sort(key=itemgetter("due_at"))
-        sent, waiting = due[:RESULTS_PER_POLL], due[RESULTS_PER_POLL:]
-        results = []
-        for each in sent:
-            totals = {}
-            for series in await self.get_post_analytics(each["id"]):
-                for point in sorted(series["data"], key=itemgetter("date")):
-                    with suppress(TypeError, ValueError):
-                        totals[series["label"]] = float(point["total"])
-            results.append(
-                {
-                    "live_post": each["live_post"],
-                    "hours": each["hours"],
-                    "observed_at": datetime.now(UTC),
-                    **{
-                        figure: next((totals[label] for label in labels if label in totals), None)
-                        for figure, labels in FIGURES.items()
-                    },
-                }
-            )
-        done = {**position["done"], **{each["id"]: each["hours"] for each in sent}}
-        found = {post["id"] for post in posts}
-        position = {
-            "since": (waiting[0]["due_at"] if waiting else now).isoformat(),
-            "done": {post_id: age for post_id, age in done.items() if post_id in found},
+    async def get_figures(self, post: dict) -> dict:
+        totals = {}
+        for series in await self.get_post_analytics(post["id"]):
+            for point in sorted(series["data"], key=itemgetter("date")):
+                with suppress(TypeError, ValueError):
+                    totals[series["label"]] = float(point["total"])
+        return {
+            figure: next((totals[label] for label in labels if label in totals), None)
+            for figure, labels in FIGURES.items()
         }
-        return position, results

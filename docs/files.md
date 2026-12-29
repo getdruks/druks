@@ -89,6 +89,15 @@ A read of the app row loads the handle metadata in the same query. Access to
 `image.id` or `image.url` does not start another query. Use one app row for each
 file in a collection.
 
+## Give a provider a link to a file
+
+`File.get_public_url()` gives a link that opens the file with no sign-in.
+Anyone who has the link reads the file, for one hour. Give the link only to a
+provider that reads the file from its address. The link starts with the
+webhook address of Druks, so the provider must reach that address from the
+internet. The call fails when Druks has no `urls.webhook_host` and no
+`urls.endpoint`.
+
 ## Delete a file
 
 If app policy says that the file is no longer usable, delete it:

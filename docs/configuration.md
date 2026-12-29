@@ -656,7 +656,8 @@ authentication. Keep the listener on loopback. Never publish it.
 
 A public listener that bypasses the identity edge must not forward the
 configured identity header. The shipped webhook listener serves only
-provider-authenticated `/_external/*`, agents' pictures at `GET /media/*`, and
+provider-authenticated `/_external/*`, signed file links at
+`GET /_external/files/*`, agents' pictures at `GET /media/*`, and
 token-authenticated `/mcp` routes and their
 [sign-in documents](#managed-services). The
 issuer listener serves only the `/api/secrets/*` route, which authenticates the
@@ -666,7 +667,9 @@ public listener must keep the same isolation.
 Public `GET` and `POST /_external/*` routes bypass the identity gate and use
 their own authentication. Webhooks use signature validation. A webhook answers a
 `GET` only to the check of its address that its provider sends. The notification response
-route uses its correlation token. `GET /media/<file-id>` serves
+route uses its correlation token. `GET /_external/files/<file-id>` serves a
+file only to a [link that Druks signed](files.md#give-a-provider-a-link-to-a-file),
+until the link ends. `GET /media/<file-id>` serves
 a file only while it is an agent's picture.
 
 ## Personal access tokens

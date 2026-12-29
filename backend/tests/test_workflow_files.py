@@ -868,7 +868,7 @@ async def test_the_page_of_a_workflow_gives_the_first_input_of_each_run_that_has
     assert page["lastInputs"] == {"depth": 3}
 
 
-async def test_a_workflow_form_keeps_service_accounts_from_the_last_run(
+async def test_a_workflow_form_keeps_granted_accounts_from_the_last_run(
     manifests, declared_services, druks_db, monkeypatch
 ):
     service_registry.register(import_module("druks.services.instagram").Instagram)

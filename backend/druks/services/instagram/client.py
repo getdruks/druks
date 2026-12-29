@@ -1,4 +1,3 @@
-from datetime import UTC, datetime
 from urllib.parse import quote
 
 from druks.files import File
@@ -17,7 +16,8 @@ class InstagramClient(MetaAccountsClient):
     )
     network = "instagram"
     posts_edge = "media"
-    published_field = "timestamp"
+    published_at_field = "timestamp"
+    url_field = "permalink"
 
     async def reply_to_comment(self, account: str, comment_id: str, text: str) -> dict:
         """Answer the comment ``comment_id`` on a post of the account ``account`` with the
@@ -32,15 +32,13 @@ class InstagramClient(MetaAccountsClient):
         return {"message_id": reply["id"]}
 
     async def publish_post(
-        self, account: str, text: str, file: File | None = None, cover: File | None = None
+        self, account: str, text: str, file: File, cover: File | None = None
     ) -> dict:
         """Publish a picture, or a video as a reel, on the account. Give ``live_post``, the
         key that each comment on the post carries, the ``url`` of the post, and the time
-        ``published_at``."""
+        ``published_at``. A call that runs again publishes another post."""
         headers = self.get_headers(account)
-        if not file:
-            raise MetaError("Instagram needs a file. Give a JPEG picture or an MP4 or MOV video.")
-        self._check_post_media(file, cover)
+        self.check_post_media(file, cover)
         body: dict = {"caption": text}
         if file.content_type in self.picture_types:
             body["image_url"] = file.get_public_url()
@@ -49,21 +47,23 @@ class InstagramClient(MetaAccountsClient):
             if cover:
                 body["cover_url"] = cover.get_public_url()
         container = await self.request("POST", f"/{account}/media", headers=headers, json=body)
-        async for check in self._poll_publication(
-            account, f"/{container['id']}", fields="status_code"
+        async for container_status in self.stream_answers(
+            account, f"/{container['id']}", fields="status_code,status"
         ):
-            status = check["status_code"]
+            status = container_status["status_code"]
             if status == "FINISHED":
                 break
             if status != "IN_PROGRESS":
+                # ``status`` holds the cause, when Instagram gives one.
+                cause = container_status.get("status") or status
                 raise MetaError(
-                    f"Instagram reports {status} for container {container['id']}. "
+                    f"Instagram reports {cause} for container {container['id']}. "
                     "Check the file and its public address."
                 )
         else:
             raise MetaError(
-                f"Instagram still reports IN_PROGRESS for container {container['id']}. "
-                "Check the post in Instagram before you try again."
+                f"Instagram still reports IN_PROGRESS for container {container['id']}, so "
+                "nothing is published. Try again later."
             )
         media = await self.request(
             "POST",
@@ -71,20 +71,13 @@ class InstagramClient(MetaAccountsClient):
             headers=headers,
             json={"creation_id": container["id"]},
         )
-        post = await self.request(
-            "GET", f"/{media['id']}", headers=headers, params={"fields": "permalink,timestamp"}
-        )
-        return {
-            "live_post": f"instagram:{media['id']}",
-            "url": post["permalink"],
-            "published_at": datetime.fromisoformat(post["timestamp"]).astimezone(UTC),
-        }
+        return await self.get_published_post(account, media["id"])
 
-    async def _get_figures(self, account: str, post_id: str) -> dict:
+    async def get_post_figures(self, account: str, post_id: str) -> dict:
         insights = await self.request(
             "GET",
             f"/{quote(post_id, safe='')}/insights",
             headers=self.get_headers(account),
             params={"metric": "views,likes,comments,shares"},
         )
-        return self._get_insight_totals(insights)
+        return self.get_insight_totals(insights)

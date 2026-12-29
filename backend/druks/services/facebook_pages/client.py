@@ -1,9 +1,15 @@
-from datetime import UTC, datetime
 from urllib.parse import quote
 
 from druks.files import File
 from druks.services.meta import MetaAccountsClient, MetaClient, MetaError
 from druks.services.meta.constants import GRAPH_VERSION
+
+
+class FacebookVideoClient(MetaClient):
+    """The host where Facebook takes the video of a Page."""
+
+    name = "Facebook Pages"
+    url = f"https://graph-video.facebook.com/{GRAPH_VERSION}"
 
 
 class FacebookPagesClient(MetaAccountsClient):
@@ -16,7 +22,8 @@ class FacebookPagesClient(MetaAccountsClient):
     uncovered_account_fix = "Install Facebook Pages again as a person who manages the Page."
     network = "facebook"
     posts_edge = "published_posts"
-    published_field = "created_time"
+    published_at_field = "created_time"
+    url_field = "permalink_url"
 
     async def reply_to_comment(self, account: str, comment_id: str, text: str) -> dict:
         """Answer the comment ``comment_id`` on a post of the Page ``account`` with the
@@ -34,9 +41,10 @@ class FacebookPagesClient(MetaAccountsClient):
         self, account: str, text: str, file: File | None = None, cover: File | None = None
     ) -> dict:
         """Publish a post on the Page. Give ``live_post``, the key that each comment on the
-        post carries, the ``url`` of the post, and the time ``published_at``."""
+        post carries, the ``url`` of the post, and the time ``published_at``. A call that
+        runs again publishes another post."""
         headers = self.get_headers(account)
-        self._check_post_media(file, cover)
+        self.check_post_media(file, cover)
         if not file:
             sent = await self.request(
                 "POST", f"/{account}/feed", headers=headers, json={"message": text}
@@ -52,9 +60,7 @@ class FacebookPagesClient(MetaAccountsClient):
             post_id = photo["post_id"]
         else:
             # Meta takes a video at its video host, and the cover only as bytes.
-            videos = MetaClient(self.access_tokens[account])
-            videos.url = f"https://graph-video.facebook.com/{GRAPH_VERSION}"
-            video = await videos.request(
+            video = await FacebookVideoClient(self.access_tokens[account]).request(
                 "POST",
                 f"/{account}/videos",
                 data={"description": text, "file_url": file.get_public_url()},
@@ -63,8 +69,8 @@ class FacebookPagesClient(MetaAccountsClient):
                 else None,
             )
             # Meta answers with the ID of the video. A comment carries the ID of its post.
-            async for posts in self._poll_publication(
-                account, f"/{account}/published_posts", fields="id,attachments{target}", limit=100
+            async for posts in self.stream_answers(
+                account, f"/{account}/{self.posts_edge}", fields="id,attachments{target}", limit=100
             ):
                 post_id = next(
                     (
@@ -82,16 +88,9 @@ class FacebookPagesClient(MetaAccountsClient):
                     f"Facebook has no post for video {video['id']}. "
                     "Check the Page before you try again."
                 )
-        post = await self.request(
-            "GET", f"/{post_id}", headers=headers, params={"fields": "permalink_url,created_time"}
-        )
-        return {
-            "live_post": f"facebook:{post_id.rpartition('_')[2]}",
-            "url": post["permalink_url"],
-            "published_at": datetime.fromisoformat(post["created_time"]).astimezone(UTC),
-        }
+        return await self.get_published_post(account, post_id)
 
-    async def _get_figures(self, account: str, post_id: str) -> dict:
+    async def get_post_figures(self, account: str, post_id: str) -> dict:
         post = await self.request(
             "GET",
             f"/{quote(post_id, safe='')}",
@@ -102,7 +101,7 @@ class FacebookPagesClient(MetaAccountsClient):
                 "comments.filter(stream).limit(0).summary(total_count),shares"
             },
         )
-        insights = self._get_insight_totals(post.get("insights", {"data": []}))
+        insights = self.get_insight_totals(post.get("insights", {"data": []}))
         return {
             "views": insights.get("post_media_view"),
             "likes": post.get("reactions", {}).get("summary", {}).get("total_count"),

@@ -1,22 +1,20 @@
 import logging
 from asyncio import sleep
-from collections.abc import AsyncIterator, Sequence
-from datetime import UTC, datetime, timedelta
-from operator import itemgetter
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import ClassVar
 from urllib.parse import quote
 
 import httpx
 
+from druks.exceptions import DruksError
 from druks.files import File
-from druks.services.client import ServiceClient
+from druks.services.client import ServiceClient, SocialMediaClient
 
-from .constants import GRAPH_VERSION
+from .constants import GRAPH_VERSION, VIDEO_TYPES
 from .exceptions import MetaError, MetaInvalidParameterError
 
 logger = logging.getLogger(__name__)
-
-RESULTS_PER_POLL = 10
 
 
 class MetaClient(ServiceClient):
@@ -38,16 +36,6 @@ class MetaClient(ServiceClient):
         if details := error.get("error_data", {}).get("details"):
             message = f"{message}: {details}"
         return message
-
-    def get_error(self, response: httpx.Response, message: str) -> MetaError:
-        # A proxy in front of Meta answers some failures with no JSON.
-        try:
-            code = response.json()["error"]["code"]
-        except (ValueError, KeyError):
-            return MetaError(message)
-        if code == 100:
-            return MetaInvalidParameterError(message)
-        return MetaError(message)
 
     async def list_pages(self, fields: tuple[str, ...]) -> list[dict]:
         """Each Page that the person of the access token granted to the Meta app, with its
@@ -71,7 +59,7 @@ class MetaClient(ServiceClient):
         )
 
 
-class MetaAccountsClient(MetaClient):
+class MetaAccountsClient(MetaClient, SocialMediaClient):
     """``access_tokens`` holds the token of the Facebook Page of each account. Meta takes a
     request of an account only with that token."""
 
@@ -79,7 +67,8 @@ class MetaAccountsClient(MetaClient):
     picture_types: ClassVar[tuple[str, ...]]
     network: ClassVar[str]
     posts_edge: ClassVar[str]
-    published_field: ClassVar[str]
+    published_at_field: ClassVar[str]
+    url_field: ClassVar[str]
 
     def __init__(self, access_tokens: dict[str, str]) -> None:
         self.access_tokens = access_tokens
@@ -117,16 +106,31 @@ class MetaAccountsClient(MetaClient):
             )
         return {"Authorization": f"Bearer {self.access_tokens[account]}"}
 
-    def _check_post_media(self, file: File | None, cover: File | None) -> None:
+    def get_error(self, response: httpx.Response, message: str) -> DruksError:
+        # A proxy in front of Meta answers some failures with no JSON.
+        try:
+            code = response.json()["error"]["code"]
+        except (ValueError, KeyError):
+            code = None
+        if code == 100:
+            return MetaInvalidParameterError(message)
+        return super().get_error(response, message)
+
+    @classmethod
+    def get_live_post_key(cls, post_id: str) -> str:
+        """The key that each comment on the post ``post_id`` carries. Facebook gives a post
+        of a Page the ID <page ID>_<post ID>."""
+        return f"{cls.network}:{post_id.rpartition('_')[2]}"
+
+    def check_post_media(self, file: File | None, cover: File | None) -> None:
         """Refuse a file or a cover that the network does not take, before a request."""
         pictures = ", ".join(self.picture_types)
-        videos = ("video/mp4", "video/quicktime")
-        if file and file.content_type not in (*self.picture_types, *videos):
+        if file and file.content_type not in (*self.picture_types, *VIDEO_TYPES):
             raise MetaError(
                 f"The file has type '{file.content_type}'. Give {self.name} a picture "
                 f"({pictures}) or a video (MP4 or MOV)."
             )
-        if cover and (not file or file.content_type not in videos):
+        if cover and (not file or file.content_type not in VIDEO_TYPES):
             raise MetaError("Only a video takes a cover. Give a video or omit the cover.")
         if cover and cover.content_type not in self.picture_types:
             raise MetaError(
@@ -134,115 +138,86 @@ class MetaAccountsClient(MetaClient):
                 f"({pictures})."
             )
 
-    async def _poll_publication(self, account: str, path: str, **params) -> AsyncIterator[dict]:
-        """Read ``path`` of the account now, and then once a minute for five minutes. Meta
-        asks for that pace while it prepares a post."""
+    async def stream_answers(self, account: str, path: str, **params) -> AsyncIterator[dict]:
+        """The answer of ``path`` of the account now, and then once a minute for five minutes.
+        Meta asks for that pace while it prepares a post."""
         for attempt in range(6):
             if attempt:
                 await sleep(60)
             yield await self.request("GET", path, headers=self.get_headers(account), params=params)
 
-    async def list_due_results(
-        self, position: dict | None, *, hours: Sequence[float] = (48, 168)
-    ) -> tuple[dict, list[dict]]:
-        """The results of the posts of each account that reached an age in ``hours`` after
-        ``position``, and the position after them. An age counts from the time when Meta
-        published the post. A post that reached more than one age gives one result, for the
-        newest age, because Meta has only the figures of now. A poll reads the figures of at
-        most ``RESULTS_PER_POLL`` posts, the posts that became due first, and the rest come
-        with the next position. Without a position, the position of now and no result, so a
-        post gives no result for an age that it reached before. A figure that Meta does not
-        give is ``None``.
-
-        The position holds ``since``: each age that a post reached before it is done. It is
-        the time of the poll when no post waits, and else the time when the first waiting
-        post became due. It also holds ``done``, the newest age done of each post that the
-        search of the poll found, so that no poll gives an age twice."""
-        now = datetime.now(UTC)
-        if not position:
-            return {"since": now.isoformat(), "done": {}}, []
-        ages = sorted(hours)
-        since = datetime.fromisoformat(position["since"])
-        posts = [
-            {**post, "account": account}
-            for account in self.access_tokens
-            for post in await self.list_posts(
-                account,
-                since=since - timedelta(hours=ages[-1]),
-                until=now - timedelta(hours=ages[0]),
-            )
-        ]
-        due = []
-        for post in posts:
-            published = datetime.fromisoformat(post[self.published_field])
-            reached = [
-                age
-                for age in ages
-                if age > position["done"].get(post["id"], 0)
-                and since <= published + timedelta(hours=age) <= now
-            ]
-            if reached:
-                due_at = published + timedelta(hours=reached[0])
-                due.append({**post, "hours": reached[-1], "due_at": due_at})
-        due.sort(key=itemgetter("due_at"))
-        sent, waiting = due[:RESULTS_PER_POLL], due[RESULTS_PER_POLL:]
-        results = []
-        for post in sent:
-            try:
-                figures = await self._get_figures(post["account"], post["id"])
-            except MetaInvalidParameterError as error:
-                # One post without figures must not stop the results of the other posts.
-                logger.warning("Meta gave no figures of post %s: %s", post["id"], error)
-                figures = {}
-            results.append(
-                {
-                    "live_post": f"{self.network}:{post['id'].rpartition('_')[2]}",
-                    "hours": post["hours"],
-                    "observed_at": datetime.now(UTC),
-                    **{
-                        figure: figures.get(figure)
-                        for figure in ("views", "likes", "comments", "shares")
-                    },
-                }
-            )
-        done = {**position["done"], **{post["id"]: post["hours"] for post in sent}}
-        found = {post["id"] for post in posts}
-        position = {
-            "since": (waiting[0]["due_at"] if waiting else now).isoformat(),
-            "done": {post_id: age for post_id, age in done.items() if post_id in found},
-        }
-        return position, results
-
-    async def list_posts(self, account: str, *, since: datetime, until: datetime) -> list[dict]:
-        """The ID and the time of each post that Meta published on the account from ``since``
-        to ``until``. Meta takes whole seconds, so a post up to a second outside is in the
-        answer too."""
+    async def list_published_posts(self, since: datetime, until: datetime) -> list[dict]:
+        """The posts that Meta published on each account from ``since`` to ``until``. Meta
+        takes whole seconds, so a post up to a second outside is in the answer too."""
         posts = []
-        params = {
-            "fields": f"id,{self.published_field}",
-            "since": int(since.timestamp()) - 1,
-            "until": int(until.timestamp()) + 1,
-        }
-        while True:
-            answer = await self.request(
-                "GET",
-                f"/{account}/{self.posts_edge}",
-                headers=self.get_headers(account),
-                params=params,
-            )
-            posts += answer["data"]
-            if "next" not in answer.get("paging", {}):
-                return posts
-            # The link of the next page holds a token. The header has the token.
-            params = dict(httpx.URL(answer["paging"]["next"]).params)
-            params.pop("access_token", None)
+        for account in self.access_tokens:
+            params = {
+                "fields": f"id,{self.published_at_field}",
+                "since": int(since.timestamp()) - 1,
+                "until": int(until.timestamp()) + 1,
+            }
+            while True:
+                answer = await self.request(
+                    "GET",
+                    f"/{account}/{self.posts_edge}",
+                    headers=self.get_headers(account),
+                    params=params,
+                )
+                posts += [
+                    {
+                        **post,
+                        "account": account,
+                        "live_post": self.get_live_post_key(post["id"]),
+                        "published_at": datetime.fromisoformat(post[self.published_at_field]),
+                    }
+                    for post in answer["data"]
+                ]
+                if "next" not in answer.get("paging", {}):
+                    break
+                # The link of the next page holds a token. The header has the token.
+                params = dict(httpx.URL(answer["paging"]["next"]).params)
+                params.pop("access_token", None)
+        return posts
 
-    async def _get_figures(self, account: str, post_id: str) -> dict:
+    async def get_published_post(self, account: str, post_id: str) -> dict:
+        """What ``publish_post`` answers for the live post ``post_id``: ``live_post``, the
+        key that each comment on the post carries, its ``url``, and the time
+        ``published_at``."""
+        try:
+            post = await self.request(
+                "GET",
+                f"/{post_id}",
+                headers=self.get_headers(account),
+                params={"fields": f"{self.url_field},{self.published_at_field}"},
+            )
+        except (MetaError, httpx.HTTPError) as error:
+            # The post is live, so a second call would publish it again. The message of a
+            # transport error can quote a header, and so the credential.
+            raise MetaError(
+                f"{self.name} published the post {post_id}, but Druks could not read its "
+                "address. Check the post before you try again."
+            ) from error
+        return {
+            "live_post": self.get_live_post_key(post_id),
+            "url": post[self.url_field],
+            "published_at": datetime.fromisoformat(post[self.published_at_field]).astimezone(UTC),
+        }
+
+    async def get_figures(self, post: dict) -> dict:
+        try:
+            figures = await self.get_post_figures(post["account"], post["id"])
+        except MetaInvalidParameterError as error:
+            # One post without figures must not stop the results of the other posts.
+            logger.warning("Meta gave no figures of post %s: %s", post["id"], error)
+            figures = {}
+        return {figure: figures.get(figure) for figure in ("views", "likes", "comments", "shares")}
+
+    async def get_post_figures(self, account: str, post_id: str) -> dict:
         """The ``views``, ``likes``, ``comments`` and ``shares`` that Meta has of a post."""
         raise NotImplementedError
 
     @staticmethod
-    def _get_insight_totals(insights: dict) -> dict:
+    def get_insight_totals(insights: dict) -> dict:
         return {
             metric["name"]: metric["values"][0]["value"]
             for metric in insights["data"]

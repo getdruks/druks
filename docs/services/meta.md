@@ -12,11 +12,13 @@ Druks has three Meta services:
   the number sent. It acts with the access token of a system user of your
   business portfolio.
 - `instagram` receives the comments and the messages of the Instagram
-  professional accounts of your Facebook Pages, and a workflow answers them. It
+  professional accounts of your Facebook Pages, and a workflow answers them. A
+  workflow also publishes posts there, and Druks reads their figures. It
   acts with the access token of the Page of each account. See
   [Instagram](#instagram).
 - `facebook_pages` receives the comments on the posts of your Facebook Pages
-  and their messages in Messenger, and a workflow answers them. It acts with
+  and their messages in Messenger, and a workflow answers them. A workflow also
+  publishes posts there, and Druks reads their figures. It acts with
   the access token of each Page. See [Facebook Pages](#facebook-pages).
 
 A service is in an installation when an enabled app uses it or
@@ -151,7 +153,8 @@ The client calls version `v27.0` of the Graph API.
 
 `instagram` covers the Instagram professional accounts that are linked to the
 Facebook Pages of one person. Druks receives their comments and their messages,
-and a workflow answers a comment in public or in a private message. The grant
+and a workflow answers a comment in public or in a private message. A workflow
+publishes posts, and Druks reads the figures of each post. The grant
 belongs to the installation, not to a person, so nobody signs in for a run.
 
 ### Connect the Instagram accounts
@@ -196,7 +199,16 @@ no Page is left, or Meta refuses a subscription, the install fails, and Druks
 keeps no grant.
 
 The card shows each Instagram username. A field of type `instagram` holds
-[one of these accounts](../manifest-files.md#a-service-that-lists-accounts).
+[one of these accounts](/manifest-files#a-service-that-lists-accounts):
+
+```yaml
+records:
+  - name: Brand
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: instagram, type: instagram, many: true, editable: true}
+```
+
 If the card shows an ID, install the service again to get the username.
 **Disconnect** on the card ends the grant in Druks, not in Meta.
 
@@ -271,8 +283,16 @@ event has `author_is_bot: false`.
 
 ### Read the figures of an Instagram post
 
-The watcher checks the accounts each hour. It publishes `instagram.result_due`
-when a post reaches 48 hours and again at seven days. The install needs
+The watcher `instagram-post-results` checks the accounts each hour, while a
+workflow, an app or a Python subscriber takes the event. It
+publishes `instagram.result_due`
+when a post reaches 48 hours and again at seven days. A new `druks.toml`
+enables the service for the watcher, the first poll publishes nothing, and a
+post that reached both ages before a poll gives one result, as for
+[Postiz](/services/postiz#read-the-figures-of-a-post-after-48-hours-and-seven-days).
+A poll reads the figures of at most 10 posts of all the accounts together,
+the posts that became due first.
+The install needs
 `instagram_manage_insights`, `instagram_basic` and `pages_read_engagement`.
 
 The event uses the same `live_post` as a comment on the post,
@@ -327,7 +347,8 @@ Druks does not check Meta's rules itself. See
 ### Publish a post from a step
 
 `instagram.publish_post` publishes now. Give `account` the ID of an Instagram
-account on the card. Give `text` the caption. For `file`, give a JPEG picture
+account of the card, as a field of type `instagram` holds it. Give `text`
+the caption. The call needs `file`: give a JPEG picture
 or an MP4 or MOV video. Instagram publishes a video as a reel. For a video,
 you can give a JPEG picture as `cover`.
 
@@ -361,14 +382,19 @@ and [file requirements](https://developers.facebook.com/documentation/instagram-
 
 Use [`once: true`](/manifest-files#a-step-that-calls-a-client) so a restart
 does not repeat a call that lost its answer. Check the account before you
-retry a failed run. A retry can publish the post twice.
+retry a failed run. A retry can publish the post twice. When Meta publishes
+the post but does not give its address, the step fails, and its message gives
+the ID of the post.
 
 ### Instagram in a Python app
 
 `Instagram.get_client()`, from `druks.services.instagram`, gives the client of
 the accounts of the card, with the grant of the install. Besides the two
 replies, `get_comment(account, comment_id, fields="timestamp")` reads the
-time of a comment. Use `fields="from"` to read its author. When Meta refuses a
+time of a comment. Use `fields="from"` to read its author.
+`publish_post(account, text, file, cover=None)` publishes a post, and
+`list_due_results(position)` is the call of the watcher, as for
+[Postiz](/services/postiz#postiz-in-a-python-app). When Meta refuses a
 request, or the account is not an account of the card, the client raises
 `MetaError`, from `druks.services.meta`. Its message names the request, and
 Meta's status, message, and details.
@@ -380,7 +406,8 @@ client calls version `v27.0` of the Graph API.
 
 `facebook_pages` covers the Facebook Pages of one person. Druks receives the
 comments on their posts and their messages in Messenger, and a workflow answers
-a comment in public or in a private message. It does not need an Instagram
+a comment in public or in a private message. A workflow publishes posts, and
+Druks reads the figures of each post. It does not need an Instagram
 account or the `instagram` card. The grant belongs to the installation, not to
 a person, so nobody signs in for a run.
 
@@ -421,7 +448,7 @@ no Page is left, or Meta refuses a subscription, the install fails, and Druks
 keeps no grant.
 
 The card shows each Page name. A field of type `facebook_pages` holds
-[one of these Pages](../manifest-files.md#a-service-that-lists-accounts).
+[one of these Pages](/manifest-files#a-service-that-lists-accounts).
 If the card shows an ID, install the service again to get the name.
 **Disconnect** on the card ends the grant in Druks, not in Meta.
 
@@ -472,8 +499,16 @@ such as a photo or a sticker alone, publishes nothing. See the
 
 ### Read the figures of a Facebook Page post
 
-The watcher checks the Pages each hour. It publishes `facebook_pages.result_due`
-when a post reaches 48 hours and again at seven days. The install needs
+The watcher `facebook-pages-post-results` checks the Pages each hour, while a
+workflow, an app or a Python subscriber takes the event. It
+publishes `facebook_pages.result_due`
+when a post reaches 48 hours and again at seven days. A new `druks.toml`
+enables the service for the watcher, the first poll publishes nothing, and a
+post that reached both ages before a poll gives one result, as for
+[Postiz](/services/postiz#read-the-figures-of-a-post-after-48-hours-and-seven-days).
+A poll reads the figures of at most 10 posts of all the Pages together, the
+posts that became due first.
+The install needs
 `read_insights`, `pages_read_engagement` and `pages_manage_engagement`.
 
 The event uses the same `live_post` as a comment on the post,
@@ -499,15 +534,17 @@ A step calls the client of `facebook_pages` as it calls the client of
 Each call gives the ID that Meta gives the message or the reply as
 `message_id`, and fails as the calls of Instagram do.
 
-### Publish a post from a step
+### Publish a Page post from a step
 
 Use `facebook_pages.publish_post` as in
 [Publish a post from a step](#publish-a-post-from-a-step) for Instagram.
-Give `account` the ID of a Page on the card. For text alone, omit `file` and
+Give `account` the ID of a Page of the card, as a field of type
+`facebook_pages` holds it. For text alone, omit `file` and
 `cover`. For `file`, give a JPEG, PNG, BMP, GIF or TIFF picture, or an MP4 or
 MOV video. Only a video takes a `cover`. Use one of the picture types above.
 
-Meta reads the picture or video at the webhook address of Druks. Druks sends
+Meta reads the picture or video at the webhook address of Druks, through a
+link that ends after one hour, as for Instagram. Druks sends
 the cover with the video request. Druks waits up to five minutes for the
 Page to list the video post. The answer has the same fields as on Instagram.
 `live_post` is `facebook:<post ID>`, as in the comment event.
@@ -520,5 +557,7 @@ and [videos](https://developers.facebook.com/docs/graph-api/reference/page/video
 `FacebookPages.get_client()`, from `druks.services.facebook_pages`, gives the
 client of the Pages of the card, with the grant of the install. Besides the two
 replies, `get_comment(account, comment_id, fields="from")` reads the author
-of a comment. When Meta refuses a request, or the Page is not a Page of the
+of a comment. `publish_post(account, text, file=None, cover=None)` publishes a
+post, and `list_due_results(position)` is the call of the watcher. When Meta
+refuses a request, or the Page is not a Page of the
 card, the client raises `MetaError`, from `druks.services.meta`.

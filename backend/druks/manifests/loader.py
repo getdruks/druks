@@ -49,9 +49,8 @@ def list_scopes(
     each Watcher file whose event a workflow or a record of the file takes. A file writes
     the names of the service, and this gives the scopes of the provider."""
     clients = {
-        service.slug: service.Authentication.get_client()
-        for service in registry.service_registry.declared()
-        if service.Authentication.has_sign_in()
+        slug: service.Authentication.get_client()
+        for slug, service in registry.service_registry.list_sign_in_services().items()
     }
     watchers_by_event = {watcher.emits.name: watcher for watcher in watcher_files}
     holders = [
@@ -113,11 +112,8 @@ def declare_app(
         for record in manifest.records
         if record.saves and watcher.emits.name in record.saves.on_event
     }
-    shared = {
-        service.slug
-        for service in registry.service_registry.declared()
-        if service.slug in watched and service.Authentication.has_sign_in()
-    }
+    sign_in_services = registry.service_registry.list_sign_in_services()
+    shared = {slug for slug in sign_in_services if slug in watched}
     typed = [
         *(field.type for record in manifest.records for field in record.fields),
         *(entry.type for workflow in manifest.workflows for entry in workflow.inputs),
@@ -134,8 +130,8 @@ def declare_app(
             is_allowed_by_person=service.slug in user_sign_ins | shared,
             is_shared=service.slug in shared,
         )
-        for service in registry.service_registry.declared()
-        if service.slug in typed and service.Authentication.has_sign_in()
+        for service in sign_in_services.values()
+        if service.slug in typed
     }
     app = type(
         manifest.name,
@@ -192,9 +188,9 @@ def declare_workflow_file(
     attributes = {"app": None}
     input_types = {entry.type for entry in manifest.inputs}
     sign_in_services = {
-        service.slug: service
-        for service in registry.service_registry.declared()
-        if service.slug in input_types and service.Authentication.has_sign_in()
+        slug: service
+        for slug, service in registry.service_registry.list_sign_in_services().items()
+        if slug in input_types
     }
     watched = {
         watcher.watches
@@ -399,7 +395,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
             if field.many and field.type in records:
                 owners.setdefault(field.type, []).append(record)
     plain_types = {"number": float, "boolean": bool, "time": datetime, "approval": dict}
-    sign_in_services = spec.list_sign_in_services()
+    sign_in_services = registry.service_registry.list_sign_in_services()
     for record in manifest.records:
         annotations = {}
         attributes = {}
@@ -578,7 +574,7 @@ def declare_workflows(
     module = f"{app.package}.manifest"
     records = {record.name: record for record in manifest.records}
     instructions = {instruction.name: instruction for instruction in manifest.instructions}
-    sign_in_services = spec.list_sign_in_services()
+    sign_in_services = registry.service_registry.list_sign_in_services()
     for workflow in manifest.workflows:
         attributes = {"__module__": module}
         if workflow.record:

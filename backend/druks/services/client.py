@@ -1,6 +1,8 @@
 import logging
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
+from datetime import UTC, datetime, timedelta
+from operator import itemgetter
 from typing import ClassVar
 
 import httpx
@@ -8,7 +10,7 @@ import httpx
 from druks.exceptions import DruksError
 from druks.redis import get_client
 
-from .constants import SENT_MESSAGE_PREFIX, SENT_MESSAGE_TTL_SECONDS
+from .constants import RESULTS_PER_POLL, SENT_MESSAGE_PREFIX, SENT_MESSAGE_TTL_SECONDS
 from .exceptions import ServiceConnectError, ServiceStoppedError
 
 logger = logging.getLogger(__name__)
@@ -110,3 +112,74 @@ class ServiceClient:
             raise ServiceConnectError(
                 unreachable or f"Druks could not reach {self.name}. Try again."
             ) from error
+
+
+class SocialMediaClient(ServiceClient):
+    """The client of a social media service, which publishes posts and reads their figures.
+    A client lists its posts in ``list_published_posts`` and reads the figures of one in
+    ``get_figures``."""
+
+    async def list_due_results(
+        self, position: dict | None, *, hours: Sequence[float] = (48, 168)
+    ) -> tuple[dict, list[dict]]:
+        """The results of the published posts that reached an age in ``hours`` after
+        ``position``, and the position after them. An age counts from the time
+        ``published_at`` of the post. A post that reached more than one age gives one result,
+        for the newest age, because the provider has only the figures of now. A poll reads
+        the figures of at most ``RESULTS_PER_POLL`` posts, the posts that became due first,
+        and the rest come with the next position. Without a position, the position of now
+        and no result, so a post gives no result for an age that it reached before.
+
+        The position holds ``since``: each age that a post reached before it is done. It is
+        the time of the poll when no post waits, and else the time when the first waiting
+        post became due. It also holds ``done``, the newest age done of each post that the
+        search of the poll found, so that no poll gives an age twice."""
+        now = datetime.now(UTC)
+        if not position:
+            return {"since": now.isoformat(), "done": {}}, []
+        ages = sorted(hours)
+        since = datetime.fromisoformat(position["since"])
+        posts = await self.list_published_posts(
+            since - timedelta(hours=ages[-1]), now - timedelta(hours=ages[0])
+        )
+        due = []
+        for post in posts:
+            reached = [
+                age
+                for age in ages
+                if age > position["done"].get(post["id"], 0)
+                and since <= post["published_at"] + timedelta(hours=age) <= now
+            ]
+            if reached:
+                due_at = post["published_at"] + timedelta(hours=reached[0])
+                due.append({**post, "hours": reached[-1], "due_at": due_at})
+        due.sort(key=itemgetter("due_at"))
+        sent, waiting = due[:RESULTS_PER_POLL], due[RESULTS_PER_POLL:]
+        results = []
+        for post in sent:
+            figures = await self.get_figures(post)
+            results.append(
+                {
+                    "live_post": post["live_post"],
+                    "hours": post["hours"],
+                    "observed_at": datetime.now(UTC),
+                    **figures,
+                }
+            )
+        done = {**position["done"], **{post["id"]: post["hours"] for post in sent}}
+        found = {post["id"] for post in posts}
+        position = {
+            "since": (waiting[0]["due_at"] if waiting else now).isoformat(),
+            "done": {post_id: age for post_id, age in done.items() if post_id in found},
+        }
+        return position, results
+
+    async def list_published_posts(self, since: datetime, until: datetime) -> list[dict]:
+        """Each post that the provider published from ``since`` to ``until``, with its ``id``,
+        the time ``published_at``, and ``live_post``, the key that each comment on it carries."""
+        raise NotImplementedError
+
+    async def get_figures(self, post: dict) -> dict:
+        """The ``views``, ``likes``, ``comments`` and ``shares`` of ``post``. A figure that
+        the provider does not give is ``None``."""
+        raise NotImplementedError

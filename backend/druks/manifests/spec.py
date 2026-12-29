@@ -28,7 +28,6 @@ from pydantic_core import PydanticCustomError
 from druks.mcp.constants import HEADER_NAME_PATTERN
 from druks.models import snake_name
 from druks.registry import service_registry
-from druks.services import Service as PythonService
 
 from . import constants
 from .contracts import StoredFile
@@ -353,7 +352,7 @@ class Field(Entry):
             "number",
             "boolean",
             "time",
-            *list_account_services(),
+            *service_registry.list_granted_account_services(),
         )
 
     @property
@@ -1383,30 +1382,14 @@ def list_typed_values(workflow, records, instructions, step_files, workflow_file
     return [giver for giver in givers if giver.is_typed]
 
 
-def list_account_services() -> dict[str, type[PythonService]]:
-    """The services that let a field name an account of the install."""
-    return {
-        service.slug: service
-        for service in service_registry.declared()
-        if service.list_accounts.__func__ is not PythonService.list_accounts.__func__
-    }
-
-
-def list_sign_in_services() -> dict[str, type[PythonService]]:
-    """The services that let a field name a sign-in of the caller."""
-    return {
-        service.slug: service
-        for service in service_registry.declared()
-        if service.Authentication.has_sign_in()
-    }
-
-
 def holds_a_sign_in(record: "Record", records: dict[str, "Record"]) -> bool:
     """Whether a row of ``record`` holds a sign-in: its key is typed with a service that
     people sign in to. The check refuses each other field typed with such a service, so the
     key is the only one."""
     key = record.key_field
-    return bool(key and key.type not in records and key.type in list_sign_in_services())
+    return bool(
+        key and key.type not in records and key.type in service_registry.list_sign_in_services()
+    )
 
 
 def list_user_sign_ins(workflow: "WorkflowPart") -> frozenset[str]:

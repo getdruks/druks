@@ -502,7 +502,8 @@ image, host network, port `:8000`, and the Caddyfile from the installer:
 - **Webhooks:** Druks exposes `GET` and `POST /_external/*` publicly. The matching webhook
   class authenticates each request. Per-provider paths land under
   `/_external/<provider>/<category>/`. App role-module discovery
-  registers them at import time.
+  registers them at import time. `GET /_external/files/<file-id>` serves a
+  file only to a [link that Druks signed](files.md#give-a-provider-a-link-to-a-file).
 - **Agent pictures:** Druks serves an agent's picture at
   `GET /media/<file-id>` with no sign-in, because a channel's servers fetch it.
   Any other file id answers 404.

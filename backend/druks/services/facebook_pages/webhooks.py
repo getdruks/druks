@@ -60,7 +60,7 @@ class FacebookPagesEvents(MetaEvents):
                 kind="comment",
                 text=comment["message"],
                 sent_at=datetime.fromtimestamp(comment["created_time"], UTC),
-                live_post=f"facebook:{comment['post_id'].rpartition('_')[2]}",
+                live_post=client.get_live_post_key(comment["post_id"]),
                 comment_id=comment["comment_id"],
             ).publish()
         await self.publish_messages(entries, "facebook", MessageReceived, client)

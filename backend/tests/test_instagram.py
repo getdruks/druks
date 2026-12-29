@@ -22,7 +22,6 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import OauthExchangeError, Service
 from druks.services.meta import MetaError
-from druks.services.meta import client as meta_client
 from druks.settings import configure_settings
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 
@@ -213,7 +212,7 @@ def meta(monkeypatch):
 async def poll(installed, instagram, monkeypatch):
     client = await instagram.get_client()
     clock = Mock(wraps=datetime)
-    monkeypatch.setattr(meta_client, "datetime", clock)
+    monkeypatch.setattr("druks.services.client.datetime", clock)
 
     async def poll(position, at=0):
         clock.now.return_value = START + timedelta(hours=at)
@@ -541,7 +540,8 @@ async def test_instagram_publishes_ready_media_with_the_key_of_its_comments(
     else:
         assert body["image_url"].startswith("https://instance.test/_external/files/shop?")
     for check in (first, second):
-        assert (check.method, str(check.url)) == ("GET", f"{GRAPH}/123?fields=status_code")
+        assert (check.method, check.url.path) == ("GET", "/v27.0/123")
+        assert check.url.params["fields"] == "status_code,status"
     pause.assert_awaited_once_with(60)
     assert (publish.method, str(publish.url)) == ("POST", f"{GRAPH}/{ACCOUNT}/media_publish")
     assert json.loads(publish.content) == {"creation_id": "123"}
@@ -565,7 +565,6 @@ async def test_instagram_publishes_ready_media_with_the_key_of_its_comments(
 @pytest.mark.parametrize(
     ("file", "cover", "reason"),
     [
-        (None, None, "file"),
         (File(content_type="image/png"), None, "image/png"),
         (File(content_type="video/webm"), None, "video/webm"),
         (File(content_type="video/mp4"), File(content_type="image/png"), "image/png"),
@@ -578,6 +577,23 @@ async def test_instagram_refuses_invalid_media_before_it_creates_a_container(
     with pytest.raises(MetaError, match=reason):
         await client.publish_post(ACCOUNT, "Our new shop", file, cover)
     assert not meta.requests
+
+
+async def test_a_post_that_is_live_without_its_address_fails_with_the_id_of_the_post(
+    installed, instagram, meta
+):
+    client = await instagram.get_client()
+    meta.answers = [
+        httpx.Response(200, json={"id": "123"}),
+        httpx.Response(200, json={"status_code": "FINISHED"}),
+        httpx.Response(200, json={"id": MEDIA}),
+        refused(500, code=2, message="An unexpected error has occurred."),
+    ]
+
+    with pytest.raises(MetaError, match=f"published the post {MEDIA}"):
+        await client.publish_post(
+            ACCOUNT, "Our new shop", File(id="shop", content_type="image/jpeg")
+        )
 
 
 @pytest.mark.parametrize("status", ["ERROR", "EXPIRED", "IN_PROGRESS"])

@@ -56,11 +56,11 @@ export function SlackPane() {
         <div className="druks-panel svc-facts">
           <div className="svc-fact">
             <span className="svc-fact-key">Workspace</span>
-            <span className="svc-fact-val">{slack.facts.team}</span>
+            <span className="svc-fact-val">{slack.facts.team as string}</span>
           </div>
           <div className="svc-fact">
             <span className="svc-fact-key">Bot</span>
-            <span className="svc-fact-val">{slack.facts.bot_name}</span>
+            <span className="svc-fact-val">{slack.facts.bot_name as string}</span>
           </div>
           {accounts.length > 0 ? (
             accounts.map((account) => {

@@ -1460,12 +1460,13 @@ records:
       - {name: body, type: markdown, editable: true}
       - {name: cover, type: file, editable: true}
       - {name: public, type: boolean}
-      - {name: approval, type: approval, of: [body, cover, public]}
+      - {name: account, type: instagram}
+      - {name: approval, type: approval, of: [body, cover, public, account]}
 workflows:
   - name: review_post
     record: Placement
     steps:
-      - {name: review, ask: [body, cover, public], approves: approval}
+      - {name: review, ask: [body, cover, public, account], approves: approval}
       - name: receipt
         needs: [approval]
         outputs:
@@ -7379,6 +7380,30 @@ async def test_continue_approves_the_values_of_the_ask_and_lets_the_workflow_sta
     assert read["workflow"]["signed"] == f"op@example.com {approval['at']}"
 
 
+async def test_an_approval_shows_the_name_of_an_account_from_its_checkpoint(runtime, box):
+    async with session_scope(runtime.engine):
+        await install_service(
+            "instagram", access_token="token", identity={"accounts": {"201": "studio"}}
+        )
+    answering_scripts(box)
+    review = get_workflow("post_creatives.review_post")
+    post = await add_row(runtime.engine, review.subject, title="named", body="First", account="201")
+    run_id = await review.start(subject=post)
+
+    _, ask = await wait_for_the_ask(runtime.engine, run_id)
+
+    assert ask["context"] == [{"block": "text", "text": "Account: studio"}]
+    # A replay reads the names from the checkpoint, so they stay when the install changes.
+    steps = await get_dbos_client().list_workflow_steps_async(run_id)
+    outputs = {step["function_name"]: step["output"] for step in steps}
+    read = outputs["post_creatives.review_post.step.review.read"]
+    assert read["accounts"] == {"instagram": {"201": "studio"}}
+    async with session_scope(runtime.engine) as session:
+        await service_registry.get("instagram").disconnect(session)
+    await answer_the_ask(runtime.engine, run_id, "stop", {})
+    await wait_for_the_end(runtime.engine, run_id)
+
+
 async def test_approve_refuses_an_empty_text_and_a_text_over_the_limit(runtime, box):
     _, run_id, _ = await review_post(runtime, box, "empty")
     api = admin_api()
@@ -7594,7 +7619,7 @@ async def meta_api(runtime, monkeypatch):
         for slug, account in META_ACCOUNTS.items():
             await connect_service(
                 slug,
-                identity={"client_id": "meta-app", "accounts": [account]},
+                identity={"client_id": "meta-app", "accounts": {account: account}},
                 secrets={"client_secret": "meta-secret"},
             )
             await VaultSecret.connect(

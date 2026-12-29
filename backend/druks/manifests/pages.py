@@ -85,7 +85,7 @@ async def get_overview_page(app: type[App]) -> ui.Page:
         cards = await get_workflow_cards(module, workflows, records)
         form_starts = list_form_starts(workflows, records)
         start_entries = [entry for _, entries in form_starts for entry in entries]
-        services = spec.list_sign_in_services()
+        services = registry.service_registry.list_sign_in_services()
         links = list_sign_in_links(app, start_entries, services)
         sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
     if metrics := await get_app_metrics(app, account):
@@ -615,7 +615,7 @@ async def get_workflow_cards(
     the ``label`` of the workflow. A form cannot give rows inside a row, so the card
     of a workflow whose start takes them says so.
     ``module`` holds the tables of the records of an App file."""
-    services = spec.list_sign_in_services()
+    services = registry.service_registry.list_sign_in_services()
     cards = []
     for workflow in workflows:
         blocks = []
@@ -665,7 +665,7 @@ async def get_add_blocks(
     ]
     if holds_rows_in_a_row(entries):
         return []
-    services = spec.list_sign_in_services()
+    services = registry.service_registry.list_sign_in_services()
     title = f"Add {record.get_label().lower()}"
     fields = [await get_form_field(module, entry, records, services) for entry in entries]
     operation = actions.get_record_operation("add", record)
@@ -719,8 +719,8 @@ async def get_form_field(
         return await get_rows_field(module, entry, records, services, shared)
     if declaration.type in services:
         return await get_sign_in_field(services[declaration.type], shared, default or "")
-    if service := spec.list_account_services().get(declaration.type):
-        accounts = await service.list_accounts()
+    if service := registry.service_registry.list_granted_account_services().get(declaration.type):
+        accounts = await service.list_granted_accounts()
         options = [ui.Option(name, value=account_id) for account_id, name in accounts.items()]
         if not options:
             shared["help_text"] = f"Install {service.title} in Settings → Connections."
@@ -929,7 +929,7 @@ async def get_table(
     ``account``, the cell of the row that a link names, or the state of the row, in the
     order of ``get_status_words``. Under its day, a time shows the hour only.
     ``list_table_columns`` gives the columns. A field that holds one number, or a counted field,
-    is one of its numbers.
+    is one of its numbers. A path to an account of a service shows the name of the account.
 
     On the page of ``owner``, the table has the label of its list as the title, and each
     row opens the fields outside the columns, as ``get_row_details`` gives them."""
@@ -977,6 +977,12 @@ async def get_table(
     if group_field and group_field.name not in columns:
         names.append(group_field.name)
     lookups = await get_lookups(model, names, rows, account, has_chips=True)
+    granted_account_services = registry.service_registry.list_granted_account_services()
+    path_accounts = {
+        name: await granted_account_services[field.type].list_granted_accounts()
+        for name, field in paths.items()
+        if field.type in granted_account_services
+    }
     table_rows = []
     for row in rows:
         group = ""
@@ -999,10 +1005,11 @@ async def get_table(
             group = f"No value for {group_field.get_label()}"
 
         for name, field in paths.items():
-            texts = [
-                get_cell_text(get_value_cell(field, value, zone, day))
-                for value in lookups[name].get(row.id, [])
-            ]
+            held = lookups[name].get(row.id, [])
+            if name in path_accounts:
+                texts = [get_account_names(path_accounts[name], field, value) for value in held]
+            else:
+                texts = [get_cell_text(get_value_cell(field, value, zone, day)) for value in held]
             if len(texts) > 1:
                 text = f"{', '.join(texts[:-1])} and {texts[-1]}"
             else:
@@ -1137,7 +1144,8 @@ async def get_chart(
     """The chart of the rows of ``model`` that ``account`` sees, or of the ones that
     ``owner`` lists: one point for each row, in the order of the category. With more than
     100 rows it shows the last 100, so a chart over time keeps the newest. A time is a
-    category as its day and hour for ``account``. A row with no number for a series
+    category as its day and hour for ``account``, and an account of a service as its
+    name. A row with no number for a series
     gives no point, and a pie takes only a row with a number above zero. With no point,
     it is the empty state that ``get_empty_state`` gives. The title names the one series.
     The legend names more than one."""
@@ -1161,10 +1169,14 @@ async def get_chart(
     if not rows:
         return get_empty_state(model, owner)
     zone = ZoneInfo(Account.get_local_timezone(account))
+    service = registry.service_registry.list_granted_account_services().get(category.type)
+    accounts = await service.list_granted_accounts() if service else {}
     categories = []
     for value, *_ in rows:
         if value and category.type == "time":
             value = get_time_text(value, zone)
+        if service:
+            value = get_account_names(accounts, category, value)
         # Zero is a category.
         # ast-grep-ignore: rule-2
         if value is None:
@@ -1283,6 +1295,14 @@ def get_time_away(when: datetime, now: datetime) -> str:
     return f"{span} ago"
 
 
+def get_account_names(accounts: dict[str, str], field: spec.Entry, value) -> str:
+    """The names in ``accounts`` of the accounts that ``value`` of ``field`` holds: one ID,
+    or with ``many`` a list of IDs. An account that the install no longer has shows the
+    ID."""
+    ids = (value or []) if field.many else [value]
+    return ", ".join(accounts.get(each) or each for each in ids if each)
+
+
 def get_cell_text(cell: ui.Value) -> str:
     """The words of ``cell``, for a place that shows a text: a value of a path through a
     list, and a value with a small line under it. A text with a link is its words
@@ -1314,14 +1334,14 @@ async def get_lookups(
     fields = record.fields_by_name
     ids = [row.id for row in rows]
     lookups = {}
-    account_services = spec.list_account_services()
+    granted_account_services = registry.service_registry.list_granted_account_services()
     for name in names:
         first, _, last = name.partition(".")
         if first == "status":
             continue
         field = fields[first]
-        if service := account_services.get(field.type):
-            lookups[name] = await service.list_accounts()
+        if service := granted_account_services.get(field.type):
+            lookups[name] = await service.list_granted_accounts()
             continue
         if field.type == "file":
             file_ids = [file.id for row in rows if (file := row.read_value(name))]
@@ -1583,13 +1603,9 @@ def get_cells(
         elif field.is_counted:
             cells[name] = get_value_cell(field, values[name], zone, day)
         elif name in lookups:
-            # The names of the accounts of a service. An account that the service no longer
-            # covers shows the ID that the row holds.
-            value = row.read_value(name)
-            ids = (value or []) if field.many else [value]
-            cells[name] = ui.TextValue(
-                ", ".join(lookups[name].get(each) or each for each in ids if each)
-            )
+            # The names of the accounts of a service.
+            text = get_account_names(lookups[name], field, row.read_value(name))
+            cells[name] = ui.TextValue(text)
         else:
             cells[name] = get_value_cell(field, row.read_value(name), zone, day, now)
     return cells
@@ -1963,7 +1979,7 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
     records = row.records
     entries = actions.list_edit_entries(record, records)
     arguments = {"row_id": str(row.id)}
-    services = spec.list_sign_in_services()
+    services = registry.service_registry.list_sign_in_services()
     form_starts = list_form_starts(manifest.list_start_workflows(record), records)
     starts = await list_start_actions(module, record, form_starts, records, services, row)
     start_entries = [entry for _, start_inputs in form_starts for entry in start_inputs]

@@ -301,7 +301,6 @@ function Company({ service, isAdmin, change, connect, consent }: Row & { isAdmin
   const timezone = useTimezone()
   const { company, grant, title, peopleCount, managed, connectedAt, peopleOnly } = service
   const people = peopleCount === 1 ? '1 person is signed in' : `${peopleCount} people are signed in`
-  // A fact is a text, a list of texts, or texts by their IDs.
   const facts = Object.entries(service.facts)
     .map(([key, value]) => ({ key, text: typeof value === 'string' ? value : Object.values(value ?? {}).join(', ') }))
     .filter(({ key, text }) => text && !/(^|_)id$/i.test(key) && !service.fields.some(field => field.name === key))

@@ -490,6 +490,7 @@ def declare_steps(
             workflow_step,
             record=record,
             columns=columns,
+            asked_values=other_values,
             editable_fields=editable_fields,
             link_keys=link_keys,
             records=records,
@@ -586,7 +587,10 @@ def declare_steps(
                         name: read_value(name, given, set(link_keys)) for name in workflow_step.ask
                     }
                     other_values, editable_fields = asked[workflow_step.name]
-                    questions, blocks = get_asked(other_values, shown, records)
+                    # A run that parked before a checkpoint kept the names has none, and
+                    # shows the IDs.
+                    accounts = given.get("accounts", {})
+                    questions, blocks = get_asked(other_values, shown, records, accounts)
                     editable_texts = [
                         {
                             "name": name,
@@ -785,6 +789,7 @@ def declare_step(
     *,
     record: spec.Record | None,
     columns: list[spec.Field],
+    asked_values: list[tuple[str, spec.Entry]],
     editable_fields: dict[str, spec.Field],
     link_keys: dict[str, str],
     records: dict[str, spec.Record],
@@ -804,6 +809,10 @@ def declare_step(
     the type of each value that can hold the sign-in of a step: each field of the record,
     or else each input of a workflow with no record. ``outputs`` are the
     outputs of the step, of its instruction and of its Step file or its Workflow file.
+    ``asked_values`` holds each name that an ``ask`` step shows as context or as a question,
+    with the part that gives its type. The first checkpoint of such a step also keeps,
+    under ``accounts``, the names of the accounts of each service that these values
+    name, by the slug of the service.
 
     A step first reads ``{"record": ..., "workflow": ..., "now": ...}``: the row of the
     run, the values of the run and the time of the read. Each checkpoint reads them
@@ -927,6 +936,13 @@ def declare_step(
     ``approves`` and ``edits``, each text that the person changed in the question. A step
     with no ``approves`` has no ``run``."""
     attribute = f"step.{workflow_step.name}"
+    # The types of the values that an ``ask`` step shows, and of the fields of each table
+    # of rows among them.
+    asked_types = set()
+    for _, asked_value in asked_values:
+        asked_record = records.get(asked_value.type)
+        asked_fields = asked_record.stored_fields if asked_record else asked_value.fields
+        asked_types |= {asked_value.type, *(field.type for field in asked_fields)}
     call_started = f"{attribute}.started"
     templates = {}
     filled_types = {}
@@ -1081,6 +1097,19 @@ def declare_step(
         given = await read_given(self, values)
         if not (is_first_try and await get_skip_reason(given)):
             return await shape(self, given, acting)
+
+    async def read_asked(self: Workflow, values: dict) -> dict | None:
+        given = await read(self, values)
+        if given:
+            # The names of an install can change while the run waits for its answer, so the
+            # checkpoint keeps the names that the question shows.
+            services = registry.service_registry.list_granted_account_services()
+            async with step_session():
+                given["accounts"] = {
+                    slug: await services[slug].list_granted_accounts()
+                    for slug in sorted(asked_types & set(services))
+                }
+        return given
 
     async def is_true(key: str, text: str, given: dict) -> bool:
         template = get_template_from_text(text, is_typed=True)
@@ -1880,7 +1909,7 @@ def declare_step(
     if workflow_step.announce:
         methods[f"{attribute}.announce"] = get_announcement
     if workflow_step.ask:
-        methods[f"{attribute}.read"] = read
+        methods[f"{attribute}.read"] = read_asked
         if workflow_step.approves:
             methods[f"{attribute}.write"] = write_approval
             return methods, save_answer, get_skip_reason, shape, None
@@ -2068,8 +2097,8 @@ async def continue_waiting_runs(name: str, /, **published) -> None:
 def get_input_lines(inputs: list[spec.Field], values: dict) -> dict[str, str]:
     """The value of each of ``inputs`` that fits on one line, as Markdown that shows it word
     for word, by the label of the input. A web address is a link to itself. A yes or no
-    reads "Yes" or "No", as in a question. The value of a file or of a sign-in is an id,
-    which names nothing to a person, so it is none of them."""
+    reads "Yes" or "No", as in a question. The value of a file, of a sign-in or of an
+    account of an install is an id, which names nothing to a person, so it is none of them."""
     ids = {"file"} | {service.slug for service in registry.service_registry.declared()}
     lines = {}
     for entry in inputs:
@@ -2229,9 +2258,12 @@ def get_asked(
     asked: list[tuple[str, spec.Entry]],
     shown: dict,
     records: dict[str, spec.Record],
+    accounts: dict[str, dict[str, str]],
 ) -> tuple[list[str], list[ui.Block]]:
     """The questions and the context of an ``ask`` step, from ``shown``, what the step
-    read. ``asked`` holds each name of ``ask`` with the part that gives its type. Each
+    read. ``asked`` holds each name of ``ask`` with the part that gives its type.
+    ``accounts`` holds the names of the accounts of each service that lists accounts, by
+    the slug of the service: a value typed with one shows the name of its account. Each
     item of a ``many`` text is one question. Each other value is one block of the
     context, by its type: a ``markdown`` is a ``ui.Markdown``, a ``text`` is a
     ``ui.Text``, a ``file`` is what ``pages.get_file_block`` gives, and rows are a
@@ -2268,24 +2300,26 @@ def get_asked(
                         {**row, title.name: row.get(title.name) or str(row[key.name])}
                         for row in value
                     ]
-            blocks.append(
-                ui.Table(
-                    columns=[ui.TableColumn(field.get_label()) for field in fields],
-                    rows=[
-                        ui.TableRow(
-                            [
-                                # False and 0 are values.
-                                # ast-grep-ignore: rule-2
-                                "" if row.get(field.name) is None else str(row[field.name])
-                                for field in fields
-                            ]
-                        )
-                        for row in value
-                    ],
-                )
-            )
+            table_rows = []
+            for row in value:
+                cells = []
+                for field in fields:
+                    cell = row.get(field.name)
+                    # False and 0 are values.
+                    # ast-grep-ignore: rule-2
+                    if cell is None:
+                        cells.append("")
+                    elif field.type in accounts:
+                        cells.append(pages.get_account_names(accounts[field.type], field, cell))
+                    else:
+                        cells.append(str(cell))
+                table_rows.append(ui.TableRow(cells))
+            columns = [ui.TableColumn(field.get_label()) for field in fields]
+            blocks.append(ui.Table(columns=columns, rows=table_rows))
         else:
-            if declaration.many:
+            if declaration.type in accounts:
+                text = pages.get_account_names(accounts[declaration.type], declaration, value)
+            elif declaration.many:
                 text = to_json(value).decode()
             elif declaration.type == "boolean":
                 text = "Yes" if value else "No"
@@ -2876,7 +2910,7 @@ async def save_row(
     try:
         values = body_model.model_validate(values).model_dump()
         await actions.check_agents(session, record, values)
-        await actions.check_accounts(record, values)
+        await actions.check_granted_accounts(record.fields, values)
         identity = {key.name: values[key.name]}
 
         if owner:
@@ -3271,7 +3305,7 @@ async def save_rows(
                         "Leave out the field or give null to empty it."
                     )
             await actions.check_agents(session, listed, changes)
-            await actions.check_accounts(listed, changes)
+            await actions.check_granted_accounts(listed.fields, changes)
             new_rows.append(
                 {name: value for name, value in changes.items() if name in table.c}
                 | await actions.get_link_columns(session, module, table, links, records, changes)

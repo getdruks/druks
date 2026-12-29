@@ -101,7 +101,7 @@ def test_a_public_link_needs_a_public_address(monkeypatch):
 
 async def test_create_refuses_an_oversized_upload(monkeypatch):
     """An upload past the byte cap raises before Druks writes any byte or row."""
-    monkeypatch.setattr("druks.files.datastructures.MAX_FILE_BYTES", 4)
+    monkeypatch.setattr("druks.files.constants.MAX_FILE_BYTES", 4)
 
     with pytest.raises(FileTooLargeError, match="cap"):
         await File.create(

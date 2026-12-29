@@ -687,7 +687,7 @@ account. A name is in one of the two lists only. An admin pastes the secrets
 on the card and saves them. Like a
 service of Druks, `[services.<slug>]` in druks.toml can turn it off. Until an
 admin connects it, `druks doctor` shows it as pending. A Service file has no
-sign-in, so no field can be typed with it.
+sign-in and lists no accounts, so no field can be typed with it.
 
 A secret can name `header`, the HTTP header that carries it:
 
@@ -2443,27 +2443,21 @@ someone deleted say "The file is gone."
 
 ### A service that lists accounts
 
-An admin installs some services one time for everyone, and the install covers
-one or more accounts. `facebook_pages` and `instagram` are such services. A
+An admin installs some services one time for everyone, and at the install the
+admin grants Druks one or more accounts at the provider. The page of a service in
+[Services](services.md) says when a field can hold one of its accounts. A
 field, an input or an output typed with the slug of the service holds the ID
-of one of these accounts, and with `many` a list of IDs:
-
-```yaml
-records:
-  - name: Brand
-    fields:
-      - {name: name, type: text, key: true}
-      - {name: instagram, type: instagram, many: true, editable: true}
-```
+of one of these accounts, and with `many` a list of IDs.
 
 The service gives the accounts, so the field has no `choices`. The field
 gives the row no owner, and each person who can use the app selects from the
 same accounts. A form shows a select with the name of each account. When the
 select is empty, an admin installs the service in **Settings → Connections**.
 
-A template reads the ID. A list and the page of a row show the name, or the
-ID when the service no longer covers the account. A
-save refuses a value that is not the ID of an account of the install.
+A template reads the ID. A list, the page of a row, a chart, an approval and a
+question show the name, or the ID when the install no longer has the account.
+A question keeps the names that it read when the workflow asked. A save and a
+start refuse a value that is not the ID of an account of the install.
 
 ### A row that holds a sign-in
 

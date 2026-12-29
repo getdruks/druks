@@ -14,6 +14,9 @@ SENT_MESSAGE_PREFIX = "druks:sent:"
 # for up to 72 hours, and Meta for up to 36 hours.
 SENT_MESSAGE_TTL_SECONDS = 7 * 24 * 60 * 60
 
+# The most posts whose figures one poll of ``list_due_results`` reads.
+RESULTS_PER_POLL = 10
+
 STOPPED_PREFIX = "druks:service:stopped:"
 SIGNED_OUT_MESSAGE = (
     "Your {title} account{login} signed out. {title} stopped it. "

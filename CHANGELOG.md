@@ -35,10 +35,13 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 - A field, input or output of a manifest file can hold one or more accounts
   of an installed service. You can select Facebook Pages and Instagram
-  accounts by name. Druks keeps their IDs.
+  accounts by name. Druks keeps their IDs. An install from before this change
+  shows IDs until an admin installs the service again.
 - A step of a manifest file publishes a post with `facebook_pages.publish_post`
   or `instagram.publish_post`. It gives the key that comments carry, the
   permanent address of the post and the time when Meta published it.
+- `File.get_public_url()` gives a link that opens a file with no sign-in for
+  one hour, for a provider that reads the file from its address.
 - An event in `runs.onEvent` of a manifest file takes `actor`. The workflow
   starts as the person whose id `actor` gives, or one time for each id of a
   list, in place of the sender of the event.
@@ -59,8 +62,8 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   and the tool `browser_sign_in`, and the workflow waits while its person
   selects Allow or signs in. A workflow that a schedule of a chat or a watcher on
   a sign-in started has a person too, and so has each workflow that it starts.
-- Druks publishes `facebook_pages.result_due` and `instagram.result_due` after
-  48 hours and seven days. Each event gives the views, likes, comments and
+- Druks publishes `facebook_pages.result_due` and `instagram.result_due` when
+  a post is 48 hours and seven days old. Each event gives the views, likes, comments and
   shares of a post.
 
 ### Changed

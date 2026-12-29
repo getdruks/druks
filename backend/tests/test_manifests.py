@@ -2430,7 +2430,7 @@ def test_the_check_lets_a_box_hold_the_token_of_the_app_that_a_service_installed
     check_manifests(paths)
 
 
-def test_the_check_refuses_choices_for_a_service_that_lists_accounts(tmp_path):
+def test_the_check_refuses_choices_for_a_service_with_granted_accounts(tmp_path):
     service_registry.register(importlib.import_module("druks.services.instagram").Instagram)
     paths = write_installation(
         tmp_path,

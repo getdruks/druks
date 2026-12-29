@@ -45,7 +45,7 @@ export function GitHubPane() {
         <div className="druks-panel svc-facts">
           <div className="svc-fact">
             <span className="svc-fact-key">Tag</span>
-            <span className="svc-fact-val">@{github.facts.slug}</span>
+            <span className="svc-fact-val">@{github.facts.slug as string}</span>
           </div>
           {accounts.length > 0 ? (
             accounts.map((account) => {

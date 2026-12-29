@@ -5,7 +5,7 @@ App file are under ``/api/<app>/actions``, and the start of a Workflow file is u
 
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from types import ModuleType
 from typing import Annotated
@@ -283,7 +283,7 @@ def declare_add(
         # An input that is no field goes to the runs and is not kept.
         row = {name: value for name, value in given.items() if name in fields}
         await check_agents(session, record, row)
-        await check_accounts(record, row)
+        await check_granted_accounts(record.fields, row)
         row |= await get_link_columns(session, module, table, links, records, row)
         row |= await get_user_columns(session, app, record, row)
         row |= await get_file_columns(session, app, record, row)
@@ -777,7 +777,8 @@ async def check_start(
     """Raise ``StartRefusedError`` when no run of ``listener``, the workflow of a file, can start
     on ``row`` with the inputs ``given``: a value does not fit its input, a link names no
     row, a ``user`` input names nobody who can use the app, a ``file`` input names no file
-    of the app, or a need is empty. Each start of a workflow of a file goes through this
+    of the app, an input typed with a service names no account of its install, or a need
+    is empty. Each start of a workflow of a file goes through this
     check."""
     manifest = listener.manifest
     fields = listener.records[manifest.record].fields if manifest.record else []
@@ -793,6 +794,8 @@ async def check_start(
                     await get_user(session, app, entry.name, value)
                 elif kind == "file":
                     await get_file(session, app, entry.name, value)
+        declarations = [spec.find_declaration(entry, fields) for entry in manifest.inputs]
+        await check_granted_accounts(declarations, given)
         needs = await list_empty_needs(
             session,
             # The class of a workflow of an App file is in the module of the tables of
@@ -906,7 +909,7 @@ async def update_row(
     table = getattr(module, record.name).__table__
     links = [field for field in record.fields if field.type in records and not field.many]
     await check_agents(session, record, values)
-    await check_accounts(record, values)
+    await check_granted_accounts(record.fields, values)
     columns = values | await get_link_columns(session, module, table, links, records, values)
     app = registry.get_app_by_module(module.__name__)
     columns |= await get_user_columns(session, app, record, values)
@@ -1144,7 +1147,7 @@ async def check_sign_ins(
     ``declarations`` gives the part that types each name. A person gives the login of one
     of their own sign-ins, so nobody names the sign-in of another person.
     A value that names none is a 422 that lists the sign-ins of the caller."""
-    services = spec.list_sign_in_services()
+    services = registry.service_registry.list_sign_in_services()
     checked = dict(values)
     for name, declaration in declarations.items():
         service = services.get(declaration.type)
@@ -1192,30 +1195,32 @@ async def get_row(
     return row
 
 
-async def check_accounts(record: spec.Record, row: dict) -> None:
-    """Refuse ``row``, the values that a save gives a row of ``record``, when a field typed
-    with a service that lists accounts holds a value that is not the ID of one of them."""
-    services = spec.list_account_services()
-    for field in record.fields:
+async def check_granted_accounts(declarations: Iterable[spec.Entry], values: dict) -> None:
+    """Refuse ``values`` when a value typed with a service whose install grants Druks
+    accounts at the provider is not the ID of one of them. ``declarations`` gives the part
+    that types each name: the fields of a record for a save, the inputs of a workflow for
+    a start."""
+    services = registry.service_registry.list_granted_account_services()
+    for declaration in declarations:
         # Null empties the field, and an empty text is the ID of no account.
         # ast-grep-ignore: rule-2
-        if field.type in services and (value := row.get(field.name)) is not None:
-            service = services[field.type]
-            accounts = await service.list_accounts()
+        if declaration.type in services and (value := values.get(declaration.name)) is not None:
+            service = services[declaration.type]
+            accounts = await service.list_granted_accounts()
             # A ``forEach`` step gives null for a call that left the output out.
             # ast-grep-ignore: rule-2
-            ids = [each for each in (value if field.many else [value]) if each is not None]
-            unknown = [each for each in ids if each not in accounts]
-            if unknown:
+            ids = [each for each in (value if declaration.many else [value]) if each is not None]
+            unknown_ids = [each for each in ids if each not in accounts]
+            if unknown_ids:
                 fix = f"Install {service.title} in Settings → Connections."
                 if accounts:
-                    listed = ", ".join(
+                    offered = ", ".join(
                         f"{name} ({account_id})" for account_id, name in accounts.items()
                     )
-                    fix = f"Give the ID of one of these accounts: {listed}."
+                    fix = f"Give the ID of one of these accounts: {offered}."
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    f"'{field.name}' names '{unknown[0]}', which is no account of "
+                    f"'{declaration.name}' names '{unknown_ids[0]}', which is no account of "
                     f"{service.title}. {fix}",
                 )
 
