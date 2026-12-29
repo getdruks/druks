@@ -990,6 +990,34 @@ describe('Chart kinds', () => {
     expect(container.querySelectorAll('circle.dui-chart-mark')).toHaveLength(1)
   })
 
+  it('shows in full the marks at each edge of a chart of 100 rows', () => {
+    const { container } = renderBlocks([chart('line', Array.from({ length: 100 }, (_, index) => (index % 2 ? 10 : -10)))])
+
+    const [left = 0, top = 0, width = 0, height = 0] =
+      container.querySelector('svg.dui-chart-plot')?.getAttribute('viewBox')?.split(' ').map(Number) ?? []
+    const marks = Array.from(container.querySelectorAll('circle.dui-chart-mark'), (mark) => ({
+      cx: Number(mark.getAttribute('cx')),
+      cy: Number(mark.getAttribute('cy')),
+      r: Number(mark.getAttribute('r')),
+    }))
+    expect(marks).toHaveLength(100)
+    for (const { cx, cy, r } of marks) {
+      expect(cx - r).toBeGreaterThanOrEqual(left)
+      expect(cx + r).toBeLessThanOrEqual(left + width)
+      expect(cy - r).toBeGreaterThanOrEqual(top)
+      expect(cy + r).toBeLessThanOrEqual(top + height)
+    }
+  })
+
+  it('draws the zero line of a line chart from edge to edge', () => {
+    const { container } = renderBlocks([chart('line', [10, -10])])
+
+    const [left = 0, , width = 0] =
+      container.querySelector('svg.dui-chart-plot')?.getAttribute('viewBox')?.split(' ').map(Number) ?? []
+    const zero = container.querySelector('line.dui-chart-zero')
+    expect([Number(zero?.getAttribute('x1')), Number(zero?.getAttribute('x2'))]).toEqual([left, left + width])
+  })
+
   it('puts a negative point below the zero line', () => {
     const { container } = renderBlocks([chart('bar', [10, -10])])
 
