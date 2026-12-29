@@ -24,6 +24,7 @@ from druks.durable.exceptions import FatalError
 from druks.manifests import steps as file_steps
 from druks.manifests.constants import MAX_HOPS
 from druks.signals import matches
+from druks.user_settings.models import SettingsOverride
 
 from .actions import do_actions, event_number, notify_failure
 from .calls import to_json_value
@@ -176,6 +177,7 @@ async def _ask(app: str | None, workflow: str | None, event: dict) -> dict:
         copies = await read_copies(
             session, accounts=[event["account_id"]], sign_ins=[sign_in.id] if sign_in else []
         )
+        overrides = await SettingsOverride.get_app_overrides(session, app)
     return await owner.box.send_event(
         event
         | {
@@ -184,5 +186,6 @@ async def _ask(app: str | None, workflow: str | None, event: dict) -> dict:
             "workflow": workflow,
             "sign_in": asdict(sign_in) if sign_in else None,
             "copies": copies,
+            "overrides": overrides,
         }
     )

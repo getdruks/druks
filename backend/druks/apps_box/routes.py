@@ -3,7 +3,8 @@ the box runs it."""
 
 import base64
 import json
-from collections.abc import Awaitable, Callable, Iterable
+from collections import abc
+from contextlib import contextmanager
 
 import pydantic
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
@@ -23,6 +24,7 @@ from druks.durable.exceptions import FatalError
 from druks.manifests import actions as file_actions
 from druks.manifests import python_types, spec
 from druks.settings import get_settings
+from druks.user_settings.models import SettingsOverride
 
 from .actions import describe_action, do_actions
 from .client import BoxClient
@@ -94,6 +96,7 @@ def _make_endpoint(box: BoxClient, route: dict, app: type[App] | None):
             session, app, route["checked_values"], await request.body()
         )
         copies = await read_copies(session, accounts=[account.id], **names)
+        overrides = await SettingsOverride.get_app_overrides(session, app and app.name)
         # The box and the actions can take long, and an action must find a new account.
         await session.commit()
         call = describe_request(
@@ -103,6 +106,7 @@ def _make_endpoint(box: BoxClient, route: dict, app: type[App] | None):
             account,
             conversation,
             copies=copies,
+            overrides=overrides,
             body=body,
             headers=route["headers"],
         )
@@ -122,8 +126,9 @@ def describe_request(
     conversation: Conversation | None,
     *,
     copies: dict,
+    overrides: dict,
     body: bytes = b"",
-    headers: Iterable[str] = (),
+    headers: abc.Iterable[str] = (),
 ) -> dict:
     """The ``RouteRequest`` for the ``request`` of a caller. ``headers`` are those that the
     route declares."""
@@ -144,6 +149,7 @@ def describe_request(
         ),
         "account_id": account.id,
         "copies": copies,
+        "overrides": overrides,
         "refuses_starts": refuses_starts(conversation),
         "caller": {
             "conversation_id": conversation.id if conversation else None,
@@ -153,7 +159,7 @@ def describe_request(
     }
 
 
-def describe_http(request: Request, body: bytes, headers: Iterable[tuple[str, str]]) -> dict:
+def describe_http(request: Request, body: bytes, headers: abc.Iterable[tuple[str, str]]) -> dict:
     """The fields of a ``RouteRequest`` that are the HTTP request itself."""
     return {
         "method": request.method,
@@ -208,7 +214,7 @@ async def _check_values(
 
 
 async def send(
-    call_box: Callable[[dict], Awaitable[dict]], app: type[App] | None, request: dict
+    call_box: abc.Callable[[dict], abc.Awaitable[dict]], app: type[App] | None, request: dict
 ) -> dict:
     """The answer of ``call_box``, a method of the ``BoxClient`` of ``app``, to ``request``."""
     owner = f"The app {app.name}" if app else "The Workflow file"
@@ -224,6 +230,21 @@ async def send(
             status.HTTP_502_BAD_GATEWAY,
             f"{owner} gave no answer. The change can be saved already. Look at it before you "
             "try again.",
+        ) from error
+    except FatalError as error:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
+
+
+@contextmanager
+def refuse_settings_without_box(app: str | None) -> abc.Iterator[None]:
+    """The error of a route that asks the apps box about the settings of ``app`` and gets no
+    answer. The error undoes each change of the route."""
+    try:
+        yield
+    except BoxDownError as error:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"The app {app} does not answer now, and no change is saved. Try again in a minute.",
         ) from error
     except FatalError as error:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error

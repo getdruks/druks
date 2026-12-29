@@ -10,7 +10,7 @@ from uuid_utils.compat import uuid7
 from druks.durable.exceptions import WorkflowError
 
 from . import schemas
-from .exceptions import StartUnconfirmedError
+from .exceptions import NotInAppsBoxError, StartUnconfirmedError
 from .models import Action
 
 
@@ -22,13 +22,23 @@ class BoxCall:
     # What an action keeps of the event that a subscriber takes.
     event: dict | None = None
 
-    def __init__(self, id: str, *, account_id: str | None) -> None:
+    def __init__(self, id: str, *, account_id: str | None, overrides: dict) -> None:
         self.id = id
         self.account_id = account_id
+        self.overrides = overrides
 
     def get_app(self) -> str | None:
         """The name of the app that core called. None for a Workflow file."""
         raise NotImplementedError
+
+    def get_overrides(self, app: str) -> dict:
+        """The settings of ``app`` that an operator changed, by name."""
+        if app == self.get_app():
+            return self.overrides
+        raise NotInAppsBoxError(
+            f"The settings of the app {app} are not available here: the apps box has only those "
+            "of the app that Druks called."
+        )
 
     async def save_action(
         self, session: AsyncSession, op: str, name: str, **fields: object
@@ -59,8 +69,10 @@ class BoxCall:
 class RouteCall(BoxCall):
     """The request of a person or an agent for one route."""
 
-    def __init__(self, request: schemas.RouteRequest | schemas.EventRequest) -> None:
-        super().__init__(request.id, account_id=request.account_id)
+    def __init__(
+        self, request: schemas.RouteRequest | schemas.EventRequest | schemas.SettingsRequest
+    ) -> None:
+        super().__init__(request.id, account_id=request.account_id, overrides=request.overrides)
         self.request = request
         # The workflow whose start the person of the chat must confirm first.
         self.unconfirmed_start = ""
@@ -114,6 +126,13 @@ class EventCall(RouteCall):
 
     def __str__(self) -> str:
         return f"event {self.request.topic}"
+
+
+class SettingsCall(RouteCall):
+    """A question of core about the settings of an app."""
+
+    def __str__(self) -> str:
+        return f"settings of {self.request.app}"
 
 
 # The request that the running route answers. It is None in web and in a step.

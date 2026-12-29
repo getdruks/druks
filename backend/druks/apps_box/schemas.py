@@ -113,6 +113,11 @@ class StepCall(BaseModel):
     timezone: ZoneInfo
     # The settings of the workflow that an operator changed, by name.
     settings: dict = {}
+    # The settings of the app that an operator changed, by name. A step reads those that core
+    # has now. The body outside a step reads those from the start of the run: it runs again
+    # for each operation, and a new value could send it another way than its history.
+    overrides: dict = {}
+    first_overrides: dict = {}
     # The answers of the box so far, in order. A failed step has its last ``error``.
     history: list[dict] = []
     # The body then answers it at the operation after the history, and does nothing new.
@@ -135,13 +140,27 @@ class StartsRequest(RunReference):
     timer: Timer | None
 
 
-class SettingRequest(RunReference):
-    """What core sends when an operator changes the setting ``field`` of a workflow.
-    ``overrides`` holds the values that core has now, by name."""
+class SettingsRequest(BaseModel):
+    """One question of core about the settings of an app or of a workflow: whether they take
+    ``value`` for ``field``, or for an app the ``problems`` that ``clean()`` finds or the live
+    ``choices``."""
 
+    release: str
+    # One of the two.
+    app: str | None = None
+    kind: str | None = None
+    # The values that core has now, by name.
     overrides: dict
-    field: str
-    value: JsonValue
+    asks: Literal["value", "problems", "choices"]
+    field: str = ""
+    value: JsonValue = None
+    # Whether core saves the value. A live ``Choices`` must then list it.
+    is_saving: bool = True
+    # What a ``RouteRequest`` says of the caller. The answer reads and starts nothing.
+    id: ClassVar[str] = ""
+    account_id: ClassVar[None] = None
+    refuses_starts: ClassVar[bool] = True
+    needs: ClassVar[None] = None
 
 
 class PollRequest(BaseModel):
@@ -210,6 +229,8 @@ class RouteRequest(BaseModel):
     # None for a webhook.
     account_id: str | None
     copies: Copies = Copies()
+    # The settings of the app that an operator changed, by name.
+    overrides: dict = {}
     # The first start then ends the route, because the person must confirm it first.
     refuses_starts: bool
     # The chat and the schedule that call the route. The box gives them back with a start.
@@ -252,6 +273,8 @@ class EventRequest(BaseModel):
     facts: dict
     account_id: str | None
     copies: Copies
+    # The settings of the app that an operator changed, by name.
+    overrides: dict = {}
     delivery: WebhookDelivery | None
     published_at: AwareDatetime
     # The run that published it, as ``workflows.Cause``.

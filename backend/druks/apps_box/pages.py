@@ -30,6 +30,7 @@ from druks.files.models import FileRecord
 from druks.manifests import pages as file_pages
 from druks.ui.blocks import Follows
 from druks.ui.page import PageRoute
+from druks.user_settings.models import SettingsOverride
 
 from . import routes as box_routes
 from .copies import read_copies
@@ -95,7 +96,13 @@ def make_page_router(form_types: list[str], app: type[App]) -> APIRouter:
         copies = await read_copies(session, accounts=[account.id])
         copies["deleted_files"] = await FileRecord.get_deletion_times(session, app.name)
         call = box_routes.describe_request(
-            app.box, app, request, account, conversation, copies=copies
+            app.box,
+            app,
+            request,
+            account,
+            conversation,
+            copies=copies,
+            overrides=await SettingsOverride.get_app_overrides(session, app.name),
         )
         if app.has_app_file:
             needs = await _read_needs(session, app, form_types, account)
@@ -195,6 +202,7 @@ async def _list_summaries(
     subject_id: str | None = None,
 ) -> list[BoxSummary]:
     copies = await read_copies(session, accounts=[account.id] if account else [])
+    overrides = await SettingsOverride.get_app_overrides(session, app.name)
     # The box can take long.
     await session.commit()
     request = {
@@ -208,6 +216,7 @@ async def _list_summaries(
         "body": "",
         "account_id": account and account.id,
         "copies": copies,
+        "overrides": overrides,
         # A read starts nothing.
         "refuses_starts": True,
         "caller": {},

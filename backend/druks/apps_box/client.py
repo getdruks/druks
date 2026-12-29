@@ -43,13 +43,13 @@ class BoxClient:
         self.secret = secret
 
     async def take_step(
-        self, run_id: str, call: dict, read_copies: Callable[[], Awaitable[dict]]
+        self, run_id: str, call: dict, read_current: Callable[[], Awaitable[dict]]
     ) -> dict:
-        """The answer of the box to ``call``, a ``StepCall``. This does not stop a call that
-        goes on."""
+        """The answer of the box to ``call``, a ``StepCall`` without the fields that
+        ``read_current`` gives. This does not stop a call that goes on."""
         try:
             return await self._post_until_answered(
-                f"/_druks/runs/{run_id}/step", call, read_copies=read_copies
+                f"/_druks/runs/{run_id}/step", call, read_current=read_current
             )
         except BoxDownError as error:
             raise FatalError(
@@ -76,13 +76,31 @@ class BoxClient:
             "release": self.release,
             "kind": kind,
             "overrides": overrides,
+            "asks": "value",
             "field": field,
             "value": value,
         }
+        return await self._ask_settings(request)
+
+    async def ask_app_settings(
+        self, app: str, overrides: dict, asks: str, **question: object
+    ) -> object:
+        """The answer of the box to one question about the settings of ``app``, as
+        ``SettingsRequest`` says. This calls one time, because a person waits for the answer."""
+        request = {
+            "release": self.release,
+            "app": app,
+            "overrides": overrides,
+            "asks": asks,
+            **question,
+        }
+        return await self._ask_settings(request)
+
+    async def _ask_settings(self, request: dict) -> object:
         answer = await self._post("/_druks/settings", request, timeout=READ_SECONDS)
         if refusal := answer.get("refusal"):
             raise ValueError(refusal)
-        return answer["value"]
+        return answer["answer"]
 
     async def poll(self, watcher: str, position: object, answers: list[dict]) -> dict:
         """The next call of the client that the ``poll`` of the file ``watcher`` makes after
@@ -101,19 +119,19 @@ class BoxClient:
         path: str,
         call: dict,
         *,
-        read_copies: Callable[[], Awaitable[dict]] | None = None,
+        read_current: Callable[[], Awaitable[dict]] | None = None,
         timeout: float | None = None,
     ) -> dict:
         """The answer of the box to ``call``. While the box does not answer, this calls again,
-        each time with what ``read_copies`` gives then.
+        each time with the fields that ``read_current`` gives then.
         It gives up when a call fails ``GIVE_UP_SECONDS`` after the first one that failed. The
         time starts again after a call that went on for as long as that, because the box was
         up."""
         first_failure = None
         wait = 1
         while True:
-            if read_copies:
-                call = call | {"copies": await read_copies()}
+            if read_current:
+                call = call | await read_current()
             started = time.monotonic()
             try:
                 return await self._post(path, call, timeout=timeout)
