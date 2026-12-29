@@ -1,7 +1,10 @@
+import { ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import { browserScreenshot } from '../lib/browser'
 import { BrowserScreenshot } from './BrowserScreenshot'
+
+const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput'
 
 /**
  * Render the harness transcript (Claude or Codex) as readable rows.
@@ -240,11 +243,12 @@ function rowsForEvent(event: Record<string, unknown>, raw: string, tools: Map<st
   }
   if (eventType === 'user') {
     const blocks = extractContent(event.message)
-    return blocks.map(block => {
+    return blocks.flatMap(block => {
       const id = stringOr(block.tool_use_id, '')
       const tool = tools.get(id)
       tools.delete(id)
-      return userBlockRow(block, tool)
+      // An error is no copy of the answer: a hook or the schema refused it, and the agent works on.
+      return tool === STRUCTURED_OUTPUT_TOOL && block.is_error !== true ? [] : [userBlockRow(block, tool)]
     })
   }
   if (eventType === 'result') {
@@ -474,7 +478,7 @@ function codexItemRows(item: unknown): Row[] {
     }
     // Always emit a result row when the command finished — even an empty
     // body tells the operator the call returned. The exit-code suffix
-    // makes failures jump out without expanding the title tooltip.
+    // makes failures jump out without opening the full result.
     const suffix =
       typeof exitCode === 'number' && exitCode !== 0
         ? `[exit ${exitCode}] ${output || '(no output)'}`
@@ -525,6 +529,7 @@ function blockRows(block: Record<string, unknown>): Row[] {
   }
   if (type === 'tool_use') {
     const name = stringOr(block.name, 'tool')
+    if (name === STRUCTURED_OUTPUT_TOOL) return []
     const arg = summarizeToolArg(name, block.input)
     return [{ kind: 'tool_use', name, arg }]
   }
@@ -687,14 +692,28 @@ function StreamRow({ row }: { row: Row }) {
       // ``noUncheckedIndexedAccess``; coalesce so the slice below is sound.
       const single = row.text.split('\n')[0] ?? ''
       const truncated = single.length > 200 ? single.slice(0, 197) + '…' : single
+      const preview = (
+        <>
+          <span className="stream-glyph">←</span> {truncated || '(empty)'}
+        </>
+      )
       return (
         <div
           className={`stream-row stream-row-result mono dim${
             row.isError ? ' stream-row-result-error' : ''
           }`}
-          title={row.text}
         >
-          <span className="stream-glyph">←</span> {truncated || '(empty)'}
+          {truncated === row.text ? (
+            preview
+          ) : (
+            <details className="druks-disclosure">
+              <summary>
+                <ChevronRight className="druks-disclosure__indicator" aria-hidden="true" />
+                {preview}
+              </summary>
+              <pre className="druks-disclosure__content">{row.text}</pre>
+            </details>
+          )}
           {row.screenshot && <BrowserScreenshot {...row.screenshot} linked />}
         </div>
       )

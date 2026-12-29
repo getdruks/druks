@@ -109,4 +109,62 @@ describe('RunTranscript', () => {
       expect.objectContaining({ enabled: false }),
     )
   })
+
+  it('keeps the streamed rows when the call ends until the final read has them', async () => {
+    const finalResponse = deferred<Response>()
+    const fetchMock = vi
+      .fn<(url: string, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(chunkResponse('initial row\n', 12, false))
+      .mockReturnValueOnce(finalResponse.promise)
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container, rerender } = render(
+      <RunTranscript basePath="/api/software_factory/transcripts/call-3" isLive />,
+    )
+    expect(await screen.findByText('initial row')).toBeTruthy()
+    act(() => {
+      const handlers = useSSEMock.mock.calls.at(-1)?.[1].handlers
+      handlers?.['transcript.chunk']?.({ offset: 12, nextOffset: 25, text: 'streamed row\n' })
+    })
+    expect(await screen.findByText('streamed row')).toBeTruthy()
+    const transcript = container.querySelector('.stream-transcript')
+
+    rerender(<RunTranscript basePath="/api/software_factory/transcripts/call-3" isLive={false} />)
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('streamed row')).toBeTruthy()
+
+    await act(async () => {
+      finalResponse.resolve(chunkResponse('initial row\nstreamed row\nfinal row\n', 35, true))
+      await finalResponse.promise
+    })
+
+    expect(await screen.findByText('final row')).toBeTruthy()
+    expect(screen.getAllByText('streamed row')).toHaveLength(1)
+    expect(container.querySelector('.stream-transcript')).toBe(transcript)
+  })
+
+  it('shows each final row in full when a live read cut a character in two', async () => {
+    const fetchMock = vi
+      .fn<(url: string, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(chunkResponse('initial row\n', 12, false))
+      .mockResolvedValueOnce(chunkResponse('initial row\ncafé\n', 18, true))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { rerender } = render(
+      <RunTranscript basePath="/api/software_factory/transcripts/call-4" isLive />,
+    )
+    await screen.findByText('initial row')
+    act(() => {
+      const handlers = useSSEMock.mock.calls.at(-1)?.[1].handlers
+      handlers?.['transcript.chunk']?.({ offset: 12, nextOffset: 16, text: 'caf\uFFFD' })
+      handlers?.['transcript.chunk']?.({ offset: 16, nextOffset: 18, text: '\uFFFD\n' })
+    })
+    expect(await screen.findByText('caf\uFFFD\uFFFD')).toBeTruthy()
+
+    rerender(<RunTranscript basePath="/api/software_factory/transcripts/call-4" isLive={false} />)
+
+    expect(await screen.findByText('café')).toBeTruthy()
+    expect(screen.queryByText('caf\uFFFD\uFFFD')).toBeNull()
+  })
 })

@@ -14,9 +14,6 @@ interface RunTranscriptProps {
   basePath: string
   stream?: 'stdout' | 'stderr'
   isLive: boolean
-  // How much of the backfill to read. Unset reads the whole call; a caller that
-  // shows one call among many bounds it, and the reader says what it left.
-  maxBytes?: number
 }
 
 /**
@@ -25,18 +22,22 @@ interface RunTranscriptProps {
  * chunks until ``agent_call.finished``. Used by the agent-call and work-item
  * pages; the only difference is ``basePath``.
  */
-export function RunTranscript({
-  basePath,
-  stream = 'stdout',
-  isLive,
-  maxBytes,
-}: RunTranscriptProps) {
+export function RunTranscript({ basePath, stream = 'stdout', isLive }: RunTranscriptProps) {
   const transcriptKey = `${basePath}:${stream}`
   const [initial, setInitial] = useState<{
     key: string
     text: string
     nextOffset: number
     eof: boolean
+  } | null>(null)
+  // The first live read and each SSE chunk after it.
+  const [streamed, setStreamed] = useState<{
+    key: string
+    offset: number
+    nextOffset: number
+    initialText: string
+    text: string
+    complete: boolean
   } | null>(null)
 
   useEffect(() => {
@@ -62,77 +63,31 @@ export function RunTranscript({
         // Publish after every chunk so a long backfill renders as it arrives,
         // and once more on a failed fetch so the view stops saying "loading".
         setInitial({ key: transcriptKey, text, nextOffset: offset, eof })
-      } while (ok && !isLive && !eof && !(maxBytes && text.length >= maxBytes))
+        if (isLive) {
+          setStreamed({ key: transcriptKey, offset, nextOffset: offset, initialText: text, text, complete: false })
+        }
+      } while (ok && !isLive && !eof)
       // OpenCode prints only the final result. Its tool calls are in the session messages.
       if (!isLive && eof && stream === 'stdout' && text.startsWith('{"info":')) {
-        const messages = await fetch(`${basePath}/files/messages.jsonl`, {
-          headers: maxBytes ? { Range: `bytes=0-${maxBytes - 1}` } : {},
-        })
+        const messages = await fetch(`${basePath}/files/messages.jsonl`)
         if (messages.ok) {
           const content = await messages.text()
-          const size = Number(messages.headers.get('Content-Range')?.split('/')[1])
-          if (!cancelled) setInitial({
-            key: transcriptKey,
-            text: text + '\n' + content,
-            nextOffset: offset,
-            eof: !maxBytes || messages.status !== 206 || size <= maxBytes,
-          })
+          if (!cancelled) setInitial({ key: transcriptKey, text: text + '\n' + content, nextOffset: offset, eof })
         }
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [basePath, stream, isLive, transcriptKey, maxBytes])
+  }, [basePath, stream, isLive, transcriptKey])
 
-  if (!initial || initial.key !== transcriptKey) {
-    return <pre className="run-pre mono dim">loading transcript…</pre>
-  }
-
-  // The read stopped at its bound with output still to come: say so rather than
-  // let the last line read as the end of the call.
-  const bounded = Boolean(maxBytes) && !initial.eof && !isLive
-
-  if (isLive) {
-    return (
-      <RunTranscriptLive
-        key={transcriptKey}
-        eventsUrl={`${basePath}/stream?stream=${stream}&offset=${initial.nextOffset}`}
-        offset={initial.nextOffset}
-        initialText={initial.text}
-      />
-    )
-  }
-
-  return (
-    <>
-      <StreamTranscript text={initial.text} complete={initial.eof} />
-      {bounded && (
-        <div className="run-truncated mono dim">
-          output continues — open the agent call to read all of it
-        </div>
-      )}
-    </>
-  )
-}
-
-function RunTranscriptLive({
-  eventsUrl,
-  offset,
-  initialText,
-}: {
-  eventsUrl: string
-  offset: number
-  initialText: string
-}) {
-  const [text, setText] = useState(initialText)
-  const [complete, setComplete] = useState(false)
+  const live = streamed?.key === transcriptKey ? streamed : null
 
   // Gate ``enabled`` on ``!complete`` so useSSE closes the EventSource on
   // ``agent_call.finished`` — otherwise a native EventSource auto-reconnects to the
   // offset-pinned URL and replays the whole file every few seconds.
-  useSSE(eventsUrl, {
-    enabled: !complete,
+  useSSE(live ? `${basePath}/stream?stream=${stream}&offset=${live.offset}` : '', {
+    enabled: isLive && !live?.complete,
     handlers: useMemo(
       () => ({
         'transcript.chunk': (payload) => {
@@ -140,15 +95,36 @@ function RunTranscriptLive({
           // Each new connection, for example after the tab was hidden, replays the
           // log from ``offset``. A chunk that starts at ``offset`` replaces the text
           // that an earlier connection showed.
-          setText((prev) => (chunk.offset === offset ? initialText : prev) + chunk.text)
+          setStreamed((previous) => previous && {
+            ...previous,
+            nextOffset: chunk.nextOffset,
+            text: (chunk.offset === previous.offset ? previous.initialText : previous.text) + chunk.text,
+          })
         },
         'agent_call.finished': () => {
-          setComplete(true)
+          setStreamed((previous) => previous && { ...previous, complete: true })
         },
       }),
-      [offset, initialText],
+      [],
     ),
   })
 
-  return <StreamTranscript text={text} complete={complete} isLive={!complete} />
+  if (!initial || initial.key !== transcriptKey) {
+    return <pre className="run-pre mono dim">loading transcript…</pre>
+  }
+
+  // When the call ends, the streamed text stays until the final read has every byte of it.
+  // The count is in bytes: a character that a live read cut in two is more characters there.
+  const isStreamedShown = live !== null && (isLive || initial.nextOffset < live.nextOffset)
+
+  return (
+    <StreamTranscript
+      // A character that a live read cut in two differs in the final text, so that text
+      // does not extend the streamed one and needs a new parse.
+      key={isStreamedShown || !live || initial.text.startsWith(live.text) ? 'streamed' : 'final'}
+      text={isStreamedShown ? live.text : initial.text}
+      complete={isStreamedShown ? live.complete : initial.eof}
+      isLive={isLive && !live?.complete}
+    />
+  )
 }
