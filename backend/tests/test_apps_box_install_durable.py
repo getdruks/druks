@@ -31,6 +31,7 @@ from conftest import (
 from dbos import DBOS
 from dbos._dbos import _get_or_create_dbos_registry
 from druks import workflows
+from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.api import server
 from druks.apps_box import actions, boxes, constants, events, install, packages, secrets
@@ -55,6 +56,7 @@ from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import watchers
 from druks.manifests.exceptions import ManifestError
 from druks.manifests.folder import read_folder
+from druks.manifests.routes import router as workflows_router
 from druks.mcp.server import create_mcp_app
 from druks.registry import (
     app_registry,
@@ -272,6 +274,7 @@ async def installation(apps_engine, tmp_path_factory):
     await launch()
     web = make_api()
     web.include_router(install.router)
+    web.include_router(workflows_router)
 
     # As in web, the route of each unknown path is the last one.
     @web.api_route("/api/{path:path}", methods=["GET", "POST"], include_in_schema=False)
@@ -318,6 +321,15 @@ async def client(installation):
     async with asgi_client(installation.web) as client:
         client.headers[IDENTITY_HEADER] = "op@example.com"
         yield client
+
+
+@pytest.fixture
+async def admin(installation) -> dict[str, str]:
+    """The headers of a request of an admin."""
+    async with session_scope(installation.engine) as session:
+        account = await Account.get_or_create(session, "admin@example.com")
+        await account.set_role(Role.ADMIN)
+    return {IDENTITY_HEADER: "admin@example.com"}
 
 
 @pytest.fixture
@@ -491,6 +503,144 @@ async def test_the_requests_wait_only_for_a_change_that_the_box_of_before_cannot
     with pytest.raises(InstallError, match="changes the type of the field 'body'"):
         await install.install(installation.web)
     assert await greet(installation) == {"greeting": "Hello Ada"}
+
+
+async def read_file(client, name: str, admin: dict[str, str]) -> dict:
+    read = await client.get(f"/api/workflows/files/{name}", headers=admin)
+    assert read.status_code == 200, read.text
+    return read.json()
+
+
+async def test_the_workflows_page_shows_the_workflows_that_the_box_runs(
+    installation, client, admin, folder
+):
+    listed = (await client.get("/api/workflows", headers=admin)).json()["workflows"]
+    for_member = (await client.get("/api/workflows")).json()["workflows"]
+    page = await client.get("/api/workflows/greet-a-guest")
+    run = await start(installation.engine, "confirm-a-guest", person="Bo")
+    await wait_for(installation.engine, run, RunState.PARKED)
+    waiting = (await client.get("/api/workflows/confirm-a-guest", headers=admin)).json()
+    shown = await client.get(f"/api/runs/{run}")
+
+    assert [(row["file"], row["state"]) for row in listed] == [
+        ("confirm.yaml", "loaded"),
+        ("greet.yaml", "loaded"),
+    ]
+    assert [row["manifest"]["name"] for row in for_member] == ["confirm-a-guest", "greet-a-guest"]
+    assert page.status_code == 200, page.text
+    assert page.json()["operations"][0]["path"] == "/api/workflows/greet-a-guest/start"
+    # A checkpoint of the box names an operation, so the page names no step of the file.
+    assert waiting["runs"][0]["id"] == run
+    assert waiting["currentSteps"] == {}
+    assert shown.json()["steps"] == []
+    await client.post(f"/api/runs/{run}/cancel")
+
+
+async def test_a_save_and_a_delete_of_the_workflows_page_go_live_at_once(
+    installation, client, admin, folder
+):
+    # Someone changed another file on the server, and the install takes the whole folder.
+    (folder / "confirm.yaml").write_text(CONFIRM.replace("Confirmed", "Welcome"))
+    changed = GREET.replace("Hello", "Good day")
+    opened = await read_file(client, "greet.yaml", admin)
+    checked = await client.post(
+        "/api/workflows/files/check", json={"text": changed, "file": "greet.yaml"}, headers=admin
+    )
+
+    saved = await client.put(
+        "/api/workflows/files/greet.yaml",
+        json={"text": changed, "changedAt": opened["changedAt"]},
+        headers=admin,
+    )
+
+    assert checked.json()["otherChangedFiles"] == [{"file": "confirm.yaml", "kind": "Workflow"}]
+    assert saved.status_code == 200, saved.text
+    assert await greet(installation) == {"greeting": "Good day Ada"}
+    assert install.list_changed_files() == []
+
+    wave = GREET.replace("greet-a-guest", "wave-goodbye").replace("Hello", "Bye")
+    created = await client.post("/api/workflows/files", json={"text": wave}, headers=admin)
+
+    assert created.json() == {"file": "wave-goodbye.yaml"}
+    started = await client.post("/api/workflows/wave-goodbye/start", json={"person": "Di"})
+    assert started.status_code == 202, started.text
+    page = (await client.get("/api/workflows/wave-goodbye", headers=admin)).json()
+    assert (page["state"], page["otherChangedFiles"]) == ("loaded", [])
+
+    deleted = await client.delete("/api/workflows/files/wave-goodbye.yaml", headers=admin)
+
+    assert deleted.status_code == 204, deleted.text
+    assert not get_workflow("wave-goodbye")
+    assert not (folder / "wave-goodbye.yaml").exists()
+
+
+async def test_a_save_that_the_install_refuses_changes_no_file(
+    installation, client, admin, folder, monkeypatch
+):
+    box = install.read_box(installation.settings)
+    opened = await read_file(client, "greet.yaml", admin)
+    wave = GREET.replace("greet-a-guest", "wave-goodbye")
+
+    async def refuse(client) -> None:
+        raise InstallError("The new apps box did not answer in 90 seconds.")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(install, "_wait_until_ready", refuse)
+        saved = await client.put(
+            "/api/workflows/files/greet.yaml",
+            json={"text": GREET.replace("Hello", "Hi"), "changedAt": opened["changedAt"]},
+            headers=admin,
+        )
+        created = await client.post("/api/workflows/files", json={"text": wave}, headers=admin)
+        deleted = await client.delete("/api/workflows/files/greet.yaml", headers=admin)
+
+    for refused in (saved, created, deleted):
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"] == "The new apps box did not answer in 90 seconds."
+    # The file has its time of before, so the person saves again from the same editor.
+    assert await read_file(client, "greet.yaml", admin) == opened
+    assert not (folder / "wave-goodbye.yaml").exists()
+    assert install.read_box(installation.settings) == box
+    assert await greet(installation) == {"greeting": "Hello Ada"}
+
+
+async def test_a_delete_of_a_broken_file_needs_no_valid_folder(installation, client, admin, folder):
+    box = install.read_box(installation.settings)
+    (folder / "first.yaml").write_text(GREET.replace("type: text}", "type: nonsense}", 1))
+    (folder / "second.yaml").write_text("kind: Workflow\nname: second\n")
+
+    deleted = await client.delete("/api/workflows/files/first.yaml", headers=admin)
+
+    assert deleted.status_code == 204, deleted.text
+    assert not (folder / "first.yaml").exists()
+    assert install.read_box(installation.settings) == box
+
+    # The other files pass the check without the last broken file, so the box takes them.
+    (folder / "greet.yaml").write_text(GREET.replace("Hello", "Hi"))
+    deleted = await client.delete("/api/workflows/files/second.yaml", headers=admin)
+
+    assert deleted.status_code == 204, deleted.text
+    assert await greet(installation) == {"greeting": "Hi Ada"}
+
+
+async def test_a_save_takes_an_app_that_failed_in_the_box_of_before(
+    installation, client, admin, folder
+):
+    installation.boxes.config.write_text("")
+    try:
+        await install.install(installation.web, is_strict=False)
+        opened = await read_file(client, "greet.yaml", admin)
+
+        saved = await client.put(
+            "/api/workflows/files/greet.yaml",
+            json={"text": GREET.replace("Hello", "Hi"), "changedAt": opened["changedAt"]},
+            headers=admin,
+        )
+    finally:
+        installation.boxes.config.write_text(WITHOUT_PROOF_APP)
+
+    assert saved.status_code == 200, saved.text
+    assert await greet(installation) == {"greeting": "Hi Ada"}
 
 
 async def test_a_move_that_fails_leaves_web_on_the_box_of_before(installation, folder, monkeypatch):
@@ -843,7 +993,7 @@ python: acme_guests
 
 
 async def test_an_install_takes_the_python_package_of_an_app_from_a_repository(
-    installation, client, folder, tmp_path, monkeypatch
+    installation, client, admin, folder, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(installation.boxes, "has_own_python", True)
     data_dir = installation.settings.data_dir
@@ -861,6 +1011,11 @@ async def test_an_install_takes_the_python_package_of_an_app_from_a_repository(
     assert await read_greeting() == "Hello"
     _, problems = await asyncio.to_thread(read_folder)
     assert not problems
+    # The check of the Workflows page knows the package too, which only the box installs.
+    checked = await client.post(
+        "/api/workflows/files/check", json={"text": GREET, "file": "greet.yaml"}, headers=admin
+    )
+    assert checked.json()["problems"] == []
 
     # A new box, here for one that is gone, installs the saved wheel and needs no repository.
     repository.rename(tmp_path / "away")

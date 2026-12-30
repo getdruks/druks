@@ -288,6 +288,7 @@ async def get_workflow(
         **await get_run_details(session, manifest, row.runs),
         next_cursor=next_cursor,
         step_files=await asyncio.to_thread(folder.list_step_files, manifest),
+        other_changed_files=await asyncio.to_thread(folder.list_other_changed_files, file["file"]),
         changed_at=changed_at,
         next_runs=next_runs,
         timezone=get_settings().timezone,
@@ -611,10 +612,13 @@ async def list_current_steps(
     manifest: spec.Workflow, runs: list[schemas.WorkflowRun]
 ) -> dict[str, str]:
     """The step that each running run is at, by the id of the run. A run that ended each
-    step has no entry."""
+    step has no entry. A run in the apps box has none either: its checkpoints name an
+    operation, and no step of the file."""
+    loaded = registry.get_workflow(manifest.name)
+    is_in_web = not (loaded and loaded._box_file)
     current_steps = {}
     for run in runs:
-        if run.state == RunState.RUNNING:
+        if run.state == RunState.RUNNING and is_in_web:
             began = read_steps(
                 f"{manifest.name}.step.",
                 manifest.steps,
