@@ -132,7 +132,8 @@ the Outlook Mail card.
 3. Select **Outlook Mail**, then **A new email arrives**.
 4. Add a step. For example, ask an agent to sort a request from the subject and
    snippet.
-5. Save the workflow and restart Druks.
+5. Save the workflow. Without [the apps box](/deployment#the-apps-box), restart
+   Druks.
 6. As the mailbox owner, sign in to Outlook Mail under **Settings →
    Connections**. If your sign-in lacks `Mail.Read`, reconnect it.
 7. Allow the workflow on that sign-in.
@@ -420,7 +421,8 @@ the Outlook Calendar card.
 3. Select **Outlook Calendar**, then **A new event is added**.
 4. Add a step. For example, ask an agent to prepare a brief for a meeting with
    outside guests.
-5. Save the workflow and restart Druks.
+5. Save the workflow. Without [the apps box](/deployment#the-apps-box), restart
+   Druks.
 6. As the owner of the calendar, sign in to Outlook Calendar under **Settings →
    Connections**.
 7. Allow the workflow on that sign-in.

@@ -545,15 +545,17 @@ Put the App file in `<DRUKS_DATA_DIR>/manifests/`, run `druks init-db`, and
 restart Druks. An installation with
 [the apps box](deployment.md#the-apps-box) runs `druks apps install` in place of
 both, with no restart. Druks reads
-every `*.yaml` file of the folder when it starts, and makes one app for each
-App file. The app has the `name`, the `icon` and the `description` of the file.
+every `*.yaml` file of the folder when it starts and at each such install, and
+makes one app for each App file. The app has the `name`, the `icon` and the
+`description` of the file.
 A Step file runs only through a `uses` step. A Watcher file runs on its cron; see
 [A Watcher file](#a-watcher-file).
 
 Each run keeps a fingerprint of its workflow and of each Step file that the
 workflow uses, as the files declared them when the run started. When Druks
 starts, it cancels each live run whose workflow or Step file changed or went
-away, before the run can go on. The failure of the run says that the file
+away, before the run can go on. With the apps box, the install cancels these
+runs. The failure of the run says that the file
 changed. A change to a record alone changes no fingerprint.
 
 A Workflow file belongs to the installation, not to an app. Druks makes its
@@ -620,8 +622,9 @@ of Druks cancels the live runs of each workflow whose fingerprint changed. With
 For an App file, an admin can select the gear beside the app name to open
 **Details**. It shows the workflows, records, setup and file. If the app has
 other settings, their tabs come after **Details**. **Edit the file** opens
-the file for reading only. Change the file on the server. Run `druks init-db`
-to apply the table changes before you restart Druks.
+the file for reading only. Change the file on the server. Then run
+`druks init-db` to apply the table changes, and restart Druks. With the apps box,
+run `druks apps install` in place of both.
 
 **New workflow** opens an empty workflow. Select an example to replace it.
 **Duplicate** copies a workflow and adds `-copy` to its name. **Edit** opens
@@ -704,6 +707,10 @@ on the card and saves them. Like a
 service of Druks, `[services.<slug>]` in druks.toml can turn it off. Until an
 admin connects it, `druks doctor` shows it as pending. A Service file has no
 sign-in and lists no accounts, so no field can be typed with it.
+
+Druks makes the service when it starts. With
+[the apps box](deployment.md#the-apps-box), `druks apps install` makes it too. When
+you remove the file, the service stays until you restart Druks.
 
 A secret can name `header`, the HTTP header that carries it:
 
@@ -1708,6 +1715,10 @@ When the rows do not fit a change, such as a new `key` field on a table with
 rows, `druks init-db` changes nothing. The error names the app, the record and
 the column. Change the rows, or put the file back.
 
+With [the apps box](deployment.md#the-apps-box), `druks apps install` makes the same
+changes in place of `druks init-db`. Some of them
+[need a confirmation](deployment.md#confirm-a-change-of-a-table).
+
 A record cannot take the name of a subject of an installed Python app. Druks
 then does not start, and the error names the file and the record.
 
@@ -1719,10 +1730,15 @@ remove it.
 An App file cannot take the name of an installed Python app. To turn an App
 file off, set `[apps.<name>] enabled = false` in `druks.toml`. See
 [Disabled apps and services](configuration.md#disabled-apps-and-services).
-Druks loads an App file when it starts. After you change an App file, run
-`druks init-db` and restart Druks. When the tables do not match a file, Druks
-does not start. See
+
+Without [the apps box](deployment.md#the-apps-box), Druks loads an App file when it
+starts. After you change an App file, run `druks init-db` and restart Druks. When
+the tables do not match a file, Druks does not start. See
 [The tables of an App file do not match the file](troubleshooting.md#the-tables-of-an-app-file-do-not-match-the-file).
+
+With the apps box, run `druks apps install` after you change an App file. The
+install runs the same check and changes the tables. When it refuses, the apps run
+as before. After a change of `enabled` in `druks.toml`, restart Druks.
 
 ### A guest in a row
 
@@ -3108,7 +3124,9 @@ same slug. It does not look up agents, skills, services or guest apps. An Agent 
 turns on no service.
 
 Druks loads Agent files at startup, even before the first account exists.
-Restart Druks after you add or change a file on the server. A new agent is
+Restart Druks after you add or change a file on the server, also with
+[the apps box](deployment.md#the-apps-box): `druks apps install` loads no Agent
+file. A new agent is
 for **Everyone** and has no owner. It uses the installation's default
 harness and model, and it has no effort of its own. Only admins can change it
 until an admin assigns an owner.
@@ -4098,7 +4116,8 @@ local file for that watcher. If you disable the service, Druks omits its
 watchers.
 
 To change the poll or the schedule, put a local Watcher file in
-`<DRUKS_DATA_DIR>/manifests/` and restart Druks. A local file with the same
+`<DRUKS_DATA_DIR>/manifests/` and restart Druks, or run `druks apps install` with
+[the apps box](deployment.md#the-apps-box). A local file with the same
 YAML `name` or the same `emits.name` replaces the watcher of the service. The file
 name alone has no effect. Two local files cannot share a name or emit the
 same event. A watcher cannot emit the event of a webhook.
@@ -4157,13 +4176,14 @@ with the same text. A copy that keeps the
 name and an event of its own is a second watcher, and it runs only when
 something takes its event. Before you save, the page says if the copy replaces
 the watcher of the service or runs next to it. The page saves a copy only
-when it polls with `call`. The Python in `run` runs inside Druks, so an operator
-installs a Watcher file with `run` on the server, as
+when it polls with `call`. An operator installs a Watcher file with `run` on the
+server, as
 [A watcher that calls a client](#a-watcher-that-calls-a-client) says. Druks uses
-a saved copy at its next start. The page does not change or delete a local
-Watcher file. To correct a copy, or to remove a copy that replaces the watcher
-of the service by mistake, change or delete its file in
-`<DRUKS_DATA_DIR>/manifests/` on the server and restart Druks.
+a saved copy at its next start, or at once with the apps box. The page does not
+change or delete a local Watcher file. To correct a copy, or to remove a copy that
+replaces the watcher of the service by mistake, change or delete its file in
+`<DRUKS_DATA_DIR>/manifests/` on the server. Then restart Druks, or run
+`druks apps install` with the apps box.
 
 Each tick of the cron starts one run of the watcher for each vault row that it
 polls:
@@ -4310,20 +4330,27 @@ installed and a `with` that `poll` does not take fail the first poll.
 
 Druks runs the top level of the code again at each try of each poll, before the
 60 seconds start. Keep it to imports and definitions. A slow statement there
-stops `web` until it ends, and nothing that it sets stays for the next poll.
+blocks `web`, or the apps box when it runs the code. Nothing that the code sets
+stays for the next poll.
 
-The run makes the client and polls in `web`, on the app server, with no box.
+The run makes the client and polls in `web`, on the app server, with no box. In an
+installation with [the apps box](deployment.md#the-apps-box), the Python in `run`
+runs in the apps box, and `web` makes each call of the client for it.
 The client has the token that `get_client(connection)` gets, and that token can
 permit each thing that the sign-in grants. `access` does not make it smaller.
 The check checks `access`, and the app or the Workflow file that takes the
 event asks the person for it, as [The access of a step](#the-access-of-a-step)
 says.
 
-The Python in `run` runs inside Druks, so it can read the database and the
-vault of Druks. Only an operator installs a Watcher file with `run`, in
+In `web`, the Python in `run` can read the database and the vault of Druks. In the
+apps box, it can open neither the database `druks` nor the vault, and it can call
+[fewer methods of the client](deployment.md#what-the-apps-box-does-not-run). Only an
+operator installs a Watcher file with `run`, in
 `<DRUKS_DATA_DIR>/manifests/` on the server. The page Workflows does not save
 it. Python loads a package once, so restart `web` to use a new version of the
-package of an import.
+package of an import. With the apps box,
+[install the new version](deployment.md#install-a-python-package) with
+`druks apps install`.
 
 Druks keeps the position as the call or the poll returns it, so it must be a
 JSON value. Each item must be an object. Druks drops a key of an item that
@@ -4415,7 +4442,8 @@ such an event starts the workflow, because only that event gives a sign-in.
 
 A watcher belongs to the installation. Its YAML `name` gives the run kind.
 The Schedules page omits all watchers. To change the poll interval, change
-the cron in a local Watcher file and restart Druks.
+the cron in a local Watcher file and restart Druks, or run `druks apps install`
+with the apps box.
 
 Know these things when you write a Watcher file:
 
@@ -4427,8 +4455,9 @@ Know these things when you write a Watcher file:
   again, the watcher goes on from the old position.
 - Druks keeps one position for each YAML name and vault row. A replacement
   with the same name must read that position. To start from null, give the
-  watcher a new YAML name. When you remove the local file and restart Druks,
-  the watcher of the service resumes from its own saved position.
+  watcher a new YAML name. When you remove the local file, and then restart Druks
+  or run `druks apps install` with the apps box, the watcher of the service
+  resumes from its own saved position.
 - The time limit is 60 seconds, and no key of the file changes it.
 - Druks has no limit for the number of items of one tick.
 
