@@ -49,6 +49,10 @@ const OPERATIONS: Operation[] = [
 
 beforeEach(() => {
   callOperation.mockResolvedValue(undefined)
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:photo')
+    static revokeObjectURL = vi.fn()
+  })
 })
 afterEach(() => {
   cleanup()
@@ -494,6 +498,27 @@ describe('one in-place form for reading and editing', () => {
     return { ...notePage([]), blocks: [form(fields, save, { layout: 'inplace' })] }
   }
 
+  it('shows all fields of an add form in one card in field order', () => {
+    const add = action({
+      link: { block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null },
+    })
+    const page = noteWithForm([
+      { ...BODY, name: 'name', label: 'Name' },
+      { ...BODY, field: 'text_area', label: 'Text', isMarkdown: true, rows: 4 },
+      PHOTO,
+      { ...PHOTO, name: 'cover', label: 'Cover' },
+      { ...REPOS, options: [], isSearchable: false },
+      { ...REPOS, name: 'teams', label: 'Teams', options: [], isSearchable: false },
+      { ...BODY, field: 'date_time', name: 'start', label: 'Start', value: null },
+      { ...BODY, field: 'date_time', name: 'end', label: 'End', value: null },
+    ], add)
+    renderBlocks(page.blocks)
+
+    const card = within(screen.getByRole('region', { name: 'New note' }))
+    const labels = ['Name', 'Text · Markdown', 'Photo', 'Cover', 'Repositories', 'Teams', 'Start', 'End']
+    expect(card.getAllByLabelText(/./)).toEqual(labels.map((label) => card.getByLabelText(label)))
+  })
+
   it('shows the short fields as facts in one card without inputs or required marks', async () => {
     readPage.mockResolvedValue(noteWithForm([
       { ...AUTHOR, isRequired: true },
@@ -712,6 +737,8 @@ describe('one in-place form for reading and editing', () => {
     const link = await screen.findByRole('link', { name: 'rack.png (opens in a new tab)' })
     expect(link.getAttribute('href')).toBe(heldFile.url)
     expect(link.getAttribute('target')).toBe('_blank')
+    expect(screen.getByRole('img', { name: heldFile.name }).getAttribute('src')).toBe(heldFile.url)
+    expect(screen.getByText('512 B')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Remove rack.png' }).textContent).toBe('Remove')
     expect(screen.getByLabelText('Photo').getAttribute('type')).toBe('file')
   })
@@ -729,8 +756,8 @@ describe('one in-place form for reading and editing', () => {
     expect(container.querySelector('input')).toBeNull()
   })
 
-  it('does not send the file that an upload holds', async () => {
-    renderBlocks([form([{ ...PHOTO, value: heldFile }, AUTHOR], action(), { layout: 'inplace' })])
+  it('accepts a stored file in a required field without sending it again', async () => {
+    renderBlocks([form([{ ...PHOTO, value: heldFile, isRequired: true }, AUTHOR], action(), { layout: 'inplace' })])
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { author: 'Ana' }))
@@ -756,6 +783,17 @@ describe('one in-place form for reading and editing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { photo: '8' }))
+  })
+
+  it('clears the stored file when the person removes its replacement', async () => {
+    renderBlocks([form([{ ...PHOTO, value: heldFile }])])
+    fireEvent.change(screen.getByLabelText('Photo'), { target: { files: [SHOPFRONT] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove shopfront.jpg' }))
+
+    expect(screen.getByText('No file')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { photo: null }))
+    expect(upload).not.toHaveBeenCalled()
   })
 
   it('sends the files that a multi-upload still holds, then the new files', async () => {
@@ -810,7 +848,7 @@ describe('in-place editing of a generated row', () => {
       PHOTOS,
     ], action(), { layout: 'inplace' })])
     const cards = Array.from(container.querySelectorAll('.dui-card'))
-    const labels = cards.map((card) => Array.from(card.querySelectorAll('label'), (label) => label.textContent))
+    const labels = cards.map((card) => Array.from(card.querySelectorAll('label[for]'), (label) => label.textContent))
     expect(labels).toEqual([['Description'], ['Note', 'Author'], ['Photo'], ['Photos']])
     expect(screen.getByLabelText('Note').closest('.dui-form-row')).toBeNull()
   })
@@ -2534,12 +2572,55 @@ describe('an upload field', () => {
     fireEvent.change(input, { target: { files: [file] } })
   }
 
-  it('offers the file dialog only what the field accepts', () => {
+  it('opens the picker with the field filter to choose or replace a file', () => {
     const { container } = renderBlocks([form([PHOTO])])
+    const input = screen.getByLabelText('Photo Choose a file') as HTMLInputElement
+    const pickerClick = vi.fn()
+    input.addEventListener('click', pickerClick)
 
-    expect(
-      container.querySelector<HTMLInputElement>('input[type="file"]')?.accept,
-    ).toBe('image/*')
+    expect(input.accept).toBe('image/*')
+    fireEvent.click(screen.getByText('Choose a file'))
+    expect(pickerClick).toHaveBeenCalledOnce()
+    pick(container, SHOPFRONT)
+    fireEvent.click(screen.getByText('Replace'))
+    expect(pickerClick).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows the same picture again after Remove and releases each picture URL', () => {
+    const { container, unmount } = renderBlocks([form([PHOTO])])
+    const input = screen.getByLabelText('Photo') as HTMLInputElement
+    pick(container, SHOPFRONT)
+    // jsdom does not set the input value when the test supplies a file list.
+    Object.defineProperty(input, 'value', { value: SHOPFRONT.name, writable: true })
+    expect(screen.getByRole('img', { name: SHOPFRONT.name }).getAttribute('src')).toBe('blob:photo')
+    expect(screen.getByText('5 B')).toBeTruthy()
+    expect(upload).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove shopfront.jpg' }))
+
+    expect(screen.queryByRole('img')).toBeNull()
+    expect(screen.getByText('No file')).toBeTruthy()
+    expect(input.value).toBe('')
+    expect(document.activeElement).toBe(input)
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:photo')
+    pick(container, SHOPFRONT)
+    expect(screen.getByRole('img', { name: SHOPFRONT.name })).toBeTruthy()
+    unmount()
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
+  })
+
+  it('submits the file dropped on a required row even when the picker filters it out', async () => {
+    const file = new File(['report'], 'report.txt', { type: 'text/plain' })
+    upload.mockResolvedValueOnce({
+      id: 'report', name: file.name, size: file.size, contentType: file.type, url: '/api/files/report',
+    })
+    renderBlocks([form([{ ...PHOTO, isRequired: true }])])
+    fireEvent.drop(screen.getByText('No file'), { dataTransfer: { files: [file] } })
+
+    expect(screen.getByText(file.name)).toBeTruthy()
+    expect(screen.queryByRole('img')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { photo: 'report' }))
+    expect(upload).toHaveBeenCalledWith('field_notes', file)
   })
 
   it('stores the file first and submits what it is called', async () => {
@@ -2610,7 +2691,9 @@ describe('an upload field', () => {
       expect(within(formElement).getByRole('alert').textContent).toContain('larger than 25 MB'),
     )
     expect(callOperation).not.toHaveBeenCalled()
-    expect(container.querySelector('.dui-field-error')).toBeTruthy()
+    const input = screen.getByLabelText('Photo')
+    expect(input.getAttribute('aria-describedby')).toBe(within(formElement).getByRole('alert').id)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
   })
 })
 

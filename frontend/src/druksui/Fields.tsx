@@ -1,6 +1,6 @@
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
-import type { Cell, Fact, Field, FileSummary, Option, RowsField } from '../api/types'
+import type { Block, Cell, Fact, Field, FileSummary, Option, RowsField } from '../api/types'
 import { Select } from '../components/Control'
 import { Markdown } from '../components/Markdown'
 import { secondsUntil, timeAway, zonedInput, zonedToUtc } from '../lib/format'
@@ -11,11 +11,12 @@ import { FoldedText } from './FoldedText'
 import { LinkControl } from './LinkControl'
 import { MarkdownEditor } from './MarkdownEditor'
 import { isOutbound } from './pages'
-import { FileLink, Files, Image, Video } from './RunBlocks'
+import { FileLink, Files, fileSize, Image, Video } from './RunBlocks'
 
-/** The fields of a form. An in-place form gives each long text and each upload a card
- * of its own, and the other entries one card that they share, with `title` on it. An
- * entry shows as text while nobody edits, and a fact shows as text in both states. */
+type FieldLayout = Extract<Block, { block: 'form' }>['layout'] | 'add'
+
+/** An add page shows one card in field order. A row gives each long text and each
+ * upload its own card. The other fields share a card. Facts always show as text. */
 export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   layout: 'inplace'
   isReadOnly: true
@@ -27,13 +28,14 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   resets: Record<string, string>
   onChange: (name: string, value: unknown) => void
   onBlur?: () => void
-  layout?: 'stack' | 'prose' | 'row' | 'inplace'
+  layout?: FieldLayout
 })) {
   // A page can hold two forms that both take a "body". The id that a label points
   // at thus belongs to this form, not to the field name alone.
   const form = useId()
   const { fields, layout, title } = props
   const isInPlace = layout === 'inplace'
+  const isAdd = layout === 'add'
   const controls: ReactNode[] = []
   const sharedEntries: ReactNode[] = []
   let sharedIndex = -1
@@ -82,6 +84,10 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
     // Radio and multi-select are a group of inputs, not one input. The label then
     // names the group. It does not point at an id that no element has.
     const isGroup = ['radio', 'multi_select', 'rows'].includes(field.field)
+    const isMarkdown = field.field === 'text_area' && field.isMarkdown
+    const isShort = isAdd && [
+      'upload', 'select', 'radio', 'multi_select', 'date_time', 'number', 'checkbox',
+    ].includes(field.field)
     const name = (
       <>
         {field.label}
@@ -89,11 +95,11 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
       </>
     )
     entries.push(
-      <div key={field.name} className={hasOwnCard ? 'dui-card' : 'dui-field'}>
+      <div key={field.name} className={hasOwnCard ? 'dui-card' : 'dui-field'} data-short={isShort || undefined}>
         {hasOwnCard && (
           <div className="dui-card-title">
             <label htmlFor={id}>{name}</label>
-            {field.field === 'text_area' && field.isMarkdown && <span>Markdown</span>}
+            {isMarkdown && <span>Markdown</span>}
           </div>
         )}
         {isGroup && (
@@ -104,6 +110,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
         {!hasOwnCard && !isGroup && (
           <label className="dui-field-label" htmlFor={id}>
             {name}
+            {isAdd && isMarkdown && <span className="dim"> · Markdown</span>}
           </label>
         )}
         <Input
@@ -116,7 +123,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
           isInvalid={Boolean(errors[field.name])}
           resets={resets[field.name]}
           isTitle={layout === 'prose' && index === 0}
-          isInPlace={isInPlace}
+          layout={layout}
         />
         {field.helpText && (
           <div className="dui-field-help dim" id={help}>
@@ -129,6 +136,14 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
           </div>
         )}
       </div>,
+    )
+  }
+  if (isAdd) {
+    return (
+      <section className="dui-card dui-form-add" aria-labelledby={title ? form : undefined}>
+        {title && <h3 className="dui-card-title" id={form}>{title}</h3>}
+        {controls}
+      </section>
     )
   }
   if (sharedEntries.length) {
@@ -227,6 +242,16 @@ function HeldFile({ file }: { file: FileSummary }) {
   return <FileLink file={file} />
 }
 
+function PickedImage({ file }: { file: File }) {
+  const image = useRef<HTMLImageElement>(null)
+  useEffect(() => {
+    const url = URL.createObjectURL(file)
+    image.current!.src = url
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  return <img ref={image} alt={file.name} />
+}
+
 function Input({
   field,
   id,
@@ -237,7 +262,7 @@ function Input({
   isInvalid,
   resets,
   isTitle,
-  isInPlace = false,
+  layout,
 }: {
   field: Field
   id: string
@@ -248,7 +273,7 @@ function Input({
   isInvalid: boolean
   resets?: string
   isTitle: boolean
-  isInPlace?: boolean
+  layout?: FieldLayout
 }) {
   const picker = useRef<HTMLInputElement>(null)
   const timeZone = useTimezone()
@@ -301,7 +326,7 @@ function Input({
         />
       )
     case 'text_area': {
-      if (field.isMarkdown && !isInPlace) {
+      if (field.isMarkdown && layout !== 'inplace' && layout !== 'add') {
         return (
           <MarkdownEditor
             key={resets}
@@ -465,36 +490,61 @@ function Input({
         />
       )
     case 'upload': {
-      const held = value instanceof File ? null : (value as FileSummary | null)
+      const file = value as File | FileSummary | null
+      const isPicked = file instanceof File
       return (
-        <>
-          {held && (
-            <div className="dui-upload-held">
-              <FileLink file={held} />
-              <button
-                type="button"
-                className="druks-action-link"
-                aria-label={`Remove ${held.name}`}
-                onClick={() => onChange(field.name, null)}
-              >
-                Remove
-              </button>
-            </div>
+        <div
+          className="dui-upload-row"
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={(event) => {
+            event.preventDefault()
+            const droppedFile = event.dataTransfer.files[0]
+            if (droppedFile) {
+              picker.current!.value = ''
+              onChange(field.name, droppedFile)
+            }
+          }}
+        >
+          {file ? (
+            <>
+              {isPicked
+                ? file.type.startsWith('image/') && <PickedImage file={file} />
+                : file.contentType.startsWith('image/') && <img src={file.url} alt={file.name} />}
+              <div className="dui-upload-details">
+                {isPicked ? file.name : <FileLink file={file} />}
+                <span className="dim">{fileSize(file.size)}</span>
+              </div>
+            </>
+          ) : <span className="dim">No file</span>}
+          <label className="druks-action-link">
+            <input
+              {...shared}
+              key={resets}
+              ref={picker}
+              className="mcp-sr-only"
+              type="file"
+              accept={field.accept || undefined}
+              required={field.isRequired && !file}
+              aria-required={field.isRequired}
+              onChange={(event) => onChange(field.name, event.target.files?.[0] ?? null)}
+            />
+            {file ? 'Replace' : 'Choose a file'}
+          </label>
+          {file && (
+            <button
+              type="button"
+              className="druks-action-link"
+              aria-label={`Remove ${file.name}`}
+              onClick={() => {
+                picker.current!.value = ''
+                onChange(field.name, null)
+                picker.current!.focus()
+              }}
+            >
+              Remove
+            </button>
           )}
-          <input
-            {...shared}
-            // A reset gives this input a new identity, so the browser drops the file
-            // that it holds. A reset of the React state alone does not drop it.
-            key={resets}
-            className="dui-input dui-upload"
-            type="file"
-            // onChange sends the picked file itself. The form stores it and submits its
-            // id, so this input never carries a value of its own to put back. An input
-            // that the person empties shows the file that the field holds again.
-            accept={field.accept || undefined}
-            onChange={(event) => onChange(field.name, event.target.files?.[0] ?? field.value ?? null)}
-          />
-        </>
+        </div>
       )
     }
     case 'multi_upload': {

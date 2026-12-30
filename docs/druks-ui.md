@@ -1732,10 +1732,21 @@ lines. A person cannot add a line break to it. `layout="row"` is a labeled
 property. A form cannot both submit on change and set `confirm` or
 `extra_actions`.
 
-With `layout="inplace"`, the form is the page of its values. Write each field
-once. The shell shows the values and puts **Edit** in the page header. A page
-can have only one such form, including forms inside other blocks. It must use
-`submit="button"`.
+With `layout="inplace"`, the shell puts the buttons in the page header.
+A page can have only one such form, including forms inside other blocks.
+It must use `submit="button"`.
+
+If the action has a `link`, the form adds a row. The shell shows all inputs
+and facts in the order of `fields` in one full-width card. The card uses the
+`title` of the form, if you give one. The shell opens the `link` after success.
+
+On a wide card, an upload of one file, a select, a radio group, a multi-select,
+a date and time, a number or a checkbox takes one of two equal columns.
+Two such fields in sequence can share a line. Each other field and each fact
+takes both columns. On a narrow card, each field has its own line.
+
+If the action has no `link`, the form edits a row. Write each field once.
+The shell shows the values and puts **Edit** in the page header.
 
 ```python
 @ui.page("/notes/{note_id}", subject=Note)
@@ -1794,10 +1805,6 @@ inputs, and each value keeps its place. A Markdown input shows the source.
 The other blocks stay in place. The header shows only **Cancel** and the
 buttons of the form. **Cancel** and a successful **Save** return to the page
 without `edit`.
-
-A form whose action has a `link` adds a thing, so it has no values to show.
-The shell opens it with its inputs at once, and opens the `link` after
-success.
 
 ### Timeline
 
@@ -2472,12 +2479,12 @@ Section. An unknown operation makes the page fail.
 ## Fields
 
 Every field carries a `field` discriminator, `name`, `label`, `help_text`, and
-`is_required`. `name` is the key that the shell sends. `UploadField`,
-`MultiUploadField`, and `SecretField` carry no `value`.
+`is_required`. `name` is the key that the shell sends. `SecretField` carries
+no `value`.
 
 | File field | Selection | Submitted value |
 | --- | --- | --- |
-| `UploadField` | One file | One file id, or no value when empty |
+| `UploadField` | One file | The new file id, `null` to remove a stored file, or no value for no change |
 | `MultiUploadField` | Several files in one dialog | A list of file ids, or `[]` when empty |
 
 ### TextField
@@ -2716,14 +2723,16 @@ class UploadField:
 {"field": "upload", "name": "photo", "label": "Add a photo", "value": null, "accept": "image/*", "helpText": "", "isRequired": false}
 ```
 
-The field takes one file. Nothing that the server sends can fill a file
-input. An empty field sends no value, so an operation that edits keeps the
-file that it holds. Give an optional parameter a default, such as `None`.
+The field takes one file. An empty row shows **No file**. Select
+**Choose a file** or drop a file on the row. The row shows the name and
+size of the file. For an image, it also shows a small picture before upload.
+**Replace** opens the file picker. **Remove** clears the field, even after
+you replace a stored file.
 
-`value` is the file that the field holds, a `druks.files.File`. The shell
-shows its name above the file input, with **Remove**. The shell does not send
-that file again. It sends `null` when the person removes it, and the id of the
-new file when the person picks another.
+Give `value` a `druks.files.File` to show a stored file. It satisfies
+`is_required=True`. The shell sends no value if the file did not change.
+It sends `null` if you remove a stored file. Give an optional parameter a
+default, such as `None`.
 
 Druks passes `accept` as it is to the filter of the file picker, in its own syntax,
 such as `"image/*"` or `".csv,.tsv"`. It narrows what the operator can pick. It
