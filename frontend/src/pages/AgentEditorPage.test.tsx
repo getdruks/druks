@@ -635,6 +635,7 @@ it('lets an admin give an agent a public number that no other agent answers', as
   expect(screen.getByText('· 2 of 2')).toBeTruthy()
   expect(screen.getByText('Answers anyone who writes to this number. A guest can use no app. The Bot of this number keeps its own tools.')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Add channel' })).toBeNull()
+  expect(screen.queryByText(/^No channel is free/)).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ channels: [
     { source: 'slack', roomId: 'C1', connectionId: null, instructions: '', guestApps: [] },
