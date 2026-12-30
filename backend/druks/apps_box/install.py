@@ -294,12 +294,13 @@ def switch_to_box(
         _remove_declared(api)
         _declared = _declare(api, manifest, package_folders, package_changes)
         set_workflow_files(manifests)
+        # The services of the files take the place of the ones that web holds, and a service
+        # whose file is gone goes too.
+        for service in registry.service_registry.declared():
+            if service.__module__.startswith("druks_manifest_"):
+                registry.service_registry.remove(service)
         for file in manifests.values():
             if file.kind == "Service":
-                # The class of the file takes the place of the one that web holds.
-                for service in registry.service_registry.declared():
-                    if service.slug == file.name:
-                        registry.service_registry.remove(service)
                 manifest_loader.declare_service(file)
         declare_watchers(manifests)
         workflows.register_workflows()

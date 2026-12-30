@@ -709,7 +709,7 @@ sign-in and lists no accounts, so no field can be typed with it.
 
 Druks makes the service when it starts. With
 [the apps box](deployment.md#the-apps-box), `druks apps install` makes it too. When
-you remove the file, the service stays until you restart Druks.
+you remove the file, the service goes at the next start or install.
 
 A secret can name `header`, the HTTP header that carries it:
 

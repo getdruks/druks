@@ -1123,6 +1123,12 @@ async def test_an_install_puts_a_service_file_and_its_watcher_in_place_with_no_r
     await install.install(installation.web)
     assert not get_workflow("acme-new-orders")
 
+    # With no file, the service has no card.
+    (folder / "acme-new-orders.yaml").unlink()
+    (folder / "acme-orders.yaml").unlink()
+    await install.install(installation.web)
+    assert "acme_orders" not in service_registry
+
 
 GUESTS = """\
 apiVersion: druks/v1
