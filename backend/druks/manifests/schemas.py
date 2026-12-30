@@ -7,7 +7,6 @@ from druks import ui
 from druks.apps.schemas import Operation
 from druks.durable.enums import RunState
 from druks.schemas import Schema
-from druks.services.meta import MetaAccountsClient
 
 
 class RowTitle(ui.TextValue):
@@ -54,26 +53,24 @@ class RecordPage(ui.Page):
     is_refreshed_with_dock: bool = pydantic.Field(False, exclude_if=lambda value: not value)
 
 
-class PostFields(Schema):
-    """The fields that supply a post and its planned time."""
+class AccountCall(Schema):
+    """A call, ``<service>.<call>``, that a step makes for the account in the field
+    ``account``. ``fields`` gives the field that fills each other argument, and ``time``
+    the one time that an approval of the row covers. ``file_types`` gives the content types
+    that the call takes, by the field of the file."""
 
-    client: type[MetaAccountsClient] = pydantic.Field(exclude=True)
+    call: str
     account: str
-    text: str
-    file: str | None = None
-    cover: str | None = None
+    fields: dict[str, str]
     time: str | None = None
-
-    @pydantic.computed_field
-    @property
-    def network(self) -> str:
-        return self.client.network
+    file_types: dict[str, tuple[str, ...]] = pydantic.Field(exclude=True)
 
 
 class AddPage(ui.Page):
-    """The add page of a record. ``post_fields`` gives the preview of each account field."""
+    """The add page of a record. ``account_calls`` lets the shell draw what the values of
+    the form become."""
 
-    post_fields: list[PostFields] = pydantic.Field(exclude_if=lambda fields: not fields)
+    account_calls: list[AccountCall] = pydantic.Field(exclude_if=lambda calls: not calls)
 
 
 class ManifestInput(pydantic.BaseModel):

@@ -12,6 +12,7 @@ import { FoldedText } from './FoldedText'
 import { LinkControl } from './LinkControl'
 import { MarkdownEditor } from './MarkdownEditor'
 import { isOutbound, PagesContext } from './pages'
+import { POSTS } from './posts'
 import { PostTabs } from './PostTabs'
 import { FileLink, Files, fileSize, Image, Video } from './RunBlocks'
 
@@ -38,7 +39,8 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   const { fields, layout, title } = props
   const isInPlace = layout === 'inplace'
   const isAdd = props.layout === 'add'
-  const { postFields } = useContext(PagesContext)
+  const { accountCalls } = useContext(PagesContext)
+  const posts = accountCalls?.filter(({ call, fields }) => POSTS[call] && fields.text) ?? []
   const controls: ReactNode[] = []
   const sharedEntries: ReactNode[] = []
   let sharedIndex = -1
@@ -127,7 +129,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
           resets={resets[field.name]}
           isTitle={layout === 'prose' && index === 0}
           layout={layout}
-          isCover={isAdd && postFields?.some(({ cover }) => cover === field.name)}
+          isCover={isAdd && posts.some((post) => post.fields.cover === field.name)}
         />
         {field.helpText && (
           <div className="dui-field-help dim" id={help}>
@@ -149,7 +151,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
           {title && <h3 className="dui-card-title" id={form}>{title}</h3>}
           {controls}
         </section>
-        {postFields && <PostTabs posts={postFields} fields={fields} values={props.values} />}
+        {posts.length > 0 && <PostTabs posts={posts} fields={fields} values={props.values} />}
       </>
     )
   }

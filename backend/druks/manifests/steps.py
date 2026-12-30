@@ -95,17 +95,21 @@ from druks.services.github.exceptions import (
     GitHubUnavailableError,
     RepositoryNotFoundError,
 )
-from druks.services.meta import MetaError
 from druks.webhooks import WebhookEvent
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 
 from . import actions, constants, pages, python_types, schemas, spec
+from .account_calls import (
+    get_refused_files,
+    get_shown_call,
+    list_account_calls,
+    list_shown_calls,
+)
 from .check import get_field_reads, is_cron
 from .contracts import ManifestOutput, StoredFile
 from .datastructures import NoBox
 from .exceptions import StartRefusedError, StepCheckError, StepStoppedError
-from .posts import get_preview, list_posts, list_shown_posts
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +281,7 @@ def declare_steps(
     ]
     column_names = {field.name for field in columns}
     approvals = {field.name: field for field in columns if field.type == "approval"}
-    posts = list_posts(record, workflows) if approvals else []
+    calls = list_account_calls(record, workflows) if approvals else []
     field_inputs = [entry for entry in workflow.inputs if entry.name in column_names]
     link_keys = {
         field.name: records[field.type].key_field.name for field in columns if field.type in records
@@ -496,7 +500,7 @@ def declare_steps(
             record=record,
             columns=columns,
             asked_values=other_values,
-            posts=posts,
+            calls=calls,
             editable_fields=editable_fields,
             link_keys=link_keys,
             records=records,
@@ -630,17 +634,19 @@ def declare_steps(
                         request["covered_values"] = record.get_covered_values(
                             approvals[workflow_step.approves], shown
                         )
-                        if shown_posts := list_shown_posts(posts, shown):
-                            post = shown_posts[0]
-                            names = accounts.get(record_holders[post.account], {})
-                            parts = (post.text, post.file, post.cover)
-                            details = [each for each in other_values if each[0] not in parts]
+                        shown_calls = []
+                        for call in list_shown_calls(calls, shown):
+                            names = accounts.get(record_holders[call.account], {})
+                            sent = call.fields.values()
+                            details = [each for each in other_values if each[0] not in sent]
                             _, context = get_asked(details, shown, records, accounts)
-                            # A run that parked before a checkpoint kept the names shows no post.
-                            if account_name := names.get(str(shown[post.account])):
-                                request["post_preview"] = to_jsonable_python(
-                                    get_preview(post, account_name, shown, context), by_alias=True
+                            # A run that parked before a checkpoint kept the names has no name.
+                            if account_name := names.get(str(shown[call.account])):
+                                shown_calls.append(
+                                    get_shown_call(call, account_name, shown, context)
                                 )
+                        if shown_calls:
+                            request["account_calls"] = shown_calls
                     gate = AskReply
                     if workflow_step.request_changes:
                         gate = druks.workflows.AskReplyWithNote
@@ -830,7 +836,7 @@ def declare_step(
     record: spec.Record | None,
     columns: list[spec.Field],
     asked_values: list[tuple[str, spec.Entry]],
-    posts: list[schemas.PostFields],
+    calls: list[schemas.AccountCall],
     editable_fields: dict[str, spec.Field],
     link_keys: dict[str, str],
     records: dict[str, spec.Record],
@@ -913,8 +919,8 @@ def declare_step(
     output after the answer, so its template reads the answer as ``workflow.<name>``.
 
     A step with ``ask`` has the method ``step.<name>.read``. The body asks the person
-    with what the method returns. With ``approves``, the read fails the run when a network
-    does not take the file of a post that the question shows. ``step.<name>.write`` saves the
+    with what the method returns. With ``approves``, the read fails the run when a call
+    that the question shows does not take its file. ``step.<name>.write`` saves the
     approval of those values after Approve, with each text that the person changed.
 
     A step with ``uses`` runs ``step_file``, its Step file, as a step with the ``run`` or
@@ -1153,18 +1159,12 @@ def declare_step(
                 }
         if given and workflow_step.approves:
             shown = get_shown_values(workflow_step, given, link_names)
-            try:
-                for post in list_shown_posts(posts, shown):
-                    file = shown.get(post.file)
-                    cover = shown.get(post.cover)
-                    post.client.check_post_media(
-                        file=File(**file) if file else None,
-                        cover=File(**cover) if cover else None,
+            for call in list_shown_calls(calls, shown):
+                if refused := get_refused_files(call, shown):
+                    raise FatalError(
+                        f"The step '{workflow_step.name}' cannot ask for approval. "
+                        f"{' '.join(refused.values())}"
                     )
-            except MetaError as error:
-                raise FatalError(
-                    f"The step '{workflow_step.name}' cannot ask for approval. {error}"
-                ) from error
         return given
 
     async def is_true(key: str, text: str, given: dict) -> bool:
@@ -1557,17 +1557,18 @@ def declare_step(
                 arguments[name] = filled
                 if annotation is inspect.Parameter.empty:
                     continue
-                is_file = annotation in (File, File | None)
+                plain_type = python_types.get_plain_type(annotation)
+                is_file = plain_type in (File, File | None)
                 expected = annotation
 
                 if is_file:
-                    expected = StoredFile if annotation is File else StoredFile | None
+                    expected = StoredFile if plain_type is File else StoredFile | None
                 try:
                     checked = pydantic.TypeAdapter(expected).validate_python(filled, strict=True)
                 except pydantic.ValidationError as error:
                     raise FatalError(
                         f"{failure} gave {filled!r} for '{name}'. {workflow_step.call} takes "
-                        f"{inspect.formatannotation(annotation)} for this argument. Correct 'with'."
+                        f"{inspect.formatannotation(plain_type)} for this argument. Correct 'with'."
                     ) from error
                 if is_file and checked:
                     file_ids[name] = checked.id

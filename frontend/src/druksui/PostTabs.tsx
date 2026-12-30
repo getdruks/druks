@@ -1,11 +1,12 @@
 import { useId, useState } from 'react'
 
-import type { Fact, Field, PageSnapshot } from '../api/types'
-import { PostPreview, type PostFile } from './PostPreview'
+import type { AccountCall, Fact, Field } from '../api/types'
+import type { PostFile } from './PostPreview'
+import { POSTS } from './posts'
 
 /** The post on each account that the person picked in the add form, as the form is now. */
 export function PostTabs({ posts, fields, values }: {
-  posts: NonNullable<PageSnapshot['postFields']>
+  posts: AccountCall[]
   fields: (Field | Fact)[]
   values: Record<string, unknown>
 }) {
@@ -15,16 +16,16 @@ export function PostTabs({ posts, fields, values }: {
     const post = posts.find((entry) => entry.account === field.name)
     if (!post) return []
     const selected = values[field.name]
-    const network = post.network === 'facebook' ? 'Facebook' : 'Instagram'
+    const { network, Post } = POSTS[post.call]!
     return field.options
       .filter(({ value }) => Array.isArray(selected) ? selected.includes(value) : selected === value)
-      .map(({ value, label }) => ({ key: `${post.account}:${value}`, label, network, post }))
+      .map(({ value, label }) => ({ key: `${post.account}:${value}`, label, network, Post, post }))
   })
   const [openKey, setOpenKey] = useState(accounts[0]?.key)
   const current = accounts.find(({ key }) => key === openKey) ?? accounts[0]
   if (openKey !== current?.key) setOpenKey(current?.key)
 
-  function valueOf<T>(name: string | null) {
+  function valueOf<T>(name: string | null | undefined) {
     return (name ? values[name] : null) as T | null
   }
 
@@ -59,14 +60,13 @@ export function PostTabs({ posts, fields, values }: {
             ))}
           </div>
           <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${openKey}`}>
-            <PostPreview
+            <current.Post
               key={current.key}
-              network={current.post.network}
               account={current.label}
-              text={valueOf<string>(current.post.text) ?? ''}
+              text={valueOf<string>(current.post.fields.text) ?? ''}
               time={valueOf<string>(current.post.time)}
-              file={valueOf<PostFile>(current.post.file)}
-              cover={valueOf<PostFile>(current.post.cover)}
+              file={valueOf<PostFile>(current.post.fields.file)}
+              cover={valueOf<PostFile>(current.post.fields.cover)}
             />
           </div>
         </>

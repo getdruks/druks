@@ -198,13 +198,14 @@ describe('the header of a page with an in-place form', () => {
 
 describe('the post preview on an add page', () => {
   const field = { helpText: '', isRequired: false }
-  const post = { text: 'body', file: 'clip', cover: 'poster', time: 'planned_at' }
+  const call = { fields: { text: 'body', file: 'clip', cover: 'poster' }, time: 'planned_at' }
   const page = {
     ...NOTES,
     title: 'Add post',
-    postFields: [
-      { ...post, network: 'facebook', account: 'pages' },
-      { ...post, network: 'instagram', account: 'profiles' },
+    accountCalls: [
+      { ...call, call: 'facebook_pages.publish_post', account: 'pages' },
+      { ...call, call: 'facebook_pages.send_private_reply', account: 'pages' },
+      { ...call, call: 'instagram.publish_post', account: 'profiles' },
     ],
     blocks: [{
       block: 'form', title: '', description: '', submit: 'button', layout: 'inplace', extraActions: [],
@@ -241,7 +242,7 @@ describe('the post preview on an add page', () => {
   it('uses the selected Page when the post goes to one account', async () => {
     renderAt('/field_notes/notes/new', 'new_note', {
       ...page,
-      postFields: [{ network: 'facebook', account: 'page', text: 'message', file: null, cover: null, time: null }],
+      accountCalls: [{ call: 'facebook_pages.publish_post', account: 'page', fields: { text: 'message' }, time: null }],
       blocks: [{
         ...page.blocks[0]!,
         fields: [

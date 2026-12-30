@@ -33,7 +33,7 @@ from druks.webhooks import WebhookEvent
 # is one of them only when its model is loaded.
 from . import constants, models, spec  # noqa: F401
 from .exceptions import ManifestError
-from .python_types import IS_UNCHANGED, value_type
+from .python_types import IS_UNCHANGED, get_plain_type, value_type
 
 
 def parse_agent(text: str) -> spec.Agent:
@@ -2754,7 +2754,9 @@ class Installation:
                 argument_key = f"{key}.with.{name}"
                 parameter = signature and signature.parameters.get(name)
 
-                if not parameter or parameter.annotation not in (File, File | None):
+                plain_type = parameter and get_plain_type(parameter.annotation)
+
+                if plain_type not in (File, File | None):
                     for text_key, text in list_templates(value, argument_key):
                         yield from check_template(text, text_key, records, [(record, values)])
                     continue

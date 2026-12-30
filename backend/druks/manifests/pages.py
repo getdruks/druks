@@ -44,7 +44,7 @@ from druks.ui import constants as ui_constants
 from druks.ui.blocks import get_status_word
 from druks.ui.page import PageFunction, PageRoute
 
-from . import actions, constants, posts, python_types, schemas, spec
+from . import account_calls, actions, constants, python_types, schemas, spec
 from .datastructures import BodyEntry
 from .models import get_rendered_text
 
@@ -1768,7 +1768,7 @@ def discover(app: type[App]) -> list[ModuleType]:
                 parents=[link],
                 controls=[ui.Link("Cancel", page=link.page)],
                 blocks=await get_add_blocks(app, record, arguments={}, is_add_page=True),
-                post_fields=post_fields,
+                account_calls=calls,
             )
 
         listing = declare_page(
@@ -1776,8 +1776,8 @@ def discover(app: type[App]) -> list[ModuleType]:
         )
         if record.name in manifest.subjects and not record.saves:
             entries = actions.list_add_entries(record, manifest, records)
-            post_fields = posts.list_row_posts(record, manifest, records, entries)
-            if entries and not post_fields and all(entry.has_short_input for entry in entries):
+            calls = account_calls.list_form_calls(record, manifest, records, entries)
+            if entries and not calls and all(entry.has_short_input for entry in entries):
                 add_dialogs[record.name] = entries
             elif not holds_rows_in_a_row(entries):
                 declare_page(f"/{name}/add", f"add:{name}", title, read_add)

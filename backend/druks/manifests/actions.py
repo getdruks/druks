@@ -52,16 +52,15 @@ from druks.services.constants import NO_SIGN_IN_CLIENT
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.github import Github
 from druks.services.github.exceptions import RepositoryNotFoundError
-from druks.services.meta import MetaError
 from druks.signals import following_event
 from druks.workflows import Workflow
 
 from . import constants, python_types, schemas, spec, steps
+from .account_calls import get_refused_files, list_form_calls
 from .contracts import StoredFile
 from .datastructures import BodyEntry
 from .exceptions import StartRefusedError
 from .models import RecordRow
-from .posts import list_row_posts
 
 
 def require_guest_access(
@@ -351,7 +350,7 @@ def declare_add(
     ]
     fields = record.fields_by_name
     entries = list_add_entries(record, manifest, records)
-    posts = list_row_posts(record, manifest, records, entries)
+    calls = list_form_calls(record, manifest, records, entries)
     declarations = {entry.name: entry.declaration for entry in entries}
     body = {entry.name: get_body_field(entry, records) for entry in entries}
     body_model = python_types.create_model(
@@ -381,7 +380,7 @@ def declare_add(
         row |= await get_link_columns(session, module, table, links, records, row, guest=guest)
         row |= await get_user_columns(session, app, record, row)
         row |= await get_file_columns(session, app, record, row)
-        check_post_media(posts, row)
+        check_call_files(calls, row)
         try:
             async with session.begin_nested():
                 row_id = await session.scalar(insert(table).values(row).returning(table.c.id))
@@ -471,7 +470,7 @@ def declare_edit(
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     entries = list_edit_entries(record, records)
-    posts = list_row_posts(record, manifest, records, record.fields)
+    calls = list_form_calls(record, manifest, records, record.fields)
     body = {}
     for entry in entries:
         python_type = python_types.value_type(entry.declaration, records)
@@ -493,7 +492,7 @@ def declare_edit(
         checked = await check_repositories(values.model_dump(exclude_unset=True), declarations)
         given = await check_sign_ins(session, checked, declarations)
         columns = await get_row_columns(session, module, record, records, values=given, guest=guest)
-        check_post_media(posts, columns, existing=existing)
+        check_call_files(calls, columns, existing=existing)
         try:
             async with session.begin_nested():
                 changed = await update_columns(
@@ -1527,35 +1526,27 @@ async def get_user(
     return account
 
 
-def check_post_media(
-    posts: list[schemas.PostFields], values: dict, *, existing: RecordRow | None = None
+def check_call_files(
+    calls: list[schemas.AccountCall], values: dict, *, existing: RecordRow | None = None
 ) -> None:
-    """Refuse a file or a cover that the network of a picked account does not take. An edit
-    of the row ``existing`` skips a post that keeps its account, file and cover, so a person
-    can correct the text of a row that already holds a wrong file."""
-    for post in posts:
+    """Refuse a file that a call for the account of the row does not take. An edit of the
+    row ``existing`` skips a call that keeps its account and its files, so a person can
+    correct the text of a row that already holds a wrong file."""
+    refused = {}
+    for call in calls:
         row = values
         if existing:
-            parts = {post.account, post.file, post.cover} - {None}
-            stored = {name: existing.read_value(name) for name in parts}
-            if not any(is_changed(values[name], stored[name]) for name in parts & values.keys()):
+            stored = {name: existing.read_value(name) for name in (call.account, *call.file_types)}
+            if not any(is_changed(values[name], stored[name]) for name in stored.keys() & values):
                 continue
             row = stored | values
-        if not row.get(post.account):
-            continue
-        file = row.get(post.file)
-        cover = row.get(post.cover)
-        field = post.file
-        try:
-            post.client.check_post_media(file=file, cover=None)
-            if cover:
-                field = post.cover
-                post.client.check_post_media(file=file, cover=cover)
-        except MetaError as error:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                [{"loc": ["body", field], "msg": str(error)}],
-            ) from error
+        if row.get(call.account):
+            refused = get_refused_files(call, row) | refused
+    if refused:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            [{"loc": ["body", field], "msg": reason} for field, reason in refused.items()],
+        )
 
 
 async def get_file(session: AsyncSession, app: type[App], name: str, file_id: str) -> File:
