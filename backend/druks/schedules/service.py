@@ -231,7 +231,7 @@ def list_answer_names(kind: str) -> list[str]:
     return []
 
 
-async def describe_results(results: list[dict]) -> list[dict]:
+async def add_result_texts(results: list[dict]) -> list[dict]:
     """Each result with its run, if its call started one, and with the first line of the
     answer or of the reason that there is none."""
     finished = [
@@ -240,7 +240,7 @@ async def describe_results(results: list[dict]) -> list[dict]:
         if result["state"] == RunState.FINISHED and list_answer_names(result["kind"])
     ]
     outputs = await Run.list_outputs(finished) if finished else {}
-    described = []
+    with_texts = []
     for result in results:
         text = None
         if result["state"] in (RunState.FAILED, RunState.ORPHANED, constants.SKIPPED_STATE):
@@ -249,23 +249,24 @@ async def describe_results(results: list[dict]) -> list[dict]:
             output = outputs[result["id"]]
             answers = [output.get(name) for name in list_answer_names(result["kind"])]
             text = next(filter(None, answers), None)
-        described.append(
+        with_texts.append(
             {
                 **result,
                 "run_id": result["id"] if result["kind"] else None,
                 "text": first_line(text) if text else None,
             }
         )
-    return described
+    return with_texts
 
 
 async def list_latest_item_results(
     session: AsyncSession, account: Account, schedules: list[Schedule]
 ) -> dict[str, list[dict | None]]:
-    """The described newest result of each item of ``schedules`` that ``account`` sees, by
-    the id of the schedule and in the order of its items. An item with no result has None."""
+    """The newest result, with its text, of each item of ``schedules`` that ``account``
+    sees, by the id of the schedule and in the order of its items. An item with no result
+    has None."""
     latest: dict[str, dict[str, dict]] = {schedule.id: {} for schedule in schedules}
-    for result in await describe_results(
+    for result in await add_result_texts(
         await Schedule.list_latest_results(session, account, schedules)
     ):
         item = json.dumps(result["schedule_item"], sort_keys=True)
@@ -280,7 +281,7 @@ async def list_latest_item_results(
     }
     return {
         schedule.id: [
-            describe_due_time(due_times.get(schedule.schedule_name), latest[schedule.id])
+            get_result_without_run(due_times.get(schedule.schedule_name), latest[schedule.id])
             or latest[schedule.id].get(json.dumps(item, sort_keys=True))
             for item in schedule.items
         ]
@@ -288,7 +289,7 @@ async def list_latest_item_results(
     }
 
 
-def describe_due_time(due_time: Row | None, results: dict[str, dict]) -> dict | None:
+def get_result_without_run(due_time: Row | None, results: dict[str, dict]) -> dict | None:
     """The newest due time as a result, when it left none of ``results``: its tool starts no
     run, or an error stopped it before a call. None when it left one, or there is none."""
     if not due_time:
