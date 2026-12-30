@@ -1,4 +1,5 @@
 from druks.api.exceptions import AgentApiError
+from druks.notifications.constants import APP_CHANGED_ANSWER_MESSAGE
 
 
 class GateNotOpen(AgentApiError):
@@ -18,6 +19,15 @@ class GateRoundStale(AgentApiError):
         super().__init__(
             f"Run {run_id} has re-parked since the parked_at you read; fetch the gate again."
         )
+
+
+class GateAppChanged(AgentApiError):
+    status_code = 409
+    code = "GATE_APP_CHANGED"
+    retryable = True
+
+    def __init__(self) -> None:
+        super().__init__(APP_CHANGED_ANSWER_MESSAGE)
 
 
 class GateNotAnswerable(AgentApiError):

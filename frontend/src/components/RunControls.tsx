@@ -185,6 +185,7 @@ export function InAppReview({
 
   const reviewedContent = (
     <>
+      {ask.app_changed_at && <p role="note">The app changed since this question.</p>}
       {ask.artifact_id &&
         !artifact &&
         (hasArtifactFailed ? (

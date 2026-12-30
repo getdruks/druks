@@ -804,3 +804,6 @@ async def test_a_caller_hears_only_that_a_run_waits_for_its_approver_s_review(dr
     assert not await bot_service.ask_for_answer(druks_db, run)
     [told] = await conversation.list_pending_messages(druks_db)
     assert told.body == PARKED_FOR_REVIEW_MESSAGE.format(run=run.id)
+    # They cannot answer, so they do not hear that the app changed since.
+    assert not await bot_service.report_app_change(druks_db, run)
+    assert await conversation.list_pending_messages(druks_db) == [told]

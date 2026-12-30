@@ -362,6 +362,19 @@ run's ask and tells the person, as for any failed run.
 it keep their results. Druks records the failure only for a run that failed in
 the last day and that nobody retried before then.
 
+With [the apps box](deployment.md#the-apps-box), a run also fails for these reasons
+after an install of a new version of a Python package:
+
+- **"The workflow took another way than before"** means that the new code has another
+  operation at a place where the run recorded one. **Retry** starts the run again at
+  that operation, on the new code.
+- **"The code of the workflow cannot read the saved result of its operation …"**
+  means that the new code expects another type of result there. **Retry** does this
+  operation again, with its writes.
+- **"The new code of the workflow does not take the input of this run"** means that
+  the inputs of the workflow changed. A retry keeps the input, so start the workflow
+  again.
+
 ### A run fails at its repository
 
 A run with a repository reads the head commit of the repository when it

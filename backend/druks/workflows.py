@@ -579,7 +579,7 @@ class Gate(BaseModel):
                 ttl_seconds=ttl_seconds,
                 tells_on_wait=cls._tells_on_wait(),
             )
-            reply = cls.model_validate(payload)
+            reply = replay.read_saved(replay.position - 1, lambda: cls.model_validate(payload))
         else:
             reply = await _park(
                 workflow,
@@ -1484,9 +1484,6 @@ class Workflow:
     # each run. At start-up, Druks cancels a live run whose fingerprint is no longer that
     # of the loaded file, before DBOS can replay it. The loader sets it.
     _fingerprint: ClassVar[str] = ""
-    # The release of the apps box that the runs of a workflow of Python code belong to, which
-    # start() stamps on each run. Empty for every other workflow.
-    _release: ClassVar[str] = ""
     # How many runs can be above a run on the chain of runs that started it. A start
     # refuses a run above the limit. 0 sets no limit. The loader sets it for a workflow of
     # a file.
@@ -2580,9 +2577,6 @@ class Workflow:
             if cls._fingerprint:
                 # A retry is a DBOS fork, so it keeps the fingerprint of the file it started on.
                 options.setdefault("attributes", {})["fingerprint"] = cls._fingerprint
-            if cls._release:
-                # A retry keeps the release too, so it runs the code that the run started on.
-                options.setdefault("attributes", {})["release"] = cls._release
             if DBOS.workflow_id:
                 # In a workflow body, DBOS records the start as a child of the workflow. A
                 # replay then finds the run. It does not start the run again.
@@ -3547,7 +3541,9 @@ class Instruction:
                 _in_step.reset(token)
 
         done = await replay.ask_core("instruction", name, prepare)
-        output, files = code.parse_output(done["output"])
+        output, files = replay.read_saved(
+            replay.position - 1, lambda: code.parse_output(done["output"])
+        )
         for file in files:
             file._hydrate(SavedFile.model_validate(done["files"][file.path]))
         return output.to_result()

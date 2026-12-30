@@ -117,7 +117,10 @@ These details apply to an operator's tools:
   An app tool opens work that enters the same flow. The agent calls
   `get_gate` before `answer_gate`. It copies the `parkedAt` value without a change.
   This value identifies the exact question. A second answer for the same
-  `parkedAt` returns `already_answered`.
+  `parkedAt` returns `already_answered`. When the ask has `app_changed_at`, the
+  [app changed after the question](deployment.md#runs-that-go-on-in-a-new-version).
+  The agent copies this value to `appChangedAt`. Without it, Druks refuses the answer
+  with `GATE_APP_CHANGED`.
 - **Bounded responses.** Tool reads use fixed windows. Call detail contains an
   8KiB transcript tail, a 4KiB stderr tail, and a 4KiB artifact section. These
   values are tails, not full payloads.

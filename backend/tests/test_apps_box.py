@@ -1,5 +1,6 @@
 """The apps box as core meets it: ``druks apps serve`` in a process of its own, over HTTP."""
 
+import asyncio
 import json
 import os
 import socket
@@ -18,7 +19,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from alembic import command
-from druks.apps_box import client
+from druks.apps_box import client, instructions
 from druks.apps_box.answers import get_retry_position
 from druks.apps_box.constants import BACKUP_SCHEMA
 from druks.apps_box.database import (
@@ -126,7 +127,7 @@ class Box:
         """Send a request as core does. ``headers`` replace those of core."""
         signed = {
             "content-type": "application/json",
-            "druks-protocol": "1",
+            "druks-protocol": "2",
             "druks-signature": sign(SECRET, method, path, body),
         }
         headers = {name.replace("_", "-"): value for name, value in headers.items()}
@@ -136,9 +137,9 @@ class Box:
         call = {"files": files, "disabled_apps": list(disabled_apps)}
         return self.call("PUT", "/_druks/files", json.dumps(call).encode())
 
-    def post_step(self, run_id: str, kind: str, history=(), release="r1", **fields):
+    def post_step(self, run_id: str, kind: str, history=(), **fields):
         call = {
-            "run": {"id": run_id, "kind": kind, "release": release, "attempt": 1},
+            "run": {"id": run_id, "kind": kind, "attempt": 1},
             "account_id": "account-1",
             "copies": {"accounts": [ACCOUNT]},
             "started_at": "2026-03-01T10:00:00Z",
@@ -227,8 +228,8 @@ def test_health_with_no_signature_is_ready_and_says_nothing(empty_box):
 def test_a_signed_request_gets_a_signed_answer(empty_box):
     answer = empty_box.call("GET", "/_druks/health")
 
-    assert answer.json() == {"protocol": "1", "release": "r1", "files": None, "apps": []}
-    assert answer.headers["druks-protocol"] == "1"
+    assert answer.json() == {"protocol": "2", "release": "r1", "files": None, "apps": []}
+    assert answer.headers["druks-protocol"] == "2"
     assert is_signed(
         answer.headers["druks-signature"], SECRET, "GET", "/_druks/health", answer.content
     )
@@ -245,7 +246,7 @@ def test_the_box_refuses_a_request_that_core_did_not_sign(empty_box, path, monke
     assert empty_box.call("GET", path, druks_signature=old_signature).status_code == 401
     signature_of_other_body = sign(SECRET, "GET", path, b"other")
     assert empty_box.call("GET", path, druks_signature=signature_of_other_body).status_code == 401
-    assert empty_box.call("GET", path, druks_protocol="2").status_code == 400
+    assert empty_box.call("GET", path, druks_protocol="1").status_code == 400
 
 
 def test_only_health_answers_with_no_signature(empty_box):
@@ -2264,6 +2265,61 @@ def test_the_history_and_the_body_must_agree(box, counter, apps_engine):
     )
 
 
+@pytest.mark.parametrize(
+    ("kind", "history", "operation"),
+    [
+        ("probe.drift", [{"op": "step", "name": "add", "result": "many"}], "step add"),
+        (
+            "probe.ask",
+            [
+                {"op": "step", "name": "password._on_wait", "result": None},
+                {"op": "gate", "name": "password", "result": {"word": ["a", "b"]}},
+            ],
+            "gate password",
+        ),
+    ],
+)
+def test_a_saved_result_that_the_code_cannot_read_ends_the_run_at_its_position(
+    box, counter, kind, history, operation
+):
+    saved = [entry | {"position": position} for position, entry in enumerate(history)]
+
+    answer = box.take_step("unread", kind, saved, subject=counter.subject)
+
+    last = len(saved) - 1
+    assert (answer["op"], answer["position"], answer["expected"]) == ("mismatch", last, operation)
+    error = str(instructions.get_end_error(answer))
+    assert f"cannot read the saved result of its operation {last}, '{operation}'" in error
+    assert "Retry the workflow to do this operation again." in error
+    assert counter.read() == 0
+
+
+def test_an_input_that_the_new_code_refuses_says_to_start_the_workflow_again(box, counter):
+    history = [{"op": "gate", "name": "password", "position": 0, "result": {"word": "a"}}]
+
+    def fail(history: list[dict]) -> str:
+        answer = box.take_step(
+            "input", "probe.ask", history, subject=counter.subject, input={"seconds": "long"}
+        )
+        assert answer["op"] == "failed"
+        return answer["error"]
+
+    assert "start the workflow again" in fail(history)
+    # Nothing ran before the first call, so the person gave this input.
+    assert "new code" not in fail([])
+
+
+def test_the_box_refuses_a_request_for_another_release(box):
+    def ask(release: str) -> httpx.Response:
+        owner = {"app": "probe", "release": release}
+        return box.call("POST", "/_druks/timers", json.dumps(owner).encode())
+
+    refused = ask("r0")
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "other_release")
+    assert ask("r1").status_code == 200
+
+
 def test_a_step_stops_when_core_closes_the_connection(box, counter, apps_engine):
     box.client.timeout = 1
     try:
@@ -2334,13 +2390,10 @@ def test_the_box_refuses_what_a_body_cannot_do(box, counter, apps_engine, kind, 
     assert list_receipts(apps_engine, kind) == []
 
 
-def test_the_box_runs_only_the_workflows_of_its_release(box, empty_box):
+def test_the_box_runs_only_the_workflows_that_it_loaded(box, empty_box):
     def get_refusal(answer: httpx.Response) -> tuple[int, str]:
         return answer.status_code, answer.json()["code"]
 
-    other = box.post_step("r", "probe.raise", release="r0")
-    assert get_refusal(other) == (409, "other_release")
-    assert "release r0, and the box serves the release r1" in other.json()["detail"]
     assert get_refusal(box.post_step("r", "probe.missing")) == (404, "no_workflow")
     # The workflows of an app that ships with Druks run in web.
     assert get_refusal(box.post_step("r", "software_factory.review")) == (404, "no_workflow")
@@ -2374,6 +2427,18 @@ async def test_a_long_call_starts_the_time_to_give_up_again(receiver, monkeypatc
     # The third answer has no signature, so the call got past the second failure.
     with pytest.raises(FatalError, match="HTTP 200"):
         await box_client.take_step("r", {"text": "any"}, read_copies)
+
+
+async def test_a_request_that_an_install_held_goes_to_the_new_box(box):
+    box_client = client.BoxClient("http://127.0.0.1:1", release="r0", secret=b"before")
+    box_client.hold_requests()
+    held = asyncio.create_task(box_client.list_held_timers("probe"))
+    await asyncio.sleep(0)
+
+    box_client.switch_to(box.url, release="r1", secret=SECRET)
+    box_client.release_requests()
+
+    assert await held == {}
 
 
 async def test_a_box_with_another_secret_fails_the_run_at_once(box):

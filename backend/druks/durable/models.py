@@ -78,9 +78,13 @@ from druks.durable.schemas import get_display_label
 from druks.events.models import Event
 from druks.harnesses.artifacts import normalize_token_usage
 from druks.models import Base
-from druks.notifications.constants import CLOSE_WORKFLOW, REFRESH_STATUS_WORKFLOW
+from druks.notifications.constants import (
+    APP_CHANGED_WORKFLOW,
+    CLOSE_WORKFLOW,
+    REFRESH_STATUS_WORKFLOW,
+)
 from druks.redis import get_client
-from druks.registry import get_workflow, iter_workflows
+from druks.registry import get_app, get_workflow, iter_workflows
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.signals import publish
@@ -686,6 +690,21 @@ class Run(Base):
         return await session.scalar(statement)
 
     @classmethod
+    async def list_waiting(cls, session: AsyncSession, kinds: Iterable[str]) -> list["Run"]:
+        """The runs of ``kinds`` that wait for an answer, the oldest first."""
+        statement = (
+            select(cls)
+            .where(
+                cls.state == RunState.PARKED,
+                cls.kind.in_(kinds),
+                # A wait with no ask, such as for a webhook, stores JSON null.
+                cls.input_request != JSONB.NULL,
+            )
+            .order_by(cls.id)
+        )
+        return list(await session.scalars(statement))
+
+    @classmethod
     async def list_live_kinds(cls, session: AsyncSession) -> list[str]:
         """The kind of each run that can still go on."""
         return list(
@@ -997,11 +1016,16 @@ class Run(Base):
             ]
             ask = ask | {"controls": controls}
         artifact = await Artifact.get_latest_for_run(self.session, self.id)
-        return {
+        ask = {
             "label": f"Review: {artifact.title}" if artifact else "Review",
             "artifact_id": artifact.id if artifact else None,
             **ask,
         }
+        # A run of a workflow that its app no longer has has no app.
+        app = self.workflow and self.workflow.app
+        if app and (changed_at := get_app(app).get_change_since(self.input_requested_at)):
+            ask["app_changed_at"] = changed_at.isoformat()
+        return ask
 
     @staticmethod
     def get_control_label(ask: dict, control: str) -> str:
@@ -1101,6 +1125,18 @@ class Run(Base):
         }
         await enqueue_in_transaction(self.session, options, self.id, parked_at)
 
+    async def queue_app_change(self) -> None:
+        """Queue the line that the app changed for the messages that ask the question this
+        run is parked on, in the session's transaction. The fixed id makes a repeat a no-op,
+        so people hear it once."""
+        parked_at = self.input_requested_at.isoformat()
+        options: EnqueueOptions = {
+            "workflow_name": APP_CHANGED_WORKFLOW,
+            "queue_name": NOTIFICATIONS_QUEUE,
+            "workflow_id": f"{APP_CHANGED_WORKFLOW}:{self.id}:{parked_at}",
+        }
+        await enqueue_in_transaction(self.session, options, self.id, parked_at)
+
     async def resume(self, **fields) -> bool:
         """Answer the gate that this run is parked on, and say whether the round took
         the answer. A round takes one answer. A second resumer of the round gets False
@@ -1138,15 +1174,6 @@ class Run(Base):
         if attributes and "subject_type" in attributes:
             return {"type": attributes["subject_type"], "id": attributes["subject_id"]}
         return
-
-    async def get_release(self) -> str | None:
-        """The release of the apps box that ``Workflow.start`` stamped on the run. None for
-        a run in web and for a run of a workflow of a file."""
-        return await self.session.scalar(
-            select(workflow_status.c.attributes["release"].as_string()).where(
-                workflow_status.c.workflow_uuid == self.id
-            )
-        )
 
     async def get_step_change(self) -> dbos_error.DBOSUnexpectedStepError | None:
         """The error that ended this run's replay on a step that the code of its workflow
@@ -1291,22 +1318,9 @@ class Run(Base):
             if step["function_id"] > last_own_id and step["function_name"] == "DBOS.getResult"
         ]
         replacement_children = {}
-        # A replay that met a changed step goes on from that step, on the new code. The
-        # steps before it keep their results.
-        if step_change := await self.get_step_change():
-            start_step = step_change.inputs[1]
-        elif waits:
-            # The run stopped while it waited for runs that it started. The fork goes to
-            # the first wait and keeps each start, so a run that finished keeps its
-            # result. DBOS gives a kept start the id of another run only at the fork, so
-            # each run that did not finish starts again before it.
-            start_step = waits[0]["function_id"]
-            for wait in waits:
-                if wait["error"]:
-                    child = wait["child_workflow_id"]
-                    replacement = await DBOS.fork_workflow_async(child, 1, queue_name=RUN_QUEUE)
-                    replacement_children[child] = replacement.workflow_id
-        # The steps of a run of the apps box are its calls, ``<kind>.<position>``.
+        step_change = await self.get_step_change()
+        # The steps of a run of the apps box are its calls, ``<kind>.<position>``. Its retry
+        # calls again, so it also starts again a run that it waited for.
         if calls := [
             step
             for step in own_steps
@@ -1322,6 +1336,24 @@ class Run(Base):
                 },
             )
             start_step = calls[position]["function_id"]
+            if step_change:
+                # The replay stops again at a changed step that the fork keeps.
+                start_step = min(start_step, step_change.inputs[1])
+        elif step_change:
+            # A replay that met a changed step goes on from that step, on the new code. The
+            # steps before it keep their results.
+            start_step = step_change.inputs[1]
+        elif waits:
+            # The run stopped while it waited for runs that it started. The fork goes to
+            # the first wait and keeps each start, so a run that finished keeps its
+            # result. DBOS gives a kept start the id of another run only at the fork, so
+            # each run that did not finish starts again before it.
+            start_step = waits[0]["function_id"]
+            for wait in waits:
+                if wait["error"]:
+                    child = wait["child_workflow_id"]
+                    replacement = await DBOS.fork_workflow_async(child, 1, queue_name=RUN_QUEUE)
+                    replacement_children[child] = replacement.workflow_id
         # A run in a line retries in its line, so that a start during the retry waits.
         partition_key = await self.session.scalar(
             select(workflow_status.c.queue_partition_key).where(

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks import registry
 from druks.durable import exceptions as durable_exceptions
 from druks.durable.engine import step_session
+from druks.harnesses.exceptions import HarnessError
 
 from . import exceptions
 from .calls import BoxCall, current_route_call, to_json_value
@@ -61,7 +62,8 @@ class Replay(BoxCall):
         if saved := self._take_position(f"step {name}"):
             if saved["op"] == "error":
                 raise _load_error(saved["error"])
-            return return_type.validate_json(json.dumps(saved["result"]))
+            text = json.dumps(saved["result"])
+            return self.read_saved(position, lambda: return_type.validate_json(text))
 
         async with self._receipt_session() as session:
             receipt = await session.get(Receipt, (self.id, position))
@@ -124,6 +126,20 @@ class Replay(BoxCall):
         if prepare:
             fields |= await prepare()
         self.end(op, position=position, name=name, **to_json_value(fields))
+
+    def read_saved(self, position: int, read: Callable[[], object]):
+        """What ``read`` makes of the saved result at ``position``. A run goes on with the new
+        code of its app, which can give the result another type. The run then ends, so that a
+        retry does this operation again."""
+        try:
+            return read()
+        except (ValueError, HarnessError) as error:
+            self.end(
+                "mismatch",
+                position=position,
+                expected=_describe(self.history[position]),
+                unread=str(error),
+            )
 
     def finish(self, result: object) -> NoReturn:
         """The body returned ``result``."""

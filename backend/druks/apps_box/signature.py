@@ -9,7 +9,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-PROTOCOL = "1"
+PROTOCOL = "2"
 PROTOCOL_HEADER = "Druks-Protocol"
 SIGNATURE_HEADER = "Druks-Signature"
 HEALTH_PATH = "/_druks/health"

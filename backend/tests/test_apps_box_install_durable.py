@@ -35,7 +35,7 @@ from druks import workflows
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.api import server
-from druks.apps_box import actions, boxes, constants, events, install, packages, secrets
+from druks.apps_box import actions, boxes, constants, events, install, packages, secrets, signature
 from druks.apps_box.client import BoxClient
 from druks.apps_box.constants import STARTING
 from druks.apps_box.database import get_login_name
@@ -53,12 +53,15 @@ from druks.durable.engine import (
     shutdown,
     trigger_schedule,
 )
+from druks.durable.exceptions import FatalError
 from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import watchers
 from druks.manifests.exceptions import ManifestError
 from druks.manifests.folder import change_file, read_folder
 from druks.manifests.routes import router as workflows_router
+from druks.mcp.gateway.routes import router as gateway_router
 from druks.mcp.server import create_mcp_app
+from druks.notifications.models import Notification
 from druks.registry import (
     app_registry,
     get_workflow,
@@ -277,6 +280,7 @@ async def installation(apps_engine, tmp_path_factory):
     await launch()
     web = make_api()
     web.include_router(install.router)
+    web.include_router(gateway_router)
     web.include_router(workflows_router)
 
     # As in web, the route of each unknown path is the last one.
@@ -758,13 +762,19 @@ async def test_the_first_move_that_fails_gives_its_own_error(installation, monke
                 declared["manifest"],
                 {},
                 [],
+                {},
             )
         assert not install._client
     finally:
         monkeypatch.undo()
         install._client = client
         install.switch_to_box(
-            installation.web, install.read_box(installation.settings), declared["manifest"], {}, []
+            installation.web,
+            install.read_box(installation.settings),
+            declared["manifest"],
+            {},
+            [],
+            {},
         )
     assert await greet(installation) == {"greeting": "Hello Ada"}
 
@@ -805,6 +815,16 @@ async def test_after_a_start_web_replaces_a_box_that_does_not_serve_the_folder(
     assert third["box_id"] != second["box_id"]
     assert await greet(installation) == {"greeting": "Welcome Ada"}
     assert set(installation.boxes.processes) == {third["host_id"]}
+
+
+async def test_web_takes_a_box_of_another_protocol_as_gone(installation, monkeypatch):
+    # The new web of an upgrade meets the box of before, which it then replaces.
+    monkeypatch.setattr(signature, "PROTOCOL", "another")
+
+    with pytest.raises(BoxDownError):
+        install.read_manifest(installation.settings, install.read_box(installation.settings))
+    with pytest.raises(FatalError):
+        await install._client.get_health()
 
 
 async def test_after_a_start_web_replaces_a_box_of_another_image(installation):
@@ -892,7 +912,7 @@ async def test_before_web_has_its_box_a_run_answers_that_druks_starts_its_apps(
     assert waiting.headers["retry-after"] == "5"
 
     install.switch_to_box(
-        installation.web, install.read_box(installation.settings), declared["manifest"], {}, []
+        installation.web, install.read_box(installation.settings), declared["manifest"], {}, [], {}
     )
     await answer(client, run_id)
     finished = await wait_for(installation.engine, run_id, RunState.FINISHED, RunState.FAILED)
@@ -1178,6 +1198,109 @@ async def test_an_install_takes_the_python_package_of_an_app_from_a_repository(
     assert not packages.read_record(data_dir)["wheels"]
 
 
+GUEST_WORKFLOWS = """\
+from druks.workflows import Workflow, YesNo
+
+
+class {name}(Workflow):
+    async def run_multistep(self) -> str:
+        await YesNo.wait(input_request={{"presentation": "in_app", "label": "Invite Ada?"}})
+        return {answer!r}
+"""
+
+
+@pytest.mark.timeout(400)
+async def test_a_question_from_before_a_new_version_says_that_the_app_changed(
+    installation, client, folder, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(installation.boxes, "has_own_python", True)
+    engine = installation.engine
+    repository = tmp_path / "guests"
+
+    async def install_version(name: str, answer: str) -> dict:
+        files = {
+            "__init__.py": "",
+            "workflows.py": GUEST_WORKFLOWS.format(name=name, answer=answer),
+        }
+        commit = commit_files(repository, "acme_guests", files)
+        address = f"file://{repository}"
+        return await install.install(installation.web, repository=address, commit=commit)
+
+    async def ask() -> str:
+        run_id = await start(engine, "guests.invite")
+        run = await wait_for(engine, run_id, RunState.PARKED, RunState.FAILED)
+        assert run.state == RunState.PARKED, run.failure
+        return run_id
+
+    async def read_gate(run_id: str) -> dict:
+        return (await client.get(f"/api/gates/{run_id}")).json()
+
+    async def read_changed(run_id: str) -> str | None:
+        [listed] = [
+            item
+            for item in (await client.get("/api/inbox/needs-you")).json()
+            if item.get("run") == run_id
+        ]
+        return listed["appChangedAt"]
+
+    (folder / "guests.yaml").write_text(GUESTS)
+    first = await install_version("Invite", "old code")
+    assert first["waiting_runs"] == []
+    old = await ask()
+
+    # Druks builds the same commit again in a new box, as after an upgrade.
+    again = await install.install(installation.web)
+    assert again["waiting_runs"] == []
+    assert "app_changed_at" not in (await read_gate(old))["ask"]
+    assert not await read_changed(old)
+
+    done = await install_version("Invite", "new code")
+
+    assert done["waiting_runs"] == [
+        {
+            "run": old,
+            "workflow": "guests.invite",
+            "question": "Invite Ada?",
+            "note": constants.RUN_GOES_ON,
+        }
+    ]
+    gate = await read_gate(old)
+    assert gate["ask"]["app_changed_at"]
+    assert await read_changed(old)
+    new = await ask()
+    assert "app_changed_at" not in (await read_gate(new))["ask"]
+    async with asyncio.timeout(30):
+        while True:
+            async with get_session(engine) as session:
+                [message] = await session.scalars(
+                    select(Notification).where(Notification.run_id == old)
+                )
+            if message.body.startswith("The app changed since this question."):
+                break
+            await asyncio.sleep(0.1)
+
+    # An answer to the question as it was before gets a refusal, and the next one goes in.
+    body = {"parkedAt": gate["parkedAt"], "control": "yes"}
+    stale = await client.post(f"/api/gates/{old}/answer", json=body)
+    assert (stale.status_code, stale.json()["code"]) == (409, "GATE_APP_CHANGED")
+    body["appChangedAt"] = gate["ask"]["app_changed_at"]
+    taken = await client.post(f"/api/gates/{old}/answer", json=body)
+    assert taken.status_code == 200, taken.text
+    run = await wait_for(engine, old, RunState.FINISHED, RunState.FAILED)
+    assert await read_output(run) == "new code", run.failure
+
+    gone = await install_version("Greet", "other code")
+
+    assert [(run["run"], run["note"]) for run in gone["waiting_runs"]] == [
+        (new, constants.RUN_CANNOT_GO_ON)
+    ]
+    async with get_session(engine) as session:
+        await (await session.get(Run, new)).cancel(failure="The workflow is gone.")
+        await session.commit()
+    (folder / "guests.yaml").unlink()
+    await install.install(installation.web, removed_package="acme_guests")
+
+
 LEDGER = {
     "__init__.py": "",
     "app.py": """\
@@ -1280,6 +1403,8 @@ def make_migration(number: int, body: str) -> dict[str, str]:
     return {f"migrations/versions/{name}.py": "\n".join(lines) + "\n"}
 
 
+# Six installs with a real pip take most of the usual limit on a busy machine.
+@pytest.mark.timeout(400)
 async def test_an_install_moves_the_tables_of_a_python_app_and_runs_its_migrations(
     installation, client, folder, tmp_path, monkeypatch, apps_engine
 ):

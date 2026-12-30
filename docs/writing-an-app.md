@@ -279,6 +279,8 @@ Use provider idempotency keys for writes. An interrupted operation can run again
 DBOS reuses completed checkpoints on recovery. Keep decisions in replayable
 control flow. Keep I/O inside steps. See
 [durability and recovery](concepts.md#durability-and-recovery).
+A live run goes on with the code of a new version. See
+[runs that go on in a new version](deployment.md#runs-that-go-on-in-a-new-version).
 
 Start a workflow with an explicit subject, an instance of the class that it
 declares:

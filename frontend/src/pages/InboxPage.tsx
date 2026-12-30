@@ -331,6 +331,7 @@ function ItemRow({ item, isOpen, username, onOpen }: {
       </span>
       {task && <span className="ib-ask">{task}</span>}
       <span className={isProblem ? 'ib-ask bad' : 'ib-ask'}>{action}</span>
+      {'appChangedAt' in item && item.appChangedAt && <span className="ib-ask">The app changed since this question.</span>}
     </>
   )
   if ('conversation' in item) return <Link className={className} href={`/chat/${item.conversation}`}>{content}</Link>

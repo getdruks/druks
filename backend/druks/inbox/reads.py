@@ -4,7 +4,7 @@ from datetime import datetime
 from sqlalchemy import Select, and_, case, func, null, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import ui
+from druks import registry, ui
 from druks.accounts.models import Account
 from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
@@ -20,7 +20,6 @@ from druks.lessons.enums import LessonState
 from druks.lessons.models import Lesson
 from druks.manifests import pages, workflow_pages
 from druks.notifications.models import Notification
-from druks.registry import get_workflow, iter_apps, service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.skills.models import SkillCollection
@@ -38,7 +37,9 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
         .cte()
     )
     app_files = {
-        app.name: app for app in iter_apps() if app.has_app_file and app.name in owners.values()
+        app.name: app
+        for app in registry.iter_apps()
+        if app.has_app_file and app.name in owners.values()
     }
     # Inbox counts every question for the caller, even on a row the caller cannot see.
     counts = [select(waiting.c.app, null().label("page"), func.count()).group_by(waiting.c.app)]
@@ -137,7 +138,7 @@ async def list_workflow_questions(
     subjects = await pages.list_subject_fields(runs, account, box_rows)
     questions = []
     for run, subject in zip(runs, subjects, strict=True):
-        workflow = get_workflow(run.kind)
+        workflow = registry.get_workflow(run.kind)
         questions.append(
             schemas.InboxWorkflowQuestion.model_validate(
                 {
@@ -145,6 +146,8 @@ async def list_workflow_questions(
                     "run": run.run_id,
                     "app": workflow.app,
                     "asked_at": run.input_requested_at,
+                    "app_changed_at": workflow.app
+                    and registry.get_app(workflow.app).get_change_since(run.input_requested_at),
                     "unread_notification": run.unread_notification,
                     "conversation_id": run.conversation_id,
                     "title": subject["title"] or workflow.get_label(),
@@ -219,7 +222,9 @@ def join_logins(notices: Select) -> Select:
     """``notices``, each with the name of its login: the provider of the subscription, the
     service of the sign-in, or the site of the browser profile."""
     labels = {Audience.provider(provider.id): provider.label for provider in get_providers()}
-    labels |= {Audience.service(service.slug): service.title for service in service_registry.all()}
+    labels |= {
+        Audience.service(service.slug): service.title for service in registry.service_registry.all()
+    }
     # A service that the installation no longer loads has no title.
     slug = func.split_part(VaultSecret.audience, ":", 2)
     name = func.coalesce(BrowserProfile.site, case(labels, value=VaultSecret.audience, else_=slug))
@@ -302,7 +307,7 @@ async def list_workflow_updates(
         and row.Run.workflow.manifest.inputs
     }
     reconnects = await workflow_pages.list_reconnects(
-        session, account, [get_workflow(kind).manifest for kind in failures], failures
+        session, account, [registry.get_workflow(kind).manifest for kind in failures], failures
     )
     tasks = await RunTask.list_tasks([row.Run for row in rows])
     updates = []
@@ -372,7 +377,7 @@ async def list_answers(
     subjects = await pages.list_subject_fields(rows, account, box_rows)
     answers = []
     for row, subject in zip(rows, subjects, strict=True):
-        workflow = get_workflow(row.kind)
+        workflow = registry.get_workflow(row.kind)
         ask = row.ask
         context = ask.get("context")
         # A saved question must not offer the actions of its context again.
