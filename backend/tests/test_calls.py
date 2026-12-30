@@ -12,7 +12,7 @@ from conftest import bind_ambient_session, connect_service
 from druks import registry
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
-from druks.agents.models import Agent
+from druks.agents.models import Agent, AgentChannel
 from druks.apps import App, loader
 from druks.chat import Bot, service
 from druks.chat.bots import service as bot_service
@@ -352,6 +352,53 @@ async def test_the_key_of_a_number_reaches_only_the_rows_of_the_caller(
 
     assert [row["key"] for row in own.structured_content["rows"]] == ["top"]
     assert other.structured_content["rows"] == []
+
+
+@pytest.fixture
+async def agent_without_a_phone_number(druks_db, druks_client):
+    agent = (await druks_client.post("/api/agents", json=AGENT)).json()
+    phone = AgentChannel(agent_id=agent["id"], source="call")
+    druks_db.add(phone)
+    await druks_db.flush()
+    return agent, phone
+
+
+async def test_a_phone_channel_gets_its_first_number_without_an_unlink(
+    druks_db, druks_client, twilio, agent_without_a_phone_number, monkeypatch
+):
+    agent, phone = agent_without_a_phone_number
+    bind_ambient_session(druks_db)
+    await connect_service("twilio", identity={"account_sid": "AC1"}, secrets={"api_key": "t"})
+    unlink = AsyncMock()
+    monkeypatch.setattr(CallsChannel, "unlink_number", unlink)
+
+    response = await druks_client.put(
+        f"/api/agents/{agent['id']}",
+        json={**agent, "channels": [{"source": "call", "sid": "PN1"}]},
+    )
+
+    [channel] = response.json()["channels"]
+    assert channel["id"] == phone.id
+    connection = await druks_db.get(VaultSecret, channel["connectionId"])
+    assert connection.identity["sid"] == "PN1"
+    unlink.assert_not_awaited()
+
+
+@pytest.mark.parametrize("change", ["remove", "delete"])
+async def test_losing_a_phone_channel_without_a_number_skips_unlink(
+    druks_client, agent_without_a_phone_number, monkeypatch, change
+):
+    agent, _ = agent_without_a_phone_number
+    unlink = AsyncMock()
+    monkeypatch.setattr(CallsChannel, "unlink_number", unlink)
+    url = f"/api/agents/{agent['id']}"
+    if change == "delete":
+        response = await druks_client.delete(url)
+    else:
+        response = await druks_client.put(url, json={**agent, "channels": []})
+
+    assert response.is_success
+    unlink.assert_not_awaited()
 
 
 async def test_replacing_the_phone_number_frees_the_first_number(

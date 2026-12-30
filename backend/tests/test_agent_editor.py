@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 from conftest import IDENTITY_HEADER, connect_anthropic_subscription, header_client
 from druks.accounts.models import Account
-from druks.agents.models import Agent
+from druks.agents.models import Agent, AgentChannel
 from druks.agents.schemas import AgentDraft
 from druks.chat.models import Conversation
 from druks.exceptions import ValidationError
@@ -201,6 +201,75 @@ async def test_create_accepts_a_picture_and_an_admin_channel(tmp_path: Path, dru
         {"id": "C1", "name": "security", "agentId": created.json()["id"], "agentName": "Reviewer"}
     ]
     assert forbidden.status_code == 403
+
+
+async def test_two_agents_can_wait_for_a_whatsapp_number(druks_db, druks_client):
+    draft = AgentDraft.model_validate(AGENT)
+    agent = await Agent.create(druks_db, owner=None, **draft.model_dump())
+    agent.channels.append(AgentChannel(source="whatsapp"))
+    await druks_db.flush()
+
+    response = await druks_client.post(
+        "/api/agents", json={**AGENT, "name": "Other", "channels": [{"source": "whatsapp"}]}
+    )
+
+    assert response.status_code == 201
+    assert response.json()["channels"][0]["connectionId"] is None
+
+
+async def test_an_owner_can_save_an_agent_while_its_phone_channel_waits(
+    tmp_path, manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "bookings", GUEST_SHELVES)
+    await Account.get_or_create(druks_db, "admin@example.com")
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    draft = AgentDraft.model_validate(AGENT)
+    agent = await Agent.create(druks_db, owner=owner, **draft.model_dump())
+    phone = AgentChannel(source="call", instructions="Ask for a date.", guest_apps=["bookings"])
+    agent.channels.append(phone)
+    await druks_db.flush()
+
+    with header_client(tmp_path) as client:
+        client.headers[IDENTITY_HEADER] = owner.username
+        url = f"/api/agents/{agent.id}"
+        saved = client.get(url).json()
+        response = client.put(url, json={**saved, "description": "Take bookings."})
+
+    assert response.status_code == 200
+    assert response.json()["channels"] == [
+        {
+            "id": phone.id,
+            "source": "call",
+            "roomId": None,
+            "connectionId": None,
+            "instructions": "Ask for a date.",
+            "guestApps": ["bookings"],
+        }
+    ]
+
+
+async def test_a_private_agent_cannot_wait_for_a_slack_channel(druks_client):
+    response = await druks_client.post(
+        "/api/agents", json={**AGENT, "isPrivate": True, "channels": [{"source": "slack"}]}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Only an agent for Everyone can have a Slack channel."
+
+
+async def test_a_save_cannot_clear_the_address_of_a_channel(druks_db, druks_client):
+    agent = (await druks_client.post("/api/agents", json=AGENT)).json()
+    druks_db.add(AgentChannel(agent_id=agent["id"], source="slack", room_id="C1"))
+    await druks_db.flush()
+
+    response = await druks_client.put(
+        f"/api/agents/{agent['id']}", json={**agent, "channels": [{"source": "slack"}]}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "This channel has an address. Select another address or remove the channel."
+    )
 
 
 async def test_only_an_admin_can_list_apps_with_guest_records(

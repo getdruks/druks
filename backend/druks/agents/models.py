@@ -52,8 +52,8 @@ class AgentChannel(Model, Uuid7Pk):
     __table_args__ = (
         sqlalchemy.UniqueConstraint("agent_id", "source"),
         sqlalchemy.CheckConstraint(
-            "(source = 'slack' AND room_id IS NOT NULL AND connection_id IS NULL) OR "
-            "(source <> 'slack' AND connection_id IS NOT NULL AND room_id IS NULL)",
+            "(source = 'slack' AND connection_id IS NULL) OR "
+            "(source <> 'slack' AND room_id IS NULL)",
             name="agent_channels_address_check",
         ),
     )
@@ -787,14 +787,21 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                         raise ValidationError(
                             f"Guests cannot use {name!r}. Choose an app with a guest field."
                         )
-            if values.get("room_id"):
-                if self.is_private:
+            if self.is_private:
+                if source == ConversationSource.SLACK:
                     raise ValidationError("Only an agent for Everyone can have a Slack channel.")
+                raise ValidationError("Only an agent for Everyone can answer a number.")
+            if not (values.get("room_id") or values.get("connection_id") or values.get("sid")):
+                current = saved.get(source)
+                if current and (current.room_id or current.connection_id):
+                    raise ValidationError(
+                        "This channel has an address. Select another address or remove the channel."
+                    )
+                continue
+            if source == ConversationSource.SLACK:
                 other = await Agent.get_for_room(session, values["room_id"])
                 if other and other.id != self.id:
                     raise ValidationError(f"The channel already belongs to {other.name!r}.")
-            elif self.is_private:
-                raise ValidationError("Only an agent for Everyone can answer a number.")
             elif source == ConversationSource.WHATSAPP:
                 other = await Agent.get_for_number(session, values["connection_id"])
                 if other and other.id != self.id:
@@ -807,7 +814,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             phone["connection_id"] = connection.id
         elif phone:
             current = saved.get(ConversationSource.CALL)
-            if not current or current.connection_id != phone["connection_id"]:
+            if (current and current.connection_id) != phone.get("connection_id"):
                 raise ValidationError(
                     "This agent does not have that phone number. Choose a free number."
                 )
@@ -824,7 +831,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 self.channels.append(AgentChannel(**values))
 
     async def unlink_phone_number(self, session: AsyncSession) -> None:
-        if channel := self.get_channel(ConversationSource.CALL):
+        channel = self.get_channel(ConversationSource.CALL)
+        if channel and channel.connection_id:
             calls = channel_registry.get(ConversationSource.CALL)
             await calls.unlink_number(session, channel.connection_id)
 

@@ -11,7 +11,7 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   type of a field, and a type is a reserved name for a record. Give the record
   another name.
 - **A save of an agent sends `channels` in place of `channelId` and `numberId`.**
-  Each channel has a `source`, `instructions`, and one address. Give a
+  Each channel has a `source`, `instructions`, and at most one address. Give a
   `roomId` for Slack, a `sid` for a free phone number, or a `connectionId`
   for a linked number. `/api/agents/rooms` lists the Slack channels, in place of
   `/api/agents/channels`.
@@ -44,6 +44,8 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Added
 
+- A channel of an agent can wait for its address. **Channels** shows **Needs a
+  number** or **Needs a Slack channel** until an admin selects one.
 - On **Channels**, an admin can choose the apps a guest can use on each
   WhatsApp or phone number of an agent. A guest reaches only their own rows.
 - An admin can give an agent a Twilio phone number on **Channels**. Anyone

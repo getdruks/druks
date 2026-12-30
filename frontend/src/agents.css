@@ -94,6 +94,8 @@
 .agent-editor-page .model-chooser-option small { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 649px) {
   .agents-tabs .druks-tab { padding-inline: 8px; font-size: 14px; }
+  .agents-channels li { grid-template-columns: 18px minmax(0, 1fr); row-gap: 4px; }
+  .agents-channels li > .druks-button { grid-column: 2; justify-self: start; margin-left: -13px; }
   .agents-section-head { flex-wrap: wrap; gap: 12px; }
   .agents-describe-actions > .druks-action-link { margin-left: 0; }
   .agents-choices, .agents-identity { grid-template-columns: minmax(0, 1fr); }

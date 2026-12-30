@@ -16,6 +16,7 @@ from druks.harnesses.models import ProviderCatalog
 from druks.registry import get_workflow
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.testing import seed_run
+from test_agents import AGENT
 
 TIP_FILE = """\
 apiVersion: druks/v1
@@ -149,6 +150,17 @@ async def test_list_supplies_weekly_facts_without_private_conversation_data(
         *(conversation.id for conversation in conversations.values()),
     ):
         assert private_value not in response.text
+
+
+async def test_a_channel_without_an_address_has_no_name(druks_db, druks_client):
+    agent = (await druks_client.post("/api/agents", json=AGENT)).json()
+    druks_db.add(AgentChannel(agent_id=agent["id"], source="slack"))
+    await druks_db.flush()
+
+    [row] = (await druks_client.get("/api/agents")).json()
+
+    assert row["channels"][0]["name"] is None
+    assert row["channelName"] is None
 
 
 @pytest.mark.parametrize("error", [ServiceNotConnectedError("slack"), RuntimeError("Slack failed")])

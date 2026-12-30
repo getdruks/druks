@@ -530,6 +530,66 @@ it('shows members the channels without admin controls', async () => {
   expect(api.getAppSettings).not.toHaveBeenCalled()
 })
 
+it('lets an admin select the first number for a phone channel', async () => {
+  const phone = { source: 'call' as const, roomId: null, connectionId: null, instructions: 'Ask for a date.', guestApps: ['bookings'] }
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [{ ...phone, id: 'phone', name: null }] })
+  vi.mocked(api.unlinkedNumbers).mockResolvedValue([{ sid: 'PN1', number: '+15550100' }])
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  renderEditor(admin, agent.id, '?tab=channels')
+  expect(await screen.findByText('Needs a number')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Select a number for Phone' }))
+  const dialog = within(screen.getByRole('dialog'))
+  expect(dialog.getByRole('button', { name: 'Done' })).toHaveProperty('disabled', true)
+  await dialog.findByRole('option', { name: '+15550100' })
+  expect(dialog.getAllByRole('option')).toHaveLength(2)
+  fireEvent.change(dialog.getByLabelText('Number'), { target: { value: 'PN1' } })
+  fireEvent.click(dialog.getByRole('button', { name: 'Done' }))
+  expect(screen.getByText('+15550100')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({
+    channels: [{ ...phone, sid: 'PN1' }],
+  })))
+})
+
+it('keeps the channel when its owner saves another field before it has a number', async () => {
+  const whatsapp = { source: 'whatsapp' as const, roomId: null, connectionId: null, instructions: 'Ask for a date.', guestApps: ['bookings'] }
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [{ ...whatsapp, id: 'number', name: null }] })
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
+  renderEditor(member, agent.id, '?tab=channels')
+  expect(await screen.findByText('Needs a number')).toBeTruthy()
+  expect(within(screen.getByText('WhatsApp').closest('li')!).queryByRole('button')).toBeNull()
+  fireEvent.click(screen.getByRole('link', { name: 'Agent' }))
+  expect(screen.getByRole('radio', { name: /^Only you/ })).toHaveProperty('disabled', true)
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Reception' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ channels: [whatsapp] })))
+})
+
+it('explains how to get a free Slack channel and lets an admin remove the channel', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [{ ...agent.channels[0]!, roomId: null, name: null }] })
+  vi.mocked(api.agentRooms).mockResolvedValue([{ id: 'C2', name: 'releases', agentId: 'agent-2', agentName: 'Writer' }])
+  renderEditor(admin, agent.id, '?tab=channels')
+  expect(await screen.findByText('Needs a Slack channel')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Select a Slack channel' }))
+  const dialog = within(screen.getByRole('dialog'))
+  expect(await dialog.findByText(/Invite the bot to a Slack channel/)).toBeTruthy()
+  fireEvent.click(dialog.getByRole('button', { name: 'Remove channel' }))
+  expect(screen.getByText('People reach this agent in Druks only.')).toBeTruthy()
+})
+
+it('lets the admin retry a failed number read in the channel dialog', async () => {
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [
+    { source: 'call', id: 'phone', roomId: null, connectionId: null, instructions: '', guestApps: [], name: null },
+  ] })
+  vi.mocked(api.unlinkedNumbers).mockRejectedValueOnce(new Error('Read failed'))
+    .mockResolvedValue([{ sid: 'PN1', number: '+15550100' }])
+  renderEditor(admin, agent.id, '?tab=channels')
+  fireEvent.click(await screen.findByRole('button', { name: 'Select a number for Phone' }))
+  const dialog = within(screen.getByRole('dialog'))
+  fireEvent.click(await dialog.findByRole('button', { name: 'Try again' }))
+  expect(await dialog.findByRole('option', { name: '+15550100' })).toBeTruthy()
+})
+
 it('warns the owner before a private save and updates the badge', async () => {
   vi.mocked(api.agent).mockResolvedValue({ ...agent, channels: [] })
   const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, isPrivate: true, channels: [] })
