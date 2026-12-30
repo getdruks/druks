@@ -1564,7 +1564,54 @@ records:
       - {name: public, type: boolean}
       - {name: account, type: instagram}
       - {name: approval, type: approval, of: [body, cover, public, account]}
+  - name: Copy
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: page, type: facebook_pages, label: Facebook Page}
+      - {name: instagram_account, type: instagram}
+      - {name: text, type: markdown, editable: true}
+      - {name: caption, type: markdown}
+      - {name: planned_at, type: time, label: Goes out}
+      - {name: file, type: file}
+      - {name: cover, type: file}
+      - name: approval
+        type: approval
+        of: [page, instagram_account, planned_at, text, caption, file, cover]
 workflows:
+  - name: approve_copy
+    record: Copy
+    steps:
+      - name: approve
+        ask: [page, instagram_account, planned_at, text, caption, file, cover]
+        approves: approval
+  - name: publish_copy
+    record: Copy
+    steps:
+      - name: on_facebook
+        needs: [page, approval]
+        call: facebook_pages.publish_post
+        with:
+          account: "{{ record.page }}"
+          text: "{{ record.text }}"
+          file: "{{ record.file }}"
+          cover: "{{ record.cover }}"
+      - name: on_instagram
+        needs: [instagram_account, approval]
+        call: instagram.publish_post
+        with:
+          account: "{{ record.instagram_account }}"
+          text: "{{ record.caption }}"
+          file: "{{ record.file }}"
+          cover: "{{ record.cover }}"
+  - name: publish_with_tags
+    record: Placement
+    steps:
+      - name: publish
+        call: instagram.publish_post
+        with:
+          account: "{{ record.account }}"
+          text: "{{ record.body }} #news"
+          file: "{{ record.cover }}"
   - name: review_post
     record: Placement
     steps:
@@ -4184,6 +4231,7 @@ async def test_an_answer_without_a_row_names_the_workflow(runtime, box):
 
 async def test_a_covered_text_without_editable_stays_read_only(runtime, box):
     _, run, ask = await review_memo(runtime, box, "read only")
+    assert "post_preview" not in ask
     assert ask["context"] == [{"block": "text", "text": "read only"}]
     with pytest.raises(InvalidChoiceError, match="title"):
         await answer_the_ask(runtime.engine, run.id, "continue", {}, edits={"title": "New"})
@@ -8262,7 +8310,7 @@ async def test_continue_approves_the_values_of_the_ask_and_lets_the_workflow_sta
     await wait_for_the_end(runtime.engine, run_id)
 
     assert await list_feed_lines(runtime, "fields.written", post) == ["review: approval"]
-    assert ask["context"][-1] == {"block": "text", "text": "Public: No"}
+    assert ask["context"][-1] == ui.Facts([ui.Fact("Public", "No")]).model_dump(by_alias=True)
     async with asgi_client(admin_api()) as client:
         published = await client.post(
             f"/api/post_creatives/actions/records/placement/{post.id}/workflows/publish_post/start"
@@ -8278,6 +8326,63 @@ async def test_continue_approves_the_values_of_the_ask_and_lets_the_workflow_sta
     assert read["workflow"]["signed"] == f"op@example.com {approval['at']}"
 
 
+@pytest.mark.parametrize(
+    ("service", "account_field", "text_field", "network", "label"),
+    [
+        ("facebook_pages", "page", "text", "facebook", "Facebook Page"),
+        ("instagram", "instagram_account", "caption", "instagram", "Instagram account"),
+    ],
+)
+async def test_an_approval_shows_the_post_for_the_account_of_the_row(
+    runtime, service, account_field, text_field, network, label
+):
+    async with session_scope(runtime.engine):
+        await install_service(
+            service, access_token="token", identity={"accounts": {"201": "studio"}}
+        )
+    review = get_workflow("post_creatives.approve_copy")
+    video = await store_file(runtime, "clip.mp4")
+    cover = await store_file(runtime, "cover.jpg")
+    text = "**First**\n\nSecond line.\n"
+    when = datetime(2027, 1, 5, 9, tzinfo=UTC)
+    row = await add_row(
+        runtime.engine,
+        review.subject,
+        code=network,
+        planned_at=when,
+        file=video,
+        cover=cover,
+        **{account_field: "201", text_field: text},
+    )
+    run_id = await review.start(subject=row)
+    _, ask = await wait_for_the_ask(runtime.engine, run_id)
+    async with session_scope(runtime.engine) as session:
+        await service_registry.get(service).disconnect(session)
+        message = await get_rendered_ask(session, await session.get(Run, run_id))
+    await answer_the_ask(runtime.engine, run_id, "stop", {})
+    await wait_for_the_end(runtime.engine, run_id)
+
+    facts, *body, movie, picture = ask["context"]
+    assert ask["post_preview"] == {
+        "network": network,
+        "account": "studio",
+        "time": "2027-01-05T09:00:00Z",
+        "text_field": text_field,
+        "text": text,
+        "file": ui.FileSummary.model_validate(video).model_dump(by_alias=True),
+        "cover": ui.FileSummary.model_validate(cover).model_dump(by_alias=True),
+        "context": [facts],
+    }
+    assert movie["url"] == video.url
+    assert picture["url"] == cover.url
+    if text_field == "caption":
+        assert body == [{"block": "markdown", "text": text}]
+    else:
+        assert ask["editable_texts"][0]["value"] == text
+    assert f"- **{label}**: studio\n- **Goes out**: 2027-01-05 09:00 UTC" in message["body"]
+    assert message["body"].count("**First**") == 1
+
+
 async def test_an_approval_shows_the_name_of_an_account_from_its_checkpoint(runtime, box):
     async with session_scope(runtime.engine):
         await install_service(
@@ -8290,7 +8395,8 @@ async def test_an_approval_shows_the_name_of_an_account_from_its_checkpoint(runt
 
     _, ask = await wait_for_the_ask(runtime.engine, run_id)
 
-    assert ask["context"] == [{"block": "text", "text": "Account: studio"}]
+    assert ui.Stack.from_context(ask["context"]).to_markdown() == "- **Account**: studio"
+    assert "post_preview" not in ask
     # A replay reads the names from the checkpoint, so they stay when the install changes.
     steps = await get_dbos_client().list_workflow_steps_async(run_id)
     outputs = {step["function_name"]: step["output"] for step in steps}

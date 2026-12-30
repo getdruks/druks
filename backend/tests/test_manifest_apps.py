@@ -4898,7 +4898,7 @@ def test_a_question_shows_the_name_of_each_account_and_keeps_a_missing_id():
         {"code": "second", "name": "Second", "account": "203"},
     ]
 
-    _, [table, text] = get_asked(
+    _, [table, facts] = get_asked(
         [("posts", posts), ("account", account)],
         {"posts": rows, "account": "201"},
         {"Article": article},
@@ -4911,7 +4911,7 @@ def test_a_question_shows_the_name_of_each_account_and_keeps_a_missing_id():
         "| Launch | studio |",
         "| Second | 203 |",
     ]
-    assert text.text == "Account: studio"
+    assert facts.to_markdown() == "- **Account**: studio"
 
 
 async def test_the_run_card_shows_the_row_title(manifests, declared_services, druks_db):

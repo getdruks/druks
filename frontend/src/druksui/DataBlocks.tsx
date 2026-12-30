@@ -18,13 +18,14 @@ import type {
 } from '../api/types'
 import { Markdown } from '../components/Markdown'
 import { RelTime } from '../components/RelTime'
+import { secondsUntil, timeAway } from '../lib/format'
 import { phaseLine } from '../lib/phase'
 import { useFormatters } from '../lib/preferences'
 import { workState } from '../lib/states'
 import { useRawLocation } from '../lib/useRawLocation'
 import { ActionButton, ActionMenu } from './Form'
 import { LinkControl } from './LinkControl'
-import { HasTextFormContext, pageFilterSearch } from './pages'
+import { HasExactTimesContext, HasTextFormContext, pageFilterSearch } from './pages'
 import { Image, Status } from './RunBlocks'
 import './DataBlocks.css'
 
@@ -38,6 +39,7 @@ const MARK_RADIUS = 2.5
 export function Datum({ value }: { value: Value }) {
   const hasTextForm = useContext(HasTextFormContext)
   const { absTime } = useFormatters()
+  const hasExactTimes = useContext(HasExactTimesContext)
 
   switch (value.value) {
     case 'text':
@@ -57,6 +59,7 @@ export function Datum({ value }: { value: Value }) {
       return <SubjectStatus value={value} />
     case 'time':
       if (!value.when) return <span className="dim">{value.empty}</span>
+      if (hasExactTimes) return <ExactTime when={value.when} />
       return (
         <span className="mono dim" title={absTime(value.when)}>
           <RelTime iso={value.when} />
@@ -74,6 +77,14 @@ export function Datum({ value }: { value: Value }) {
       )
     }
   }
+}
+
+/** The day and the hour of a time. A line under it says how far away a near time is. */
+export function ExactTime({ when }: { when: string }) {
+  const { dayAndTime } = useFormatters()
+  const isWithinDay = Math.abs(secondsUntil(when)) < 24 * 60 * 60
+  const description = isWithinDay ? timeAway(when) : ''
+  return <Datum value={{ value: 'text', text: dayAndTime(when), description, link: null, image: null }} />
 }
 
 /** The state of the work on one subject. It shows "Needs you" for an open question.

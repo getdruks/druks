@@ -310,6 +310,16 @@ export interface InputRequest {
   approves?: string | null
   /** Each text of an approval that the person can change before Approve, by its field. */
   editable_texts?: { name: string; label: string; type: 'text' | 'markdown'; max_length: number; value: string }[]
+  post_preview?: {
+    network: 'facebook' | 'instagram'
+    account: string
+    time: string | null
+    text_field: string
+    text: string
+    file: FileSummary | null
+    cover: FileSummary | null
+    context: Block[]
+  }
   controls?: AskControl[]
   questions?: AskQuestion[]
   artifact_id?: string | null
