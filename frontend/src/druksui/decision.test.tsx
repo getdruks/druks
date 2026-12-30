@@ -74,7 +74,7 @@ function mount(blocks: Block[], target = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
-      <Router><AppPage app="notes" page="item" /></Router>
+      <Router><ActionMessageProvider><AppPage app="notes" page="item" /></ActionMessageProvider></Router>
     </QueryClientProvider>,
   )
 }
@@ -132,9 +132,41 @@ it('does not report an answered decision as unavailable when its region rereads'
 
   expect(await screen.findByText('No decision is waiting.')).toBeTruthy()
   expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByRole('status').textContent).toBe('Answer sent for Delivery confirmation.')
 })
 
-it('shows the next question of the row without the message of the answered one', async () => {
+it('does not report a decision as unavailable when its region rereads before the reply to the answer', async () => {
+  const decision = (blocks: Block[]): Block => ({
+    block: 'section', title: 'Decision', name: 'decision', controls: [],
+    follows: { subjectType: 'note', subjectId: 'a' }, blocks,
+  })
+  let reply!: () => void
+  const replied = new Promise<void>((resolve) => {
+    reply = resolve
+  })
+  vi.mocked(api.getGate).mockResolvedValue(gate)
+  vi.mocked(api.answerGate).mockImplementation(async () => {
+    await replied
+    return { run, parkedAt, result: 'answered', message: 'Answer sent for **Delivery confirmation**.' }
+  })
+  mount([decision([gateControls(run)])])
+  fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+  await waitFor(() => expect(api.answerGate).toHaveBeenCalled())
+
+  vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
+  vi.mocked(api.readPage).mockResolvedValue({
+    title: 'Delivery confirmation', description: '', controls: [], follows: null,
+    blocks: [decision([{ block: 'text', text: 'No decision is waiting.' }])],
+  })
+  await act(async () => vi.mocked(useSSE).mock.calls.at(-1)?.[1].handlers.snapshot?.({}))
+  expect(await screen.findByText('No decision is waiting.')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+
+  await act(async () => reply())
+  expect((await screen.findByRole('status')).textContent).toBe('Answer sent for Delivery confirmation.')
+})
+
+it('shows the next question of the row after an answer', async () => {
   const decision = (id: string): Block => ({
     block: 'section', title: 'Decision', name: 'decision', controls: [],
     follows: { subjectType: 'note', subjectId: 'a' }, blocks: [gateControls(id)],
@@ -156,7 +188,6 @@ it('shows the next question of the row without the message of the answered one',
   await act(async () => vi.mocked(useSSE).mock.calls.at(-1)?.[1].handlers.snapshot?.({}))
 
   expect(await screen.findByText('Reading the input request…')).toBeTruthy()
-  expect(screen.queryByText('Delivery confirmation', { selector: 'strong' })).toBeNull()
 })
 
 it('keeps direct app visits actionable', async () => {
@@ -464,8 +495,8 @@ it('reads the answered row without its card on Back', async () => {
 it.each([
   ['already_answered', 'This question has an answer already.'],
   [404, 'This input request has changed.'],
-] as const)('stays and removes the closed question after %s', async (result, text) => {
-  openRow()
+] as const)('stays and removes the closed question of a link after %s', async (result, text) => {
+  openRow('post', `?${new URLSearchParams({ run: 'post', parkedAt })}`)
   const button = await screen.findByRole('button', { name: 'Continue' })
   vi.mocked(api.readPage).mockResolvedValue(answeredPage)
   vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
@@ -485,8 +516,8 @@ it.each([
   expect(api.getGate).toHaveBeenCalledTimes(2)
 })
 
-it('stays and shows the new question when Druks refuses the old round with 409', async () => {
-  openRow()
+it('stays and shows the new question when Druks refuses the old round of a link with 409', async () => {
+  openRow('post', `?${new URLSearchParams({ run: 'post', parkedAt })}`)
   const button = await screen.findByRole('button', { name: 'Continue' })
   vi.mocked(api.answerGate).mockRejectedValue(new ApiError('Stale question', 409, null))
   vi.mocked(api.getGate).mockResolvedValue({
