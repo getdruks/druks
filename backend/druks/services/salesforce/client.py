@@ -25,9 +25,9 @@ class SalesforceClient(ServiceClient):
     name = "Salesforce"
     error = SalesforceError
 
-    def __init__(self, my_domain: str, access_token: str) -> None:
+    def __init__(self, my_domain: str, auth: httpx.Auth) -> None:
         self.url = f"https://{my_domain}.my.salesforce.com/services/data/v{API_VERSION}"
-        self.headers = {"Authorization": f"Bearer {access_token}"}
+        self.auth = auth
 
     def get_error_message(self, response: httpx.Response) -> str:
         if response.status_code == 300:

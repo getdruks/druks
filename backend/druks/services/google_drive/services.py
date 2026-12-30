@@ -31,4 +31,4 @@ class GoogleDrive(GoogleOauth):
     @classmethod
     async def get_client(cls, connection) -> GoogleDriveClient:
         """The Drive calls of the sign-in ``connection``, with a token of the whole grant."""
-        return GoogleDriveClient(cls.host, await connection.get_access_token())
+        return GoogleDriveClient(cls.host, await connection.get_auth())

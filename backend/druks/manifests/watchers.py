@@ -137,12 +137,12 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             "run_id": saved.run_id if saved else None,
         }
 
-    async def poll(self: Workflow, position: JsonValue) -> dict:
+    async def poll(self: Workflow, position: JsonValue) -> dict | None:
         """Poll the client of the subject of the run with ``position`` and the ``with`` of
-        the file, and return its answer. A sign-in makes its client with
-        ``get_client(connection)``, and a card with ``get_client()``. The file calls the
-        client in ``call``, or the ``poll`` of ``run`` gets the client as its first
-        argument. The client and its credentials stay in this step."""
+        the file, and return its answer, or None when the sign-in ended. A sign-in makes
+        its client with ``get_client(connection)``, and a card with ``get_client()``. The
+        file calls the client in ``call``, or the ``poll`` of ``run`` gets the client as its
+        first argument. The client and its credentials stay in this step."""
         try:
             async with step_session() as session:
                 subject = await get_subject(self)
@@ -156,6 +156,8 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
                     client = await service.get_client()
         except service_errors.ServiceNotConnectedError as error:
             raise WatcherNotConnectedError(f"{failure} did not run: {error}") from error
+        except service_errors.SignedOutError:
+            return
         except service_errors.OauthRefreshError as error:
             raise FatalError(f"{failure} did not run: {error}") from error
         if manifest.run:
@@ -179,6 +181,8 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
                 # A poll can change the values that it gets. Each attempt gets copies, so a
                 # retry gets the saved position and each sign-in the 'with' of the file.
                 answer = await call(copy.deepcopy(position), **copy.deepcopy(manifest.arguments))
+        except service_errors.SignedOutError:
+            return
         except TimeoutError as error:
             # A client can raise a TimeoutError of its own, which DBOS tries again.
             if limit.expired():
@@ -231,6 +235,9 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             answer = await getattr(self, "watcher.run")(read["position"])
         except dbos_error.DBOSMaxStepRetriesExceeded as error:
             raise error.errors[-1] from error
+        # The end of a sign-in is no failure of its watcher, and no later tick polls it.
+        if not answer:
+            return 0
         if not await getattr(self, "watcher.save")(read, answer):
             logger.info(
                 "%s: another run wrote the position of %s since this run read it, so "

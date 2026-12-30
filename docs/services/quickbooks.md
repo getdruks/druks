@@ -141,6 +141,7 @@ the code, and the detail, when Intuit gives one, of each error of Intuit's
 fault. Intuit answers some
 faults with HTTP 200, and the client raises them too. See
 [Error codes](https://developer.intuit.com/app/developer/qbo/docs/develop/troubleshooting/error-codes).
-The client sends each request once, so a refusal of the
+The client sends a request again only after an HTTP 401, with a new token.
+So a refusal of the
 [limits](https://developer.intuit.com/app/developer/qbo/docs/learn/limits-and-throttles)
 raises `QuickbooksError` too.

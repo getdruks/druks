@@ -18,12 +18,12 @@ class DropboxClient:
     """The Dropbox API, as one sign-in. Each call is one POST, to api.dropboxapi.com, or to
     content.dropboxapi.com for the content of a file."""
 
-    def __init__(self, access_token: str) -> None:
-        self.headers = {"Authorization": f"Bearer {access_token}"}
+    def __init__(self, auth: httpx.Auth) -> None:
+        self.auth = auth
 
     async def request(self, url: str, **values) -> httpx.Response:
         async with httpx.AsyncClient(
-            headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
+            auth=self.auth, timeout=httpx.Timeout(30.0, connect=5.0)
         ) as http:
             response = await http.post(url, **values)
         if response.is_success:

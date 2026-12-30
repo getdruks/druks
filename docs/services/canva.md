@@ -120,5 +120,6 @@ When Canva refuses a request, the client raises `CanvaError`, from
 Canva's error: its code and its message. Canva answers `missing_scope` when
 the access token does not have a scope that the call needs. See
 [Error responses](https://www.canva.dev/docs/apps/rest-apis/error-responses/).
-The client sends each request once, so a 429 `too_many_requests` of the rate
-limit that the page of each call gives raises `CanvaError` too.
+The client sends a request again only after an HTTP 401, with a new token.
+So a 429 `too_many_requests` of the rate limit that the page of each call gives
+raises `CanvaError` too.

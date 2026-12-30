@@ -3,6 +3,7 @@ import logging
 import httpx
 
 from druks.services import OauthExchangeError, Service, auth
+from druks.services.base import BearerAuth
 
 from .client import CanvaClient
 from .exceptions import CanvaError
@@ -42,7 +43,7 @@ class Canva(Service):
         async def get_identity(cls, access_token: str) -> dict:
             """The Canva user of the sign-in, the team of the user, and the name that Canva
             shows for the user: ``GET /v1/users/me`` and ``GET /v1/users/me/profile``."""
-            client = CanvaClient(access_token)
+            client = CanvaClient(BearerAuth(access_token))
             try:
                 user = (await client.request("GET", "/users/me"))["team_user"]
                 profile = (await client.request("GET", "/users/me/profile"))["profile"]
@@ -69,4 +70,4 @@ class Canva(Service):
     @classmethod
     async def get_client(cls, connection) -> CanvaClient:
         """The Canva calls of the sign-in ``connection``, as its Canva user."""
-        return CanvaClient(await connection.get_access_token())
+        return CanvaClient(await connection.get_auth())

@@ -6339,6 +6339,8 @@ async def test_a_user_who_allows_the_app_on_two_sign_ins_fails_the_step_with_bot
 
 WATCH = "mailhost-watch-inbox"
 TRIAGE_MAIL = "triage_mail.triage"
+# The refresh of the OAuth client, which the fixture ``inboxes`` replaces.
+REFRESH = OauthClient._refresh
 
 
 @pytest.fixture
@@ -6569,7 +6571,7 @@ async def test_an_event_of_a_revoked_sign_in_or_of_a_person_off_the_team_saves_n
     assert not await get_host(runtime, f"eve-{refusal}")
 
 
-async def test_a_revoked_sign_in_fails_its_run_gets_no_tick_and_goes_on_from_its_position(
+async def test_a_revoked_sign_in_ends_its_run_gets_no_tick_and_goes_on_from_its_position(
     runtime, inboxes
 ):
     ana, sign_in = await let_triage(runtime, "hal-revoked@example.com")
@@ -6582,11 +6584,7 @@ async def test_a_revoked_sign_in_fails_its_run_gets_no_tick_and_goes_on_from_its
 
     run = await wait_for_the_end(runtime.engine, started)
 
-    assert (run.state, run.failure) == (
-        RunState.FAILED,
-        f"The watcher '{WATCH}' did not run: OAuth refresh for 'mailhost' failed: the "
-        "connection is revoked; sign in again to restore it. Connect it again.",
-    )
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
     assert await tick_runs(runtime, WATCH) == []
 
     async with session_scope(runtime.engine) as session:
@@ -6596,6 +6594,63 @@ async def test_a_revoked_sign_in_fails_its_run_gets_no_tick_and_goes_on_from_its
 
     assert again.state == RunState.FINISHED
     assert (await get_position(runtime, sign_in)).position == "kept"
+
+
+@pytest.fixture
+def lost_grant(inboxes, monkeypatch):
+    """mailhost gives a sign-in one access token. Then the person removes the access of
+    Druks there: mailhost answers each call with 401, and refuses the refresh."""
+    answers = [
+        httpx.Response(200, json={"access_token": "refused", "expires_in": 3600}),
+        httpx.Response(400, json={"error": "invalid_grant"}),
+    ]
+
+    async def post_token(http, endpoint, data, **options):
+        return answers.pop(0)
+
+    async def get_oauth_client(cls):
+        return OauthClient(provider=cls.slug, post_token=post_token)
+
+    async def get_client(cls, connection) -> MailClient:
+        return MailClient(await connection.get_auth())
+
+    async def call(self, *args, **values):
+        transport = httpx.MockTransport(lambda request: httpx.Response(401))
+        async with httpx.AsyncClient(auth=self.credential, transport=transport) as http:
+            await http.get("https://api.mailhost.example/mail")
+
+    mailhost = service_registry.get("mailhost")
+    monkeypatch.setattr(mailhost, "get_oauth_client", classmethod(get_oauth_client))
+    monkeypatch.setattr(mailhost, "get_client", classmethod(get_client))
+    monkeypatch.setattr(OauthClient, "_refresh", REFRESH)
+    monkeypatch.setattr(MailClient, "list_new_mail", call)
+    monkeypatch.setattr(MailClient, "get_mail", wraps(MailClient.get_mail)(call))
+
+
+async def test_a_watcher_stops_with_no_failure_when_the_provider_ended_the_sign_in(
+    runtime, lost_grant
+):
+    ivy, sign_in = await let_triage(runtime, "ivy-lost@example.com")
+
+    [run] = await tick_runs(runtime, WATCH)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    async with get_session(runtime.engine) as session:
+        assert (await session.get(VaultSecret, sign_in)).revoked_reason == "invalid_grant"
+        reasons = await session.scalars(
+            select(Notification.reason).where(Notification.account_id == ivy.id)
+        )
+        assert reasons.all() == ["service.signed_out"]
+    assert await tick_runs(runtime, WATCH) == []
+
+
+async def test_a_call_of_a_step_says_that_the_provider_ended_the_sign_in(runtime, box, lost_grant):
+    _, _, run = await read_letter(runtime, "jo-lost@example.com")
+
+    assert run.failure.endswith(
+        "called mailhost.get_mail. OAuth refresh for 'mailhost' failed: the provider revoked "
+        "the grant; sign in again to restore the connection. Connect it again."
+    )
 
 
 LIST = "mailhost-list-new-mail"

@@ -29,4 +29,4 @@ class GoogleSearchConsole(GoogleOauth):
     async def get_client(cls, connection) -> GoogleSearchConsoleClient:
         """The Search Console calls of the sign-in ``connection``, with a token of the whole
         grant."""
-        return GoogleSearchConsoleClient(cls.host, await connection.get_access_token())
+        return GoogleSearchConsoleClient(cls.host, await connection.get_auth())

@@ -18,9 +18,9 @@ class CanvaClient(ServiceClient):
     name = "Canva"
     error = CanvaError
 
-    def __init__(self, access_token: str) -> None:
+    def __init__(self, auth: httpx.Auth) -> None:
         self.url = "https://api.canva.com/rest/v1"
-        self.headers = {"Authorization": f"Bearer {access_token}"}
+        self.auth = auth
 
     def get_error_message(self, response: httpx.Response) -> str:
         error = response.json()

@@ -1,4 +1,5 @@
 from druks.services import OauthExchangeError, Service, auth
+from druks.services.base import BearerAuth
 
 from .client import DropboxClient
 from .exceptions import DropboxError
@@ -33,7 +34,8 @@ class Dropbox(Service):
         async def get_identity(cls, access_token: str) -> dict:
             # Dropbox takes users/get_current_account only as a POST.
             try:
-                account = await DropboxClient(access_token).call("users/get_current_account")
+                client = DropboxClient(BearerAuth(access_token))
+                account = await client.call("users/get_current_account")
             except DropboxError as error:
                 raise OauthExchangeError(cls.service.slug, str(error), context={}) from error
             return {
@@ -45,4 +47,4 @@ class Dropbox(Service):
     @classmethod
     async def get_client(cls, connection) -> DropboxClient:
         """The Dropbox calls of the sign-in ``connection``, with a token of the whole grant."""
-        return DropboxClient(await connection.get_access_token())
+        return DropboxClient(await connection.get_auth())

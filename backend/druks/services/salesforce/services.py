@@ -75,4 +75,4 @@ class Salesforce(Service):
         """The Salesforce calls of the sign-in ``connection``, as its Salesforce user, at the My
         Domain of the card."""
         row = await cls.get()
-        return SalesforceClient(row.identity["my_domain"], await connection.get_access_token())
+        return SalesforceClient(row.identity["my_domain"], await connection.get_auth())

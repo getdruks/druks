@@ -5,6 +5,7 @@ import httpx
 from pydantic import BaseModel, Field, field_validator
 
 from druks.services import OauthExchangeError, Service, auth
+from druks.services.base import BearerAuth
 from druks.services.oauth import fetch_identity
 
 from .client import QuickbooksClient
@@ -88,7 +89,7 @@ class Quickbooks(Service):
                 raise OauthExchangeError(
                     cls.service.slug, f"Druks read no user from {userinfo}", context={}
                 )
-            client = QuickbooksClient(api_host, realm_id, access_token)
+            client = QuickbooksClient(api_host, realm_id, BearerAuth(access_token))
             try:
                 answer = await client.request("GET", f"/companyinfo/{quote(realm_id, safe='')}")
             except QuickbooksError as error:
@@ -110,5 +111,6 @@ class Quickbooks(Service):
         """The QuickBooks calls of the sign-in ``connection``, as its Intuit user, in the company
         of the card."""
         row = await cls.get()
-        token = await connection.get_access_token()
-        return QuickbooksClient(row.identity["api_host"], row.identity["realm_id"], token)
+        return QuickbooksClient(
+            row.identity["api_host"], row.identity["realm_id"], await connection.get_auth()
+        )

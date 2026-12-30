@@ -12,9 +12,9 @@ class GoogleClient(ServiceClient):
     name = "Google"
     error = GoogleError
 
-    def __init__(self, host: str, access_token: str) -> None:
+    def __init__(self, host: str, auth: httpx.Auth) -> None:
         self.url = f"https://{host}"
-        self.headers = {"Authorization": f"Bearer {access_token}"}
+        self.auth = auth
 
     def get_error_message(self, response: httpx.Response) -> str:
         return response.json()["error"]["message"]

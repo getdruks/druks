@@ -1,12 +1,14 @@
 import logging
 import re
 import sys
+from collections.abc import AsyncGenerator, Generator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, Self
 
+import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 from pydantic.fields import FieldInfo
 from sqlalchemy import ColumnElement, func, select
@@ -17,6 +19,7 @@ from druks.apps.base import NAME_RE
 from druks.apps.settings import field_kind, field_multiline, get_redacted_problems
 from druks.db import db_session
 from druks.durable.datastructures import Subject
+from druks.durable.engine import autocommit_session
 from druks.durable.schemas import SubjectSummary
 from druks.mcp.models import McpServer
 from druks.models import Base
@@ -143,8 +146,52 @@ class Connection(Subject):
         )
         return token
 
+    async def get_auth(self) -> "SignInAuth":
+        """The ``auth`` of an ``httpx`` client that calls the provider as this sign-in."""
+        return SignInAuth(self, await self.get_access_token())
+
     async def disconnect(self) -> None:
         await self.row.revoke("user")
+
+
+class BearerAuth(httpx.Auth):
+    """Sends one token with each request."""
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
+        request.headers["Authorization"] = f"Bearer {self.token}"
+        yield request
+
+
+class SignInAuth(httpx.Auth):
+    """Sends the access token of ``connection`` with each request. A provider can refuse the
+    token before its expiry, for example because the person removed the access of Druks
+    there. The request then goes again with a new token. When the provider refuses the
+    refresh too, the sign-in ends, Druks tells its person, and the request raises
+    ``SignedOutError``."""
+
+    def __init__(self, connection: Connection, access_token: str) -> None:
+        self.connection = connection
+        self.access_token = access_token
+
+    async def async_auth_flow(
+        self, request: httpx.Request
+    ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        request.headers["Authorization"] = f"Bearer {self.access_token}"
+        response = yield request
+        if response.status_code == 401:
+            self.access_token = await self.renew_access_token()
+            request.headers["Authorization"] = f"Bearer {self.access_token}"
+            yield request
+
+    async def renew_access_token(self) -> str:
+        # The session that made the client can be closed when the client sends a request.
+        async with autocommit_session() as session:
+            row = await session.get(VaultSecret, self.connection.row.id)
+            await VaultSecret.revoke_tokens(session, Audience.oauth(row.id))
+            return await Connection(self.connection.service, row).get_access_token()
 
 
 @dataclass(frozen=True)

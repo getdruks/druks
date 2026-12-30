@@ -32,7 +32,12 @@ from .constants import (
     OAUTH_MINT_WAIT_INTERVAL_SECONDS,
     SIGNED_OUT_MESSAGE,
 )
-from .exceptions import OauthExchangeError, OauthRefreshError, OauthRevokeError
+from .exceptions import (
+    OauthExchangeError,
+    OauthRefreshError,
+    OauthRevokeError,
+    SignedOutError,
+)
 
 
 def _http() -> httpx.AsyncClient:
@@ -245,7 +250,7 @@ class OauthClient:
         run that holds it, such as an agent run on a box. A provider whose tokens last
         less serves a fresh one, with a warning."""
         if connection.revoked_at:
-            raise OauthRefreshError(
+            raise SignedOutError(
                 self.provider, "the connection is revoked; sign in again to restore it"
             )
         requested_scopes = tuple(sorted(scopes))
@@ -371,7 +376,7 @@ class OauthClient:
                         path=f"/settings/connections?service={service.slug}",
                     )
                 await own.commit()
-            raise OauthRefreshError(
+            raise SignedOutError(
                 self.provider,
                 "the provider revoked the grant; sign in again to restore the connection",
             )

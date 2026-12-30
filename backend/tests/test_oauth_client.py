@@ -1,6 +1,7 @@
 import hashlib
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qsl, urlparse
 
 import httpx
@@ -10,7 +11,7 @@ from druks.redis import get_client
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
-from druks.services import OauthClient, OauthRefreshError
+from druks.services import Connection, OauthClient, OauthRefreshError
 from druks.services.exceptions import OauthExchangeError, OauthRevokeError
 from druks.services.github import Github
 from druks.services.oauth import complete_connect, forget_revocation, post_revocation
@@ -232,6 +233,30 @@ async def test_a_service_reads_its_own_revoked_answer(token_endpoint, monkeypatc
 
     assert not await VaultSecret.reload(db_session(), connection.id)
     assert published == ["oauth.disconnected"]
+
+
+async def test_a_call_that_the_provider_refuses_goes_again_with_a_new_token(token_endpoint):
+    row = await _connection()
+    await _keep(row, "at-refused")
+    service = SimpleNamespace(get_oauth_client=AsyncMock(return_value=_client()))
+    calls = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        calls.append((request.headers["Authorization"], request.content))
+        return httpx.Response(401 if calls[-1][0] == "Bearer at-refused" else 200)
+
+    auth = await Connection(service, row).get_auth()
+    async with httpx.AsyncClient(auth=auth, transport=httpx.MockTransport(answer)) as http:
+        first = await http.post("https://api.acme.test/mail", content=b"first")
+        second = await http.post("https://api.acme.test/mail", content=b"second")
+
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert calls == [
+        ("Bearer at-refused", b"first"),
+        ("Bearer at-1", b"first"),
+        ("Bearer at-1", b"second"),
+    ]
+    assert len(token_endpoint.requests) == 1
 
 
 async def test_get_refresh_uses_basic_auth(token_endpoint):

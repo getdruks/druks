@@ -204,7 +204,7 @@ can start no run.
 When Graph no longer has the saved position, it answers HTTP 410 or the error
 code `syncStateNotFound`. The watcher then continues from now, and mail that it
 did not read before starts no run. Another refusal of Graph, such as
-HTTP 401, 403, or 429, or a folder that Graph does not find, fails the poll and
+HTTP 403 or 429, or a folder that Graph does not find, fails the poll and
 keeps the saved position, so a later poll reads the same mail. See
 [A watcher that calls a client](/manifest-files#a-watcher-that-calls-a-client).
 

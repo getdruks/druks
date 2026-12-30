@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 
 class ServiceClient:
     """The requests of the client of one service. A client names its provider in ``name`` and
-    the error of a refusal in ``error``, and sets ``url`` and ``headers`` when it is made. It
-    reads the provider's error body in ``get_error_message``.
+    the error of a refusal in ``error``. It sets ``url`` when it is made, and its credential
+    in ``auth`` or ``headers``. It reads the provider's error body in ``get_error_message``.
 
     ``calls`` names each method that a file can name in ``call``. A Watcher file calls a
     method whose first argument is ``position``, and a step calls each other one. A file
@@ -28,7 +28,8 @@ class ServiceClient:
     name: str
     error: type[DruksError]
     url: str
-    headers: dict[str, str]
+    headers: dict[str, str] | None = None
+    auth: httpx.Auth | None = None
     refused_status: int | None = None
     # The statuses that the provider answers a credential that cannot act with.
     stopped_statuses: ClassVar[tuple[int, ...]] = (401,)
@@ -58,7 +59,7 @@ class ServiceClient:
     async def stream(self, method: str, path: str, **values) -> AsyncIterator[httpx.Response]:
         """Keep a successful response open for the caller. Read a refusal before raising it."""
         async with (
-            httpx.AsyncClient(headers=self.headers, timeout=self.timeout) as http,
+            httpx.AsyncClient(headers=self.headers, auth=self.auth, timeout=self.timeout) as http,
             http.stream(method, f"{self.url}{path}", **values) as response,
         ):
             if response.is_success:

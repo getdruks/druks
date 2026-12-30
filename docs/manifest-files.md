@@ -2962,9 +2962,15 @@ and Druks reads the sign-in again before the call, as for a box. See
 `get_client(connection)` gets, and that token can permit each thing that the
 sign-in grants.
 
+A person can remove the access of Druks at the provider, for example in the
+settings of a Google account. The provider then refuses the token of the next
+call. Druks asks for a new token and sends the call again. When the provider
+refuses that too, Druks ends the sign-in and tells the person to sign in again.
+
 The run fails, and the step writes nothing, when:
 
 - The service refuses the call. The failure holds the reason of the service.
+- The provider ended the sign-in. The failure says to connect it again.
 - Druks gets no answer of the service that it can read, for example because
   the connection broke. The failure says that the service may have done what
   the step asked.
@@ -4320,7 +4326,7 @@ event, and a null value stays null. A time and an amount become text, such as
 
 The run fails, keeps the old position and publishes nothing when druks.toml
 turns off the service, when the sign-in is gone, and when Druks cannot make the
-client: the sign-in is revoked, its refresh fails, or the card holds no key. It
+client: the refresh of the sign-in fails, or the card holds no key. It
 fails the same way when the call or the poll returns no pair, when the position
 is not a JSON value, when an item is not an object or has a value with no JSON
 form, and when the call or the poll runs longer than 60 seconds. Druks can stop
@@ -4408,10 +4414,11 @@ Know these things when you write a Watcher file:
 
 - A sign-in is polled while it lists an app or a Workflow file that takes the
   event. To stop, clear the checkbox of each one in Settings, or remove the
-  sign-in. A sign-in that its person disconnected is not polled. A sign-in that
-  the provider revoked fails one tick with one notification, and Druks revokes
-  it at that refresh, so no later tick polls it. When the person connects it
-  again, the watcher goes on from the old position.
+  sign-in. A sign-in that its person disconnected is not polled. When the
+  provider ended the sign-in, the first poll that it refuses ends it in Druks
+  too. The person gets one notification, the run does not fail, and no later
+  tick polls the sign-in. When the person connects it again, the watcher goes
+  on from the old position.
 - Druks keeps one position for each YAML name and vault row. A replacement
   with the same name must read that position. To start from null, give the
   watcher a new YAML name. When you remove the local file and restart Druks,
