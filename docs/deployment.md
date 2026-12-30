@@ -130,7 +130,9 @@ the value.
 An installation has an apps box when
 [`DRUKS_APPS_BOX_IMAGE`](configuration.md#core-process-settings) names the Druks
 image. To turn it on, run the installer one time with `DRUKS_APPS_BOX=1`. Each
-later run keeps it and moves the variable to the new image. The apps box needs
+later run keeps it and moves the variable to the new image. The variable holds the
+digest of the image, because a tag such as `latest` can name another image later.
+When it changes, the next start of `web` starts a new box. The apps box needs
 the secrets proxy, so the `docker-sbx` provider has none.
 
 The installer does not turn the apps box on by itself, because the box does not
@@ -235,7 +237,7 @@ of the folder after the box built the package.
 `web` fetches the source and runs none of its code. The new box builds the wheel and
 installs it together with the packages of the earlier installs. `web` keeps each
 wheel in `<DRUKS_DATA_DIR>/apps-packages/`. A later box with the same packages and the
-same version of Druks installs the same wheels, with no Git server and no package index.
+same image of Druks installs the same wheels, with no Git server and no package index.
 
 For a private repository, give a token that can read it. Druks does not save it, so
 give it again with the next commit:

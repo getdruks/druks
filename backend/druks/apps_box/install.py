@@ -90,8 +90,8 @@ def get_file_digests(files: dict[str, str]) -> dict[str, str]:
 
 
 def read_box(settings: Settings) -> dict | None:
-    """Which box the last install left: its id, its address, its host at Drukbox, its
-    release, and the digest of each file that it got. None before the first install. What
+    """Which box the last install left: its id, its address, its host at Drukbox, its image,
+    its release, and the digest of each file that it got. None before the first install. What
     the box declares is only in the box, and web asks it."""
     path = settings.data_dir / constants.BOX_FILE
     if path.is_file():
@@ -416,16 +416,17 @@ async def _install_packages(
 ) -> dict:
     """Let the new box of ``client`` install the packages of ``record``, and build
     ``source``, the ``commit`` of ``repository``. Return the new record."""
-    wheels = packages.read_wheels(settings.data_dir, record)
+    image = settings.apps_box_image
+    wheels = packages.read_wheels(settings.data_dir, record, image)
     packages.check_size([source, *wheels.values()])
     try:
         built, installed = await client.put_packages(
-            source, wheels, is_resolved=packages.is_resolved(record)
+            source, wheels, is_resolved=packages.is_resolved(record, image)
         )
     except (BoxDownError, FatalError) as error:
         raise InstallError(str(error)) from error
     added = {"repository": repository, "commit": commit, "wheel": built} if built else None
-    return packages.save_wheels(settings.data_dir, record, installed, added)
+    return packages.save_wheels(settings.data_dir, record, installed, added, image)
 
 
 async def _change_tables(
@@ -630,7 +631,10 @@ async def install(
             raise
         # web uses the new box from here on, also when a later step fails.
         packages.save_record(settings.data_dir, record)
-        _save_box(settings, new_box | {"files": get_file_digests(files)})
+        _save_box(
+            settings,
+            new_box | {"image": settings.apps_box_image, "files": get_file_digests(files)},
+        )
         try:
             cancelled = await _refresh_web(api)
         finally:
@@ -659,8 +663,9 @@ async def ensure_box(api: FastAPI) -> None:
     folder in this release.
 
     Keep the box of the last install when it does. Start a new box when that one is gone,
-    when it refuses the signature of a new secrets key, and when a file of the folder
-    changed while web was down. Log a failure: the apps of the box then do not run."""
+    when it refuses the signature of a new secrets key, and when a file of the folder or the
+    image of Druks changed while web was down. Log a failure: the apps of the box then do not
+    run."""
     settings = get_settings()
     box = read_box(settings)
     reason = "there is no box yet"
@@ -673,6 +678,9 @@ async def ensure_box(api: FastAPI) -> None:
         else:
             if health["files"] != get_digest(read_files(settings.manifests_dir)):
                 reason = "the files of the folder changed"
+            # Each image of the channel ``main`` has the version of the last release.
+            elif box.get("image") != settings.apps_box_image:
+                reason = "the image of Druks changed"
             elif box["release"] != packages.get_release(
                 packages.read_record(settings.data_dir)["wheels"]
             ):
