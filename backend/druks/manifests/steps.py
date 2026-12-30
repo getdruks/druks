@@ -36,7 +36,7 @@ with no repository, a step with a GitHub sign-in whose answer is from an agent g
 token in the checkpoint ``<kind>.step.<name>.github``. A step with a script gets the
 token in the checkpoint of its script.
 
-In the apps box, core does each part that needs a sandbox, a sign-in, a client, a saved agent
+In the app server, core does each part that needs a sandbox, a sign-in, a client, a saved agent
 or the commit of a repository. ``step.<name>`` then gives the script or the call of the step as
 ``work``, the body asks core for its answer, and ``step.<name>.write`` saves the answer.
 
@@ -73,10 +73,10 @@ from druks import models, registry, ui
 from druks.accounts.models import Account
 from druks.agents.constants import AGENT_EVENT
 from druks.agents.models import Agent
+from druks.app_server.errors import dump_error
+from druks.app_server.replay import current_replay
+from druks.app_server.schemas import SavedFile
 from druks.apps import App
-from druks.apps_box.errors import dump_error
-from druks.apps_box.replay import current_replay
-from druks.apps_box.schemas import SavedFile
 from druks.chat.service import start_workflow_conversation
 from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, RunState
@@ -435,7 +435,7 @@ def declare_steps(
         attributes["run.agent"] = step(find_run_agent)
     if repository_field or repository_input:
         attributes["run.repository"] = step(pin_repository, retries=4)
-        # The apps box reads the name, and core reads the commit.
+        # The app server reads the name, and core reads the commit.
         attributes["run.repository.read"] = step(read_repository)
     if workflow.runs.skip_unchanged:
         attributes["run.version"] = step(save_version)
@@ -515,7 +515,7 @@ def declare_steps(
             if workflow.agent_read:
                 raise FatalError(
                     f"The workflow '{self.kind}' takes its agent from the "
-                    f"{workflow.agent_source}, and the apps box cannot do that yet. Give "
+                    f"{workflow.agent_source}, and the app server cannot do that yet. Give "
                     "'agent' the slug of an agent."
                 )
             self.agent_id = await replay.ask_core("agent", workflow.agent, input_lines=input_lines)
@@ -536,7 +536,7 @@ def declare_steps(
         if pin:
             # Each box of the run reads the pin, on each replay too.
             self.pin = pin
-            # Only core knows the sign-in of a step in the apps box.
+            # Only core knows the sign-in of a step in the app server.
             self.github_sign_in = None
             self.workspace_class = PinnedWorkspace
         # A step answer joins ``values``, so the inputs of the run are kept before.
@@ -882,7 +882,7 @@ def declare_step(
     answer of the agent. An output that the agent answers with a null is an output that
     the step leaves out, but a null empties a ``file`` field. Druks fills each ``value``
     output after the answer, so its template reads the answer as ``workflow.<name>``.
-    In the apps box, ``step.<name>.fill`` gives the outputs before the write, so that core
+    In the app server, ``step.<name>.fill`` gives the outputs before the write, so that core
     checks what the write saves.
 
     A step with ``ask`` has the method ``step.<name>.read``. The body asks the person
@@ -1215,7 +1215,7 @@ def declare_step(
                 "workflow": facts | checked.model_dump(mode="json"),
                 "now": given["now"],
             }
-        # The apps box has only copies. Core checks the sign-ins when it does the operation.
+        # The app server has only copies. Core checks the sign-ins when it does the operation.
         if not current_replay.get():
             # A sign-in can change while a run waits, so each step reads it again before
             # it uses it.
@@ -1489,7 +1489,7 @@ def declare_step(
         return checked_answers
 
     async def ask_core(self: Workflow, work: dict) -> list[dict]:
-        """In the apps box, let core do ``work``, the script or the call of the step. Give the
+        """In the app server, let core do ``work``, the script or the call of the step. Give the
         outputs that come from it, as ``step.<name>`` gives them in web."""
         replay = current_replay.get()
         if workflow_step.call:
@@ -1532,7 +1532,7 @@ def declare_step(
     async def answer_step(
         self: Workflow, values: dict, acting: dict | None, *, is_first_try: bool
     ) -> Annotated[dict, pydantic.AfterValidator(restore_record)] | None:
-        # The apps box keeps the answer as JSON. The write compares the times of the record
+        # The app server keeps the answer as JSON. The write compares the times of the record
         # with those of the answers, so the type of the answer makes them times again.
         if workflow_step.once and not current_replay.get():
             await check_not_called(self, workflow_step.name, workflow_step.call)
@@ -1598,7 +1598,7 @@ def declare_step(
     async def fill_agent_answer(
         self: Workflow, given: dict, agent_answer: dict, fallbacks: dict
     ) -> list[dict]:
-        """For the apps box, where core checks the outputs before the write. A checkpoint
+        """For the app server, where core checks the outputs before the write. A checkpoint
         keeps them, so the write saves what core checked."""
         checked = await read_agent_answer(self, given, agent_answer, fallbacks)
         return [each.model_dump(mode="json", exclude_unset=True) for each in checked]
@@ -1638,7 +1638,7 @@ def declare_step(
         await start_from_run(self, result["starts"])
 
     async def check_in_core(self: Workflow, answers: list[dict]) -> None:
-        """In the apps box, let core check each user and each file that ``answers`` give a
+        """In the app server, let core check each user and each file that ``answers`` give a
         row. The write is a step, which cannot ask core, so the body asks before it. The
         write refuses a value that core refused, and only when it changes the row."""
         replay = current_replay.get()
@@ -1711,7 +1711,7 @@ def declare_step(
             # The body calls the agent between two steps, because a call inside a
             # ``@step`` does not wait for quota.
             grants = get_grants(given, acting)
-            in_apps_box = bool(current_replay.get())
+            in_app_server = bool(current_replay.get())
             # GitHub can name the owner of the token. The body calls the agent, so a
             # checkpoint keeps the answer, and a replay of a step that finished asks
             # GitHub nothing.
@@ -1719,14 +1719,14 @@ def declare_step(
             agent_answer = await get_agent(self)(
                 agent_id=self.agent_id,
                 step=workflow_step.name,
-                secrets=() if in_apps_box else await get_run_secrets(self, grants, read_token),
+                secrets=() if in_app_server else await get_run_secrets(self, grants, read_token),
                 agent_services=workflow_step.services,
-                # Core makes the secrets for the apps box.
-                _grants=grants if in_apps_box else None,
+                # Core makes the secrets for the app server.
+                _grants=grants if in_app_server else None,
                 **given,
             )
             filled = None
-            if in_apps_box:
+            if in_app_server:
                 filled = await getattr(self, f"{attribute}.fill")(given, agent_answer, fallbacks)
                 await check_in_core(self, filled)
             return await save_answer(self, given, agent_answer, fallbacks, filled)
@@ -1794,7 +1794,7 @@ def declare_step(
         if for_each and replay:
             raise FatalError(
                 f"The step '{workflow_step.name}' of the workflow '{self.kind}' has "
-                "'forEach', and the apps box cannot do that yet. Remove 'forEach'."
+                "'forEach', and the app server cannot do that yet. Remove 'forEach'."
             )
         listed = await getattr(self, f"{attribute}.read")(values)
         # An empty list gives an empty list for each output. A skipped step gives nothing.
@@ -1939,7 +1939,7 @@ def list_users_and_files(
 
 
 async def read_run_times(session: AsyncSession, run: Workflow) -> dict[str, str | None]:
-    """``started_at`` and ``since`` of ``run``, as ``declare_steps`` says. In the apps box,
+    """``started_at`` and ``since`` of ``run``, as ``declare_steps`` says. In the app server,
     which has no table of the runs, core sends them with the call."""
     since = None
     if replay := current_replay.get():
@@ -2136,7 +2136,7 @@ async def run_script_in_box(
 
 def find_method(call: str, failure: str) -> tuple[type[Service], inspect.Signature]:
     """The service of ``call``, such as ``postiz.create_post``, and the signature of the
-    method of its client. The apps box can ask for a call that no check read, so refuse a
+    method of its client. The app server can ask for a call that no check read, so refuse a
     method that the client does not name in ``calls``."""
     slug, _, method = call.partition(".")
     service = registry.service_registry.get(slug)
@@ -2769,7 +2769,7 @@ async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[d
     with the id of its run as ``run``, or with why it did not start as ``reason``: what
     it held, why Druks refused the account, or that the chain of runs is too long.
     ``is_called`` marks the starts of a ``uses`` step, which takes the outputs of each run.
-    A start of the apps box holds the ``run_id`` of its run.
+    A start of the app server holds the ``run_id`` of its run.
 
     Call it in a workflow body, or in the session of a delivery, and never in a
     ``@step``. In a body, DBOS records each start as a child of the run, so a replay
@@ -2827,7 +2827,7 @@ async def start_from_trigger(listed: list[dict], trigger: str) -> list[dict]:
         for entry in refused:
             line = f"{entry['label']}: {entry['reason']}"
             workflow = registry.get_workflow(entry["workflow"])
-            if workflow._box_row:
+            if workflow._app_server_row:
                 # The row is in the apps database, and the start holds its key.
                 topic, facts = "workflow.not_started", {"summary": line}
                 subject = {"type": workflow._get_row_type(), "id": entry["row"]}
@@ -3019,8 +3019,8 @@ def list_sign_in_events(owner: type[App] | type[Workflow]) -> set[str]:
     workflow of a Workflow file: those that a record of the app saves, and those that start
     a workflow on a sign-in."""
     if not owner.manifest:
-        # The file of an owner in the apps box is only there. For Python code, this is empty.
-        return set(owner._box_sign_in_events)
+        # The file of an owner in the app server is only there. For Python code, this is empty.
+        return set(owner._app_server_sign_in_events)
     if owner.manifest.kind == "Workflow":
         return set(owner.manifest.runs.on_event) if owner.subject is Connection else set()
     taken = [
@@ -3121,7 +3121,7 @@ async def take_event(
     names no key starts the run on the sign-in itself, and each such run waits on it.
 
     With ``owner``, an app or the workflow of a Workflow file, only that one takes the event.
-    The apps box gives it, with the ``sign_in`` of the event, which only core can read."""
+    The app server gives it, with the ``sign_in`` of the event, which only core can read."""
     if owner:
         apps = [owner] if owner.manifest.kind == "App" else []
         listeners = owner.workflows.all() if apps else [owner]
@@ -3470,7 +3470,7 @@ async def list_tick_starts(
 async def read_tick_rows(
     self: Workflow, workflow: spec.AppWorkflow, records: dict[str, spec.Record]
 ) -> dict:
-    """The part of ``list_tick_starts`` that reads the rows, which the apps box runs. It
+    """The part of ``list_tick_starts`` that reads the rows, which the app server runs. It
     reads no account: a start on a row with no owner has none. ``saved`` holds the value
     and the saved version of each row that may not have changed, and ``versioned_type`` the
     type of their field, for ``check_tick_rows``."""
@@ -3632,8 +3632,8 @@ async def list_timer_starts(
 
 
 async def name_accounts(starts: list[dict]) -> list[dict]:
-    """``starts`` of a timer, each with the default account when it has none. The apps box
-    does not know the default account, so core does this after the box lists them."""
+    """``starts`` of a timer, each with the default account when it has none. The app server
+    does not know the default account, so core does this after the app server lists them."""
     async with step_session() as session:
         for start in starts:
             start["account"] = (await Account.get_for_run(session, start["account"])).id
@@ -3648,7 +3648,7 @@ async def run_timer(kind: str, row_id: int, time: str, account_id: str | None) -
     again. A workflow that the files no longer hold, or that no longer runs on a ``time``
     field, starts nothing, and the timer finishes."""
     # The install imports the workflows, which import this module.
-    from druks.apps_box.install import wait_until_connected  # noqa: PLC0415
+    from druks.app_server.install import wait_until_connected  # noqa: PLC0415
 
     if not registry.get_workflow(kind):
         await wait_until_connected()

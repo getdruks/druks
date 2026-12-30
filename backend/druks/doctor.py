@@ -22,16 +22,16 @@ from sqlalchemy import Connection, make_url, select, text
 from sqlalchemy.orm import Session
 
 from .accounts.models import Account
+from .app_server.exceptions import AppServerDownError
+from .app_server.install import declare_running_apps
 from .apps.loader import load_installed_apps
-from .apps_box.exceptions import BoxDownError
-from .apps_box.install import declare_running_apps
 from .browser.sessions import BrowserSession
 from .chat.bridge import Bridge
 from .chat.channels.base import Channel
 from .database import (
     create_async_engine_from_url,
     create_engine_from_url,
-    get_apps_box_history,
+    get_app_server_history,
     list_migration_histories,
     session_scope,
 )
@@ -351,14 +351,14 @@ async def check_migrations(settings: Settings) -> list[CheckResult]:
             revisions = await (await session.connection()).run_sync(_get_revisions, histories)
         results = []
         if has_apps_database:
-            apps_history = get_apps_box_history(apps_database_url)
+            apps_history = get_app_server_history(apps_database_url)
             apps = create_engine_from_url(apps_database_url)
             with apps.connect() as connection:
                 revisions |= _get_revisions(connection, [apps_history])
             apps.dispose()
             histories.append(apps_history)
         else:
-            results.append(CheckResult("apps_box:migrations", ok=True, detail="no apps database"))
+            results.append(CheckResult("app_server:migrations", ok=True, detail="no apps database"))
         for app_name, version_table, config in histories:
             name = f"{app_name}:migrations" if app_name else "migrations"
             scripts = ScriptDirectory.from_config(config)
@@ -674,7 +674,7 @@ async def check_apps(settings: Settings) -> list[CheckResult]:
     async with _check_engine(settings) as engine, session_scope(engine) as session:
         results: list[CheckResult] = []
         for app in iter_apps():
-            if app.settings_model or app._box_settings:
+            if app.settings_model or app._app_server_settings:
                 try:
                     overrides = await SettingsOverride.list_by_key(session)
                     fields = {
@@ -821,17 +821,19 @@ def main(*, sandbox: bool = False) -> int:
         return 1
     configure_settings(settings)
     try:
-        load_installed_apps(has_apps_box=bool(settings.apps_box_image))
+        load_installed_apps(has_app_server=bool(settings.app_server_image))
     except Exception as error:  # noqa: BLE001 — an app's own import can raise anything
         print(f"✗  load_installed_apps     {error}")
         print()
         print("doctor: could not load the installed apps. Fix them and re-run.")
         return 1
-    box_results = []
-    if settings.apps_box_image:
+    app_server_results = []
+    if settings.app_server_image:
         try:
             declare_running_apps(settings)
-        except BoxDownError as error:
-            box_results = [CheckResult("apps_box", ok=False, detail=f"does not answer: {error}")]
+        except AppServerDownError as error:
+            app_server_results = [
+                CheckResult("app_server", ok=False, detail=f"does not answer: {error}")
+            ]
     results = asyncio.run(run_checks(settings, sandbox=sandbox))
-    return print_results([*box_results, *results])
+    return print_results([*app_server_results, *results])

@@ -23,15 +23,15 @@ from druks.api.errors import add_error_handlers
 from druks.api.runs import router as runs_router
 from druks.api.subjects import router as subjects_router
 from druks.api.transcripts import router as transcripts_router
+from druks.app_server import install as apps_install
+from druks.app_server.actions import configure_apps_engine
+from druks.app_server.constants import RETRY_SOON, STARTING, UNKNOWN_API_PATH
+from druks.app_server.database import set_login_password, set_tables_password
+from druks.app_server.exceptions import AppServerDownError
+from druks.app_server.routes import join_openapi
+from druks.app_server.secrets import router as app_server_secrets_router
 from druks.apps.loader import load, load_installed_apps
 from druks.apps.routes import router as apps_router
-from druks.apps_box import install as apps_install
-from druks.apps_box.actions import configure_apps_engine
-from druks.apps_box.constants import RETRY_SOON, STARTING, UNKNOWN_API_PATH
-from druks.apps_box.database import set_login_password, set_tables_password
-from druks.apps_box.exceptions import BoxDownError
-from druks.apps_box.routes import join_openapi
-from druks.apps_box.secrets import router as apps_box_secrets_router
 from druks.browser.recording_routes import router as browser_recordings_router
 from druks.browser.routes import agent_browser_router
 from druks.browser.routes import router as browser_profiles_router
@@ -131,7 +131,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await connection.run_sync(check_file_tables)
         async with session_scope(app.state.engine) as session:
             await Agent.load_files(session)
-        if settings.apps_box_image:
+        if settings.app_server_image:
             async with app.state.engine.begin() as connection:
                 await connection.run_sync(set_login_password, settings)
                 await connection.run_sync(set_tables_password, settings)
@@ -149,7 +149,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # can change those tables.
         async with session_scope(app.state.engine) as session:
             changed = []
-            # A web with an apps box that it did not reach knows no workflow of a file. The
+            # A web with an app server that it did not reach knows no workflow of a file. The
             # install after the start cancels the runs of the changed ones.
             if not apps_install.is_starting() and await session.scalar(
                 text("SELECT to_regclass('dbos.workflow_status')")
@@ -160,7 +160,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         init_dbos()
         if apps_install.is_starting():
             # DBOS leaves a run where it is when it finds no workflow of its name. With
-            # this, such a run waits for the box that declares its workflow.
+            # this, such a run waits for the app server that declares its workflow.
             async with session_scope(app.state.engine) as session:
                 if await session.scalar(text("SELECT to_regclass('dbos.workflow_status')")):
                     register_live_kinds(await Run.list_live_kinds(session))
@@ -182,11 +182,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 logging.getLogger(__name__).exception(
                     "app %r on_startup failed", registered_app.name
                 )
-        if settings.apps_box_image:
-            # A new box asks web for its secrets, and web answers no request before this
-            # ends. So the check of the box runs beside the first requests. The state
+        if settings.app_server_image:
+            # A new app server asks web for its secrets, and web answers no request before this
+            # ends. So the check of the app server runs beside the first requests. The state
             # keeps the task, which has no other reference.
-            app.state.apps_box_check = asyncio.create_task(apps_install.ensure_box(app))
+            app.state.app_server_check = asyncio.create_task(apps_install.ensure_app_server(app))
 
     try:
         yield
@@ -194,7 +194,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         shutdown()
         if created_engine:
             await created_engine.dispose()
-            if settings.apps_box_image:
+            if settings.app_server_image:
                 await apps_engine.dispose()
         await close_client()
 
@@ -213,7 +213,7 @@ configure_settings(settings)
 setup_logging(settings)
 # This runs before DBOS launches. DBOS spans its workflows on the provider that this sets.
 init_tracing(settings)
-_manifests = load_installed_apps(has_apps_box=bool(settings.apps_box_image))
+_manifests = load_installed_apps(has_app_server=bool(settings.app_server_image))
 
 app = FastAPI(
     title="Druks",
@@ -248,7 +248,7 @@ app.include_router(lessons_router)
 app.include_router(agents_media_router)
 app.include_router(providers_router)
 app.include_router(secrets_router)
-app.include_router(apps_box_secrets_router)
+app.include_router(app_server_secrets_router)
 app.include_router(apps_install.router)
 app.include_router(browser_profiles_router)
 app.include_router(browser_recordings_router)
@@ -272,26 +272,28 @@ app.include_router(transcripts_router, dependencies=_identity_gate)
 app.include_router(files_router, dependencies=_identity_gate)
 app.include_router(chat_sockets_router)
 load(app)
-if settings.apps_box_image:
-    # The documents of the box join the one of web below the names that the tools get, so
-    # the join is in place before ``create_mcp_app``, also when no box is connected yet.
+if settings.app_server_image:
+    # The documents of the app server join the one of web below the names that the tools get, so
+    # the join is in place before ``create_mcp_app``, also when no app server is connected yet.
     join_openapi(app, {})
-    if _box := apps_install.read_box(settings):
+    if _app_server := apps_install.read_app_server(settings):
         try:
-            _box_manifest = apps_install.read_manifest(settings, _box)
-        except BoxDownError as error:
-            # The check after the start connects a box, and each run waits for it.
+            _app_server_manifest = apps_install.read_manifest(settings, _app_server)
+        except AppServerDownError as error:
+            # The check after the start connects an app server, and each run waits for it.
             logging.getLogger(__name__).warning(
-                "The apps box does not answer at the start of Druks: %s", error
+                "The app server does not answer at the start of Druks: %s", error
             )
         else:
-            # The apps of the box that runs, before web builds its tools and DBOS recovers
+            # The apps of the app server that runs, before web builds its tools and DBOS recovers
             # the runs.
-            apps_install.connect_running_box(app, settings, _box, _box_manifest)
+            apps_install.connect_running_app_server(
+                app, settings, _app_server, _app_server_manifest
+            )
             apps_install.set_workflow_files(_manifests)
             apps_install.declare_watchers(_manifests)
 else:
-    # These tasks do the work of an apps box, and each tick saves a row. The import is here
+    # These tasks do the work of an app server, and each tick saves a row. The import is here
     # because load() declares the App class that the tasks need.
     from druks.core import tasks as core_tasks
 
@@ -319,7 +321,7 @@ app.router.routes.append(
 )
 async def api_not_found(path: str) -> None:
     if apps_install.is_starting():
-        # The path can be the route of an app that the apps box declares in a moment.
+        # The path can be the route of an app that the app server declares in a moment.
         raise HTTPException(status_code=503, detail=STARTING, headers=RETRY_SOON)
     raise HTTPException(status_code=404, detail=f"Unknown API path: /api/{path}")
 

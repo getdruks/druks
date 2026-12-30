@@ -31,7 +31,7 @@ from sqlalchemy.orm import (
 )
 
 from druks.accounts.models import Account
-from druks.apps_box.answers import get_retry_position
+from druks.app_server.answers import get_retry_position
 from druks.chat.constants import POST_CANCEL_WORKFLOW
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
@@ -803,8 +803,8 @@ class Run(Base):
         ``get_status_runs`` picks the run, so a subject is open when its status is.
         Cancelled work is not open: the person who cancelled it does not want it back in
         the list."""
-        # The apps box imports the workflows, which import this module.
-        from druks.apps_box.replay import check_runs_are_here  # noqa: PLC0415
+        # The app server imports the workflows, which import this module.
+        from druks.app_server.replay import check_runs_are_here  # noqa: PLC0415
 
         check_runs_are_here()
         status_runs = cls.get_status_runs(workflows, None)
@@ -1333,7 +1333,7 @@ class Run(Base):
         ]
         replacement_children = {}
         step_change = await self.get_step_change()
-        # The steps of a run of the apps box are its calls, ``<kind>.<position>``. Its retry
+        # The steps of a run of the app server are its calls, ``<kind>.<position>``. Its retry
         # calls again, so it also starts again a run that it waited for.
         if calls := [
             step

@@ -22,8 +22,8 @@ from druks.accounts.dependencies import (
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
+from druks.app_server.routes import refuse_settings_without_app_server
 from druks.apps.exceptions import InvalidSettingsError
-from druks.apps_box.routes import refuse_settings_without_box
 from druks.durable.reads import list_active_runs_for_conversation
 from druks.durable.schemas import ActiveRunResponse
 from druks.harnesses.connections import connect_key, connect_subscription, connect_token
@@ -579,7 +579,7 @@ async def connect(
                 "it. The card shows no secret.",
             )
         try:
-            with refuse_settings_without_box(app.name):
+            with refuse_settings_without_app_server(app.name):
                 checked = await app.check_setting(setting.field, setting.value, is_saving=False)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
@@ -931,7 +931,7 @@ async def save_task_setting(
             404, f"The tools card of this message shows no setting {field} of the app {app}."
         )
     try:
-        with refuse_settings_without_box(app):
+        with refuse_settings_without_app_server(app):
             await named_app.override_setting(field, task_setting.value)
             if problems := await named_app.list_settings_problems():
                 raise InvalidSettingsError(app, problems)

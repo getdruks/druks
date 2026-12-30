@@ -199,7 +199,7 @@ async def retry_run(
     message = f"**{label}** started again."
     subject = await run.get_subject()
     if subject:
-        # The class of a row of the apps box is only in the box.
+        # The class of a row of the app server is only in the app server.
         if run.workflow.subject:
             row = await run.workflow.subject.get_or_none(id=subject["id"])
             if not row:

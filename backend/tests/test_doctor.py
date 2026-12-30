@@ -283,7 +283,7 @@ async def test_migrations_read_an_app_history_from_its_own_version_table(
     assert {result.name for result in results} == {
         "migrations",
         "field_notes:migrations",
-        "apps_box:migrations",
+        "app_server:migrations",
     }
     result = _named(results, "field_notes:migrations")
     assert not result.ok
@@ -291,7 +291,7 @@ async def test_migrations_read_an_app_history_from_its_own_version_table(
 
 
 async def test_migrations_pass_without_an_apps_database(tmp_path: Path, doctor_db) -> None:
-    result = _named(await doctor.check_migrations(make_settings(tmp_path)), "apps_box:migrations")
+    result = _named(await doctor.check_migrations(make_settings(tmp_path)), "app_server:migrations")
 
     assert result.ok
     assert result.detail == "no apps database"

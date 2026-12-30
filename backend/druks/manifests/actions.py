@@ -39,10 +39,10 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
+from druks.app_server.calls import current_route_call
+from druks.app_server.replay import get_app_server_call, get_core_refusal
+from druks.app_server.schemas import AgentCopy
 from druks.apps import App
-from druks.apps_box.calls import current_route_call
-from druks.apps_box.replay import get_box_call, get_core_refusal
-from druks.apps_box.schemas import AgentCopy
 from druks.chat.bots.dependencies import get_bot_user
 from druks.chat.dependencies import current_conversation
 from druks.chat.models import Conversation
@@ -946,8 +946,8 @@ async def check_start(
     app = registry.get_app(listener.app) if listener.app else None
     try:
         values = listener._run_input_model.model_validate(given)
-        # The apps box has only copies. Core checks the users and the files at the start.
-        if not get_box_call():
+        # The app server has only copies. Core checks the users and the files at the start.
+        if not get_app_server_call():
             await check_users_and_files(session, app, get_checked_inputs(listener), given)
         fields = listener.records[manifest.record].fields if manifest.record else []
         declarations = [spec.find_declaration(entry, fields) for entry in manifest.inputs]
@@ -1200,7 +1200,7 @@ async def set_timers(
             if time and time > now:
                 timer = {"row_id": row_id, "time": time.astimezone(UTC).isoformat()}
                 kind = f"{app}.{workflow.name}"
-                if call := get_box_call():
+                if call := get_app_server_call():
                     await call.save_action(session, "timer", kind, **timer)
                 else:
                     await enqueue_timer(session, kind, account_id=current_account_id.get(), **timer)
@@ -1333,7 +1333,7 @@ async def check_repositories(values: dict, declarations: dict[str, spec.Entry]) 
     new name of a renamed repository, so a row keeps the name that the events of GitHub
     carry. A repository that GitHub does not find is a 422, and each other answer of
     GitHub is a 502, so the action writes nothing and starts nothing. Core checked the
-    values before a route of the apps box."""
+    values before a route of the app server."""
     if current_route_call.get():
         return values
     checked = dict(values)
@@ -1369,7 +1369,7 @@ async def check_sign_ins(
     ``declarations`` gives the part that types each name. A person gives the login of one
     of their own sign-ins, so nobody names the sign-in of another person.
     A value that names none is a 422 that lists the sign-ins of the caller. Core checked the
-    values before a route of the apps box."""
+    values before a route of the app server."""
     if current_route_call.get():
         return values
     services = registry.service_registry.list_sign_in_services()
@@ -1483,9 +1483,9 @@ async def check_granted_accounts(declarations: abc.Iterable[spec.Entry], values:
 
 
 async def list_public_agents(session: AsyncSession) -> abc.Sequence[Agent | AgentCopy]:
-    """The agents that a field of the type ``agent`` can hold. Core sends them to the apps box
+    """The agents that a field of the type ``agent`` can hold. Core sends them to the app server
     with each call."""
-    if call := get_box_call():
+    if call := get_app_server_call():
         return call.agents
     return await Agent.list_public(session)
 
@@ -1588,7 +1588,7 @@ async def get_user(
 ) -> Account:
     """The account of the user ``username``, which the ``user`` value ``name`` gives. A
     username of no account that signs in, and a user who cannot use ``app``, is a 422. The
-    apps box has no teams. Core checked the user of a route or of a step before."""
+    app server has no teams. Core checked the user of a route or of a step before."""
     if refusal := get_core_refusal("user", name, username):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, refusal)
     account = await Account.get_for_username(session, username)
@@ -1598,7 +1598,7 @@ async def get_user(
             f"'{name}' gives the username '{username}', and no user of Druks has it. Give "
             "the username of a user who can use the app.",
         )
-    if app and not get_box_call() and not await account.can_use_app(app):
+    if app and not get_app_server_call() and not await account.can_use_app(app):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"'{name}' gives the user '{account.username}', who cannot use the app "

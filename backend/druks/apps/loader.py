@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from druks import models, registry, services
+from druks.app_server.packages import list_apps, list_folders, read_record
 from druks.apps import App
-from druks.apps_box.packages import list_apps, list_folders, read_record
 from druks.manifests.check import check_manifests
 from druks.settings import get_settings
 
@@ -33,7 +33,7 @@ def load_installed_apps(
     *,
     folder: Path | None = None,
     errors: dict[str, Exception] | None = None,
-    has_apps_box: bool = False,
+    has_app_server: bool = False,
 ) -> "dict[Path, Manifest]":
     """Fill the apps registry with every installed app and every App file of ``folder``
     that druks.toml leaves enabled. ``folder`` is ``<data_dir>/manifests/`` unless the
@@ -45,9 +45,9 @@ def load_installed_apps(
     secret file of an app names a Secret setting of it. Register each service of
     ``druks.services`` that druks.toml names. An app that fails to load stops this, unless
     the caller passes ``errors``: then the error goes there under the name of the app, and
-    the other apps load. A process calls this once where it starts. With ``has_apps_box``,
+    the other apps load. A process calls this once where it starts. With ``has_app_server``,
     web loads only what stays in core: the apps that ship with Druks, the Service files and
-    the services. The apps box loads the rest. Return the manifest files as the check read
+    the services. The app server loads the rest. Return the manifest files as the check read
     them."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
@@ -62,7 +62,7 @@ def load_installed_apps(
     registry.app_registry.clear()
     registry.workflow_registry.clear()
     registry.instruction_registry.clear()
-    register_enabled_apps(disabled, errors, is_builtin_only=has_apps_box)
+    register_enabled_apps(disabled, errors, is_builtin_only=has_app_server)
     register_enabled_services(
         {slug for slug, table in settings.services.items() if table.get("enabled", True)}
     )
@@ -92,7 +92,7 @@ def load_installed_apps(
         manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Workflow"
     }
     watchers = [manifest for manifest in manifests.values() if manifest.kind == "Watcher"]
-    if has_apps_box:
+    if has_app_server:
         for manifest in manifests.values():
             if manifest.kind == "Service":
                 manifest_loader.declare_service(manifest)
@@ -285,7 +285,7 @@ def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
     dist = app.frontend_dist()
     if dist:
         # /app, not /api: unknown /api/* paths stay JSON 404s.
-        if app.box:
+        if app.app_server:
             # An install removes this route again, and a frontend route of FastAPI stays.
             api.mount(f"/app/{app.name}", StaticFiles(directory=dist))
         else:

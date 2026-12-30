@@ -1,7 +1,7 @@
 import logging
 from zoneinfo import ZoneInfo
 
-from druks.apps_box.actions import delete_expired_receipts, enqueue_remaining
+from druks.app_server.actions import delete_expired_receipts, enqueue_remaining
 from druks.browser.models import BrowserRecording
 from druks.db import db_session
 from druks.durable.constants import STALE_PARKED_FAILURE

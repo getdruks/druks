@@ -3553,7 +3553,7 @@ def check_manifests(
     before it raises, so one ``ManifestError`` holds every refusal of every file. It
     resolves the names and parses the scripts only when each file has the right
     shape. With ``lint``, a finding of ruff or shellcheck in a script is a refusal
-    too. ``package_folders`` holds the files of the packages that only the apps box
+    too. ``package_folders`` holds the files of the packages that only the app server
     installs."""
     refusals = []
     installed = []

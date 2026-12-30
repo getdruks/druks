@@ -4680,12 +4680,14 @@ def test_the_command_prints_a_prompt_and_a_skipped_step(tmp_path, monkeypatch, c
     )
 
 
-def test_an_app_whose_code_only_the_box_has_stops_no_step(tmp_path, monkeypatch, capsys, install):
+def test_an_app_whose_code_only_the_app_server_has_stops_no_step(
+    tmp_path, monkeypatch, capsys, install
+):
     def load(checked, errors) -> None:
         errors["guests"] = ModuleNotFoundError("No module named 'acme_guests'")
 
     monkeypatch.setattr("druks.apps.loader.load_installed_apps", load)
-    monkeypatch.setenv("DRUKS_APPS_BOX_IMAGE", "the image of Druks")
+    monkeypatch.setenv("DRUKS_APP_SERVER_IMAGE", "the image of Druks")
     path = write_manifest(tmp_path, "mailgun.yaml")
 
     run_step(monkeypatch, path, "--step", "look.at", "--account", "ana")

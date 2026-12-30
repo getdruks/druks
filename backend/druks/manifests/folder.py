@@ -1,6 +1,6 @@
 """The files of the manifests folder, as the Workflows page and the Agents page read and
-change them. With no apps box, Druks loads a file only when it starts, so the folder can
-differ from what this process runs. With an apps box, a change of the Workflows page
+change them. With no app server, Druks loads a file only when it starts, so the folder can
+differ from what this process runs. With an app server, a change of the Workflows page
 installs the folder at once."""
 
 import asyncio
@@ -18,8 +18,8 @@ import yaml
 from fastapi import FastAPI
 
 from druks import registry
-from druks.apps_box.constants import INSTALL_LOCK
-from druks.apps_box.packages import list_folders, read_record
+from druks.app_server.constants import INSTALL_LOCK
+from druks.app_server.packages import list_folders, read_record
 from druks.exceptions import ObjectNotFound, ValidationError
 from druks.locks import lock
 from druks.settings import get_settings
@@ -380,12 +380,12 @@ def list_other_changed_files(file_name: str | None = None) -> list[dict] | None:
     """Each file other than ``file_name`` that a save or a delete here puts in use too,
     because the install takes the whole folder: its name as ``file``, and its ``kind``, which
     is None for a file that is gone. A changed App file can change its tables. None with no
-    apps box, where each change waits for the next start of Druks."""
+    app server, where each change waits for the next start of Druks."""
     # The install imports the workflows, and their models import this module.
-    from druks.apps_box import install  # noqa: PLC0415
+    from druks.app_server import install  # noqa: PLC0415
 
     settings = get_settings()
-    if settings.apps_box_image:
+    if settings.app_server_image:
         names = [name for name in install.list_changed_files() if name != file_name]
         held = install.read_files(settings.manifests_dir)
         kinds = {name: get_identity(held[name])[0] for name in names if name in held}
@@ -394,32 +394,32 @@ def list_other_changed_files(file_name: str | None = None) -> list[dict] | None:
 
 async def change_file(api: FastAPI, path: Path, text: str) -> None:
     """Make the file ``path`` of the folder hold ``text``, or remove it with no ``text``.
-    With an apps box, install the folder then, so that Druks runs the change at once. The
+    With an app server, install the folder then, so that Druks runs the change at once. The
     install takes an app that failed before, because no change here repairs an App file.
     An install that fails raises its ``ManifestError`` or ``InstallError`` and leaves the
     file as it was, with its time, which ``update_file`` compares. A cancel after the move to
-    the new box keeps the new file, which that box runs. No other install runs
+    the new app server keeps the new file, which that app server runs. No other install runs
     between the write and the end, so none takes a file that this one puts back. The caller
     holds the lock of the folder."""
     # The install imports the workflows, and their models import this module.
-    from druks.apps_box import install  # noqa: PLC0415
+    from druks.app_server import install  # noqa: PLC0415
 
-    has_box = bool(get_settings().apps_box_image)
-    async with lock(INSTALL_LOCK) if has_box else contextlib.nullcontext():
+    has_app_server = bool(get_settings().app_server_image)
+    async with lock(INSTALL_LOCK) if has_app_server else contextlib.nullcontext():
         kept_file = None
-        if has_box and path.is_file():
+        if has_app_server and path.is_file():
             kept_file = path.read_bytes().decode("utf-8"), path.stat().st_mtime_ns
         if text:
             await asyncio.to_thread(write_file, path, text)
         else:
             path.unlink()
-        if has_box:
-            box = install.read_box(get_settings())
+        if has_app_server:
+            app_server = install.read_app_server(get_settings())
             try:
                 await install.install(api, can_keep_failed_apps=True, has_lock=True)
             except BaseException:
                 # A cancelled request can wait for no thread, so the file goes back here.
-                if install.read_box(get_settings()) != box:
+                if install.read_app_server(get_settings()) != app_server:
                     raise
                 if kept_file:
                     kept_text, changed_at = kept_file

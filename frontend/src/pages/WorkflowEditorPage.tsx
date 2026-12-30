@@ -245,7 +245,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   }
 
   const lineWords = [...badLines].filter(Boolean).map((line) => `line ${line}`)
-  // With an apps box, a save installs the folder at once, with these other changed files.
+  // With an app server, a save installs the folder at once, with these other changed files.
   const otherFiles = check?.otherChangedFiles
   return (<>
     <Page inset className="wf-edit-page" header={

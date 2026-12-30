@@ -32,7 +32,7 @@ jobs:
           load: true
           tags: ghcr.io/getdruks/druks:e2e
           cache-from: type=gha,scope=backend
-      # Drukbox gives the apps box the certificate of the secrets proxy in SECRETS_PROXY_CA,
+      # Drukbox gives the app server the certificate of the secrets proxy in SECRETS_PROXY_CA,
       # and the entrypoint of the image installs it. web never has the variable.
       - name: Check the entrypoint of the image
         run: |

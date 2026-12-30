@@ -105,7 +105,7 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
 
         # The Map page finds the app of a subscriber by its module.
         receiver.__module__ = fn.__module__
-        # The apps box tells core which events the subscriber takes.
+        # The app server tells core which events the subscriber takes.
         receiver.filters = filters  # type: ignore[attr-defined]
         # weak=False: ``receiver`` is a local closure nothing else references, so a
         # weak ref would drop it the moment registration returns.
@@ -122,13 +122,13 @@ async def publish(name: str, /, **kwargs: Any) -> None:
     and the provider redelivers; the durable publish steps (run lifecycle,
     ``announce`` fan-out) enable DBOS retries. Delivery is therefore
     at-least-once — subscribers must be idempotent. The name is the sender, so one
-    receiver of many signals knows which one it got. In the apps box, core publishes the
+    receiver of many signals knows which one it got. In the app server, core publishes the
     signal after the step or the route."""
-    # The apps box imports the workflows, which import this module.
-    from druks.apps_box.replay import get_box_call
+    # The app server imports the workflows, which import this module.
+    from druks.app_server.replay import get_app_server_call
     from druks.db import db_session
 
-    if call := get_box_call():
+    if call := get_app_server_call():
         await call.save_action(db_session(), "announce", name, facts=kwargs)
         return
     with following_event():

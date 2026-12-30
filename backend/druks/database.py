@@ -10,7 +10,7 @@ from sqlalchemy import MetaData, create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy_encrypted_field import configure
 
-from druks.apps_box.database import create_apps_database, open_copies, protect_table
+from druks.app_server.database import create_apps_database, open_copies, protect_table
 from druks.db import db_session
 from druks.models import Base
 from druks.registry import get_app, iter_apps
@@ -38,12 +38,12 @@ def run_migrations(database_url: str, apps_database_url: str) -> None:
     for _, _, config in list_migration_histories(database_url):
         command.upgrade(config, "head")
     if create_apps_database(core, apps):
-        _, version_table, config = get_apps_box_history(apps_database_url)
+        _, version_table, config = get_app_server_history(apps_database_url)
         command.upgrade(config, "head")
         protect_table(apps, version_table)
         open_copies(apps)
-    # With an apps box, an install makes and changes these tables in the apps database.
-    if get_settings().apps_box_image:
+    # With an app server, an install makes and changes these tables in the apps database.
+    if get_settings().app_server_image:
         return
     with core.begin() as connection:
         for app in iter_apps():
@@ -68,15 +68,15 @@ def list_migration_histories(database_url: str):
     return histories
 
 
-def get_apps_box_history(apps_database_url: str):
+def get_app_server_history(apps_database_url: str):
     """The history of the apps database, in the shape of ``list_migration_histories``."""
-    versions = Path(__file__).resolve().parent / "apps_box" / "migrations" / "versions"
+    versions = Path(__file__).resolve().parent / "app_server" / "migrations" / "versions"
     config = Config(str(_ALEMBIC_INI))
     config.set_main_option("version_locations", str(versions))
     config.set_main_option("sqlalchemy.url", apps_database_url)
-    version_table = "alembic_version_apps_box"
+    version_table = "alembic_version_app_server"
     config.attributes["version_table"] = version_table
-    return "apps_box", version_table, config
+    return "app_server", version_table, config
 
 
 def make_app_migration(app_name: str, message: str, database_url: str) -> None:
@@ -150,7 +150,7 @@ def get_app_metadata(app: "type[App]") -> MetaData:
 
 
 # The keys for the encrypted columns in place of those of the settings, while core writes the
-# rows of an app for the apps box.
+# rows of an app for the app server.
 encryption_keys = ContextVar("encryption_keys", default="")
 # Every encrypted column reads its keys from the settings at each use. The
 # HKDF info predates the library and must never change: stored rows carry it.

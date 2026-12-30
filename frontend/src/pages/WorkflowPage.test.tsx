@@ -91,7 +91,7 @@ describe('WorkflowPage', () => {
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
   })
 
-  it('says in the delete dialog what goes live at once with an apps box', async () => {
+  it('says in the delete dialog what goes live at once with an app server', async () => {
     vi.spyOn(api, 'readWorkflow').mockResolvedValue({ ...workflow, otherChangedFiles: [{ file: 'mail.yaml', kind: 'Workflow' }] })
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>

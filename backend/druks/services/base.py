@@ -13,9 +13,9 @@ from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
+from druks.app_server.replay import check_accounts_are_here
 from druks.apps.base import NAME_RE
 from druks.apps.settings import field_kind, field_multiline, get_redacted_problems
-from druks.apps_box.replay import check_accounts_are_here
 from druks.db import db_session
 from druks.durable.datastructures import Subject
 from druks.durable.schemas import SubjectSummary

@@ -86,7 +86,7 @@ describe('WorkflowEditorPage', () => {
     expect(update).toHaveBeenCalledWith('scan.yaml', expected, SAVED.changedAt)
   })
 
-  it('says that a save goes live at once with an apps box, and names the other changed files', async () => {
+  it('says that a save goes live at once with an app server, and names the other changed files', async () => {
     vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: SAMPLE })
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({ ...VALID, otherChangedFiles: [{ file: 'mail.yaml', kind: 'Workflow' }, { file: 'jotter.yaml', kind: 'App' }] })
     renderEditor(<WorkflowEditPage />, '/workflows/edit?file=scan.yaml')

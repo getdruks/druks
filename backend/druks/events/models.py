@@ -143,7 +143,7 @@ class Event(Base):
         recorded key literally; from is inclusive and until is exclusive. Only the
         Activity of ``apps`` matches. The Activity of a row of a class with an
         ``owner_id`` matches only if ``account`` owns the row. When the row is deleted,
-        nobody sees its Activity. The rows of the apps box are not in this database, so the
+        nobody sees its Activity. The rows of the app server are not in this database, so the
         Activity of such a row matches for the account of its run."""
         # The durable package imports this module.
         from druks.durable.models import Run
@@ -163,11 +163,11 @@ class Event(Base):
                         )
                     )
             for workflow in owner.workflows.all():
-                if workflow._box_row and workflow._has_owned_rows():
+                if workflow._app_server_row and workflow._has_owned_rows():
                     statement = statement.where(
                         sa.or_(
                             cls.app != owner.name,
-                            cls.subject_type.is_distinct_from(workflow._box_row["type"]),
+                            cls.subject_type.is_distinct_from(workflow._app_server_row["type"]),
                             cls.payload["run"]
                             .as_string()
                             .in_(
@@ -223,7 +223,7 @@ class Event(Base):
     ) -> None:
         """Record the work identity, the run, and the announced facts in this transaction.
         ``is_feed_only`` marks a fact that is no line of ``SubjectActivity``. ``row_owner``
-        is the only account that sees a row of the apps box, for a line that no run wrote.
+        is the only account that sees a row of the app server, for a line that no run wrote.
         Core cannot read the row to find it."""
         # The durable package imports this module.
         from druks.durable.exceptions import WorkflowError
@@ -258,7 +258,7 @@ class Event(Base):
         """Record a subject's domain fact and notify subscribers, in the session's
         transaction. A failing subscriber rolls the domain change back with it."""
         # The durable package imports this module.
-        from druks.apps_box.replay import get_box_call
+        from druks.app_server.replay import get_app_server_call
         from druks.durable.exceptions import WorkflowError
 
         try:
@@ -269,7 +269,7 @@ class Event(Base):
                 "every app package. Declare it in a module of the app's package, and "
                 "import that module after the App class."
             ) from None
-        if call := get_box_call():
+        if call := get_app_server_call():
             await call.save_action(
                 session,
                 "announce",

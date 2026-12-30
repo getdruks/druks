@@ -82,19 +82,20 @@ above. When the database has a revision that the image does not know, the check
 passes and names the revision. A [rollback](deployment.md#rollback) to an older
 image leaves the database in this state.
 
-The `apps_box:migrations` check covers the database for the apps box. `no apps
-database` is not a failure for an installation without
-[the apps box](deployment.md#the-apps-box). See
-[A Postgres that Compose does not run](deployment.md#a-postgres-that-compose-does-not-run).
+The `app_server:migrations` check covers the database for the app server.
+`no apps database` is not a failure for an installation without [the app
+server](deployment.md#the-app-server). See [A Postgres that Compose does not
+run](deployment.md#a-postgres-that-compose-does-not-run).
 
-The check `apps_box` fails with `does not answer` when no box runs. The report then
-lacks the apps of the box. See [The apps box](#the-apps-box).
+The check `app_server` fails with `does not answer` when no app server runs. The
+report then lacks the apps of the app server. See [The app
+server](#the-app-server).
 
 ### The tables of an App file do not match the file
 
 This section is for an installation with no
-[apps box](deployment.md#the-apps-box). With an apps box, `druks apps install`
-changes the tables.
+[app server](deployment.md#the-app-server). With an app server,
+`druks apps install` changes the tables.
 
 `web` compares the tables of each enabled App file with the file when it
 starts, and changes no table. When they differ, `web` does not start:
@@ -340,10 +341,11 @@ the DBOS system state disappeared or why Druks uses the wrong database.
 
 When Druks starts, it cancels each live run of an App, Workflow or Watcher file
 whose workflow changed or went away since the run started. It cancels the run
-before DBOS can recover it. With [the apps box](deployment.md#the-apps-box), an
-install cancels these runs too. The failure of the run is "The file of the workflow
-changed while it worked". Druks posts the cancel to the chat that started
-the run and updates the status message of the run. Start the workflow again.
+before DBOS can recover it. With [the app server](deployment.md#the-app-server),
+an install cancels these runs too. The failure of the run is "The file of the
+workflow changed while it worked". Druks posts the cancel to the chat that
+started the run and updates the status message of the run. Start the workflow
+again.
 
 Druks also cancels each workflow that the run called with a `uses` step on a
 Workflow file and waits for, when that workflow has not ended. The file of such
@@ -367,8 +369,8 @@ run's ask and tells the person, as for any failed run.
 it keep their results. Druks records the failure only for a run that failed in
 the last day and that nobody retried before then.
 
-With [the apps box](deployment.md#the-apps-box), a run also fails for these reasons
-after an install of a new version of a Python package:
+With [the app server](deployment.md#the-app-server), a run also fails for these
+reasons after an install of a new version of a Python package:
 
 - **"The workflow took another way than before"** means that the new code has another
   operation at a place where the run recorded one. **Retry** starts the run again at
@@ -465,7 +467,7 @@ The Schedules page omits all watchers. Open **Studio → Watchers** as an admin.
 If the watcher says **Paused**, select its row and then **Resume**.
 If it says **Nothing takes its event**, name the event in the `saves` of a
 record or the `onEvent` of a workflow, or subscribe in Python. Then restart Druks,
-or run `druks apps install` with [the apps box](deployment.md#the-apps-box).
+or run `druks apps install` with [the app server](deployment.md#the-app-server).
 See [A Watcher file](manifest-files.md#a-watcher-file).
 
 ### A watcher polls nobody
@@ -499,23 +501,24 @@ it on the host of the install, in the folder of `druks.toml`, or set
 `DRUKS_CONFIG` to its path. A check without `--step` needs no install. See
 [Try one step](manifest-files.md#try-one-step).
 
-## The apps box
+## The app server
 
-These apply to an installation with [the apps box](deployment.md#the-apps-box).
-Some features work only without it. See
-[What the apps box does not run](deployment.md#what-the-apps-box-does-not-run).
+These apply to an installation with [the app
+server](deployment.md#the-app-server). Some features work only without it. See
+[What the app server does not
+run](deployment.md#what-the-app-server-does-not-run).
 
 ### "Druks is starting its apps. Try again in a moment."
 
-`web` started and is not connected to its apps box yet. It connects in the first
-seconds, or starts a new box, which takes about as long as `druks apps install`.
-If the answer stays, read the log of `web`:
+`web` started and is not connected to its app server yet. It connects in the first
+seconds, or starts a new app server, which takes about as long as
+`druks apps install`. If the answer stays, read the log of `web`:
 
 ```bash
-docker compose logs web | grep "apps box"
+docker compose logs web | grep "app server"
 ```
 
-"Druks could not connect an apps box" is followed by the reason. Fix it, then
+"Druks could not connect an app server" is followed by the reason. Fix it, then
 run `docker compose exec web druks apps install`.
 
 ### `druks apps install` refuses
@@ -524,12 +527,12 @@ The command prints the reason, and the apps run as before:
 
 - **A line that starts with a file name** is a refusal of the check. Fix the
   file. `druks check manifest` shows the same lines.
-- **"The app … does not load in the apps box"** names an app whose code or files
-  the box cannot load, with the error. An app with a `@task` is one such case:
-  the box runs no task. Use a `Workflow`. See the
-  [other cases](deployment.md#what-the-apps-box-does-not-run). To run the other apps
-  without it, set `enabled = false` under its `[apps.<name>]` in `druks.toml`, then
-  restart `web`.
+- **"The app … does not load in the app server"** names an app whose code or files
+  the app server cannot load, with the error. An app with a `@task` is one such
+  case: the app server runs no task. Use a `Workflow`. See the [other
+  cases](deployment.md#what-the-app-server-does-not-run). To run the other apps
+  without it, set `enabled = false` under its `[apps.<name>]` in `druks.toml`,
+  then restart `web`.
 - **"The App file … changes the type of the field …"**, and each other line
   about a table, is the refusal of
   [the tables of an App file](manifest-files.md#install-an-app-file).
@@ -549,10 +552,10 @@ The command prints the reason, and the apps run as before:
   the log of `druks init-db` gives the SQL for an administrator.
 - **"Git cannot get the commit …"** is followed by the error of Git. Make sure that
   the commit is pushed. A private repository needs `--token-stdin`.
-- **"The apps box cannot build the package"**, **"The apps box cannot install the
-  packages"** and **"The apps box cannot download the dependencies of the
-  packages"** are followed by the error of the tool. See the rules for
-  [a Python package](deployment.md#install-a-python-package).
+- **"The app server cannot build the package"**, **"The app server cannot
+  install the packages"** and **"The app server cannot download the dependencies
+  of the packages"** are followed by the error of the tool. See the rules for [a
+  Python package](deployment.md#install-a-python-package).
 - **"The migrations of the app … do not fit its tables"** means that the commit does
   not have the revision of the tables. Install a newer commit.
 - **"The migrations of the app … cannot become SQL"** names a migration that reads the
@@ -562,21 +565,21 @@ The command prints the reason, and the apps run as before:
   fit, or by an encrypted value that no key in `secrets_key` opens. A link can also fail
   for [two tables that link each other](deployment.md#the-tables-of-a-python-app). The
   rows are still in `druks`.
-- **"The new apps box did not answer in 90 seconds"** means that Drukbox started
-  no box, or that the box stopped. `docker compose logs drukbox` shows the end of
-  the log of the box.
-- **"This installation has no apps box"** means that `DRUKS_APPS_BOX_IMAGE` is
-  empty. See [The apps box](deployment.md#the-apps-box).
+- **"The new app server did not answer in 90 seconds"** means that Drukbox started
+  no app server, or that the app server stopped. `docker compose logs drukbox`
+  shows the end of the log of the app server.
+- **"This installation has no app server"** means that `DRUKS_APP_SERVER_IMAGE` is
+  empty. See [The app server](deployment.md#the-app-server).
 
 ### An install went live, and the log of `web` has an error
 
-`web` uses the new box. The command does not print these errors:
+`web` uses the new app server. The command does not print these errors:
 
-- **"web uses the new apps box, but did not update all of its tools …"** is followed
-  by the error. Fix it, then run `druks apps install` again.
-- **"Druks did not delete the host …"** means that the box of before still runs. See
-  step 4 of [Turn the apps box off](deployment.md#turn-the-apps-box-off), and use the
-  host of the message.
+- **"web uses the new app server, but did not update all of its tools …"** is
+  followed by the error. Fix it, then run `druks apps install` again.
+- **"Druks did not delete the host …"** means that the app server of before
+  still runs. See step 4 of [Turn the app server
+  off](deployment.md#turn-the-app-server-off), and use the host of the message.
 
 ## An app does not load
 

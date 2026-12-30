@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from fastapi import APIRouter
 
     from druks.accounts.models import Account
-    from druks.apps_box.client import BoxClient
+    from druks.app_server.client import AppServerClient
     from druks.chat.bots.base import Bot
     from druks.doctor import CheckResult
     from druks.durable.datastructures import Subject
@@ -158,23 +158,23 @@ class App:
     # Druks sets this on the app that it makes from an App file. ``druks init-db`` then
     # makes the tables of its records, because such an app has no migrations.
     has_app_file: ClassVar[bool] = False
-    # The App file, when this process loaded it. The file of an app of the apps box is only
-    # in the box.
+    # The App file, when this process loaded it. The file of an app of the app server is only
+    # in the app server.
     manifest: "ClassVar[spec.App | None]" = None
-    # The apps box that runs the code of the app. None for an app that runs in web.
-    box: "ClassVar[BoxClient | None]" = None
-    # For an app of the apps box: the events for which a watcher polls a sign-in that lists
+    # The app server that runs the code of the app. None for an app that runs in web.
+    app_server: "ClassVar[AppServerClient | None]" = None
+    # For an app of the app server: the events for which a watcher polls a sign-in that lists
     # the app, as ``manifests.steps.list_sign_in_events`` says, and the events of its Python
     # subscribers.
-    _box_sign_in_events: ClassVar[Sequence[str]] = ()
-    _box_subscriber_events: ClassVar[Sequence[str]] = ()
-    # The fields of its settings, whose class is only in the box, as ``SettingsFieldResponse``
-    # has them.
-    _box_settings: ClassVar[Sequence[dict]] = ()
+    _app_server_sign_in_events: ClassVar[Sequence[str]] = ()
+    _app_server_subscriber_events: ClassVar[Sequence[str]] = ()
+    # The fields of its settings, whose class is only in the app server, as
+    # ``SettingsFieldResponse`` has them.
+    _app_server_settings: ClassVar[Sequence[dict]] = ()
     # The types of the values that the forms of its App file ask for.
-    _box_form_types: ClassVar[Sequence[str]] = ()
+    _app_server_form_types: ClassVar[Sequence[str]] = ()
     # When an install changed the code of the app. None when no install did.
-    _box_changed_at: ClassVar[datetime | None] = None
+    _app_server_changed_at: ClassVar[datetime | None] = None
     # The app's declared ``Settings`` inner class, if it has one. It holds the values
     # that the operator sets for the app itself, not for one of its workflows. It
     # has the same role as the ``Settings`` of a workflow.
@@ -239,11 +239,11 @@ class App:
     @classmethod
     async def settings(cls) -> AppSettings:
         """The app's settings. A field takes its secret file's value, else the operator's
-        override, else its default. In the apps box, core sent the overrides, and only those of
+        override, else its default. In the app server, core sent the overrides, and only those of
         the app that it called. Raises ``TypeError`` when the app declares no
         ``Settings``. Raises ``ValueError`` without the refused value when the settings
         refuse a value."""
-        from druks.apps_box.replay import get_box_call
+        from druks.app_server.replay import get_app_server_call
         from druks.db import db_session
         from druks.user_settings.models import SettingsOverride
 
@@ -252,7 +252,7 @@ class App:
             raise TypeError(
                 f"app {cls.name!r} declares no Settings. Declare a Settings class on the app."
             )
-        if call := get_box_call():
+        if call := get_app_server_call():
             overrides = call.get_overrides(cls.name)
             values = {
                 name: overrides.get(name, field.default)
@@ -299,8 +299,8 @@ class App:
 
         model = cls.settings_model
         # Empty for an app that runs in web.
-        in_box = [described["name"] for described in cls._box_settings]
-        if field not in (in_box or (model.model_fields if model else ())):
+        in_app_server = [described["name"] for described in cls._app_server_settings]
+        if field not in (in_app_server or (model.model_fields if model else ())):
             raise ValueError(
                 f"{cls.name} has no setting {field!r}. Set a field that its Settings declares."
             )
@@ -318,8 +318,8 @@ class App:
             cls.name,
             field,
             value,
-            # The box loads no app with a secret setting.
-            is_secret=not in_box and field_kind(model.model_fields[field]) == "secret",
+            # The app server loads no app with a secret setting.
+            is_secret=not in_app_server and field_kind(model.model_fields[field]) == "secret",
         )
 
     @classmethod
@@ -328,8 +328,8 @@ class App:
         settings do not take it beside the saved values. At a save, also when a live
         ``Choices`` does not list it: the choices can depend on another setting, which a
         person saves first."""
-        if cls.box:
-            return await cls._ask_box("value", field=field, value=value, is_saving=is_saving)
+        if cls.app_server:
+            return await cls._ask_app_server("value", field=field, value=value, is_saving=is_saving)
         model = cls.settings_model
         value = coerce_setting_value(model, field, value)
         current = (await cls.settings()).model_dump()
@@ -343,8 +343,8 @@ class App:
     @classmethod
     async def list_settings_problems(cls) -> dict[str, str]:
         """What ``clean()`` says about the saved settings, by field."""
-        if cls.box:
-            return await cls._ask_box("problems")
+        if cls.app_server:
+            return await cls._ask_app_server("problems")
         return (await cls.settings()).clean()
 
     @classmethod
@@ -352,19 +352,19 @@ class App:
         """The choices that each live ``Choices`` of the settings lists, by field."""
         from druks.user_settings.reads import list_live_choices
 
-        if cls._box_settings:
-            return await cls._ask_box("choices")
+        if cls._app_server_settings:
+            return await cls._ask_app_server("choices")
         return await list_live_choices(cls.settings_model) if cls.settings_model else {}
 
     @classmethod
-    async def _ask_box(cls, asks: str, **question):
-        """What the code of the app in the apps box says about its settings, with the values
+    async def _ask_app_server(cls, asks: str, **question):
+        """What the code of the app in the app server says about its settings, with the values
         that an operator saved."""
         from druks.db import db_session
         from druks.user_settings.models import SettingsOverride
 
         overrides = await SettingsOverride.get_app_overrides(db_session(), cls.name)
-        return await cls.box.ask_app_settings(cls.name, overrides, asks, **question)
+        return await cls.app_server.ask_app_settings(cls.name, overrides, asks, **question)
 
     @classmethod
     async def get_cached(cls, key: str):
@@ -424,8 +424,8 @@ class App:
     def get_change_since(cls, asked_at: datetime) -> datetime | None:
         """When the code of the app changed, if that was after ``asked_at``, the time of a
         question. The answer then goes to other code than the code that asked."""
-        if cls._box_changed_at and cls._box_changed_at > asked_at:
-            return cls._box_changed_at
+        if cls._app_server_changed_at and cls._app_server_changed_at > asked_at:
+            return cls._app_server_changed_at
         return None
 
     @classmethod
@@ -795,8 +795,8 @@ class App:
         from fastapi.responses import JSONResponse
 
         from druks.accounts.models import Account
-        from druks.apps_box.calls import current_route_call
-        from druks.apps_box.exceptions import NotInAppsBoxError
+        from druks.app_server.calls import current_route_call
+        from druks.app_server.exceptions import NotInAppServerError
         from druks.db import db_session
         from druks.ui import Action, EmptyState, Link, Page
 
@@ -810,7 +810,7 @@ class App:
                 page = await declaration.function(**parameters)
             except ObjectNotFound as error:
                 return Page(str(error), blocks=[EmptyState(str(error), controls=controls)])
-            except NotInAppsBoxError as error:
+            except NotInAppServerError as error:
                 reason = str(error).removesuffix(".")
                 raise PageReadError(cls.name, declaration.name, reason) from error
             except Exception as error:
@@ -831,7 +831,7 @@ class App:
             session = db_session()
             account = await Account.get_current(session)
             if current_route_call.get():
-                from druks.apps_box.requests import mark_page
+                from druks.app_server.requests import mark_page
 
                 context = await mark_page(cls, page, account)
             else:

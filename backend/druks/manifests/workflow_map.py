@@ -56,8 +56,8 @@ async def list_files_by_service() -> dict[str, set[str]]:
 
 def list_subscriptions(app: type[App], events: Iterable[str]) -> set[str]:
     """Those of ``events`` that a Python subscriber of ``app`` takes."""
-    if app.box:
-        return set(app._box_subscriber_events).intersection(events)
+    if app.app_server:
+        return set(app._app_server_subscriber_events).intersection(events)
     return {
         name
         for name in events

@@ -238,7 +238,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
                 // The dialog closes first, so that the page shows an error of the delete.
                 () => {
                   remove.current!.close()
-                  // With an apps box, the delete installs the folder, which takes seconds.
+                  // With an app server, the delete installs the folder, which takes seconds.
                   setIsDeleting(true)
                   return api.deleteWorkflowFile(workflow.file!).finally(() => setIsDeleting(false))
                 },

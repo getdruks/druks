@@ -153,7 +153,7 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
     @classmethod
     async def get_current(cls, session: AsyncSession) -> "Account | None":
         """The account of the request or workflow. A system call can have no account. In the
-        apps box it has only the columns that core sent."""
+        app server it has only the columns that core sent."""
         if account_id := current_account_id.get():
             return await session.get(cls, account_id)
 
@@ -273,8 +273,8 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
 
 
 def _check_accounts_are_here(read: str) -> None:
-    # The apps box imports the workflows, which import this module.
-    from druks.apps_box.replay import check_accounts_are_here  # noqa: PLC0415
+    # The app server imports the workflows, which import this module.
+    from druks.app_server.replay import check_accounts_are_here  # noqa: PLC0415
 
     check_accounts_are_here(read)
 

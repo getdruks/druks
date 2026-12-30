@@ -1,6 +1,6 @@
-"""A web process that has the apps of a box in its own process and its own database, so that a
-test can compare its answers and its tools with what the box gives. It reads JSON from its
-input."""
+"""A web process that has the apps of an app server in its own process and its own database, so
+that a test can compare its answers and its tools with what the app server gives. It reads JSON
+from its input."""
 
 import asyncio
 import json
@@ -34,8 +34,8 @@ def make_api() -> FastAPI:
 
 
 async def main(files: dict, rows_url: str, paths: list[str], headers: dict) -> dict:
+    from druks.app_server.loader import load_files
     from druks.apps.loader import mount
-    from druks.apps_box.loader import load_files
     from druks.database import configure_session, create_engine_from_url
     from druks.durable.engine import configure_engine, get_dbos_client
     from druks.manifests.actions import get_workflow_routes
@@ -51,7 +51,7 @@ async def main(files: dict, rows_url: str, paths: list[str], headers: dict) -> d
     settings = Settings(identity={"mode": "header", "header": identity_header})
     configure_settings(settings)
     load_files(files, [])
-    # The box leaves an app out that does not load.
+    # The app server leaves an app out that does not load.
     app_registry._items.pop("broken_import")
     url = settings.database_url.get_secret_value()
 

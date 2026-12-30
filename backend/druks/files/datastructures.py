@@ -33,8 +33,8 @@ def get_url_signature(file_id: str, expires: int) -> str:
 
 
 def _check_contents_are_here() -> None:
-    # The apps box imports the workflows, which import this module.
-    from druks.apps_box.replay import check_contents_are_here  # noqa: PLC0415
+    # The app server imports the workflows, which import this module.
+    from druks.app_server.replay import check_contents_are_here  # noqa: PLC0415
 
     check_contents_are_here()
 
@@ -149,7 +149,7 @@ class File:
     def get_signed_url(self) -> str:
         """A link that opens this file with no sign-in, for ``SIGNED_URL_LIFETIME``. A step
         gives it to a provider that reads the file from its address."""
-        # The key of the box is another one, so its signature would open nothing.
+        # The key of the app server is another one, so its signature would open nothing.
         _check_contents_are_here()
         base = get_settings().urls.webhook_base
 

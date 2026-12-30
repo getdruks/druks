@@ -53,8 +53,8 @@ runs, [connect an organization](#connect-an-organization).
 3. Select **Postiz**, then **The figures of a published Postiz post are due**.
 4. Add a step. For example, ask an agent to compare the figures with the
    earlier result of the same post.
-5. Save the workflow. Without [the apps box](/deployment#the-apps-box), restart
-   Druks.
+5. Save the workflow. Without [the app server](/deployment#the-app-server),
+   restart Druks.
 
 For each field of `postiz.result_due` that a step reads, the editor adds an
 optional input.

@@ -53,12 +53,12 @@ async def test_the_roster_says_which_app_druks_made_from_an_app_file(manifests, 
     assert roster["field_notes"]["hasAppFile"] is False
 
 
-def test_a_web_with_an_apps_box_leaves_each_app_that_does_not_ship_with_druks_to_the_box(
+def test_a_web_with_an_app_server_leaves_each_app_that_does_not_ship_with_druks_to_the_app_server(
     manifests, declared_services
 ):
     (manifests / "peer-list.yaml").write_text(PEER_LIST)
 
-    files = loader.load_installed_apps(has_apps_box=True)
+    files = loader.load_installed_apps(has_app_server=True)
 
     names = {app.name for app in iter_apps()}
     assert not names & {"peer_list", "field_notes"}

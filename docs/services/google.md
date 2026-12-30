@@ -66,8 +66,8 @@ Gmail card.
 3. Select **Gmail**, then **A new email arrives**.
 4. Add a step. For example, ask an agent to classify an invoice from the
    subject and snippet.
-5. Save the workflow. Without [the apps box](/deployment#the-apps-box), restart
-   Druks.
+5. Save the workflow. Without [the app server](/deployment#the-app-server),
+   restart Druks.
 6. As the mailbox owner, sign in to Gmail under **Settings → Connections**. If your sign-in lacks `gmail.read`, the scope `gmail.readonly`,
    reconnect it.
 7. Allow the workflow on that sign-in.
@@ -118,13 +118,14 @@ a copy that reads the label `INBOX`:
    with: {label: INBOX}
    ```
 
-4. Save the copy. Without [the apps box](/deployment#the-apps-box), restart Druks.
+4. Save the copy. Without [the app server](/deployment#the-app-server), restart
+   Druks.
 
 The copy has the name and the event of the watcher of Gmail, so it replaces
 that watcher and goes on from its saved position. To get the watcher of Gmail
 back, delete the file of the copy in `<DRUKS_DATA_DIR>/manifests/` on the
 server. Then restart Druks, or run
-`druks apps install` with [the apps box](/deployment#the-apps-box). See
+`druks apps install` with [the app server](/deployment#the-app-server). See
 [A Watcher file](/manifest-files#a-watcher-file).
 
 ### Watch one label
@@ -133,9 +134,9 @@ The watcher of Gmail gives each new mail one time, when the mailbox receives
 it. To start a run for each mail that gets a label, also a mail that arrived
 before, put this Watcher file in `<DRUKS_DATA_DIR>/manifests/` on the server.
 Then restart Druks, or run
-`druks apps install` with [the apps box](/deployment#the-apps-box). It has a name
-and an event of its own, so it runs next to the watcher of Gmail.
-`label` is the name of a label or its ID.
+`druks apps install` with [the app server](/deployment#the-app-server). It has a
+name and an event of its own, so it runs next to the watcher of Gmail. `label`
+is the name of a label or its ID.
 
 ```yaml
 apiVersion: druks/v1
@@ -325,8 +326,8 @@ Google Drive card.
 2. In **Start → How it starts**, select **When something happens in a service**.
 3. Select **Google Drive**, then **A new file is added**.
 4. Add a step. For example, ask an agent to sort a receipt by its name.
-5. Save the workflow. Without [the apps box](/deployment#the-apps-box), restart
-   Druks.
+5. Save the workflow. Without [the app server](/deployment#the-app-server),
+   restart Druks.
 6. As the owner of the Drive, sign in to Google Drive under **Settings → Connections**. If your sign-in lacks `google_drive.read`, the
    scope `drive.readonly`, reconnect it.
 7. Allow the workflow on that sign-in.
@@ -367,9 +368,9 @@ runs:
 The watcher of Druks gives the new files of the whole Drive of each sign-in.
 To keep the files of one folder, put this Watcher file in
 `<DRUKS_DATA_DIR>/manifests/`. Then restart Druks, or run
-`druks apps install` with [the apps box](/deployment#the-apps-box). It emits the
-same event, so it replaces the watcher of Druks. `folder` is the
-name of a folder or its ID.
+`druks apps install` with [the app server](/deployment#the-app-server). It emits
+the same event, so it replaces the watcher of Druks. `folder` is the name of a
+folder or its ID.
 
 ```yaml
 apiVersion: druks/v1
@@ -431,7 +432,7 @@ See [A Watcher file](/manifest-files#a-watcher-file).
 `google_drive.get_file_metadata` and `google_drive.get_file_content` take the ID of a
 file in `file_id`. Both calls need `google_drive.read` for a file that the person
 can open. For a file that the OAuth client made, `google_drive.files` also
-works. The calls use the sign-in on the app server. No box gets the token.
+works. The calls use the sign-in in `web`. No box gets the token.
 
 In this App file, `owner` is a `user` field and `asset` is a `file` field.
 The step saves the file and its checksum only when the checksum changes.
@@ -496,8 +497,8 @@ Google Calendar card.
 3. Select **Google Calendar**, then **A new event is added**.
 4. Add a step. For example, ask an agent to prepare a brief for a meeting
    with a customer.
-5. Save the workflow. Without [the apps box](/deployment#the-apps-box), restart
-   Druks.
+5. Save the workflow. Without [the app server](/deployment#the-app-server),
+   restart Druks.
 6. As the owner of the calendar, sign in to Google Calendar under **Settings → Connections**. If your sign-in lacks `google_calendar.read`, the
    scope `calendar.events.owned.readonly`, reconnect it.
 7. Allow the workflow on that sign-in.

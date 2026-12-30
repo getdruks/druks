@@ -26,7 +26,7 @@ class BodyEntry:
 
 @dataclass(frozen=True)
 class EventSignIn:
-    """The sign-in that the event of a watcher names, as plain values: the apps box has no
+    """The sign-in that the event of a watcher names, as plain values: the app server has no
     sign-ins, so core sends it these. A run can start on it, or on one item of it."""
 
     id: str

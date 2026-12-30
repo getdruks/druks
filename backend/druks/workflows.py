@@ -56,6 +56,10 @@ from druks.accounts.context import (
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.models import Agent
+from druks.app_server.calls import current_route_call
+from druks.app_server.errors import dump_error
+from druks.app_server.replay import Replay, current_replay, get_app_server_call
+from druks.app_server.schemas import Question, SavedFile
 from druks.apps.installed import resolve_app
 from druks.apps.settings import (
     coerce_setting_value,
@@ -63,10 +67,6 @@ from druks.apps.settings import (
     validate_setting_override,
     validate_settings_declaration,
 )
-from druks.apps_box.calls import current_route_call
-from druks.apps_box.errors import dump_error
-from druks.apps_box.replay import Replay, current_replay, get_box_call
-from druks.apps_box.schemas import Question, SavedFile
 from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.enums import BrowserClient
 from druks.browser.exceptions import BrowserProfileNeededError
@@ -264,9 +264,9 @@ class Cause(NamedTuple):
     is_unattended: bool
 
 
-# The run that published the event that core gives to the apps box now. It has no
+# The run that published the event that core gives to the app server now. It has no
 # ``current_workflow``, because the run itself does not go on there. Without it, each start
-# counts as the first of its chain, and a chain of runs through the box never stops.
+# counts as the first of its chain, and a chain of runs through the app server never stops.
 current_cause: ContextVar[Cause | None] = ContextVar("current_cause", default=None)
 # True while a @step body runs. That step already memoizes an agent run inside it. Such
 # a run does not wrap itself again. Outside a step, an agent run wraps itself in a step.
@@ -319,25 +319,25 @@ _GATE_CLEARED = {"input_gate": None, "input_request": None}
 
 
 def _get_replay(operation: str) -> Replay | None:
-    """The call that the apps box answers, for an ``operation`` that only core can do. None
+    """The call that the app server answers, for an ``operation`` that only core can do. None
     in web, which does the operation itself."""
     replay = current_replay.get()
     if replay and _in_step.get():
         raise WorkflowError(
-            f"{operation} cannot run in a @step or in run() of an app in the apps box, because "
+            f"{operation} cannot run in a @step or in run() of an app in the app server, because "
             "Druks does it between two steps. Call it in run_multistep(), outside every @step."
         )
     return replay
 
 
 async def _tell_core(operation: str, name: str, **fields) -> bool:
-    """In the apps box, let core do the ``operation``: at once for a body, and after the
+    """In the app server, let core do the ``operation``: at once for a body, and after the
     call for a @step and for a route. False in web, which does the operation itself."""
     replay = current_replay.get()
     if replay and not _in_step.get():
         await replay.ask_core(operation, name, **fields)
         return True
-    if call := get_box_call():
+    if call := get_app_server_call():
         await call.save_action(db_session(), operation, name, **fields)
     return bool(call)
 
@@ -394,7 +394,7 @@ class _DeclaredSubject:
                     return run.__dict__["subject"]
                 if run._subject:
                     if current_replay.get() and not _in_step.get():
-                        # The apps box runs the body again at each call. A row that changed
+                        # The app server runs the body again at each call. A row that changed
                         # would send it another way than its history.
                         raise SessionNotBoundError
                     async with bound_session():
@@ -549,7 +549,7 @@ class Gate(BaseModel):
 
         async def _on_wait() -> None:
             # on_wait is real IO. It tells a person. It gets its own checkpointed step
-            # with a DB session. In the apps box it can ask core for nothing.
+            # with a DB session. In the app server it can ask core for nothing.
             token = _in_step.set(bool(replay))
             try:
                 async with step_session():
@@ -699,7 +699,7 @@ async def _park(
 ) -> GateReply:
     # The shared core of a park. A park lasts days. The park reaps the warm VM. It then
     # suspends on the gate's channel until Run.resume answers it. It takes the gate by name,
-    # because the class of a gate of the apps box is not in web.
+    # because the class of a gate of the app server is not in web.
     await workflow._reap_run()
     is_in_app = input_request and input_request.get("presentation") == "in_app"
     if is_in_app and (approver := input_request.get("approver")):
@@ -1489,23 +1489,23 @@ class Workflow:
     # a file.
     _max_depth: ClassVar[int] = 0
     # The type of each input that names a user, a file or a sign-in, for a workflow of a file
-    # whose steps run in the apps box. Core checks the users and the files at a start, and
-    # sends the box a copy of each row that an input names.
+    # whose steps run in the app server. Core checks the users and the files at a start, and
+    # sends the app server a copy of each row that an input names.
     _checked_inputs: ClassVar[dict[str, str]] = {}
-    # What core knows of the ``subject`` of a workflow of the apps box, whose class is only in
-    # the box: its ``type``, its ``label``, and whether it ``has_owner``, the only account that
-    # sees it.
-    _box_row: ClassVar[dict | None] = None
-    # What core shows of the file of a workflow of the apps box, which is only in the box: its
-    # ``label``, its ``description``, the slug of its saved ``agent``, its ``steps``, and its
-    # ``text_outputs``. None for a workflow of Python code.
-    _box_file: ClassVar[dict | None] = None
-    # For the workflow of a Workflow file in the apps box: the events for which a watcher polls
+    # What core knows of the ``subject`` of a workflow of the app server, whose class is only in
+    # the app server: its ``type``, its ``label``, and whether it ``has_owner``, the only
+    # account that sees it.
+    _app_server_row: ClassVar[dict | None] = None
+    # What core shows of the file of a workflow of the app server, which is only in the app
+    # server: its ``label``, its ``description``, the slug of its saved ``agent``, its
+    # ``steps``, and its ``text_outputs``. None for a workflow of Python code.
+    _app_server_file: ClassVar[dict | None] = None
+    # For the workflow of a Workflow file in the app server: the events for which a watcher polls
     # a sign-in that lists the file.
-    _box_sign_in_events: ClassVar[Sequence[str]] = ()
-    # The fields of the ``Settings`` of a workflow in the apps box, as the Settings page shows
+    _app_server_sign_in_events: ClassVar[Sequence[str]] = ()
+    # The fields of the ``Settings`` of a workflow in the app server, as the Settings page shows
     # them.
-    _box_settings: ClassVar[Sequence[dict]] = ()
+    _app_server_settings: ClassVar[Sequence[dict]] = ()
     # The names of the text answers of the steps of a workflow of a file.
     text_answers: ClassVar[list[str]] = []
 
@@ -2070,7 +2070,7 @@ class Workflow:
         if replay := current_replay.get():
             if replay.call.run.kind != cls.kind:
                 raise WorkflowError(
-                    f"The settings of {cls.kind} are not available here: the apps box has only "
+                    f"The settings of {cls.kind} are not available here: the app server has only "
                     f"those of {replay.call.run.kind}, the workflow of this run."
                 )
             return cls._fill_settings(replay.call.settings)
@@ -2105,9 +2105,9 @@ class Workflow:
         """Save an operator's override of one setting. ``None`` removes the override. The
         declared default then applies. Raises ``ValueError``, which the API answers with
         422. Druks checks the two schedule settings here and not against ``Settings``,
-        because they are beside ``every``. The apps box checks a setting of its workflow."""
+        because they are beside ``every``. The app server checks a setting of its workflow."""
         # Empty for a workflow that runs in web.
-        in_box = [described["name"] for described in cls._box_settings]
+        in_app_server = [described["name"] for described in cls._app_server_settings]
         if cls.every and field in ("schedule", "schedule_enabled"):
             # ast-grep-ignore: rule-2 -- None removes the override; an empty cron is invalid.
             if field == "schedule" and value is not None and not croniter.is_valid(str(value)):
@@ -2120,15 +2120,15 @@ class Workflow:
                 raise ValueError(
                     f"schedule_enabled must be a bool, not {value!r}. Send true or false."
                 )
-        elif field not in (in_box or cls.Settings.model_fields):
+        elif field not in (in_app_server or cls.Settings.model_fields):
             raise ValueError(
                 f"{cls.kind} has no setting {field!r}. Set a field that its Settings declares."
             )
         # ast-grep-ignore: rule-2 -- None removes an override; false or empty values can set it.
         elif value is not None:
             overrides = await SettingsOverride.get_workflow_overrides(db_session(), cls.kind)
-            if in_box:
-                value = await cls.box.check_setting(cls.kind, overrides, field, value)
+            if in_app_server:
+                value = await cls.app_server.check_setting(cls.kind, overrides, field, value)
             else:
                 value = cls._check_setting(overrides, field, value)
         await SettingsOverride.set_workflow_setting(
@@ -2139,8 +2139,8 @@ class Workflow:
     def _has_owned_rows(cls) -> bool:
         """Whether each row that the workflow works on belongs to one account, and only that
         account sees the runs on it."""
-        if cls._box_row:
-            return cls._box_row["has_owner"]
+        if cls._app_server_row:
+            return cls._app_server_row["has_owner"]
         # A SQL expression has no truth value.
         # ast-grep-ignore: rule-2
         return bool(cls.subject) and cls.subject.owner_id is not None
@@ -2148,7 +2148,7 @@ class Workflow:
     @classmethod
     def _get_row_type(cls) -> str:
         """The subject type of the rows that the workflow works on."""
-        return cls._box_row["type"] if cls._box_row else cls.subject.subject_type
+        return cls._app_server_row["type"] if cls._app_server_row else cls.subject.subject_type
 
     @classmethod
     def _validate_subject(cls, subject: "Subject | StoredSubject | None") -> None:
@@ -2344,8 +2344,8 @@ class Workflow:
         kind in words."""
         if cls.manifest:
             return cls.manifest.get_label()
-        if cls._box_file:
-            return cls._box_file["label"]
+        if cls._app_server_file:
+            return cls._app_server_file["label"]
         return get_display_label(cls.kind)
 
     @classmethod
@@ -2355,8 +2355,8 @@ class Workflow:
         nothing."""
         if cls.manifest and cls.manifest.record:
             return cls.records[cls.manifest.record].get_label()
-        if cls._box_row:
-            return cls._box_row["label"]
+        if cls._app_server_row:
+            return cls._app_server_row["label"]
         if cls.subject:
             return get_display_label(cls.subject.subject_type)
 
@@ -2365,7 +2365,7 @@ class Workflow:
         """The slug of the saved agent that the file of the workflow names, if it does."""
         if cls.manifest:
             return cls.manifest.agent
-        return cls._box_file["agent"] if cls._box_file else None
+        return cls._app_server_file["agent"] if cls._app_server_file else None
 
     @classmethod
     def list_file_steps(cls) -> list["WorkflowStep"]:
@@ -2373,7 +2373,7 @@ class Workflow:
         none."""
         if cls.manifest:
             return cls.manifest.steps
-        return cls._box_file["steps"] if cls._box_file else []
+        return cls._app_server_file["steps"] if cls._app_server_file else []
 
     @classmethod
     def _get_start_question(cls) -> str:
@@ -2384,8 +2384,8 @@ class Workflow:
         # Only a file describes its workflow in words for a person.
         if cls.manifest:
             description = cls.manifest.description
-        elif cls._box_file:
-            description = cls._box_file["description"]
+        elif cls._app_server_file:
+            description = cls._app_server_file["description"]
         # A tool of a Python app can start another workflow first, such as the one that
         # prepares a new repository. The question then names the tool.
         elif tool and (command := get_command_name(tool)):
@@ -2439,7 +2439,7 @@ class Workflow:
     ) -> str:
         """What ``start`` does, from the identity and the key of the subject. It reads no
         row of the subject, so a replay takes the same path when the row is deleted.
-        ``is_called`` marks the start of a ``uses`` step. The apps box gives the
+        ``is_called`` marks the start of a ``uses`` step. The app server gives the
         ``new_run_id`` of a start that a workflow body does for it. That body checked the
         chat."""
         if _in_step.get():
@@ -2894,19 +2894,19 @@ async def _run_scheduled_instance(cls: type[Workflow], _context: dict):
 # registry for the workflow of the kind when a run starts. So a class that takes the place of
 # another of its kind registers nothing with DBOS.
 _entries: dict[str, Callable] = {}
-# How long a run waits for the workflow of its kind. The apps box declares it when it
+# How long a run waits for the workflow of its kind. The app server declares it when it
 # connects.
 _WORKFLOW_WAIT_SECONDS = 10 * 60
 
 
 async def _wait_for_workflow(kind: str) -> type[Workflow]:
-    """The workflow that runs as ``kind``. A run that wakes before the apps box is connected
-    waits for it, as a step waits for a box that is down."""
+    """The workflow that runs as ``kind``. A run that wakes before the app server is connected
+    waits for it, as a step waits for an app server that is down."""
     deadline = time.monotonic() + _WORKFLOW_WAIT_SECONDS
     while not (workflow := get_workflow(kind)):
         if time.monotonic() > deadline:
             raise FatalError(
-                f"Druks has no workflow {kind}. The apps box did not declare it in "
+                f"Druks has no workflow {kind}. The app server did not declare it in "
                 f"{_WORKFLOW_WAIT_SECONDS // 60} minutes. Run `druks apps install`, then retry "
                 "the run."
             )
@@ -2986,7 +2986,7 @@ def register_workflows() -> None:
 class CallCode:
     """What one call of an instruction needs from the code of its app: the prompt, and the
     meaning of the answer. ``step``, ``contract`` and ``context`` are those of the call. Core
-    has a version of its own for an app whose code is in the apps box."""
+    has a version of its own for an app whose code is in the app server."""
 
     def __init__(
         self,
@@ -3070,7 +3070,7 @@ class CallCode:
         return self.output.to_result()
 
     async def answer_prompt(self, question: Question) -> str:
-        """The prompt, in the apps box, from what core says about the sandbox."""
+        """The prompt, in the app server, from what core says about the sandbox."""
         context = await self.workflow.get_prompt_context(**self.context)
         if self.instruction.prompt_text:
             template = get_template_from_text(self.instruction.prompt_text)
@@ -3081,7 +3081,7 @@ class CallCode:
         return await self.render_with(template, context, workspace, question.paths)
 
     def answer_output(self, question: Question) -> dict:
-        """What the output of the agent means, in the apps box: the files that core must
+        """What the output of the agent means, in the app server: the files that core must
         store first, or else the event and the artifact."""
         output, files = self.parse_output(question.output)
         # ast-grep-ignore: rule-2 -- None says that core stored no file yet.
@@ -3148,7 +3148,7 @@ def list_files(context: dict) -> list[File]:
 
 
 class RemoteHost:
-    """The sandbox of a call, for the prompt that the apps box makes. Only core reaches the
+    """The sandbox of a call, for the prompt that the app server makes. Only core reaches the
     sandbox itself."""
 
     def __init__(self, ssh_username: str) -> None:
@@ -3159,7 +3159,7 @@ class RemoteHost:
         if name.startswith("_"):
             raise AttributeError(name)
         raise WorkflowError(
-            f"The prompt asks the sandbox for {name!r}, and the apps box does not reach the "
+            f"The prompt asks the sandbox for {name!r}, and the app server does not reach the "
             "sandbox. Read it in the prompt from the paths of the workspace, or run the app in "
             "web."
         )
@@ -3339,9 +3339,9 @@ class Instruction:
         agent that it names: the MCP server and the sign-in of each one. An empty
         ``agent_services`` keeps none. Each name is a service that the agent lists, and
         only a call with ``agent_id`` takes it. The ``browser`` and the ``rig`` servers
-        of the instruction stay. ``_code`` is the code of an app in the apps box, for a call
+        of the instruction stay. ``_code`` is the code of an app in the app server, for a call
         that core runs for it. ``_grants`` names what a step of a manifest file can use, and
-        core makes ``secrets`` from it for a call in the apps box."""
+        core makes ``secrets`` from it for a call in the app server."""
         _check_secrets(secrets)
         if not self.id:
             # A loose instruction belongs to no App. Its settings, its registry entry and the
@@ -3483,8 +3483,8 @@ class Instruction:
         agent_services: Sequence[str] | None,
         grants: dict | None,
     ) -> object:
-        """The call in the apps box. Core runs the agent. While it does, it asks for the
-        prompt and for the meaning of the answer, and the box gives them from ``code``."""
+        """The call in the app server. Core runs the agent. While it does, it asks for the
+        prompt and for the meaning of the answer, and the app server gives them from ``code``."""
         workflow = code.workflow
         refused = {
             # Druks gives a workflow of a file its workspace class.
@@ -3498,7 +3498,7 @@ class Instruction:
         for part, is_used in refused.items():
             if is_used:
                 raise WorkflowError(
-                    f"instruction {self.id!r} uses {part}, which the apps box does not have. "
+                    f"instruction {self.id!r} uses {part}, which the app server does not have. "
                     "The app must run in web."
                 )
 

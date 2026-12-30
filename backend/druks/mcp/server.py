@@ -510,9 +510,11 @@ def _list_chat_commands(api: FastAPI, app_names: set[str]) -> dict[str, str]:
                 commands[f"{app_name}.{route.operation_id}"] = get_tool_name(
                     route.operation_id, [app_name], app_names
                 )
-    # Those of the apps box.
+    # Those of the app server.
     for workflow in iter_workflows():
-        if workflow._box_file and (operation_id := workflow._box_file["start_operation"]):
+        if workflow._app_server_file and (
+            operation_id := workflow._app_server_file["start_operation"]
+        ):
             commands[workflow.kind] = get_tool_name(operation_id, [workflow.app], app_names)
     return commands
 

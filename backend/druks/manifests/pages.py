@@ -36,9 +36,9 @@ from sqlalchemy.types import TypeEngine
 
 from druks import models, registry, ui
 from druks.accounts.models import Account
+from druks.app_server.calls import get_page_needs
+from druks.app_server.schemas import OpenQuestion
 from druks.apps import App
-from druks.apps_box.calls import get_page_needs
-from druks.apps_box.schemas import OpenQuestion
 from druks.db import db_session
 from druks.durable.enums import STOPPED_STATES, RunState
 from druks.durable.models import Run
@@ -210,7 +210,7 @@ def get_runs_needing_attention(
 
 
 def get_sent_rows(rows: list[dict], **columns: TypeEngine) -> FromClause:
-    """``rows``, which core sent to the apps box, as a table with ``columns``."""
+    """``rows``, which core sent to the app server, as a table with ``columns``."""
     # A VALUES list cannot be empty, and each of its values is a parameter of the statement.
     return (
         func.jsonb_to_recordset(literal(rows, JSONB))
@@ -313,21 +313,21 @@ def list_identities(runs: Sequence[Row]) -> dict[type[App], list[tuple[str, str]
         name = registry.get_workflow(run.kind).app
         if name and run.subject_id:
             app = registry.get_app(name)
-            # The rows of an app of an apps box are in another database.
-            if app.has_app_file and not app.box:
+            # The rows of an app of an app server are in another database.
+            if app.has_app_file and not app.app_server:
                 identities[app].append((run.subject_type, run.subject_id))
     return identities
 
 
 async def list_deleted_rows(
-    runs: Sequence[Row], box_rows: dict[str, dict[tuple[str, str], dict]]
+    runs: Sequence[Row], app_server_rows: dict[str, dict[tuple[str, str], dict]]
 ) -> set[tuple[str, str, str]]:
     """The app, the subject type and the id of each row of ``runs`` that does not exist. A
-    row that exists and that the caller cannot see is not one of them. ``box_rows`` is what
-    ``apps_box.pages.read_rows`` gives for ``runs``."""
+    row that exists and that the caller cannot see is not one of them. ``app_server_rows`` is what
+    ``app_server.pages.read_rows`` gives for ``runs``."""
     deleted = {
         (app, *identity)
-        for app, rows in box_rows.items()
+        for app, rows in app_server_rows.items()
         for identity, row in rows.items()
         if row["is_deleted"]
     }
@@ -568,7 +568,7 @@ def list_page_count_queries(app: type[App], waiting: CTE, account: Account | Non
 async def count_waiting_rows(
     app: type[App], waiting: list[dict], account: Account
 ) -> dict[str, int]:
-    """The count of each page of ``app`` in the apps box, by its address. ``waiting`` holds the
+    """The count of each page of ``app`` in the app server, by its address. ``waiting`` holds the
     ``subject_type`` and the ``subject_id`` of each question of the app for the account."""
     rows = get_sent_rows(
         [{**subject, "app": app.name} for subject in waiting],
@@ -1954,13 +1954,13 @@ async def list_parent_links(app: type[App], row: models.StoredSubject) -> list[u
 
 
 async def list_subject_fields(
-    runs: Sequence[Row], account: Account, box_rows: dict[str, dict[tuple[str, str], dict]]
+    runs: Sequence[Row], account: Account, app_server_rows: dict[str, dict[tuple[str, str], dict]]
 ) -> list[dict]:
     """What an item of the Inbox shows of the row of each of ``runs``: its title, its
     identity and the links to its parents. A row of an App file can change or disappear, or
     be one that ``account`` cannot see. Such a row gives no title and no identity, so the
-    item opens the run. ``box_rows`` is what ``apps_box.pages.read_rows`` gives for ``runs``
-    or for more of them."""
+    item opens the run. ``app_server_rows`` is what ``app_server.pages.read_rows`` gives for
+    ``runs`` or for more of them."""
     rows = {
         app.name: await get_rows_by_identity(app, identities, account)
         for app, identities in list_identities(runs).items()
@@ -1972,13 +1972,13 @@ async def list_subject_fields(
         identity = (run.subject_type, run.subject_id)
         workflow = registry.get_workflow(run.kind)
         app = workflow.app
-        if box_row := box_rows.get(app, {}).get(identity):
-            if box_row["is_visible"]:
-                title = box_row["title"] or run.subject_key
-                subject |= {**shown, "title": title, "parents": box_row["parents"]}
+        if app_server_row := app_server_rows.get(app, {}).get(identity):
+            if app_server_row["is_visible"]:
+                title = app_server_row["title"] or run.subject_key
+                subject |= {**shown, "title": title, "parents": app_server_row["parents"]}
         elif run.subject_id and app not in rows:
-            # The box did not say whether the caller sees an owned row.
-            if not (workflow._box_row and workflow._has_owned_rows()):
+            # The app server did not say whether the caller sees an owned row.
+            if not (workflow._app_server_row and workflow._has_owned_rows()):
                 subject |= {**shown, "title": run.subject_key}
         elif run.subject_id and identity in rows[app]:
             row = rows[app][identity]

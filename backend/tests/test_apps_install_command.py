@@ -7,7 +7,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from druks.apps_box.secrets import get_install_token
+from druks.app_server.secrets import get_install_token
 from druks.testing import make_settings
 
 

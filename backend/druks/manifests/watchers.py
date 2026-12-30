@@ -4,7 +4,7 @@ card of a service that people do not sign in to. A run reads the position of its
 row in ``<kind>.watcher.read``, polls in ``<kind>.watcher.run``, and saves the new
 position in ``<kind>.watcher.save``. To poll, it makes the client of the service, and it
 calls the ``call`` of the file or the ``poll`` that the Python of ``run`` defines. When Druks
-has an apps box, that Python runs there, and the client stays in core. Its body then publishes
+has an app server, that Python runs there, and the client stays in core. Its body then publishes
 the event of each new item."""
 
 import asyncio
@@ -22,9 +22,9 @@ from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 
 from druks import registry, signals
-from druks.apps_box.client import BoxClient
-from druks.apps_box.errors import dump_error
-from druks.apps_box.exceptions import BoxDownError, StepFailedError
+from druks.app_server.client import AppServerClient
+from druks.app_server.errors import dump_error
+from druks.app_server.exceptions import AppServerDownError, StepFailedError
 from druks.durable import FatalError
 from druks.durable.engine import step_session
 from druks.exceptions import PermissionDenied
@@ -42,7 +42,7 @@ from .models import WatcherPosition
 
 logger = logging.getLogger(__name__)
 
-_box: BoxClient | None = None
+_app_server: AppServerClient | None = None
 
 
 def is_taken(name: str) -> bool:
@@ -51,10 +51,11 @@ def is_taken(name: str) -> bool:
     return any(event_signal(name).receivers_for(name))
 
 
-def configure_box(box: BoxClient | None) -> None:
-    """Let ``box`` run the ``poll`` of each Watcher file. With None, it runs in this process."""
-    global _box
-    _box = box
+def configure_app_server(app_server: AppServerClient | None) -> None:
+    """Let ``app_server`` run the ``poll`` of each Watcher file. With None, it runs in this
+    process."""
+    global _app_server
+    _app_server = app_server
 
 
 def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Callable]:
@@ -170,8 +171,8 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             raise FatalError(f"{failure} did not run: {error}") from error
         if not manifest.run:
             call = getattr(client, manifest.call.partition(".")[2])
-        elif _box:
-            call = functools.partial(poll_in_box, _box, manifest, client)
+        elif _app_server:
+            call = functools.partial(poll_in_app_server, _app_server, manifest, client)
         else:
             call = functools.partial(load_poll(manifest), client)
         return await run_poll(call, manifest, position)
@@ -283,20 +284,24 @@ async def run_poll(call: Callable, manifest: spec.Watcher, position: JsonValue) 
     return read_answer(answer, manifest, failure=failure)
 
 
-async def poll_in_box(
-    box: BoxClient, manifest: spec.Watcher, client: object, position: JsonValue, **_arguments
+async def poll_in_app_server(
+    app_server: AppServerClient,
+    manifest: spec.Watcher,
+    client: object,
+    position: JsonValue,
+    **_arguments,
 ) -> tuple:
-    """The pair that the ``poll`` of the file gives in ``box``, which has the ``with`` of the
-    file too. The box runs ``poll`` from its start for each call of the client that it makes,
+    """The pair that the ``poll`` of the file gives in ``app_server``, which has the ``with`` of the
+    file too. The app server runs ``poll`` from its start for each call of the client that it makes,
     with the answers to the calls before it. ``client`` and its credentials stay here."""
     failure = f"The watcher '{manifest.name}'"
     answers = []
     while True:
         try:
-            answer = await box.poll(manifest.name, position, answers)
-        except BoxDownError as error:
-            raise BoxDownError(
-                f"{failure} did not run: the apps box does not answer: {error}"
+            answer = await app_server.poll(manifest.name, position, answers)
+        except AppServerDownError as error:
+            raise AppServerDownError(
+                f"{failure} did not run: the app server does not answer: {error}"
             ) from error
         match answer["op"]:
             case "done":
@@ -309,26 +314,26 @@ async def poll_in_box(
 
 
 async def call_client(client: object, asked: dict, failure: str) -> dict:
-    """Make the call ``asked`` of the ``poll`` in the box, and give its ``result`` or its
+    """Make the call ``asked`` of the ``poll`` in the app server, and give its ``result`` or its
     ``error``."""
     name = asked["name"]
     method = None if name.startswith("_") else getattr(client, name, None)
     if not inspect.iscoroutinefunction(method):
         raise FatalError(
-            f"{failure} called {name}, which is no async method of its client. In the apps box, "
+            f"{failure} called {name}, which is no async method of its client. In the app server, "
             "poll can only await a method of the client."
         )
     # A library sends the credential to each address that it gets, and it can read a file of
     # web. Druks's own methods do neither.
     if not method.__module__.startswith("druks."):
         raise FatalError(
-            f"{failure} called {name}, which its client has from a library. In the apps box, "
+            f"{failure} called {name}, which its client has from a library. In the app server, "
             "poll can only await a method that Druks defines on the client."
         )
     # HTTPX sends a key in a header of its own to the host that a redirect names.
     if "follow_redirects" in asked["kwargs"]:
         raise FatalError(
-            f"{failure} called {name} with follow_redirects. In the apps box, poll cannot follow "
+            f"{failure} called {name} with follow_redirects. In the app server, poll cannot follow "
             "a redirect, because it can lead to another host. Remove follow_redirects."
         )
     try:
@@ -339,8 +344,8 @@ async def call_client(client: object, asked: dict, failure: str) -> dict:
         return {"name": name, "result": to_strict_json(result)}
     except (TypeError, ValueError) as error:
         raise FatalError(
-            f"{failure} called {name}, and its answer cannot go to the apps box as JSON: {error}. "
-            "Call a method that gives plain values."
+            f"{failure} called {name}, and its answer cannot go to the app server as JSON: "
+            f"{error}. Call a method that gives plain values."
         ) from error
 
 

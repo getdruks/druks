@@ -536,11 +536,11 @@ async def list_checkpoints(kind: str, run_id: str) -> list[StepInfo]:
     """The checkpoints of a run of the workflow ``kind``, in its order, with the names and the
     outputs that a run in web gives them.
 
-    A run in the apps box has one checkpoint for each operation, ``<kind>.<position>``, whose
+    A run in the app server has one checkpoint for each operation, ``<kind>.<position>``, whose
     output holds the operation. For a step, that is the name of the checkpoint in web, with
     its ``result`` or its ``error``. Core refused an action of the step when it saved
     ``<kind>.<position>.error``. The other checkpoints of core with the name of a step hold
-    its work for the box, and do not say what the step gave."""
+    its work for the app server, and do not say what the step gave."""
     checkpoints = await DBOS.list_workflow_steps_async(run_id)
     saved_names = {checkpoint["function_name"] for checkpoint in checkpoints}
     if f"{kind}.0" not in saved_names:

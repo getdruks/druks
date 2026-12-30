@@ -320,7 +320,7 @@ async def test_respond_resumes_and_marks_acknowledged(druks_db, resume_spy):
 def changed_app(monkeypatch):
     """An install changed the app after each question of the test."""
     changed_at = Base.utc_now() + timedelta(hours=1)
-    monkeypatch.setattr(FieldNotes, "_box_changed_at", changed_at)
+    monkeypatch.setattr(FieldNotes, "_app_server_changed_at", changed_at)
 
 
 @pytest.mark.parametrize(

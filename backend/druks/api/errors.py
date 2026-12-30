@@ -1,4 +1,4 @@
-"""The answer to each error of a route, in web and in the apps box."""
+"""The answer to each error of a route, in web and in the app server."""
 
 import logging
 
@@ -8,7 +8,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from druks.accounts.exceptions import AuthConfigurationError
 from druks.api.exceptions import AgentApiError
-from druks.apps_box.exceptions import InstallError
+from druks.app_server.exceptions import InstallError
 from druks.browser.exceptions import BrowserApiError
 from druks.chat.channels.calls.exceptions import CallsLinkError
 from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError

@@ -105,7 +105,7 @@ async def get_workflow_settings(
         )
         for name, field in workflow.Settings.model_fields.items()
     ]
-    # The class of the settings is only in the apps box.
+    # The class of the settings is only in the app server.
     fields += [
         SettingsFieldResponse(
             **described
@@ -116,7 +116,7 @@ async def get_workflow_settings(
                 "overridden": f"workflow:{kind}:{described['name']}" in overrides,
             }
         )
-        for described in workflow._box_settings
+        for described in workflow._app_server_settings
     ]
     if workflow.every:
         # The schedule pair renders like any declared field. The label carries
@@ -160,8 +160,8 @@ async def get_workflow_settings(
 async def list_app_setting_fields(
     session: AsyncSession, app: "type[App]", *, overrides: dict[str, SettingsOverride]
 ) -> list[SettingsFieldResponse]:
-    """The settings of the app with their saved values. For an app of the apps box, this
-    does not ask the box."""
+    """The settings of the app with their saved values. For an app of the app server, this
+    does not ask the app server."""
     model = app.settings_model
     configured = app.configured_settings()
     fields = []
@@ -183,7 +183,7 @@ async def list_app_setting_fields(
                 managed=name in configured,
             )
         )
-    for described in app._box_settings:
+    for described in app._app_server_settings:
         name = described["name"]
         value = await SettingsOverride.app_setting(
             session, app.name, name, described["default"], is_secret=False, overrides=overrides
@@ -218,7 +218,7 @@ async def get_app_settings(
         workflows=[
             await get_workflow_settings(session, workflow, overrides=overrides)
             for workflow in app.workflows.all()
-            if workflow.Settings.model_fields or workflow._box_settings or workflow.every
+            if workflow.Settings.model_fields or workflow._app_server_settings or workflow.every
         ],
         settings=await list_app_setting_fields(session, app, overrides=overrides),
     )

@@ -1176,7 +1176,7 @@ def test_a_run_is_at_its_latest_step_also_after_a_change_of_the_file(names, chec
     assert find_step_at(steps, *read_steps("k.step.", steps, listed)) == step_at
 
 
-async def test_a_step_of_the_box_whose_action_core_refused_did_not_end(monkeypatch):
+async def test_a_step_of_the_app_server_whose_action_core_refused_did_not_end(monkeypatch):
     answer = {"op": "step", "position": 0, "name": "step.a.write", "result": {"answer": {"x": 1}}}
     checkpoints = [
         {

@@ -1056,7 +1056,7 @@ async def test_an_answer_from_elsewhere_closes_the_question_s_message(runtime, d
 async def _change_app(runtime, monkeypatch, run_id: str) -> str:
     """Change the app after the question of the run, as an install does. Return the id of the
     job that tells the people."""
-    monkeypatch.setattr(NotificationsDurable, "_box_changed_at", datetime.now(UTC))
+    monkeypatch.setattr(NotificationsDurable, "_app_server_changed_at", datetime.now(UTC))
 
     async def queue():
         run = await db_session().get(Run, run_id)

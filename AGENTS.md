@@ -121,15 +121,16 @@ For app-surface changes, inspect the proof app at
 - **Backend:** `backend/druks/` contains FastAPI, DBOS, SQLAlchemy 2.0,
   Pydantic v2, and bundled apps.
 - **Migrations:** `backend/druks/migrations/` contains platform Alembic migrations.
-  `backend/druks/apps_box/migrations/` contains those of the apps database.
+  `backend/druks/app_server/migrations/` contains those of the apps database.
 - **Manifest files:** `backend/druks/manifests/` contains the check, the loader, and
   the runtime of App, Workflow, Step, Service, and Watcher files, and the check of
   Agent files. `Agent.load_files` in `backend/druks/agents/` loads an Agent file. An
   installation keeps its files in `<DRUKS_DATA_DIR>/manifests/`.
-- **Apps box:** `backend/druks/apps_box/` contains the server of `druks apps serve`, which
-  loads the apps in a process with no DBOS and answers the signed requests of core. It
-  also contains the install: core starts a new box, gives it the manifest files, changes
-  the tables, and moves the running `web` to it. `docs/deployment.md` describes it.
+- **App server:** `backend/druks/app_server/` contains the server of
+  `druks apps serve`, which loads the apps in a process with no DBOS and answers
+  the signed requests of core. It also contains the install: core starts a new
+  app server, gives it the manifest files, changes the tables, and moves the
+  running `web` to it. `docs/deployment.md` describes it.
 - **Services:** `backend/druks/services/` contains the base that every service
   shares and one package for each service of Druks, such as
   `backend/druks/services/github/`. A package holds the card of the service in

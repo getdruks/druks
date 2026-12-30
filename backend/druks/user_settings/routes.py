@@ -3,8 +3,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.app_server.routes import refuse_settings_without_app_server
 from druks.apps.exceptions import InvalidSettingsError
-from druks.apps_box.routes import refuse_settings_without_box
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Reminder
 from druks.durable.engine import apply_schedules
@@ -161,7 +161,7 @@ async def get_app_settings(
 async def get_app_setting_choices(app: str) -> dict[str, list[dict[str, str]]]:
     """The live choices of an app's settings. The settings page asks for them when it
     opens the app."""
-    with refuse_settings_without_box(app):
+    with refuse_settings_without_app_server(app):
         return await get_app(app).list_setting_choices()
 
 
@@ -211,7 +211,7 @@ async def update_app_settings(
                     "declares.",
                 )
             for field, value in changes.items():
-                with refuse_settings_without_box(workflow.app):
+                with refuse_settings_without_app_server(workflow.app):
                     await workflow.override_setting(field, value)
         for app_name, changes in body.app_settings.items():
             try:
@@ -222,12 +222,12 @@ async def update_app_settings(
                     detail=f"Druks has no app {app_name!r}. Select an installed app.",
                 ) from error
             for field, value in changes.items():
-                with refuse_settings_without_box(app.name):
+                with refuse_settings_without_app_server(app.name):
                     await app.override_setting(field, value)
             changed_apps.append(app)
         settings_problems = {}
         for app in changed_apps:
-            with refuse_settings_without_box(app.name):
+            with refuse_settings_without_app_server(app.name):
                 if problems := await app.list_settings_problems():
                     settings_problems[app.name] = problems
     except InvalidSettingsError as error:

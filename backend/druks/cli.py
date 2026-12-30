@@ -162,18 +162,20 @@ def main() -> None:
     serve_parser = apps_subparsers.add_parser(
         "serve",
         help=(
-            "Serve the apps box: load the apps and the manifest files that core sends, and "
+            "Serve the app server: load the apps and the manifest files that core sends, and "
             "answer the signed requests of core. Starts no DBOS."
         ),
     )
     serve_parser.add_argument("--host", required=True, help="The address to listen on.")
     serve_parser.add_argument("--port", required=True, type=int, help="The port to listen on.")
-    serve_parser.add_argument("--release", required=True, help="The release that the box serves.")
+    serve_parser.add_argument(
+        "--release", required=True, help="The release that the app server serves."
+    )
     install_parser = apps_subparsers.add_parser(
         "install",
         help=(
-            "Install the manifests folder as it is: Druks checks it, starts a new apps box, "
-            "changes the tables and moves to the new box, with no restart."
+            "Install the manifests folder as it is: Druks checks it, starts a new app server, "
+            "changes the tables and moves to the new app server, with no restart."
         ),
     )
     install_parser.add_argument(
@@ -263,8 +265,8 @@ def main() -> None:
     if args.command == "check" and args.artifact == "manifest":
         from pathlib import Path
 
+        from .app_server.packages import list_folders, read_record
         from .apps import loader
-        from .apps_box.packages import list_folders, read_record
         from .manifests.check import check_manifests
         from .manifests.exceptions import ManifestError
 
@@ -310,8 +312,8 @@ def main() -> None:
 
         try:
             sample = json.loads(Path(args.input).read_text()) if args.input else {}
-            # Only the apps box has the code of some apps, and the step can need none of them.
-            errors = {} if settings.apps_box_image else None
+            # Only the app server has the code of some apps, and the step can need none of them.
+            errors = {} if settings.app_server_image else None
             loader.load_installed_apps(checked=manifests, errors=errors)
             for name, error in (errors or {}).items():
                 print(f"The app {name} does not load here: {error}", file=sys.stderr)
@@ -333,8 +335,8 @@ def main() -> None:
         return
 
     values = {}
-    if args.command == "apps" and (token := os.environ.get("DRUKS_APPS_BOX_TOKEN")):
-        from .apps_box.startup import fetch_secrets
+    if args.command == "apps" and (token := os.environ.get("DRUKS_APP_SERVER_TOKEN")):
+        from .app_server.startup import fetch_secrets
 
         try:
             values = asyncio.run(fetch_secrets(token))
@@ -348,14 +350,14 @@ def main() -> None:
     if args.command == "apps" and args.action == "install":
         import httpx
 
-        from .apps_box.secrets import get_install_token
+        from .app_server.secrets import get_install_token
 
         # The install changes the running web, so web runs it. The command is on the
         # machine of web, or in its container.
         url = f"http://127.0.0.1:{os.environ.get('DRUKS_WEB_PORT', '8001')}"
         try:
             answer = httpx.post(
-                f"{url}/api/apps-box/install",
+                f"{url}/api/app-server/install",
                 headers={"Authorization": f"Bearer {get_install_token(settings)}"},
                 json={
                     "confirm": args.confirm,
@@ -364,7 +366,8 @@ def main() -> None:
                     "token": sys.stdin.read().strip() if args.token_stdin else "",
                     "remove": args.remove,
                 },
-                # A box can take a minute and a half to start, and minutes to build a package.
+                # An app server can take a minute and a half to start, and minutes to build a
+                # package.
                 timeout=600,
             )
         except httpx.TransportError as error:
@@ -382,17 +385,17 @@ def main() -> None:
             "error: docker compose logs web"
         )
 
-    # The box loads its apps when core sends the manifest files.
+    # The app server loads its apps when core sends the manifest files.
     if args.command == "apps":
-        if not settings.apps_box_secret:
+        if not settings.app_server_secret:
             raise SystemExit(
-                "druks apps serve: DRUKS_APPS_BOX_SECRET is not set. Set it to the secret "
-                "that signs the messages between core and the box."
+                "druks apps serve: DRUKS_APP_SERVER_SECRET is not set. Set it to the secret "
+                "that signs the messages between core and the app server."
             )
         import uvicorn
 
-        from .apps_box.replay import name_call
-        from .apps_box.server import create_app
+        from .app_server.replay import name_call
+        from .app_server.server import create_app
 
         for handler in logging.getLogger().handlers:
             handler.addFilter(name_call)
@@ -402,9 +405,9 @@ def main() -> None:
 
     from .apps.loader import load_installed_apps
 
-    # The code of the other apps can be only in the box. A developer has no box.
-    has_apps_box = bool(settings.apps_box_image) and args.command != "makemigrations"
-    load_installed_apps(has_apps_box=has_apps_box)
+    # The code of the other apps can be only in the app server. A developer has no app server.
+    has_app_server = bool(settings.app_server_image) and args.command != "makemigrations"
+    load_installed_apps(has_app_server=has_app_server)
 
     if args.command == "init-db":
         run_migrations(
@@ -443,15 +446,15 @@ def main() -> None:
         from .registry import iter_apps
         from .sandbox.templates import prepare_sandbox_templates
 
-        if has_apps_box:
-            from .apps_box.exceptions import BoxDownError
-            from .apps_box.install import declare_running_apps
+        if has_app_server:
+            from .app_server.exceptions import AppServerDownError
+            from .app_server.install import declare_running_apps
 
             try:
                 declare_running_apps(settings)
-            except BoxDownError as error:
+            except AppServerDownError as error:
                 print(
-                    f"druks sandboxes: the apps box does not answer: {error}. For the "
+                    f"druks sandboxes: the app server does not answer: {error}. For the "
                     "sandboxes of its apps, run this command again when it does.",
                     file=sys.stderr,
                 )

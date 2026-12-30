@@ -71,8 +71,8 @@ which gives an agent only the tickets that the agent can reach.
 3. Select **Zendesk**, then **A new ticket arrives**.
 4. Add a step. For example, ask an agent to classify the ticket from its
    subject.
-5. Save the workflow. Without [the apps box](/deployment#the-apps-box), restart
-   Druks.
+5. Save the workflow. Without [the app server](/deployment#the-app-server),
+   restart Druks.
 
 The workflow needs no sign-in. For each field of `zendesk.ticket_created` that
 a step reads, the editor adds an optional input.
