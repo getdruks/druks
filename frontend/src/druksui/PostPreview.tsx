@@ -1,12 +1,14 @@
 import { Heart, MessageCircle, Send } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 import type { FileSummary } from '../api/types'
 import { httpUrl } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
+import { usePickedFile } from '../lib/usePickedFile'
 import './PostPreview.css'
 
-type PostFile = Pick<FileSummary, 'url' | 'contentType' | 'name'>
+/** A file that Druks holds, or one that the person picked and did not send yet. */
+export type PostFile = Pick<FileSummary, 'url' | 'contentType' | 'name'> | File
 
 const CAPTION_LENGTH = 125
 
@@ -57,9 +59,7 @@ export function PostPreview({ network, account, time, text, file, cover }: {
             )}
           </p>
         )}
-        {file?.contentType.startsWith('video/') ? (
-          <video controls src={file.url} poster={cover?.url} aria-label={file.name} />
-        ) : file && <img src={file.url} alt={file.name} />}
+        {file && (isVideo(file) ? <PostVideo file={file} cover={cover} /> : <PostImage file={file} />)}
         {isFacebook ? (
           <div className="dui-post-actions" aria-hidden="true">
             <span>Like</span><span>Comment</span><span>Share</span>
@@ -82,4 +82,26 @@ export function PostPreview({ network, account, time, text, file, cover }: {
         : 'Instagram cuts a long text at “more”, and a link in the text does not open.'}</p>
     </div>
   )
+}
+
+function isVideo(file: PostFile) {
+  return (file instanceof File ? file.type : file.contentType).startsWith('video/')
+}
+
+// A picked file has no address of its own.
+function getUrl(file: PostFile | null) {
+  return file && !(file instanceof File) ? file.url : undefined
+}
+
+function PostImage({ file }: { file: PostFile }) {
+  const image = useRef<HTMLImageElement>(null)
+  usePickedFile(image, 'src', file)
+  return <img ref={image} src={getUrl(file)} alt={file.name} />
+}
+
+function PostVideo({ file, cover }: { file: PostFile; cover: PostFile | null }) {
+  const video = useRef<HTMLVideoElement>(null)
+  usePickedFile(video, 'src', file)
+  usePickedFile(video, 'poster', cover)
+  return <video ref={video} controls src={getUrl(file)} poster={getUrl(cover)} aria-label={file.name} />
 }

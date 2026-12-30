@@ -371,6 +371,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       <PagesContext.Provider
         value={{
           app, pages, operations, target, formActionsElement, extraActionsElement, editHref, cancelHref, question,
+          postFields: snapshot.data.postFields,
           isOnPage: true,
         }}
       >

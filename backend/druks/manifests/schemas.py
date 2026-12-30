@@ -64,6 +64,12 @@ class PostFields(Schema):
     time: str | None = None
 
 
+class AddPage(ui.Page):
+    """The add page of a record. ``post_fields`` gives the preview of each account field."""
+
+    post_fields: list[PostFields] = pydantic.Field(exclude_if=lambda fields: not fields)
+
+
 class ManifestInput(pydantic.BaseModel):
     """The input of a workflow of a manifest file."""
 

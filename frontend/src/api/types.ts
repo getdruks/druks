@@ -851,6 +851,14 @@ export interface Follows {
 // What a page function returned at one moment. It is the ``Page`` of the contract.
 export interface PageSnapshot {
   title: string
+  postFields?: {
+    network: 'facebook' | 'instagram'
+    account: string
+    text: string
+    file: string | null
+    cover: string | null
+    time: string | null
+  }[]
   redirect?: Link
   isRefreshedWithDock?: boolean
   status?: SubjectStatusValue | null

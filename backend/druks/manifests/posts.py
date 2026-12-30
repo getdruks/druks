@@ -7,6 +7,7 @@ from druks import registry, ui
 from druks.services.meta import MetaAccountsClient
 
 from . import schemas, spec
+from .datastructures import BodyEntry
 
 # A step sends the final newline of a value too.
 TEMPLATES = jinja2.Environment(keep_trailing_newline=True)
@@ -34,6 +35,40 @@ def list_posts(record: spec.Record, workflows: list[spec.AppWorkflow]) -> list[s
         if network and all(reads.values()):
             posts.append(schemas.PostFields(network=network, time=time, **reads))
     return posts
+
+
+def list_add_posts(
+    record: spec.Record,
+    manifest: spec.App,
+    records: dict[str, spec.Record],
+    entries: list[BodyEntry],
+) -> list[schemas.PostFields]:
+    """The post that each account field of the add form of ``record`` becomes. The row goes
+    out itself, or it lists the rows that go out, such as one for each account. A listed row
+    takes its account from the field of the same service, and its other parts from the fields
+    of the same names."""
+    fields = record.fields_by_name
+    inputs = [fields[entry.name] for entry in entries if entry.name in fields]
+    types = {field.name: field.type or "text" for field in inputs if not field.many}
+    part_types = {"file": "file", "cover": "file", "time": "time"}
+    posts = {}
+    for name in [record.name, *manifest.list_listed_subjects(record)]:
+        published = records[name]
+        for post in list_posts(published, manifest.workflows):
+            if types.get(post.text) not in ("text", "markdown"):
+                continue
+            missing = {
+                part: None
+                for part, part_type in part_types.items()
+                if types.get(getattr(post, part)) != part_type
+            }
+            service = published.fields_by_name[post.account].type
+            accounts = [field.name for field in inputs if field.type == service]
+            if published is record:
+                accounts = [account for account in accounts if account == post.account]
+            for account in accounts:
+                posts.setdefault(account, post.model_copy(update={"account": account, **missing}))
+    return [posts[field.name] for field in inputs if field.name in posts]
 
 
 def get_network(call: str) -> str | None:

@@ -196,6 +196,137 @@ describe('the header of a page with an in-place form', () => {
   })
 })
 
+describe('the post preview on an add page', () => {
+  const field = { helpText: '', isRequired: false }
+  const post = { text: 'body', file: 'clip', cover: 'poster', time: 'planned_at' }
+  const page = {
+    ...NOTES,
+    title: 'Add post',
+    postFields: [
+      { ...post, network: 'facebook', account: 'pages' },
+      { ...post, network: 'instagram', account: 'profiles' },
+    ],
+    blocks: [{
+      block: 'form', title: '', description: '', submit: 'button', layout: 'inplace', extraActions: [],
+      fields: [
+        { ...field, field: 'text_area', label: 'Text', name: 'body', value: '', placeholder: '', rows: 4 },
+        { ...field, field: 'upload', label: 'File', name: 'clip', accept: '' },
+        { ...field, field: 'upload', label: 'Cover', name: 'poster', accept: '' },
+        {
+          ...field, field: 'multi_select', label: 'Facebook Pages', name: 'pages', value: [],
+          options: [{ value: '1', label: 'Druks' }],
+        },
+        {
+          ...field, field: 'multi_select', label: 'Instagram', name: 'profiles', value: [],
+          options: [{ value: '1', label: 'druks.ai' }, { value: '2', label: 'getdruks' }],
+        },
+        { ...field, field: 'date_time', label: 'Planned at', name: 'planned_at', value: null },
+      ],
+      action: {
+        block: 'action', label: 'Add post', operation: 'write_note', arguments: {}, fields: [],
+        tone: 'primary', confirm: '', refresh: 'page',
+        link: { block: 'link', label: 'Notes', page: 'notes', arguments: {}, url: '', subject: null },
+      },
+    }],
+  } satisfies PageSnapshot
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('asks for an account until the person picks one', async () => {
+    renderAt('/field_notes/notes/new', 'new_note', page)
+    await screen.findByText('Pick an account to see the post.')
+    expect(screen.queryByRole('tablist')).toBeNull()
+  })
+
+  it('uses the selected Page when the post goes to one account', async () => {
+    renderAt('/field_notes/notes/new', 'new_note', {
+      ...page,
+      postFields: [{ network: 'facebook', account: 'page', text: 'message', file: null, cover: null, time: null }],
+      blocks: [{
+        ...page.blocks[0]!,
+        fields: [
+          { ...field, field: 'text', label: 'Text', name: 'message', value: 'Hello', placeholder: '' },
+          {
+            ...field, field: 'select', label: 'Page', name: 'page', value: '1',
+            options: [{ value: '1', label: 'North' }, { value: '2', label: 'South' }],
+          },
+        ],
+      }],
+    })
+    fireEvent.change(await screen.findByRole('combobox'), { target: { value: '2' } })
+    expect(screen.getByRole('tab').textContent).toBe('Facebook · South')
+    expect(within(screen.getByRole('article')).getByText('Hello')).toBeTruthy()
+  })
+
+  it('keeps the open account until the person removes it, then opens the first in form order', async () => {
+    renderAt('/field_notes/notes/new', 'new_note', page)
+    const last = await screen.findByRole('checkbox', { name: 'getdruks' })
+    fireEvent.click(last)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Druks' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'druks.ai' }))
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Instagram · getdruks')
+    fireEvent.click(last)
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Facebook · Druks', 'Instagram · druks.ai',
+    ])
+    fireEvent.click(last)
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Facebook · Druks')
+  })
+
+  it('moves focus and changes the network with the arrow keys', async () => {
+    renderAt('/field_notes/notes/new', 'new_note', page)
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Druks' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'druks.ai' }))
+    const facebook = screen.getByRole('tab', { name: 'Facebook · Druks' })
+    const instagram = screen.getByRole('tab', { name: 'Instagram · druks.ai' })
+    facebook.focus()
+    fireEvent.keyDown(facebook, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(instagram)
+    expect(screen.getByRole('tabpanel', { name: 'Instagram · druks.ai' })).toBeTruthy()
+    expect(screen.getByRole('article', { name: 'Preview of the Instagram post' })).toBeTruthy()
+    fireEvent.keyDown(instagram, { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(facebook)
+    expect(screen.getByRole('tab', { selected: true })).toBe(facebook)
+  })
+
+  it('shows the text and the planned time as the person types', async () => {
+    renderAt('/field_notes/notes/new', 'new_note', page)
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Druks' }))
+    fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'One price' } })
+    fireEvent.change(screen.getByLabelText('Planned at'), { target: { value: '2027-01-05T09:00' } })
+    const preview = within(screen.getByRole('article'))
+    expect(preview.getByText('One price')).toBeTruthy()
+    expect(preview.getByText('5 January at 09:00')).toBeTruthy()
+  })
+
+  it('shows the picked picture before upload and uses the cover only for a video', async () => {
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = vi.fn((file: File) => `blob:${file.name}`)
+      static revokeObjectURL = vi.fn()
+    })
+    const { unmount } = renderAt('/field_notes/notes/new', 'new_note', page)
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Druks' }))
+    expect(screen.getByText('Only for a video')).toBeTruthy()
+    expect(screen.getByText('No file')).toBeTruthy()
+    const cover = new File(['cover'], 'cover.jpg', { type: 'image/jpeg' })
+    const picture = new File(['photo'], 'photo.jpg', { type: 'image/jpeg' })
+    const video = new File(['clip'], 'clip.mp4', { type: 'video/mp4' })
+    fireEvent.change(screen.getByLabelText('Cover'), { target: { files: [cover] } })
+    const preview = within(screen.getByRole('article'))
+    expect(preview.queryByRole('img')).toBeNull()
+    fireEvent.change(screen.getByLabelText('File'), { target: { files: [picture] } })
+    expect(preview.getByRole('img').getAttribute('src')).toBe('blob:photo.jpg')
+    fireEvent.change(screen.getByLabelText('File'), { target: { files: [video] } })
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:photo.jpg')
+    const movie = preview.getByLabelText('clip.mp4')
+    expect(movie.getAttribute('src')).toBe('blob:clip.mp4')
+    expect(movie.getAttribute('poster')).toBe('blob:cover.jpg')
+    unmount()
+    const created = vi.mocked(URL.createObjectURL).mock.results.map(({ value }) => value).sort()
+    expect(vi.mocked(URL.revokeObjectURL).mock.calls.flat().sort()).toEqual(created)
+  })
+})
+
 describe('a declared page', () => {
   async function openHomeWithOneNote() {
     const memory = memoryLocation({ path: '/', record: true })
