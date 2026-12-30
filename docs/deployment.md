@@ -136,7 +136,39 @@ When it changes, the next start of `web` starts a new box. The apps box needs
 the secrets proxy, so the `docker-sbx` provider has none.
 
 The installer does not turn the apps box on by itself, because the box does not
-run each kind of app that `web` runs.
+run [everything that `web` runs](#what-the-apps-box-does-not-run).
+
+### What the apps box does not run
+
+These features work only in `web`. An app that needs one of them needs an
+installation with no apps box.
+
+A file that uses one of these installs, and only the feature is missing:
+
+| Feature | What happens in the apps box |
+| --- | --- |
+| A workflow whose `agent` reads an input or a field | The run fails with the reason. Give `agent` the slug of an agent. |
+| `forEach` on a step that uses a Workflow file | The run fails with the reason. |
+| A field or an input typed with a service that lists accounts, such as Facebook Pages | A page, a save and a step that read the accounts fail. Druks tries an event that fills it for a day, and then drops the event and tells the person. |
+| The steps of a run as a status in its chat | The chat shows no status. The page of the run shows the steps. |
+| The guests of a channel | A guest can use no action of the app. |
+| `SubjectActivity` in the question of a run of a Python app | The block shows no lines. It shows them on a page. |
+
+An app with Python code does not load with one of these, and the install says so:
+
+- A `@task`.
+- A workflow with `every` and a `dispatch()`.
+- A secret setting of the app or of a workflow.
+- A `@step`, or a `run()`, whose return type is missing or is not one that
+  Pydantic reads.
+- A route that is not an HTTP route, such as a WebSocket.
+
+A run fails at an instruction with one of these, because only `web` has them: a
+workspace class of its own, an `after_agent` hook, `allow_rig`, a browser session
+that the app declares, or a `SandboxSecret`.
+
+Python code in the box reads no status of a run, no list of the accounts or the
+sign-ins, and no content of a file. The error says what to use in place of it.
 
 ### Install the folder
 

@@ -53,10 +53,8 @@ async def get_run(
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
     workflow = run.workflow
-    # The manifest of a workflow file names its steps. A checkpoint of the apps box names an
-    # operation, and no step of the file.
     steps = []
-    if workflow and workflow.manifest and not workflow._box_file:
+    if workflow and workflow.list_file_steps():
         steps = await list_steps(session, workflow, run, account)
     return RunDetailResponse(
         subject=await run.get_subject(),

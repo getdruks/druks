@@ -8,7 +8,7 @@ from druks import ui
 from druks.accounts.models import Account
 from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
-from druks.apps_box.pages import count_pages
+from druks.apps_box.pages import count_pages, read_rows
 from druks.browser.models import BrowserProfile
 from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.models import Conversation, Message
@@ -133,7 +133,8 @@ async def list_workflow_questions(
         .order_by(current.c.run_id.desc())
     )
     runs = (await session.execute(waiting)).all()
-    subjects = await pages.list_subject_fields(runs, account)
+    box_rows = await read_rows(session, runs, account)
+    subjects = await pages.list_subject_fields(runs, account, box_rows)
     questions = []
     for run, subject in zip(runs, subjects, strict=True):
         workflow = get_workflow(run.kind)
@@ -282,14 +283,15 @@ async def list_workflow_updates(
 ) -> list[schemas.WorkflowUpdate]:
     statement = select_workflow_updates(account, await account.list_workflow_names())
     found = (await session.execute(statement)).all()
-    deleted = await pages.list_deleted_rows(found)
+    box_rows = await read_rows(session, found, account)
+    deleted = await pages.list_deleted_rows(found, box_rows)
     rows = [
         row
         for row in found
         # Nobody can act on the failure of a deleted row.
         if row.Run.is_running or (row.Run.app, row.subject_type, row.subject_id) not in deleted
     ]
-    subjects = await pages.list_subject_fields(rows, account)
+    subjects = await pages.list_subject_fields(rows, account, box_rows)
     retryable = await Run.list_retryable_ids(session, [row.Run for row in rows], account)
     names_with_page = workflow_pages.list_names_with_page(account)
     failures = {
@@ -366,7 +368,8 @@ async def list_answers(
     names = await account.list_workflow_names()
     statement = Run.select_answers(account, names, before=before, limit=limit)
     rows = (await session.execute(statement)).all()
-    subjects = await pages.list_subject_fields(rows, account)
+    box_rows = await read_rows(session, rows, account)
+    subjects = await pages.list_subject_fields(rows, account, box_rows)
     answers = []
     for row, subject in zip(rows, subjects, strict=True):
         workflow = get_workflow(row.kind)

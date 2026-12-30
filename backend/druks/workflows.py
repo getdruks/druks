@@ -234,7 +234,7 @@ if TYPE_CHECKING:
 
     from druks.browser.sessions import BrowserSession
     from druks.harnesses.base import Harness
-    from druks.manifests.spec import Watcher, WorkflowPart
+    from druks.manifests.spec import Watcher, WorkflowPart, WorkflowStep
     from druks.sandbox.host import Host
     from druks.services.base import ServiceField
 
@@ -1494,10 +1494,11 @@ class Workflow:
     # sends the box a copy of each row that an input names.
     _checked_inputs: ClassVar[dict[str, str]] = {}
     # What core knows of the ``subject`` of a workflow of the apps box, whose class is only in
-    # the box: its ``type``, and whether it ``has_owner``, the only account that sees it.
+    # the box: its ``type``, its ``label``, and whether it ``has_owner``, the only account that
+    # sees it.
     _box_row: ClassVar[dict | None] = None
     # What core shows of the file of a workflow of the apps box, which is only in the box: its
-    # ``label``, its ``description``, the slug of its saved ``agent``, and its
+    # ``label``, its ``description``, the slug of its saved ``agent``, its ``steps``, and its
     # ``text_outputs``. None for a workflow of Python code.
     _box_file: ClassVar[dict | None] = None
     # For the workflow of a Workflow file in the apps box: the events for which a watcher polls
@@ -2354,6 +2355,8 @@ class Workflow:
         nothing."""
         if cls.manifest and cls.manifest.record:
             return cls.records[cls.manifest.record].get_label()
+        if cls._box_row:
+            return cls._box_row["label"]
         if cls.subject:
             return get_display_label(cls.subject.subject_type)
 
@@ -2363,6 +2366,14 @@ class Workflow:
         if cls.manifest:
             return cls.manifest.agent
         return cls._box_file["agent"] if cls._box_file else None
+
+    @classmethod
+    def list_file_steps(cls) -> list["WorkflowStep"]:
+        """The steps of the file of the workflow, in its order. A workflow of Python code has
+        none."""
+        if cls.manifest:
+            return cls.manifest.steps
+        return cls._box_file["steps"] if cls._box_file else []
 
     @classmethod
     def _get_start_question(cls) -> str:

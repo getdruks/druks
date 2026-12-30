@@ -529,10 +529,11 @@ async def test_the_workflows_page_shows_the_workflows_that_the_box_runs(
     assert [row["manifest"]["name"] for row in for_member] == ["confirm-a-guest", "greet-a-guest"]
     assert page.status_code == 200, page.text
     assert page.json()["operations"][0]["path"] == "/api/workflows/greet-a-guest/start"
-    # A checkpoint of the box names an operation, so the page names no step of the file.
     assert waiting["runs"][0]["id"] == run
-    assert waiting["currentSteps"] == {}
-    assert shown.json()["steps"] == []
+    assert [(step["name"], step["state"]) for step in shown.json()["steps"]] == [
+        ("confirm", "waiting"),
+        ("greet", "not_reached"),
+    ]
     await client.post(f"/api/runs/{run}/cancel")
 
 

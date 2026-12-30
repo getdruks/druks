@@ -34,6 +34,7 @@ from druks.durable.exceptions import FatalError
 from druks.testing import TEST_DATABASE_URL, worker_name
 from pydantic import SecretStr
 from sqlalchemy import Engine, inspect, make_url, select, text
+from web_pages import APPS
 
 TESTS = Path(__file__).parent
 SECRET = b"the secret of the box"
@@ -471,14 +472,16 @@ load_files(json.load(sys.stdin))
 tables = [
     table
     for name, table in Base.metadata.tables.items()
-    if name.startswith(("bulletin_", "probe_", "dials_", "diary_", "errands_", "guests_", "inbox_"))
+    if name.partition("_")[0] in sys.argv[1:]
 ]
 Base.metadata.create_all(
     create_engine_from_url(settings.database_url.get_secret_value()), tables=tables
 )
 """
 PROBE_MODELS = """\
+from druks.accounts import Account
 from druks.db import StoredSubject
+from sqlalchemy import select
 from sqlalchemy.orm import Mapped
 
 
@@ -487,9 +490,17 @@ class Counter(StoredSubject):
     repo = "acme/widget"
     ref = "next"
 
+    async def list_related_subjects(self, account):
+        diaries = await self.session.scalars(select(Diary))
+        return [diary for diary in diaries if diary.is_visible_to(account)]
+
 
 class Diary(StoredSubject):
     owner_id: Mapped[str]
+
+    async def list_related_subjects(self, account):
+        assert await Account.get_current(self.session) == account
+        return []
 """
 PROBE_APP = """\
 from druks.apps import App
@@ -820,10 +831,12 @@ async def counter(counter_id: int, note: str = ""):
 
 
 @counter.child("/state")
-async def counter_state(counter_id: int, activity: bool = False):
+async def counter_state(counter_id: int, activity: bool = False, sign_in: str = ""):
     found = await Counter.get(id=counter_id)
     if activity:
-        return ui.Page("Activity", blocks=[ui.SubjectActivity(found)])
+        shown = {"subject_type": "connection", "subject_id": sign_in} if sign_in else found
+        blocks = [ui.SubjectActivity(shown, limit=1), ui.SubjectActivity(shown)]
+        return ui.Page("Activity", blocks=blocks)
     return ui.Page(str(await found.get_status()))
 """
 # An app with settings, which each part of it reads.
@@ -1040,8 +1053,10 @@ class Recover(Probe):
 class ReadDiary(Workflow):
     subject = Diary
 
-    async def run_multistep(self) -> None:
-        await self.announce("diary.read")
+    async def run_multistep(self, is_locked: bool = False) -> None:
+        if is_locked:
+            raise FatalError("The diary has a lock.")
+        await self.announce("diary.read", summary="Read the diary.")
 
 
 class Raise(Probe):
@@ -1171,6 +1186,7 @@ class ReadSignIn(Workflow):
     subject = Connection
 
     async def run_multistep(self) -> str:
+        await self.announce("mail.read", summary="Read the mail.")
         return await self.read_login()
 
     @step
@@ -1701,6 +1717,10 @@ workflows:
     runs: {onDemand: true}
     steps:
       - {name: open, outputs: [{name: note, value: open}]}
+  - name: lock
+    record: Mailbox
+    steps:
+      - {name: lock, fail: "The mailbox has no key."}
   - name: invite
     record: Guest
     steps:
@@ -1716,6 +1736,13 @@ workflows:
     record: Guest
     steps:
       - {name: borrow, uses: find-a-host}
+  - name: hire
+    record: Guest
+    steps:
+      - name: hire
+        call: postiz.create_post
+        with: {post: {text: Hired}}
+        outputs: [{name: host, value: "bo@example.com"}]
   - name: seat
     record: Party
     steps:
@@ -1727,6 +1754,74 @@ instructions:
   - name: grade
     prompt: "Grade the host."
     outputs: [{name: mark, type: text}, {name: points, type: number, value: "{{ workflow.mark }}"}]
+"""
+TOURS = """\
+apiVersion: druks/v1
+kind: App
+name: tours
+records:
+  - name: Route
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: stops, type: Stop, many: true}
+  - name: Stop
+    label: Place to stop
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: text, type: text}
+      - {name: approval, type: approval, of: [text]}
+  - name: Group
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: guide, type: agent, editable: true}
+      - {name: helpers, type: agent, many: true, editable: true}
+      - {name: voice, type: agent, choices: [guide-ada], editable: true}
+      - {name: shifts, type: Shift, many: true}
+  - name: Shift
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: guide, type: agent}
+  - name: Request
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: guide, type: agent}
+    saves:
+      onEvent:
+        github.pr_review_submitted:
+          when: "{{ event.repo == 'acme/tours' }}"
+          fields: {title: "{{ event.body }}", guide: "{{ event.branch }}"}
+workflows:
+  - name: welcome
+    record: Group
+    runs: {onRecordAdd: true}
+    inputs:
+      - {name: guide, optional: true}
+      - {name: helpers, optional: true}
+      - {name: voice, optional: true}
+    steps:
+      - {name: welcome, outputs: [{name: note, type: text, value: welcome}]}
+  - name: staff
+    record: Group
+    steps:
+      - {name: pick, run: pick, outputs: [{name: guide}]}
+      - {name: fill, run: fill, outputs: [{name: shifts}]}
+  - name: close
+    record: Route
+    steps:
+      - {name: close, fail: "No tour goes there."}
+  - name: plan
+    record: Stop
+    runs: {onDemand: true}
+    steps:
+      - {name: pick, outputs: [{name: text, value: picked}]}
+      - {name: draft, instruction: draft}
+      - {name: absent, when: "{{ false }}", outputs: [{name: text, value: never}]}
+      - {name: review, ask: [text], approves: approval, requestChanges: draft}
+      - {name: publish, outputs: [{name: text, value: "{{ record.text }}!"}]}
+instructions:
+  - name: draft
+    prompt: "Draft {{ record.title }}."
+    outputs: [{name: text}]
 """
 FIND_A_HOST = """\
 apiVersion: druks/v1
@@ -1876,6 +1971,7 @@ FILES = BULLETIN | {
     "ask-for-a-test.yaml": ASK_FOR_A_TEST,
     "errands.yaml": ERRANDS,
     "guests.yaml": GUESTS,
+    "tours.yaml": TOURS,
     "find-a-host.yaml": FIND_A_HOST,
     "inbox.yaml": INBOX,
     "sort.yaml": SORT,
@@ -1947,7 +2043,7 @@ def box(tmp_path_factory, apps_engine) -> Iterator[Box]:
     write_app(folder / "site", "broken_import", workflows=BROKEN_WORKFLOWS)
     database_url = apps_engine.url.render_as_string(hide_password=False)
     subprocess.run(
-        [sys.executable, "-c", MAKE_TABLES],
+        [sys.executable, "-c", MAKE_TABLES, *APPS],
         env=get_environment(folder, database_url),
         input=json.dumps(FILES),
         text=True,
@@ -2332,6 +2428,7 @@ VALUES = {"op": "values", "name": "step.fetch"}
         ([READ, GATE, FAILED], set(), 0),
         # A person can correct the row before the script of a step runs again.
         ([READ, FETCHED, FETCH, FAILED], {2}, 1),
+        # A person can correct the repository of the row before core reads its commit again.
         # Druks stopped in the call of a step.
         ([READ, FETCHED, FETCH | {"op": "call"}], set(), 1),
         # The step that saves the answer failed. The script does not run again.
@@ -2382,6 +2479,28 @@ def place(apps_engine, request) -> SimpleNamespace:
         "(:id, '2099-02-10T08:00:00Z', '2099-02-10T09:00:00Z', now(), now())"
     )
     return SimpleNamespace(subject={"type": "place", "id": id}, execute=execute)
+
+
+@pytest.fixture
+def stop(apps_engine, request) -> SimpleNamespace:
+    """A row of ``tours`` in the list of a route: its subject, the id of its route, and a call
+    that runs SQL on it."""
+
+    def execute(sql: str) -> list[tuple]:
+        with apps_engine.begin() as connection:
+            result = connection.execute(text(sql), {"id": id, "title": request.node.name})
+            return [tuple(row) for row in result] if result.returns_rows else []
+
+    id = None
+    [(route_id,)] = execute(
+        "INSERT INTO tours_route (title, created_at, updated_at) "
+        "VALUES (:title || ' route', now(), now()) RETURNING id"
+    )
+    [(id,)] = execute(
+        "INSERT INTO tours_stop (title, _route_id, created_at, updated_at) "
+        f"VALUES (:title, {route_id}, now(), now()) RETURNING id"
+    )
+    return SimpleNamespace(subject={"type": "stop", "id": id}, route_id=route_id, execute=execute)
 
 
 @pytest.fixture
@@ -2584,8 +2703,16 @@ def test_the_manifest_has_what_web_shows_of_an_app(box):
         "env": {"COLOR": "1"},
     }
     assert workflows["probe.recover"]["sandbox"] is None
-    assert workflows["probe.recover"]["row"] == {"type": "counter", "has_owner": False}
-    assert workflows["probe.read_diary"]["row"] == {"type": "diary", "has_owner": True}
+    assert workflows["probe.recover"]["row"] == {
+        "type": "counter",
+        "label": "Counter",
+        "has_owner": False,
+    }
+    assert workflows["probe.read_diary"]["row"] == {
+        "type": "diary",
+        "label": "Diary",
+        "has_owner": True,
+    }
     workflows = {workflow["kind"]: workflow for workflow in apps["errands"]["workflows"]}
     assert workflows["errands.read_mail"]["checked_inputs"] == {"host": "user"}
     assert workflows["errands.read_mail"]["acts_as_user"]

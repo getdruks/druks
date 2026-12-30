@@ -29,12 +29,14 @@ from druks.api.errors import add_error_handlers
 from druks.apps import App
 from druks.apps.exceptions import SettingRefusedError
 from druks.durable.engine import step_session
+from druks.events.reads import list_related_keys
 from druks.exceptions import PermissionDenied
-from druks.manifests import steps
+from druks.manifests import pages, steps
 from druks.manifests.actions import get_checked_values, get_workflow_routes
 from druks.manifests.datastructures import EventSignIn
-from druks.manifests.pages import count_waiting_rows
+from druks.services import Connection
 from druks.settings import get_settings
+from druks.ui import Page, SubjectActivity
 from druks.webhooks import Webhook, WebhookEvent
 from druks.webhooks.constants import DELIVERY_SEEN_SECONDS
 from druks.workflows import Workflow
@@ -136,6 +138,31 @@ async def _call_api(api: FastAPI, call: calls.RouteCall) -> dict:
         "actions": await _list_actions(call),
         "unconfirmed_start": call.unconfirmed_start,
         "marked_subjects": call.marked_subjects,
+        "marked_activity": call.marked_activity,
+    }
+
+
+async def mark_page(app: type[App], page: Page, account: Account | None) -> dict:
+    """The serialization context of ``page`` in the box: the marks for what only core has. An
+    activity of a subject that ``account`` cannot see has no mark. Core decides that for a
+    sign-in, because it has the sign-ins."""
+    route_call = calls.current_route_call.get()
+    shown = {
+        ((block.subject.subject_type, block.subject.subject_id), block.limit)
+        for block in page.iter_parts(SubjectActivity)
+    }
+    related_keys = await list_related_keys(
+        app, [subject for subject, _ in shown if subject[0] != Connection.subject_type], account
+    )
+    return {
+        "statuses": route_call.mark_statuses(page.subjects()),
+        "activity_marks": {
+            (subject, limit): route_call.mark_activity(
+                subject, limit, related_keys.get(subject, {})
+            )
+            for subject, limit in shown
+            if subject in related_keys or subject[0] == Connection.subject_type
+        },
     }
 
 
@@ -371,7 +398,41 @@ async def count_pages(request: schemas.CountsRequest) -> dict[str, int]:
     """The number beside each page of an App file, by the address of the page."""
     async with step_session() as session:
         account = await session.get_one(Account, request.account_id)
-        return await count_waiting_rows(registry.get_app(request.app), request.waiting, account)
+        return await pages.count_waiting_rows(
+            registry.get_app(request.app), request.waiting, account
+        )
+
+
+async def read_rows(request: schemas.RowsRequest) -> list[dict]:
+    """What an item of the Inbox shows of each row of ``request``, in the same order: its
+    title and the links to its parents when the account sees it. A row of a Python app has the
+    title that its run holds, no parents, and does not read as deleted, as in web."""
+    current_account_id.set(request.account_id)
+    app = registry.get_app(request.app)
+    async with step_session() as session:
+        account = await session.get_one(Account, request.account_id)
+        deleted = set()
+        visible = {}
+        if app.has_app_file:
+            deleted = await pages.list_deleted_identities(app, request.rows)
+            rows = await pages.get_rows_by_identity(app, request.rows, account)
+            for identity, row in rows.items():
+                parents = await pages.list_parent_links(app, row)
+                visible[identity] = {
+                    "title": row.key,
+                    "parents": [link.model_dump(mode="json", by_alias=True) for link in parents],
+                }
+        else:
+            for identity in await list_related_keys(app, request.rows, account):
+                visible[identity] = {"title": None, "parents": []}
+        return [
+            {
+                "is_deleted": identity in deleted,
+                "is_visible": identity in visible,
+                **visible.get(identity, {}),
+            }
+            for identity in request.rows
+        ]
 
 
 @cache
