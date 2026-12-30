@@ -652,7 +652,8 @@ fingerprint.
 
 A YAML file that someone copied to the folder by hand can have the wrong shape.
 In the Inbox, **Updates** lists the problems of each file that is not valid.
-Select **Open the file** to edit it.
+Select **Open the file** to edit a Workflow or Step file. An App, Service or
+Watcher file opens for reading only: correct that file on the server.
 
 Only an admin signed in through the browser can read, check or save a file, or
 delete a Workflow file. A member sees only the workflows that run on demand.
@@ -4127,9 +4128,10 @@ for all sign-ins. The row shows who paused the watcher and when. **Resume**
 puts it back on its schedule. If nothing takes the event, the watcher has
 no schedule to pause.
 
-Select **Open the file** to see the Watcher file in the editor.
-For a watcher that comes with a service, the file opens for reading only.
-**Copy** opens a new Watcher file with the same text. A copy that keeps the
+Select **Open the file** to see the Watcher file in the editor. Each Watcher
+file opens for reading only, whether it is local or comes with a service.
+For a watcher that comes with a service, **Copy** opens a new Watcher file
+with the same text. A copy that keeps the
 `name` or the `emits.name` replaces the watcher of the service. A copy with a
 name and an event of its own is a second watcher, and it runs only when
 something takes its event. Before you save, the page says if the copy replaces
