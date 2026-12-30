@@ -384,7 +384,7 @@ async def test_a_card_with_only_a_configured_api_key_refuses_sign_in(
 
     response = await druks_client.get("/api/oauth/notion/connect")
     assert response.status_code == 409
-    assert "notion is not connected" in response.text
+    assert "Nobody signs in to Notion on this Druks." in response.text
 
 
 async def test_a_chat_gets_only_a_personal_token(

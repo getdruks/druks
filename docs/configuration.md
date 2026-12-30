@@ -2033,9 +2033,11 @@ A service can own the host of an OAuth server. GitHub owns
   of the default account send that login. A run that no person starts uses the
   default account. Thus, scheduled runs act as the service's login. Every other
   Jira account connects its own OAuth grant. Every other Linear account uses its
-  own Linear sign-in. **Connect** opens it. Atlassian accepts the Jira login
-  only after an organization admin enables API token authentication for its MCP
-  server.
+  own Linear sign-in. **Connect** opens it. The Linear connection needs its OAuth
+  app for these sign-ins. When the default account also signs in at Linear, its
+  runs use that sign-in in place of the login. Scheduled runs then act as that
+  person. Atlassian accepts the Jira login only after an organization admin
+  enables API token authentication for its MCP server.
 
 Druks gives OAuth discovery and client registration 30 seconds in total.
 A timeout names the stage that was pending. Retry the connection.

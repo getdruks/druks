@@ -24,11 +24,6 @@ TYPES = (
 COVERABLE_TYPES = tuple(name for name in TYPES if name not in ("user", "guest", "approval"))
 # The types whose value is no text, so no choice can be one of their values.
 TYPES_WITH_NO_TEXT = ("number", "boolean", "time", "user", "file", "approval")
-# What stops a step or a poll that acts as a person, when the card of the service holds a key
-# in place of the sign-in client.
-NO_SIGN_IN_CLIENT = (
-    "Nobody signs in to {title} on this Druks. Its connection holds no sign-in client."
-)
 # What Druks gives each run under ``workflow``, beside its inputs and its outputs.
 FACTS = {"started_at", "since"}
 # A type can name a record, so the two names have one pattern.

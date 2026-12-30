@@ -26,6 +26,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service
 from druks.services import exceptions as service_errors
+from druks.services.constants import NO_SIGN_IN_CLIENT
 from druks.workflows import Workflow, step
 
 from . import constants, spec, steps
@@ -148,7 +149,7 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
                 if subject.subject_type == Connection.subject_type:
                     if not await service.has_sign_in(session):
                         raise service_errors.ServiceNotConnectedError(
-                            service.slug, constants.NO_SIGN_IN_CLIENT.format(title=service.title)
+                            service.slug, NO_SIGN_IN_CLIENT.format(title=service.title)
                         )
                     client = await service.get_client(subject)
                 else:

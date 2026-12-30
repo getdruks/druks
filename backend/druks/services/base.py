@@ -34,6 +34,7 @@ from druks.settings import get_settings
 from druks.webhooks.deliveries import clear_refusal
 
 from . import auth
+from .constants import NO_SIGN_IN_CLIENT
 from .exceptions import (
     ServiceConnectError,
     ServiceDisabledError,
@@ -694,7 +695,7 @@ class Service:
             raise TypeError(f"{cls.__name__} declares no OAuth client")
         row = await cls.get()
         if not row.identity.get("client_id"):
-            raise ServiceNotConnectedError(cls.slug)
+            raise ServiceNotConnectedError(cls.slug, NO_SIGN_IN_CLIENT.format(title=cls.title))
         authorization_endpoint = client.authorization_endpoint.format(**row.identity)
         if cls.is_managed():
             manager = get_settings().manager

@@ -22,3 +22,9 @@ SIGNED_OUT_MESSAGE = (
     "Your {title} account{login} signed out. {title} stopped it. "
     "Connect it again in Settings → Connections."
 )
+# What stops a sign-in, and a step or a poll that acts as a person, when the card of the
+# service holds a key in place of the sign-in client.
+NO_SIGN_IN_CLIENT = (
+    "Nobody signs in to {title} on this Druks. Its connection holds no sign-in client. "
+    "An admin adds one in Settings → Connections."
+)
