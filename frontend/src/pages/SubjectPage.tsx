@@ -1,10 +1,6 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useMemo } from 'react'
 import { Link } from 'wouter'
 
 import { subjectApi } from '../api/client'
-import { useSSE } from '../api/sse'
-import type { SubjectResponse } from '../api/types'
 import { EmptyState } from '../components/EmptyState'
 import { Fact, Facts } from '../components/Facts'
 import { Page } from '../components/Page'
@@ -14,6 +10,7 @@ import { RunBlock } from '../components/RunBlock'
 import { phaseLine } from '../lib/phase'
 import { useTimezone } from '../lib/preferences'
 import { summaryEntries } from '../lib/summary'
+import { useSubject } from '../lib/useSubject'
 
 // wouter's decodeURI leaves an escaped slash in a subject id alone, so the page
 // decodes each part of the raw path once itself.
@@ -56,35 +53,19 @@ function SubjectDetail({
   const target = new URLSearchParams(search)
   const selectedRun = target.get('run')
   const parkedAt = target.get('parkedAt') ?? undefined
-  const queryClient = useQueryClient()
-  const queryKey = useMemo(
-    () => ['subject', app, subjectType, subjectId] as const,
-    [app, subjectType, subjectId],
+  const { query, isGone } = useSubject(
+    ['subject', app, subjectType, subjectId],
+    () => subjectApi.read(app, subjectType, subjectId),
+    subjectApi.stream(app, subjectType, subjectId),
   )
-  const query = useQuery({
-    queryKey,
-    queryFn: () => subjectApi.read(app, subjectType, subjectId),
-  })
-
-  const patchSnapshot = useCallback(
-    (payload: unknown) => {
-      queryClient.setQueryData<SubjectResponse>(queryKey, payload as SubjectResponse)
-      void queryClient.invalidateQueries({ queryKey: ['gate'] })
-    },
-    [queryClient, queryKey],
-  )
-  useSSE(subjectApi.stream(app, subjectType, subjectId), {
-    handlers: useMemo(() => ({ snapshot: patchSnapshot }), [patchSnapshot]),
-    onError: () => {
-      queryClient.invalidateQueries({ queryKey }).catch(() => {})
-    },
-  })
 
   const label = subjectType.replaceAll('_', ' ')
-  const gate = queryGate(query, {
-    loadingMsg: `loading ${label}`,
-    errorMsg: `could not load ${label} ${subjectId}`,
-  })
+  const gate = isGone
+    ? <EmptyState glyph="∅" msg={`This ${label} does not exist`} />
+    : queryGate(query, {
+        loadingMsg: `loading ${label}`,
+        errorMsg: `could not load ${label} ${subjectId}`,
+      })
   if (gate)
     return (
       <Page scroll="internal" className="ins">

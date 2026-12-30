@@ -1,27 +1,29 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Router } from 'wouter'
+import { Route, Router } from 'wouter'
 import { memoryLocation } from 'wouter/memory-location'
 
-import { subjectApi } from '../api/client'
+import { ApiError, subjectApi } from '../api/client'
+import { useSSE } from '../api/sse'
 import type { RunSummary, SubjectResponse } from '../api/types'
 import { buildApi, type WorkItemDetail } from '../apps/software_factory/api'
 import { WorkItemPage } from '../apps/software_factory/WorkItemPage'
 import { SubjectPage } from './SubjectPage'
 
 vi.mock('../api/sse', () => ({ useSSE: vi.fn() }))
-vi.mock('../api/client', () => ({
+vi.mock('../api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../api/client')>()),
   // The decision controls read the run's app pages from the roster.
   api: { listApps: vi.fn(async () => []) },
   subjectApi: {
     read: vi.fn(),
-    stream: vi.fn(() => '/stream'),
+    stream: vi.fn((...address: string[]) => `/stream/${address.join('/')}`),
     transcriptBase: vi.fn(() => '/transcript'),
   },
 }))
 vi.mock('../apps/software_factory/api', () => ({
-  buildApi: { workItem: vi.fn(), subjectStreamUrl: vi.fn(() => '/stream') },
+  buildApi: { workItem: vi.fn(), subjectStreamUrl: vi.fn((id: number) => `/stream/${id}`) },
 }))
 vi.mock('../druksui/GateControls', () => ({
   GateControls: ({ run, expected }: { run: string; expected?: string }) => (
@@ -85,18 +87,31 @@ const item: WorkItemDetail = {
   },
 }
 
+const address = { subject: '/notes/note', work: '/software_factory/work-items' }
+const read = { subject: vi.mocked(subjectApi.read), work: vi.mocked(buildApi.workItem) }
+const missing = new ApiError('Druks has no such row.', 404, null)
+
 function mount(page: 'subject' | 'work', path: string) {
   const location = memoryLocation({ path })
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
   render(
     <QueryClientProvider client={client}>
       <Router hook={location.hook}>
-        {page === 'subject' ? <SubjectPage app="notes" /> : <WorkItemPage workItemId={7} />}
+        {page === 'subject' ? <SubjectPage app="notes" /> : (
+          <Route path={`${address.work}/:id`}>
+            {({ id }) => <WorkItemPage workItemId={Number.parseInt(id)} />}
+          </Route>
+        )}
       </Router>
     </QueryClientProvider>,
   )
-  return location
+  return Object.assign(location, { client })
 }
+
+/** What the page gave to its stream on the last render. */
+const stream = () => vi.mocked(useSSE).mock.lastCall![1]
+const breakStream = () => act(() => stream().onError!(new Event('error')))
+const idle = (client: QueryClient) => waitFor(() => expect(client.isFetching()).toBe(0))
 beforeEach(() => {
   vi.mocked(subjectApi.read).mockResolvedValue(subject)
   vi.mocked(buildApi.workItem).mockResolvedValue(item)
@@ -131,6 +146,105 @@ describe('owner navigation', () => {
     fireEvent.click(toggle)
     expect(screen.queryByText('Transcript')).toBeNull()
   })
+
+  it('keeps an open transcript through a failed read and the read after it', async () => {
+    const timeline: RunSummary[] = [{
+      ...run('newer'),
+      agentCalls: [{
+        id: 'call-1', agent: 'summarize', label: 'Summarize', status: 'succeeded',
+        accountUsername: 'operator', startedAt: '2026-09-01T00:00:00Z',
+      }],
+    }]
+    read.subject.mockResolvedValue({ ...subject, timeline })
+    const { client } = mount('subject', '/notes/note/7')
+    const toggle = await screen.findByRole('button', { name: /transcript/ })
+    fireEvent.click(toggle)
+
+    read.subject.mockRejectedValue(new Error('offline'))
+    breakStream()
+    await idle(client)
+    expect(screen.getByText('Transcript')).toBeTruthy()
+
+    read.subject.mockResolvedValue({ ...subject, summary: { id: '7', key: 'A longer note' }, timeline })
+    breakStream()
+    expect(await screen.findByText('A longer note')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /transcript/ })).toBe(toggle)
+    expect(screen.getByText('Transcript')).toBeTruthy()
+  })
+
+  it.each(['subject', 'work'] as const)(
+    'keeps the %s owner through a stream error with a failed read, and shows the next snapshot',
+    async (page) => {
+      const { client } = mount(page, `${address[page]}/7`)
+      const [gate] = await screen.findAllByTestId('gate')
+
+      read[page].mockRejectedValue(new Error('offline'))
+      breakStream()
+      await idle(client)
+      expect(read[page]).toHaveBeenCalledTimes(3)
+
+      const fixture = page === 'subject' ? subject : item
+      const summary = { ...fixture.summary, key: 'A longer text', title: 'A longer text' }
+      act(() => stream().handlers.snapshot!({ ...fixture, summary }))
+      expect((await screen.findAllByText('A longer text')).length).toBeGreaterThan(0)
+      expect(screen.getAllByTestId('gate')[0]).toBe(gate)
+      expect(stream().enabled).toBe(true)
+    },
+  )
+
+  it.each(['subject', 'work'] as const)(
+    'says in the %s owner that a missing row does not exist, and stops asking',
+    async (page) => {
+      read[page].mockRejectedValue(missing)
+      const { client } = mount(page, `${address[page]}/7`)
+      expect(await screen.findByText(/does not exist/)).toBeTruthy()
+      expect(stream().enabled).toBe(false)
+
+      act(() => {
+        onlineManager.setOnline(false)
+        onlineManager.setOnline(true)
+      })
+      await idle(client)
+      expect(read[page]).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each(['subject', 'work'] as const)(
+    'drops a loaded row in the %s owner when its stream says that it is gone, and not the row of another address',
+    async (page) => {
+      const location = mount(page, `${address[page]}/7`)
+      await screen.findAllByTestId('gate')
+
+      act(() => stream().handlers.gone!({}))
+      expect(screen.getByText(/does not exist/)).toBeTruthy()
+      expect(screen.queryByTestId('gate')).toBeNull()
+      expect(stream().enabled).toBe(false)
+
+      await act(() => location.navigate(`${address[page]}/8`))
+      expect((await screen.findAllByTestId('gate')).length).toBeGreaterThan(0)
+      expect(stream().enabled).toBe(true)
+      expect(read[page]).toHaveBeenCalledTimes(2)
+
+      await act(() => location.navigate(`${address[page]}/7`))
+      expect(screen.getByText(/does not exist/)).toBeTruthy()
+      expect(stream().enabled).toBe(false)
+    },
+  )
+
+  it.each(['subject', 'work'] as const)(
+    'drops a loaded row in the %s owner when a later read answers 404',
+    async (page) => {
+      mount(page, `${address[page]}/7`)
+      await screen.findAllByTestId('gate')
+
+      read[page].mockRejectedValue(missing)
+      breakStream()
+      expect(await screen.findByText(/does not exist/)).toBeTruthy()
+      expect(screen.queryByTestId('gate')).toBeNull()
+      expect(read[page]).toHaveBeenCalledTimes(2)
+      expect(stream().enabled).toBe(false)
+    },
+  )
 
   it.each(['subject', 'work'] as const)(
     'opens an external request from an Activity link in the %s owner',

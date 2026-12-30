@@ -489,6 +489,24 @@ describe('Chat page', () => {
     await waitFor(() => expect(chatApi.create).toHaveBeenCalledExactlyOnceWith(message.body, reviewer.id))
   })
 
+  it('says in a new chat that the agents did not load, and reads them again from Try again', async () => {
+    vi.mocked(chatApi.list).mockResolvedValue([])
+    vi.mocked(api.agents).mockRejectedValue(new Error('offline'))
+    mount('/chat/new')
+    expect(await screen.findByText(/Could not load agents/)).toBeTruthy()
+    const composer = screen.getByRole('textbox', { name: 'Message' })
+    fireEvent.change(composer, { target: { value: message.body } })
+    // Druks needs no list, so the chat can still start.
+    expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', false)
+
+    vi.mocked(api.agents).mockResolvedValue([reviewer])
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Talk to' }), { target: { value: reviewer.id } })
+    expect(composer).toHaveProperty('value', message.body)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(chatApi.create).toHaveBeenCalledExactlyOnceWith(message.body, reviewer.id))
+  })
+
   it('ignores a URL-selected agent that is not available in the picker', async () => {
     vi.mocked(api.agents).mockResolvedValue([reviewer])
     mount('/chat?agent=unavailable')

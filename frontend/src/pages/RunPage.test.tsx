@@ -153,6 +153,14 @@ it('opens the new run after a retry', async () => {
   await waitFor(() => expect(location.history.at(-1)).toBe('/runs/run-2'))
 })
 
+it('reads the run again from Try again after a failed read', async () => {
+  getRun.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(failed)
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+  expect(await screen.findByText('the disk is full')).toBeTruthy()
+  expect(getRun.mock.calls).toEqual([['run-1'], ['run-1']])
+})
+
 it('says so when the run does not exist', async () => {
   getRun.mockRejectedValue(new ApiError('run not found', 404, null))
   mount()
