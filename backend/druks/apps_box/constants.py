@@ -53,3 +53,6 @@ _RULES_LEFT_OUT = (
 SQUAWK = ("squawk", "--reporter=json", f"--exclude={','.join(_RULES_LEFT_OUT)}")
 # The name that the bearer of a box is for at the secrets proxy.
 SECRETS_HOST = "apps.druks.internal"
+# What the answer of an install says about each run that waits for an answer.
+RUN_GOES_ON = "The run goes on with the new code after the answer."
+RUN_CANNOT_GO_ON = "The new version has no such workflow, so the run cannot go on. Cancel it."

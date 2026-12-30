@@ -173,6 +173,8 @@ class App:
     _box_settings: ClassVar[Sequence[dict]] = ()
     # The types of the values that the forms of its App file ask for.
     _box_form_types: ClassVar[Sequence[str]] = ()
+    # When an install changed the code of the app. None when no install did.
+    _box_changed_at: ClassVar[datetime | None] = None
     # The app's declared ``Settings`` inner class, if it has one. It holds the values
     # that the operator sets for the app itself, not for one of its workflows. It
     # has the same role as the ``Settings`` of a workflow.
@@ -417,6 +419,14 @@ class App:
             "statuses": await cls.get_statuses_for_subjects(session, shown.subjects(), account),
             "activity": await get_activity_for_subjects(session, cls, limits, account),
         }
+
+    @classmethod
+    def get_change_since(cls, asked_at: datetime) -> datetime | None:
+        """When the code of the app changed, if that was after ``asked_at``, the time of a
+        question. The answer then goes to other code than the code that asked."""
+        if cls._box_changed_at and cls._box_changed_at > asked_at:
+            return cls._box_changed_at
+        return None
 
     @classmethod
     async def read_ask(cls, session: AsyncSession, run: "Run") -> dict:

@@ -83,8 +83,10 @@ get_gate returns a parked run's ask, a bounded artifact chunk, and parkedAt.
 answer_gate takes the gate only when ask.presentation is in_app. A person
 answers an external ask at ask.url. Report where instead of answering.
 answer_gate must echo that parkedAt unchanged. It names the exact question that
-the answer is for. A repeat answer reports already_answered. get_agent_call
-returns bounded transcript and stderr tails, never full payloads. cancel_run
+the answer is for. When ask.app_changed_at is there, the app changed since the
+question: tell the person, and echo it as appChangedAt. A repeat answer reports
+already_answered. get_agent_call returns bounded transcript and stderr tails,
+never full payloads. cancel_run
 records its reason as the run's failure. retry_run reruns a failed run from
 where it stopped. list_run_secrets returns the secrets that the sandboxes of a
 run got from Druks, never a value. It also returns the reason when a sandbox

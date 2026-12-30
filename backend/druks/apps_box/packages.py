@@ -13,6 +13,7 @@ import tempfile
 import zipfile
 from asyncio.subprocess import PIPE
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -91,6 +92,33 @@ def list_apps(folders: Iterable[Path]) -> set[str]:
         for distribution in importlib.metadata.distributions(path=[str(each) for each in folders])
         for entry in distribution.entry_points
         if entry.group == "druks.apps"
+    }
+
+
+def mark_changes(record: dict, old_record: dict) -> None:
+    """Give each package of ``record`` the time when its code changed: now, unless
+    ``old_record`` holds it with the same commit. Another build of a commit changes no code.
+    Call it when web moves to the box of ``record``, because a question of the code of before
+    can come until then."""
+    times = {
+        (package["name"], package["commit"]): package.get("changed_at")
+        for package in old_record["packages"]
+    }
+    now = datetime.now(UTC).isoformat()
+    for package in record["packages"]:
+        package["changed_at"] = times.get((package["name"], package["commit"]), now)
+
+
+def read_changes(data_dir: Path, record: dict) -> dict[str, datetime]:
+    """When the code of each Python module of ``record`` changed, by its dotted name. Two
+    packages can share the first part of it."""
+    return {
+        ".".join(path.relative_to(folder).with_suffix("").parts): datetime.fromisoformat(
+            package["changed_at"]
+        )
+        for package, folder in zip(record["packages"], list_folders(data_dir, record), strict=True)
+        if package.get("changed_at")
+        for path in folder.rglob("*")
     }
 
 

@@ -4,12 +4,12 @@ import asyncio
 import importlib.util
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from functools import partial
 from importlib.machinery import ModuleSpec
 from pathlib import Path
-from types import ModuleType
+from types import MappingProxyType, ModuleType
 
 from blinker import signal
 from dbos import DBOS, StepOptions
@@ -49,10 +49,16 @@ from .webhooks import declare_webhook
 logger = logging.getLogger(__name__)
 
 
-def declare_apps(box: BoxClient, manifest: dict, package_folders: Sequence[Path] = ()) -> None:
+def declare_apps(
+    box: BoxClient,
+    manifest: dict,
+    package_folders: Sequence[Path] = (),
+    package_changes: Mapping[str, datetime] = MappingProxyType({}),
+) -> None:
     """Make the App class of each app of ``manifest`` that loaded in ``box``, its webhooks, and
     the Workflow class of each workflow, and listen to the events that they take.
-    ``package_folders`` holds the files of the packages of the box, for their frontends.
+    ``package_folders`` holds the files of the packages of the box, for their frontends, and
+    ``package_changes`` the time when the code of each module there changed.
     ``register_workflows()`` then gives the workflows to DBOS."""
     for app in manifest["apps"]:
         if app["status"] != "loaded":
@@ -73,6 +79,7 @@ def declare_apps(box: BoxClient, manifest: dict, package_folders: Sequence[Path]
                 "icon": app["icon"],
                 "description": app["description"],
                 "has_app_file": app["has_app_file"],
+                "_box_changed_at": package_changes.get(app["python"]),
                 # The box does not know the guest of a chat, so a guest can use no action.
                 "guest_operations": [],
                 "_box_sign_in_events": app["sign_in_events"],
@@ -137,12 +144,16 @@ async def _set_held_timers(app: type[App]) -> None:
 
 
 def connect_box(
-    api: FastAPI, box: BoxClient, manifest: dict, package_folders: Sequence[Path] = ()
+    api: FastAPI,
+    box: BoxClient,
+    manifest: dict,
+    package_folders: Sequence[Path] = (),
+    package_changes: Mapping[str, datetime] = MappingProxyType({}),
 ) -> None:
     """Give web the apps and the workflows of ``box``, and put the routes of the apps on
     ``api``. Call it before ``create_mcp_app()``, which reads the routes, and before
     ``Run.list_changed``, which cancels the runs of a workflow that web does not know."""
-    declare_apps(box, manifest, package_folders)
+    declare_apps(box, manifest, package_folders, package_changes)
     watchers.configure_box(box)
     # No app can have the name "workflows".
     documents = {"workflows": manifest["openapi"]}
@@ -178,10 +189,7 @@ def declare_workflow(box: BoxClient, workflow: dict, owner: dict) -> None:
             "_runs_wait_in_line": workflow["runs_wait_in_line"],
             "steps_reuse_sandbox": workflow["steps_reuse_sandbox"],
             "sandbox": get_sandbox(workflow),
-            # Only a workflow of a file has a fingerprint. Its runs can go on in another
-            # release, and those of Python code cannot.
             "_fingerprint": workflow["fingerprint"],
-            "_release": "" if workflow["fingerprint"] else box.release,
             "_max_depth": MAX_HOPS if workflow["fingerprint"] else 0,
             "_checked_inputs": workflow["checked_inputs"],
             "_box_settings": workflow["settings"],
@@ -267,8 +275,6 @@ async def run_in_box(self: workflows.Workflow, /, **_input) -> object:
             run = await session.get_one(Run, self.workflow_id)
             since = await run.get_since()
             return {
-                # DBOS starts the run of a tick, so ``start()`` stamps no release on it.
-                "release": await run.get_release() or self._release,
                 "settings": await SettingsOverride.get_workflow_overrides(session, self.kind),
                 "first_overrides": await SettingsOverride.get_app_overrides(session, self.app),
                 "started_at": (await run.get_first_started_at()).isoformat(),
@@ -282,7 +288,7 @@ async def run_in_box(self: workflows.Workflow, /, **_input) -> object:
     )
     self.pin = None
     call = {
-        "run": {"kind": self.kind, "release": context.pop("release")},
+        "run": {"kind": self.kind},
         "subject": self._subject,
         "account_id": self.account_id,
         "input": self.input.model_dump(mode="json") if self.input else {},
@@ -290,12 +296,14 @@ async def run_in_box(self: workflows.Workflow, /, **_input) -> object:
     }
     history = []
     while True:
+        _use_current_class(self)
         answer = await DBOS.run_step_async(
             StepOptions(name=f"{self.kind}.{len(history)}", preemptible=True),
             take_step,
             self,
             call | {"history": history},
         )
+        _use_current_class(self)
         results = await do_actions(answer.pop("actions", []))
         if refusals := [result["refusal"] for result in results if "refusal" in result]:
             await save_error(self, len(history), refusals[0])
@@ -314,6 +322,15 @@ async def run_in_box(self: workflows.Workflow, /, **_input) -> object:
             case _:
                 answer = await answer_operation(self, answer, call | {"history": history})
         history.append(answer)
+
+
+def _use_current_class(run: workflows.Workflow) -> None:
+    """Give ``run`` the class that web has now. An install can put a new one in place while
+    the run waits or calls the box, and the box runs the new code, which needs its own
+    sandbox and settings."""
+    # None when the new version has no such workflow. The box then refuses the next call.
+    if workflow := registry.get_workflow(run.kind):
+        run.__class__ = workflow
 
 
 async def answer_operation(run: workflows.Workflow, operation: dict, call: dict) -> dict:

@@ -218,6 +218,70 @@ async def close_notifications(run_id: str, parked_at: str) -> None:
                     logger.warning("notification %s kept its buttons: %s", notification.id, error)
 
 
+@DBOS.workflow(name=constants.APP_CHANGED_WORKFLOW)
+async def tell_app_change(run_id: str, parked_at: str) -> None:
+    """Tell the people of the question that the run parked on at ``parked_at`` that the app
+    changed since: in each message with buttons, and in the chat that heard it in words."""
+    # The chat service imports this module. Thus these imports cannot be at the top.
+    from druks.chat.bots.service import report_app_change  # noqa: PLC0415
+    from druks.chat.service import deliver  # noqa: PLC0415
+
+    asked_at = datetime.fromisoformat(parked_at)
+
+    async def _list() -> list[str]:
+        async with step_session() as session:
+            messages = await Notification.list_unanswered(session, run_id, asked_at)
+            return [message.id for message in messages]
+
+    async def _tell(notification_id: str) -> None:
+        async with (
+            lock(constants.NOTIFICATION_LOCK.format(run=run_id, notification=notification_id)),
+            step_session() as session,
+        ):
+            notification = await session.get(Notification, notification_id)
+            await notification.add_app_change()
+            if notification.is_acknowledged or notification.last_error:
+                return
+            channel, conversation = await get_channel(session, notification)
+            if notification.message_id:
+                # A failed edit also takes the line off the row. The first click then tells
+                # the person.
+                await channel.update_question(
+                    session, conversation=conversation, notification=notification
+                )
+            elif notification.attempts and not notification.delivered_at:
+                # A send that already read the row posts the message without the line.
+                raise exceptions.DeliveryError("the message is not posted yet")
+
+    async def _report() -> str | None:
+        async with step_session() as session:
+            run = await session.get(Run, run_id)
+            if run.conversation_id and run.input_request and run.input_requested_at == asked_at:
+                return await report_app_change(session, run)
+
+    for notification_id in await DBOS.run_step_async(
+        StepOptions(name="notifications.app_changed.list"), _list
+    ):
+        try:
+            await DBOS.run_step_async(
+                StepOptions(name="notifications.app_changed.tell", **_SEND_RETRIES),
+                _tell,
+                notification_id,
+            )
+        except dbos_error.DBOSMaxStepRetriesExceeded as error:
+            # The other messages still get the line when one edit fails.
+            logger.warning(
+                "notification %s does not say that the app changed: %s",
+                notification_id,
+                type(error.errors[-1]).__name__,
+            )
+    conversation_id = await DBOS.run_step_async(
+        StepOptions(name="notifications.app_changed.report", **_SEND_RETRIES), _report
+    )
+    if conversation_id:
+        await DBOS.start_workflow_async(deliver, conversation_id)
+
+
 async def close_questions(session: AsyncSession, conversation_id: str) -> None:
     """Claim each open question of the conversation's agent, and queue the removal of
     its buttons, in the session's transaction."""

@@ -88,16 +88,21 @@ class Release:
                 f"The call is for the release {release_name}, and the box serves the "
                 f"release {self.name}.",
             )
+        self.check_loaded(name)
+
+    def check_loaded(self, name: str | None) -> None:
+        """Refuse a call for the app ``name`` when it did not load."""
         for app in self.get_manifest()["apps"]:
             if app["name"] == name and app["status"] == "failed":
                 raise CallRefusedError(
                     503, "app_failed", f"The app {name} did not load: {app['error']}"
                 )
 
-    def get_workflow(self, kind: str, release_name: str) -> type[Workflow]:
-        """The workflow ``kind``, for a run of the release ``release_name``."""
+    def get_workflow(self, kind: str) -> type[Workflow]:
+        """The workflow ``kind``. A run goes on in a box of each release, so its calls name
+        none."""
         app_name, _, _ = kind.rpartition(".")
-        self.check_app(app_name, release_name)
+        self.check_loaded(app_name)
         manifest = self.get_manifest()
         for owner in [manifest, *manifest["apps"]]:
             if kind in [workflow["kind"] for workflow in owner["workflows"]]:
@@ -226,7 +231,7 @@ def create_app(release_name: str) -> SignatureMiddleware:
     async def post_starts(request: schemas.StartsRequest) -> dict:
         """What a timer that goes off starts, or what a tick of the cron of a workflow with
         a record finds in the rows."""
-        workflow = release.get_workflow(request.kind, request.release)
+        workflow = release.get_workflow(request.kind)
         if timer := request.timer:
             starts = await list_timer_starts(
                 workflow(),
@@ -241,7 +246,7 @@ def create_app(release_name: str) -> SignatureMiddleware:
     @app.post("/_druks/approvals")
     async def post_approval(request: schemas.ApprovalRequest) -> dict:
         """The values of an approval that changed in the row while its question was open."""
-        workflow = release.get_workflow(request.kind, request.release)
+        workflow = release.get_workflow(request.kind)
         async with step_session() as session:
             changed_fields = await workflow.list_changed_fields(
                 session, row_id=request.row_id, approves=request.approves, shown=request.shown
@@ -254,7 +259,7 @@ def create_app(release_name: str) -> SignatureMiddleware:
         if request.app:
             release.check_app(request.app, request.release)
             return await requests.answer_settings(request)
-        workflow = release.get_workflow(request.kind, request.release)
+        workflow = release.get_workflow(request.kind)
         try:
             value = workflow._check_setting(request.overrides, request.field, request.value)
         except InvalidSettingsError as error:
@@ -273,7 +278,7 @@ def create_app(release_name: str) -> SignatureMiddleware:
 
     @app.post("/_druks/runs/{run_id}/step")
     async def post_step(run_id: str, call: schemas.StepCall, request: Request) -> dict:
-        workflow = release.get_workflow(call.run.kind, call.run.release or release.name)
+        workflow = release.get_workflow(call.run.kind)
         await save_copies(call.copies)
         # Core lost the connection of a call that still runs, and calls again. Two copies of
         # one step must not run together.

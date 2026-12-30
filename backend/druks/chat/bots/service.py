@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.accounts.enums import AccountKind
 from druks.agents.models import Agent
 from druks.chat.constants import (
+    PARKED_APP_CHANGED_MESSAGE,
     PARKED_BUTTONS_MESSAGE,
     PARKED_FOR_APPROVER_MESSAGE,
     PARKED_FOR_REVIEW_MESSAGE,
@@ -22,6 +23,7 @@ from druks.durable.constants import PAUSE_QUEUE
 from druks.durable.engine import step_session
 from druks.durable.models import Run
 from druks.durable.reads import read_ask
+from druks.notifications.models import Notification
 from druks.redis import get_client
 from druks.registry import get_app
 from druks.secrets.enums import SecretKind
@@ -328,6 +330,26 @@ async def ask_for_answer(session: AsyncSession, run: Run) -> str | None:
         user_id=conversation.user_id,
         request=request,
     )
+    await admin.create_message(session, body, is_internal=True)
+    return admin.id
+
+
+async def report_app_change(session: AsyncSession, run: Run) -> str | None:
+    """Say in the chat that heard the ask of a parked run from its agent that the app changed
+    since. A person who only waits for the answer of another account hears nothing, and a
+    message with buttons says it itself. Returns the conversation to deliver."""
+    conversation = await session.get(Conversation, run.conversation_id)
+    if not conversation.is_active or not run.is_answerable_by(conversation.account):
+        return
+    messages = await Notification.list_unanswered(session, run.id, run.input_requested_at)
+    if any(message.conversation_id == conversation.id for message in messages):
+        return
+    body = PARKED_APP_CHANGED_MESSAGE.format(run=run.id)
+    if not conversation.admin_account_id:
+        return await report_run(
+            session, run, body, outcome="waits for your answer, and its app changed since"
+        )
+    admin = await get_or_create_admin_conversation(session, conversation)
     await admin.create_message(session, body, is_internal=True)
     return admin.id
 

@@ -52,7 +52,12 @@ interface InboxLesson {
   replaces: string[]
 }
 
-export type NeedsYouItem = InboxNotice | InboxLesson | (WorkflowQuestion & { question: string; conversationId: string | null }) | {
+export type NeedsYouItem = InboxNotice | InboxLesson | (WorkflowQuestion & {
+  question: string
+  conversationId: string | null
+  /** When an install changed the code of the app, if that was after the question. */
+  appChangedAt: string | null
+}) | {
   id: string
   conversation: string
   askedAt: string
@@ -317,6 +322,8 @@ export interface InputRequest {
   context?: string | Block[]
   /** The reply fields that the gate declares. */
   reply_fields?: string[]
+  /** When an install changed the code of the app, if that was after the question. */
+  app_changed_at?: string
 }
 
 // The output of a call that the shell shows inside an in-app review.
@@ -1057,6 +1064,8 @@ export interface Gate {
 
 export interface GateAnswer {
   parkedAt: string
+  /** The ``app_changed_at`` of the ask that the person read. */
+  appChangedAt?: string
   control: string
   answers: Record<string, string>
   edits?: Record<string, string>

@@ -10,8 +10,8 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Callable
-from functools import partial
+from collections.abc import Callable, Mapping
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from uuid_utils.compat import uuid7
 
 from druks import registry, workflows
+from druks.apps import App
 from druks.durable import engine as durable_engine
 from druks.durable.constants import FILE_CHANGED_FAILURE
 from druks.durable.exceptions import FatalError
@@ -161,17 +162,27 @@ def connect_running_box(api: FastAPI, settings: Settings, box: dict, manifest: d
     global _client, _declared
     _client = _make_client(settings, box)
     record = packages.read_record(settings.data_dir)
-    _declared = _declare(api, manifest, packages.list_folders(settings.data_dir, record))
+    _declared = _declare(
+        api,
+        manifest,
+        packages.list_folders(settings.data_dir, record),
+        packages.read_changes(settings.data_dir, record),
+    )
 
 
-def _declare(api: FastAPI, manifest: dict, package_folders: list[Path]) -> dict:
-    """Declare the apps of ``manifest`` in web, with the frontends of ``package_folders``, and
-    return each thing that this adds."""
+def _declare(
+    api: FastAPI,
+    manifest: dict,
+    package_folders: list[Path],
+    package_changes: Mapping[str, datetime],
+) -> dict:
+    """Declare the apps of ``manifest`` in web, with the frontends of ``package_folders`` and
+    the times of ``package_changes``, and return each thing that this adds."""
     workflows_before = registry.workflow_registry.all()
     instructions_before = registry.instruction_registry.all()
     webhooks_before = registry.webhook_registry.all()
     routes = list(api.router.routes)
-    connect_box(api, _client, manifest, package_folders)
+    connect_box(api, _client, manifest, package_folders, package_changes)
     added = [route for route in api.router.routes if all(route is not old for old in routes)]
     # A route that comes after the one for each unknown path never answers.
     where = next(
@@ -264,10 +275,11 @@ def switch_to_box(
     manifest: dict,
     manifests: dict[Path, spec.Manifest],
     package_folders: list[Path],
+    package_changes: Mapping[str, datetime],
 ) -> None:
     """Let the running web use ``box``, which answered ``manifest`` to the files of
-    ``manifests``, with the frontends of ``package_folders``. ``_refresh_web`` then updates
-    the tools, the schedules and the runs.
+    ``manifests``, with the frontends of ``package_folders`` and the times of
+    ``package_changes``. ``_refresh_web`` then updates the tools, the schedules and the runs.
 
     Nothing awaits here, so no request sees a half of the change. A failure leaves web on
     the box of before."""
@@ -280,7 +292,7 @@ def switch_to_box(
         _client = client
     try:
         _remove_declared(api)
-        _declared = _declare(api, manifest, package_folders)
+        _declared = _declare(api, manifest, package_folders, package_changes)
         set_workflow_files(manifests)
         for file in manifests.values():
             if file.kind == "Service":
@@ -380,7 +392,47 @@ async def _refresh_web(api: FastAPI) -> int:
             await app.on_startup()
         except Exception:
             logger.exception("app %r on_startup failed after an install", app.name)
+    await _tell_app_changes()
     return cancelled
+
+
+async def _tell_app_changes() -> None:
+    """Queue the line that the app changed for each open question of the code of before. Web
+    also does this when it starts, so a crash after a switch loses none. Log a failure: the
+    first answer to a question then tells the person."""
+    kinds = [
+        workflow.kind
+        for app in _declared["apps"]
+        if app._box_changed_at
+        for workflow in app.workflows.all()
+    ]
+    try:
+        async with durable_engine.step_session() as session:
+            for run in await Run.list_waiting(session, kinds):
+                if "app_changed_at" in await run.get_ask():
+                    await run.queue_app_change()
+    except Exception:
+        logger.exception("Druks did not queue the messages that say that an app changed.")
+
+
+async def _list_waiting_runs(old_apps: list[type[App]]) -> list[dict]:
+    """The runs that wait for an answer of each app whose code this install changed or
+    removed. ``old_apps`` are the apps of the box of before."""
+    changed_at = {app.name: app._box_changed_at for app in _declared["apps"]}
+    changed_apps = [
+        app for app in old_apps if changed_at.get(app.name, "removed") != app._box_changed_at
+    ]
+    kinds = [workflow.kind for app in changed_apps for workflow in app.workflows.all()]
+    async with durable_engine.step_session() as session:
+        return [
+            {
+                "run": run.id,
+                "workflow": run.kind,
+                "question": (await run.get_ask()).get("label", ""),
+                "note": constants.RUN_GOES_ON if run.workflow else constants.RUN_CANNOT_GO_ON,
+            }
+            for run in await Run.list_waiting(session, kinds)
+        ]
 
 
 async def _wait_until_ready(client: BoxClient) -> None:
@@ -572,7 +624,7 @@ async def install(
     started_at = time.monotonic()
     async with contextlib.nullcontext() if has_lock else lock(constants.INSTALL_LOCK):
         folder = settings.manifests_dir
-        record = packages.read_record(settings.data_dir)
+        old_record = record = packages.read_record(settings.data_dir)
         source = b""
         if removed_package:
             folders = packages.list_folders(settings.data_dir, record)
@@ -631,7 +683,12 @@ async def install(
                 )
             old_box = read_box(settings)
             folders = packages.list_folders(settings.data_dir, record)
-            switch = partial(switch_to_box, api, new_box, manifest, manifests, folders)
+
+            def switch() -> None:
+                packages.mark_changes(record, old_record)
+                changes = packages.read_changes(settings.data_dir, record)
+                switch_to_box(api, new_box, manifest, manifests, folders, changes)
+
             await boxes.keep_box(settings, new_box)
             state = _read_state(api)
             app_names = {file.name for file in manifests.values() if file.kind == "App"}
@@ -658,9 +715,11 @@ async def install(
             settings,
             new_box | {"image": settings.apps_box_image, "files": get_file_digests(files)},
         )
-        cancelled = 0
+        cancelled, waiting_runs = 0, []
         try:
             cancelled = await _refresh_web(api)
+            old_apps = state["declared"]["apps"] if state["declared"] else []
+            waiting_runs = await _list_waiting_runs(old_apps)
         except Exception:
             logger.exception(
                 "web uses the new apps box, but did not update all of its tools, schedules, "
@@ -679,6 +738,7 @@ async def install(
         ],
         **tables,
         "cancelled_runs": cancelled,
+        "waiting_runs": waiting_runs,
         "seconds": round(time.monotonic() - started_at, 1),
     }
 
@@ -727,6 +787,7 @@ async def ensure_box(api: FastAPI) -> None:
             ):
                 reason = "Druks has another version, or the box has other packages"
             elif _declared:
+                await _tell_app_changes()
                 return
             else:
                 reason = ""
@@ -739,7 +800,8 @@ async def ensure_box(api: FastAPI) -> None:
             record = packages.read_record(settings.data_dir)
             manifests = await _check_folder(settings, record)
             folders = packages.list_folders(settings.data_dir, record)
-            switch_to_box(api, box, await client.get_manifest(), manifests, folders)
+            changes = packages.read_changes(settings.data_dir, record)
+            switch_to_box(api, box, await client.get_manifest(), manifests, folders, changes)
             await _refresh_web(api)
     except Exception:
         logger.exception(

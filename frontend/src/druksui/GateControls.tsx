@@ -144,8 +144,13 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
         send={async (answer) => {
           let response
           try {
-            response = await api.answerGate(run, { parkedAt, ...answer })
+            response = await api.answerGate(run, { parkedAt, appChangedAt: ask.app_changed_at, ...answer })
           } catch (error) {
+            // The question is still open, so the person reads the line and answers again.
+            if (error instanceof ApiError && error.code === 'GATE_APP_CHANGED') {
+              await queryClient.invalidateQueries({ queryKey: ['gate', run] })
+              throw error
+            }
             // A request that is answered at its source also refuses with a 409, and
             // that refusal has its own text.
             if (!isGateClosedError(error) || ask.presentation !== 'in_app') throw error
