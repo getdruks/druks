@@ -27,6 +27,7 @@ from druks.notifications.models import Notification
 from druks.notifications.services import (
     create_park_notification,
     get_rendered_ask,
+    get_waiting_run,
     respond_to_notification,
 )
 from druks.teams.models import Team
@@ -856,6 +857,67 @@ async def test_respond_run_no_longer_parked_409(tmp_path, druks_db, resume_spy):
 
     assert response.status_code == 409
     assert resume_spy == []
+
+
+async def _superseded_notification(druks_db):
+    """A run that a newer run cancelled at its question, and the notification of that
+    question, which the cancel closed."""
+    run, notification = await _parked_notification(druks_db, run_state="cancelled")
+    run.input_gate = None
+    run.input_request = None
+    run.failure = "A newer run replaced this run."
+    await druks_db.flush()
+    await notification.mark_acknowledged()
+    return run, notification
+
+
+async def test_the_respond_route_tells_an_answer_that_a_newer_run_started(
+    tmp_path, druks_db, resume_spy
+):
+    _, notification = await _superseded_notification(druks_db)
+    client = TestClient(configure_app_for_test(settings=make_settings(tmp_path)))
+
+    response = client.post(
+        f"/_external/notifications/{notification.correlation_token}/respond",
+        json={"control": "approve"},
+    )
+
+    assert (response.status_code, response.json()["detail"]) == (
+        409,
+        "A newer run replaced this run.",
+    )
+    assert resume_spy == []
+
+
+async def test_only_the_question_that_a_newer_run_cancelled_tells_that_a_newer_run_started(
+    druks_db,
+):
+    run, _ = await _superseded_notification(druks_db)
+    rounds = {}
+    for name, parked_at in {
+        "cancelled": run.input_requested_at,
+        "answered": run.input_requested_at - timedelta(minutes=2),
+        "missed": run.input_requested_at - timedelta(minutes=1),
+    }.items():
+        rounds[name] = await Notification.create(
+            druks_db,
+            account_id=run.account_id,
+            reason="gate.parked",
+            body="review the plan",
+            subject=_SUBJECT,
+            run_id=run.id,
+            run_parked_at=parked_at,
+        )
+    await rounds["answered"].mark_acknowledged()
+
+    with pytest.raises(StaleRoundError) as cancelled:
+        await get_waiting_run(druks_db, rounds["cancelled"])
+    with pytest.raises(AlreadyAcknowledgedError):
+        await get_waiting_run(druks_db, rounds["answered"])
+    with pytest.raises(StaleRoundError) as missed:
+        await get_waiting_run(druks_db, rounds["missed"])
+
+    assert (cancelled.value.reason, missed.value.reason) == ("A newer run replaced this run.", "")
 
 
 async def test_respond_direct_call_rejects_whitespace_only_content(druks_db, resume_spy):

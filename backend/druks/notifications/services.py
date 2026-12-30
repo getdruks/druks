@@ -190,13 +190,7 @@ async def get_action_request(
                 "This agent was deleted. Start a new chat with another agent."
             )
     action = notification.get_action_at(position)
-    if notification.is_acknowledged:
-        raise AlreadyAcknowledgedError()
-    # The click must be for the round of the notification. The read thus gets the run
-    # from the database, not from the identity map.
-    run = await session.get(Run, notification.run_id, populate_existing=True)
-    if run.state != RunState.PARKED.value or run.input_requested_at != notification.run_parked_at:
-        raise StaleRoundError()
+    run = await get_waiting_run(session, notification)
     if conversation and user_id != conversation.user_id:
         raise AnswerNotAllowedError(
             "Only the person of this conversation can run its actions. Ask that person "
@@ -406,6 +400,29 @@ async def validate_in_app_answer(
     return reply
 
 
+async def get_waiting_run(session: AsyncSession, notification: Notification) -> Run | None:
+    """The run of ``notification``, which still waits on the round that the notification
+    asks. None for a notification with no run. Raises AlreadyAcknowledgedError when the
+    notification is closed, and StaleRoundError when the round ended. When a newer run
+    cancelled the run at this round, the StaleRoundError holds that reason, also for a
+    notification that the cancel closed."""
+    run = None
+    if notification.run_id:
+        # The notification keeps the round that Druks sent it for. The answer must be for
+        # the live round of the run. The read thus gets the run from the database, not from
+        # the identity map.
+        run = await session.get(Run, notification.run_id, populate_existing=True)
+        if run.is_replaced and run.input_requested_at == notification.run_parked_at:
+            raise StaleRoundError(run.failure)
+    if notification.is_acknowledged:
+        raise AlreadyAcknowledgedError()
+    if run and (
+        run.state != RunState.PARKED.value or run.input_requested_at != notification.run_parked_at
+    ):
+        raise StaleRoundError()
+    return run
+
+
 async def get_open_notification(
     session: AsyncSession, token: str, *, user_id: str | None
 ) -> tuple[Notification, Conversation | None, Run | None]:
@@ -423,19 +440,7 @@ async def get_open_notification(
             raise AnswerNotAllowedError(
                 "This agent was deleted. Start a new chat with another agent."
             )
-    if notification.is_acknowledged:
-        raise AlreadyAcknowledgedError()
-    run = None
-    if notification.run_id:
-        # The notification keeps the round that Druks sent it for. The answer must be for
-        # the live round of the run. The read thus gets the run from the database, not from
-        # the identity map.
-        run = await session.get(Run, notification.run_id, populate_existing=True)
-        if (
-            run.state != RunState.PARKED.value
-            or run.input_requested_at != notification.run_parked_at
-        ):
-            raise StaleRoundError()
+    run = await get_waiting_run(session, notification)
     # A link names nobody. It thus answers no chat.
     if conversation and (not user_id or user_id != conversation.user_id):
         raise AnswerNotAllowedError(

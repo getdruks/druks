@@ -11,8 +11,9 @@ import sys
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from functools import wraps
+from functools import partial, wraps
 from importlib import import_module
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, create_autospec
@@ -40,7 +41,12 @@ from conftest import (
 )
 from dbos import DBOS
 from druks import ui
-from druks.accounts.context import current_account_id, current_schedule_id
+from druks.accounts.context import (
+    current_account_id,
+    current_conversation_id,
+    current_schedule_id,
+    current_schedule_item,
+)
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents import routes as agent_routes
@@ -59,20 +65,24 @@ from druks.chat.channels.msteams.delivery import get_question
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.slack.delivery import get_blocks
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
+from druks.chat.exceptions import StartConfirmationRequired
 from druks.chat.models import Conversation
 from druks.core.utils.time import format_time
 from druks.database import configure_session, get_session, session_scope
 from druks.db import db_session
-from druks.durable import AgentCall, FatalError, Run, RunState, get_run_phase
+from druks.durable import AgentCall, FatalError, Run, RunState, engine, get_run_phase
 from druks.durable.constants import (
     CONTINUED_FAILURE,
     DELIVER_SIGNAL_WORKFLOW,
+    EARLIER_RUN_EVENT,
     FILE_CHANGED_FAILURE,
+    REPLACED_FAILURE,
     TICK_WORKFLOW,
 )
-from druks.durable.dbos_state import workflow_status
+from druks.durable.dbos_state import latest_invocations, workflow_status
 from druks.durable.engine import (
     configure_engine,
+    enqueue_in_transaction,
     get_dbos_client,
     init_dbos,
     launch,
@@ -82,6 +92,7 @@ from druks.durable.engine import (
     trigger_schedule,
 )
 from druks.durable.enums import AgentCallStatus
+from druks.durable.exceptions import RunOverlapError
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.files import File
@@ -1474,6 +1485,83 @@ steps:
   - {name: review, ask: [reply]}
   - {name: send, run: send}
 """
+# The files of the tests of 'overlap'. A run works in the script ``gather`` and then waits
+# at its question, so a test holds a run in each state. A tick gives no default of an input,
+# so the question shows what the script printed. ``digest-the-week`` has no 'overlap',
+# ``survey-the-week`` allows it and ``audit-the-week`` forbids it.
+DIGEST_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: digest-the-week
+runs:
+  onSchedule: "0 0 1 1 *"
+  onDemand: true
+inputs:
+  - {name: topic, type: text, optional: true, default: news}
+steps:
+  - name: gather
+    run: gather
+    outputs:
+      - {name: summary, type: text}
+  - {name: confirm, ask: [summary]}
+"""
+SURVEY_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: survey-the-week
+runs:
+  overlap: true
+  onSchedule: "0 0 1 1 *"
+steps:
+  - name: gather
+    run: gather
+    outputs:
+      - {name: summary, type: text}
+  - {name: confirm, ask: [summary]}
+"""
+AUDIT_WORKFLOW_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: audit-the-week
+runs:
+  overlap: false
+  onSchedule: "0 0 1 1 *"
+  onDemand: true
+  onEvent:
+    site.pushed:
+      when: "{{ event.branch == 'audit' }}"
+inputs:
+  - {name: topic, type: text, optional: true}
+steps:
+  - name: gather
+    run: gather
+    outputs:
+      - {name: summary, type: text}
+  - {name: confirm, ask: [summary]}
+"""
+AUDIT_CALLER_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: order-an-audit
+runs:
+  onDemand: true
+steps:
+  - {name: order, uses: audit-the-week}
+"""
+AUDITS_CALLER_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: order-audits
+runs:
+  onDemand: true
+inputs:
+  - {name: topics, type: text, many: true}
+steps:
+  - name: order
+    uses: audit-the-week
+    forEach:
+      topic: "{{ workflow.topics }}"
+"""
 MEETING_APP_FILE = """
 apiVersion: druks/v1
 kind: App
@@ -2349,6 +2437,11 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "triage-mail.yaml").write_text(TRIAGE_APP_FILE)
     (data_dir / "manifests" / "sort-new-mail.yaml").write_text(SORT_WORKFLOW_FILE)
     (data_dir / "manifests" / "review-a-reply.yaml").write_text(REVIEW_WORKFLOW_FILE)
+    (data_dir / "manifests" / "digest-the-week.yaml").write_text(DIGEST_WORKFLOW_FILE)
+    (data_dir / "manifests" / "survey-the-week.yaml").write_text(SURVEY_WORKFLOW_FILE)
+    (data_dir / "manifests" / "audit-the-week.yaml").write_text(AUDIT_WORKFLOW_FILE)
+    (data_dir / "manifests" / "order-an-audit.yaml").write_text(AUDIT_CALLER_FILE)
+    (data_dir / "manifests" / "order-audits.yaml").write_text(AUDITS_CALLER_FILE)
     (data_dir / "manifests" / "meeting-notes.yaml").write_text(MEETING_APP_FILE)
     (data_dir / "manifests" / "mailhost-list-new-mail.yaml").write_text(LIST_WATCHER_FILE)
     (data_dir / "manifests" / "file-bills.yaml").write_text(BILLS_APP_FILE)
@@ -11507,3 +11600,702 @@ async def test_a_refusal_with_no_text_is_a_refusal_in_a_run_and_after_an_event(
     # The run told of both of its changes on its own row, and the event on the row of the start.
     assert (await list_feed_lines(runtime, "workflow.not_started", desk)).count(line) == 2
     assert line in await list_feed_lines(runtime, "workflow.not_started", part)
+
+
+DIGEST = "digest-the-week"
+SURVEY = "survey-the-week"
+AUDIT = "audit-the-week"
+ORDER = "order-an-audit"
+ORDER_EACH = "order-audits"
+# The event that starts the workflow AUDIT.
+AUDIT_PUSH = {"repo": "acme/audit", "branch": "audit", "to_default_branch": False, "paths": []}
+# DBOS runs a due time of a schedule once, so each tick of the scheduler takes its own.
+due_years = count(2001)
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def gather(runtime, box):
+    """The script ``gather`` of the files of 'overlap'. A run works in it while the event
+    that the fixture gives is clear. The event is set at first. After the test, the fixture
+    stops each run of these files that goes on, so the next test meets no earlier run."""
+    released = asyncio.Event()
+    released.set()
+
+    async def script(command, **kwargs):
+        await released.wait()
+        return printing({"summary": "Ready"})
+
+    box.script = AsyncMock(side_effect=script)
+    yield released
+    released.set()
+    async with session_scope(runtime.engine) as session:
+        kinds = [DIGEST, SURVEY, AUDIT, ORDER, ORDER_EACH, REVIEW_WEEK]
+        for run in await Run.list_active(session, kinds):
+            await run.cancel(failure="The test ended.")
+
+
+async def fire_due_tick(kind) -> str:
+    """Fire the tick of the cron of ``kind`` for a due time that no tick took, as the
+    scheduler does. Give the id of the tick."""
+    year = next(due_years)
+    [tick] = await asyncio.to_thread(
+        DBOS.backfill_schedule,
+        kind,
+        datetime(year - 1, 12, 31, tzinfo=UTC),
+        datetime(year, 1, 2, tzinfo=UTC),
+    )
+    return tick.get_workflow_id()
+
+
+async def list_step_names(run_id) -> list[str]:
+    """The name of each checkpoint of the run ``run_id``, in the order of the body."""
+    recorded = await DBOS.list_workflow_steps_async(run_id, load_output=False)
+    return [step["function_name"] for step in recorded]
+
+
+async def test_a_replay_of_a_caller_keeps_the_decision_that_its_start_recorded(
+    runtime, gather, monkeypatch
+):
+    audit = get_workflow(AUDIT)
+    replace_parked = AsyncMock(wraps=audit._replace_parked)
+    monkeypatch.setattr(audit, "_replace_parked", replace_parked)
+    gather.clear()
+    run_id = await get_workflow(ORDER).start(subject=None)
+    [called_id] = await wait_for_the_calls(run_id, AUDIT)
+    await wait_for_the_state(runtime.engine, called_id, RunState.RUNNING)
+
+    # The called run works, so a second look at the rule would refuse the start.
+    await replay(run_id)
+    gather.set()
+    await wait_for_the_ask(runtime.engine, called_id)
+    # The called run waits at its question, so a second look would cancel it.
+    await replay(run_id)
+    await answer_the_ask(runtime.engine, called_id, "continue", {})
+
+    called = await wait_for_the_end(runtime.engine, called_id)
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert [(each.state, each.failure) for each in (called, run)] == [(RunState.FINISHED, None)] * 2
+    assert replace_parked.await_count == 1
+
+
+async def test_a_tick_cancels_the_run_that_waits_and_its_replay_cancels_no_newer_run(
+    runtime, gather
+):
+    earlier_id = await fire_due_tick(DIGEST)
+    await wait_for_the_ask(runtime.engine, earlier_id)
+
+    tick_id = await fire_due_tick(DIGEST)
+
+    await wait_for_the_ask(runtime.engine, tick_id)
+    earlier = await wait_for_the_end(runtime.engine, earlier_id)
+    assert (earlier.state, earlier.failure, earlier.input_gate, earlier.input_request) == (
+        RunState.CANCELLED,
+        "A newer run replaced this run.",
+        None,
+        None,
+    )
+    # A start by a person can overlap, so its run waits beside the run of the tick.
+    newer_id = await get_workflow(DIGEST).start(subject=None)
+    await wait_for_the_ask(runtime.engine, newer_id)
+    await replay(tick_id)
+    await wait_for_the_ask(runtime.engine, tick_id)
+    await answer_the_ask(runtime.engine, tick_id, "continue", {})
+    assert (await wait_for_the_end(runtime.engine, tick_id)).state == RunState.FINISHED
+    async with get_session(runtime.engine) as session:
+        assert (await session.get(Run, newer_id)).state == RunState.PARKED
+
+
+async def test_a_start_that_needs_a_confirmation_leaves_the_question_and_the_next_start_cancels_it(
+    runtime, gather
+):
+    audit = get_workflow(AUDIT)
+    earlier_id = await audit.start(subject=None)
+    parked, _ = await wait_for_the_ask(runtime.engine, earlier_id)
+    async with session_scope(runtime.engine) as session:
+        person = await Account.get_default(session)
+        conversation = await Conversation.create(session, account_id=person.id)
+
+    # The agent of a chat starts nothing before its person confirms.
+    token = current_conversation_id.set(conversation.id)
+    try:
+        with pytest.raises(StartConfirmationRequired):
+            await audit.start(subject=None)
+    finally:
+        current_conversation_id.reset(token)
+
+    waiting, _ = await wait_for_the_ask(runtime.engine, earlier_id)
+    assert waiting.input_requested_at == parked.input_requested_at
+    # No start holds the answer of the question.
+    assert not await get_client().exists(waiting.answer_claim)
+    newer_id = await audit.start(subject=None)
+    earlier = await wait_for_the_end(runtime.engine, earlier_id)
+    assert newer_id != earlier_id
+    assert (earlier.state, earlier.failure) == (RunState.CANCELLED, REPLACED_FAILURE)
+
+
+async def take_the_answer(runtime, monkeypatch, run_id):
+    """Answer the question of the run ``run_id`` and hold the answer on its way: the round
+    took it, and the run still waits. Give the call that delivers it to the run."""
+    sends = []
+
+    async def hold(*args, **kwargs):
+        sends.append((args, kwargs))
+
+    with monkeypatch.context() as on_its_way:
+        on_its_way.setattr(DBOS, "send_async", hold)
+        await answer_the_ask(runtime.engine, run_id, "continue", {})
+    [(args, kwargs)] = sends
+    return partial(DBOS.send_async, *args, **kwargs)
+
+
+async def test_a_start_is_refused_once_the_run_that_waits_took_its_answer(
+    runtime, gather, monkeypatch
+):
+    audit = get_workflow(AUDIT)
+    earlier_id = await audit.start(subject=None)
+    await wait_for_the_ask(runtime.engine, earlier_id)
+    run_ids = await list_run_ids(runtime, AUDIT)
+    deliver_answer = await take_the_answer(runtime, monkeypatch, earlier_id)
+
+    with pytest.raises(RunOverlapError) as refusal:
+        await audit.start(subject=None)
+
+    assert refusal.value.run_id == earlier_id
+    assert await list_run_ids(runtime, AUDIT) == run_ids
+    await deliver_answer()
+    earlier = await wait_for_the_end(runtime.engine, earlier_id)
+    assert (earlier.state, earlier.failure) == (RunState.FINISHED, None)
+
+
+async def queue_run(runtime, kind, account_id) -> str:
+    """Put a run of ``kind`` for the account in a queue that no worker reads, so the run
+    stays queued. Give its id."""
+    run_id = str(uuid4())
+    options = {"workflow_name": kind, "queue_name": "no-worker", "workflow_id": run_id}
+    async with session_scope(runtime.engine) as session:
+        await enqueue_in_transaction(session, options, None, {})
+        await Run.create_row(
+            session, workflow_id=run_id, kind=kind, account_id=account_id, input={}
+        )
+    return run_id
+
+
+async def list_workflow_ids(kind) -> set[str]:
+    """The id of each run of ``kind`` that DBOS holds, in a queue or out of it."""
+    return {each.workflow_id for each in await DBOS.list_workflows_async(name=kind)}
+
+
+@pytest.mark.parametrize("state", [RunState.SCHEDULED, RunState.RUNNING])
+async def test_a_start_is_refused_while_a_run_of_its_workflow_of_any_account_is_queued_or_works(
+    runtime, gather, monkeypatch, state
+):
+    monkeypatch.setattr(get_settings().urls, "endpoint", "https://druks.example")
+    gather.clear()
+    async with session_scope(runtime.engine) as session:
+        auditor = await Account.get_or_create(session, "auditor@example.com")
+    # A run of another workflow that works holds back no start.
+    survey_id = await get_workflow(SURVEY).start(subject=None)
+    await wait_for_the_state(runtime.engine, survey_id, RunState.RUNNING)
+    if state == RunState.SCHEDULED:
+        earlier_id = await queue_run(runtime, AUDIT, auditor.id)
+    else:
+        earlier_id = await get_workflow(AUDIT).start(subject=None, account_id=auditor.id)
+    await wait_for_the_state(runtime.engine, earlier_id, state)
+    held = (await list_run_ids(runtime, AUDIT), await list_workflow_ids(AUDIT))
+    path = f"/api/workflows/{AUDIT}/start"
+
+    async with asgi_client(admin_api()) as client:
+        refused = await client.post(path)
+        left = (await list_run_ids(runtime, AUDIT), await list_workflow_ids(AUDIT))
+        await stop_run(earlier_id)
+        started = await client.post(path)
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == (
+        "An earlier run of the workflow has not finished: "
+        f"https://druks.example/runs/{earlier_id}. Wait for that run, or stop it. Then start "
+        "the workflow again."
+    )
+    assert left == held
+    assert started.status_code == 202
+    assert started.json()["id"] not in held[0]
+
+
+async def test_two_starts_by_the_route_at_the_same_time_start_one_run(runtime, gather):
+    gather.clear()
+    run_ids = await list_run_ids(runtime, AUDIT)
+    path = f"/api/workflows/{AUDIT}/start"
+
+    async with asgi_client(admin_api()) as client:
+        answers = await asyncio.gather(client.post(path), client.post(path))
+
+    assert sorted(answer.status_code for answer in answers) == [202, 422]
+    [started] = [answer.json()["id"] for answer in answers if answer.status_code == 202]
+    assert await list_run_ids(runtime, AUDIT) - run_ids == {started}
+
+
+async def wait_for_the_skip(tick_ids) -> tuple[str, str]:
+    """The tick of ``tick_ids`` that started nothing, and the earlier run that its event
+    names."""
+    async with asyncio.timeout(15):
+        while True:
+            for tick_id in tick_ids:
+                earlier_id = await DBOS.get_event_async(
+                    tick_id, EARLIER_RUN_EVENT, timeout_seconds=0
+                )
+                if earlier_id:
+                    return tick_id, earlier_id
+            await asyncio.sleep(0.1)
+
+
+async def test_two_ticks_at_the_same_time_start_one_run(runtime, gather):
+    gather.clear()
+    run_ids = await list_run_ids(runtime, DIGEST)
+
+    tick_ids = await asyncio.gather(fire_due_tick(DIGEST), fire_due_tick(DIGEST))
+
+    skipped_id, earlier_id = await wait_for_the_skip(tick_ids)
+    [started_id] = set(tick_ids) - {skipped_id}
+    assert earlier_id == started_id
+    assert await list_run_ids(runtime, DIGEST) - run_ids == {started_id}
+
+
+async def test_a_refused_tick_gives_back_the_question_that_it_took(runtime, gather, monkeypatch):
+    digest = get_workflow(DIGEST)
+    answered_id = await digest.start(subject=None)
+    await wait_for_the_ask(runtime.engine, answered_id)
+    waiting_id = await digest.start(subject=None)
+    await wait_for_the_ask(runtime.engine, waiting_id)
+    deliver_answer = await take_the_answer(runtime, monkeypatch, answered_id)
+
+    tick_id = await fire_due_tick(DIGEST)
+
+    _, earlier_id = await wait_for_the_skip([tick_id])
+    assert earlier_id == answered_id
+    # The tick took the answer of the other question before it met the run that goes on.
+    await answer_the_ask(runtime.engine, waiting_id, "continue", {})
+    await deliver_answer()
+    runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in (answered_id, waiting_id)]
+    assert [(run.state, run.failure) for run in runs] == [(RunState.FINISHED, None)] * 2
+
+
+async def test_two_callers_at_the_same_time_start_one_called_run(runtime, gather):
+    gather.clear()
+    run_ids = await list_run_ids(runtime, AUDIT)
+    order = get_workflow(ORDER)
+
+    caller_ids = await asyncio.gather(order.start(subject=None), order.start(subject=None))
+
+    # The refused caller ends at once. The other one waits for the run that it called.
+    waits = [asyncio.create_task(wait_for_the_end(runtime.engine, each)) for each in caller_ids]
+    ended, going = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+    for wait in going:
+        wait.cancel()
+    refused = ended.pop().result()
+    [waiting_id] = set(caller_ids) - {refused.id}
+    [called_id] = await wait_for_the_calls(waiting_id, AUDIT)
+    assert (refused.state, refused.failure) == (
+        RunState.FAILED,
+        f"The step 'order' of the workflow '{ORDER}' did not start the workflow '{AUDIT}': An "
+        f"earlier run of the workflow has not finished: {called_id}. Wait for that run, or stop "
+        "it. Then start the workflow again.",
+    )
+    assert await list_run_ids(runtime, AUDIT) - run_ids == {called_id}
+
+
+async def test_a_delivery_is_refused_while_the_run_of_an_earlier_one_works(runtime, gather):
+    gather.clear()
+    held = await list_run_ids(runtime, AUDIT)
+
+    await deliver("site.pushed", **AUDIT_PUSH)
+    [earlier_id] = await list_run_ids(runtime, AUDIT) - held
+    await wait_for_the_state(runtime.engine, earlier_id, RunState.RUNNING)
+    await deliver("site.pushed", **AUDIT_PUSH)
+
+    assert await list_run_ids(runtime, AUDIT) == held | {earlier_id}
+
+
+async def test_a_delivery_replaces_the_run_that_waits_only_when_it_commits(runtime, gather):
+    earlier_id = await get_workflow(AUDIT).start(subject=None)
+    parked, _ = await wait_for_the_ask(runtime.engine, earlier_id)
+    held = await list_run_ids(runtime, AUDIT)
+
+    with pytest.raises(RuntimeError, match="down"):
+        await deliver("site.pushed", fail="error", **AUDIT_PUSH)
+    await wait_for_signals()
+    waiting, _ = await wait_for_the_ask(runtime.engine, earlier_id)
+    assert waiting.input_requested_at == parked.input_requested_at
+    assert await list_run_ids(runtime, AUDIT) == held
+
+    await deliver("site.pushed", **AUDIT_PUSH)
+    earlier = await wait_for_the_end(runtime.engine, earlier_id)
+    assert (earlier.state, earlier.failure, earlier.input_gate) == (
+        RunState.CANCELLED,
+        REPLACED_FAILURE,
+        None,
+    )
+    [newer_id] = await list_run_ids(runtime, AUDIT) - held
+    await wait_for_the_ask(runtime.engine, newer_id)
+
+
+async def test_two_deliveries_at_the_same_time_start_one_run(runtime, gather):
+    gather.clear()
+    run_ids = await list_run_ids(runtime, AUDIT)
+
+    await asyncio.gather(deliver("site.pushed", **AUDIT_PUSH), deliver("site.pushed", **AUDIT_PUSH))
+
+    assert len(await list_run_ids(runtime, AUDIT) - run_ids) == 1
+
+
+async def test_a_tick_that_meets_a_run_that_works_starts_nothing_and_says_why(runtime, gather):
+    gather.clear()
+    earlier_id = await get_workflow(DIGEST).start(subject=None)
+    await wait_for_the_state(runtime.engine, earlier_id, RunState.RUNNING)
+
+    tick_id = await fire_due_tick(DIGEST)
+    await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+
+    async with get_session(runtime.engine) as session:
+        history = await session.execute(latest_invocations([DIGEST], limit=1))
+        run = await session.get(Run, tick_id)
+        notices = await session.scalars(select(Notification).where(Notification.run_id == tick_id))
+        assert [(row.run, row.status, row.earlier_run) for row in history] == [
+            (
+                tick_id,
+                "SUCCESS",
+                earlier_id,
+            )
+        ]
+        assert not run
+        assert not notices.all()
+    # The tick ran no step of a run, so it told nobody.
+    assert await list_step_names(tick_id) == [
+        f"{TICK_WORKFLOW}.release",
+        "DBOS.setEvent",
+    ]
+
+
+@pytest.mark.parametrize("state", [RunState.SCHEDULED, RunState.RUNNING])
+async def test_a_caller_fails_while_a_run_of_the_workflow_that_it_uses_is_queued_or_works(
+    runtime, gather, state
+):
+    gather.clear()
+    async with get_session(runtime.engine) as session:
+        account = await Account.get_default(session)
+    if state == RunState.SCHEDULED:
+        earlier_id = await queue_run(runtime, AUDIT, account.id)
+    else:
+        earlier_id = await get_workflow(AUDIT).start(subject=None)
+    await wait_for_the_state(runtime.engine, earlier_id, state)
+    run_ids = await list_run_ids(runtime, AUDIT)
+
+    run = await wait_for_the_end(runtime.engine, await get_workflow(ORDER).start(subject=None))
+
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"The step 'order' of the workflow '{ORDER}' did not start the workflow '{AUDIT}': An "
+        f"earlier run of the workflow has not finished: {earlier_id}. Wait for that run, or "
+        "stop it. Then start the workflow again.",
+    )
+    assert await wait_for_the_calls(run.id, AUDIT, count=0) == []
+    assert await list_run_ids(runtime, AUDIT) == run_ids
+
+
+async def test_a_caller_cancels_the_run_that_waits_and_starts_its_own(runtime, gather):
+    earlier_id = await get_workflow(AUDIT).start(subject=None)
+    await wait_for_the_ask(runtime.engine, earlier_id)
+
+    run_id = await get_workflow(ORDER).start(subject=None)
+
+    [called_id] = await wait_for_the_calls(run_id, AUDIT)
+    await wait_for_the_ask(runtime.engine, called_id)
+    earlier = await wait_for_the_end(runtime.engine, earlier_id)
+    assert called_id != earlier_id
+    assert (earlier.state, earlier.failure) == (RunState.CANCELLED, REPLACED_FAILURE)
+    await answer_the_ask(runtime.engine, called_id, "continue", {})
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+
+
+async def test_for_each_starts_the_first_run_and_fails_for_each_other_item(runtime, box, gather):
+    gather.clear()
+    run_ids = await list_run_ids(runtime, AUDIT)
+
+    run_id = await get_workflow(ORDER_EACH).start({"topics": ["tax", "pay", "rent"]}, subject=None)
+
+    [called_id] = await wait_for_the_calls(run_id, AUDIT)
+    await wait_for_the_state(runtime.engine, called_id, RunState.RUNNING)
+    # The caller waits for the run that it started before it fails.
+    async with get_session(runtime.engine) as session:
+        assert (await session.get(Run, run_id)).state == RunState.RUNNING
+    gather.set()
+    await wait_for_the_ask(runtime.engine, called_id)
+    await answer_the_ask(runtime.engine, called_id, "continue", {})
+    run = await wait_for_the_end(runtime.engine, run_id)
+    refusal = (
+        f"The step 'order' of the workflow '{ORDER_EACH}' did not start the workflow '{AUDIT}': "
+        f"An earlier run of the workflow has not finished: {called_id}. Wait for that run, or "
+        "stop it. Then start the workflow again."
+    )
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"topic 'pay': {refusal}\ntopic 'rent': {refusal}",
+    )
+    assert await list_run_ids(runtime, AUDIT) - run_ids == {called_id}
+    assert [read["workflow"]["topic"] for read in list_stdins(box, "gather")] == ["tax"]
+
+
+async def test_a_replay_of_a_caller_keeps_the_refusal_that_its_start_recorded(runtime, box, gather):
+    gather.clear()
+    run_id = await get_workflow(ORDER_EACH).start({"topics": ["tax", "pay"]}, subject=None)
+    [called_id] = await wait_for_the_calls(run_id, AUDIT)
+    await wait_for_the_state(runtime.engine, called_id, RunState.RUNNING)
+    gather.set()
+    await wait_for_the_ask(runtime.engine, called_id)
+
+    # The called run waits at its question, so a second look would cancel it and start 'pay'.
+    await replay(run_id)
+    await answer_the_ask(runtime.engine, called_id, "continue", {})
+
+    called = await wait_for_the_end(runtime.engine, called_id)
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (called.state, called.failure) == (RunState.FINISHED, None)
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"topic 'pay': The step 'order' of the workflow '{ORDER_EACH}' did not start the "
+        f"workflow '{AUDIT}': An earlier run of the workflow has not finished: {called_id}. "
+        "Wait for that run, or stop it. Then start the workflow again.",
+    )
+    assert await wait_for_the_calls(run_id, AUDIT) == [called_id]
+
+
+async def retry_run(run_id) -> httpx.Response:
+    async with asgi_client(runs_api_of_an_admin()) as client:
+        return await client.post(f"/api/runs/{run_id}/retry")
+
+
+async def test_the_retry_of_a_tick_that_failed_at_its_start_runs_beside_a_run_that_works(
+    runtime, gather, monkeypatch
+):
+    def fail(*args, **kwargs):
+        raise RuntimeError("down")
+
+    with monkeypatch.context() as broken:
+        broken.setattr("druks.workflows._bind_instance", fail)
+        failed = await wait_for_the_end(runtime.engine, await fire_due_tick(DIGEST))
+    # The run recorded no step of its body, so a retry starts at the first step of the tick.
+    assert await list_step_names(failed.id) == [
+        f"{TICK_WORKFLOW}.release",
+        f"{DIGEST}.can_use_app",
+    ]
+    gather.clear()
+    going_id = await get_workflow(DIGEST).start(subject=None)
+    await wait_for_the_state(runtime.engine, going_id, RunState.RUNNING)
+
+    retried = await retry_run(failed.id)
+
+    retry_id = retried.json()["run"]
+    await wait_for_the_state(runtime.engine, retry_id, RunState.RUNNING)
+    gather.set()
+    await wait_for_the_ask(runtime.engine, retry_id)
+    await answer_the_ask(runtime.engine, retry_id, "continue", {})
+    assert (await wait_for_the_end(runtime.engine, retry_id)).state == RunState.FINISHED
+    assert (failed.state, retried.status_code) == (RunState.FAILED, 200)
+
+
+@pytest.mark.parametrize(
+    ("kind", "fire"),
+    [
+        (DIGEST, fire_due_tick),
+        (DIGEST, trigger_schedule),
+        (SURVEY, fire_due_tick),
+        (AUDIT, fire_due_tick),
+    ],
+    ids=["no-overlap", "run-now", "overlap-true", "overlap-false"],
+)
+async def test_the_retry_of_a_tick_that_failed_in_its_work_replays_the_steps_before_it(
+    runtime, box, gather, kind, fire
+):
+    working = box.script
+    box.script = AsyncMock(
+        return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="down")
+    )
+    failed = await wait_for_the_end(runtime.engine, await fire(kind))
+    box.script = working
+
+    retried = await retry_run(failed.id)
+
+    retry_id = retried.json()["run"]
+    await wait_for_the_ask(runtime.engine, retry_id)
+    await answer_the_ask(runtime.engine, retry_id, "continue", {})
+    run = await wait_for_the_end(runtime.engine, retry_id)
+    assert (failed.state, run.state, run.failure) == (RunState.FAILED, RunState.FINISHED, None)
+
+
+@pytest.mark.parametrize("kind", [AUDIT, ORDER])
+async def test_a_retry_is_refused_while_a_run_waits_for_a_workflow_that_must_not_overlap(
+    runtime, box, gather, kind
+):
+    working = box.script
+    box.script = AsyncMock(
+        return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="down")
+    )
+    failed = await wait_for_the_end(runtime.engine, await get_workflow(kind).start(subject=None))
+    # The script works again for the runs that start after the failed one.
+    box.script = working
+    called = await wait_for_the_calls(failed.id, AUDIT, count=int(kind == ORDER))
+    waiting_id = await get_workflow(AUDIT).start(subject=None)
+    await wait_for_the_ask(runtime.engine, waiting_id)
+    run_ids = await list_run_ids(runtime, AUDIT) | await list_run_ids(runtime, ORDER)
+
+    refused = await retry_run(failed.id)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "WORKFLOW_BUSY")
+    assert waiting_id in refused.json()["message"]
+    async with get_session(runtime.engine) as session:
+        forks = await session.scalars(
+            select(workflow_status.c.workflow_uuid).where(
+                workflow_status.c.forked_from.in_([failed.id, *called])
+            )
+        )
+        assert not forks.all()
+    assert await list_run_ids(runtime, AUDIT) | await list_run_ids(runtime, ORDER) == run_ids
+    # The retry cancelled no question.
+    await answer_the_ask(runtime.engine, waiting_id, "continue", {})
+    assert (await wait_for_the_end(runtime.engine, waiting_id)).state == RunState.FINISHED
+
+
+# A workflow that only the tests of a continued run change.
+REVIEW_WEEK = "review-the-week"
+WEEKLY_REVIEW_FILE = DIGEST_WORKFLOW_FILE.replace(DIGEST, REVIEW_WEEK)
+
+
+def set_overlap(overlap: str) -> str:
+    return WEEKLY_REVIEW_FILE.replace("runs:\n", f"runs:\n  overlap: {overlap}\n")
+
+
+async def test_a_tick_that_waits_goes_on_after_its_file_changed_its_overlap(runtime, gather):
+    await save_file(runtime, WEEKLY_REVIEW_FILE)
+    await engine.set_schedule(
+        REVIEW_WEEK,
+        workflow_name=TICK_WORKFLOW,
+        cron="0 0 1 1 *",
+        timezone="UTC",
+        context={"kind": REVIEW_WEEK},
+    )
+    run_id = await fire_due_tick(REVIEW_WEEK)
+    await engine.delete_schedule(REVIEW_WEEK)
+    await wait_for_the_ask(runtime.engine, run_id)
+    await save_file(runtime, set_overlap("true"))
+
+    answer = await continue_run(run_id)
+
+    assert answer.status_code == 200, answer.text
+    continued_id = answer.json()["run"]
+    await wait_for_the_ask(runtime.engine, continued_id)
+    await answer_the_ask(runtime.engine, continued_id, "continue", {})
+    continued = await wait_for_the_end(runtime.engine, continued_id)
+    assert (continued.state, continued.failure) == (RunState.FINISHED, None)
+
+
+async def test_a_run_goes_on_beside_itself_and_not_beside_another_run(runtime, box, gather):
+    await save_file(runtime, set_overlap("false"))
+    review = get_workflow(REVIEW_WEEK)
+    working = box.script
+    box.script = AsyncMock(
+        return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="down")
+    )
+    failed = await wait_for_the_end(runtime.engine, await review.start(subject=None))
+    box.script = working
+    waiting_id = await review.start(subject=None)
+    await wait_for_the_ask(runtime.engine, waiting_id)
+
+    refused = await continue_run(failed.id)
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "WORKFLOW_BUSY")
+    assert waiting_id in refused.json()["message"]
+    await save_file(runtime, set_overlap("false").replace("news", "views"))
+    answer = await continue_run(waiting_id)
+    assert answer.status_code == 200, answer.text
+    await wait_for_the_ask(runtime.engine, answer.json()["run"])
+    await answer_the_ask(runtime.engine, answer.json()["run"], "continue", {})
+    continued = await wait_for_the_end(runtime.engine, answer.json()["run"])
+    assert (continued.state, continued.failure) == (RunState.FINISHED, None)
+
+
+async def start_by_the_route(kind, body=None, *, schedule_id=None, schedule_item=None):
+    """Start the workflow file ``kind`` by its route as an admin, with ``body``. With
+    ``schedule_id``, the start is a call of that schedule of a chat, for ``schedule_item``
+    when the schedule has a list."""
+    tokens = current_schedule_id.set(schedule_id), current_schedule_item.set(schedule_item)
+    try:
+        async with asgi_client(admin_api()) as client:
+            return await client.post(f"/api/workflows/{kind}/start", json=body)
+    finally:
+        current_schedule_id.reset(tokens[0])
+        current_schedule_item.reset(tokens[1])
+
+
+async def test_a_call_of_a_schedule_replaces_the_run_that_waits_and_its_run_reads_the_default(
+    runtime, box, gather
+):
+    earlier_id = await get_workflow(DIGEST).start(subject=None)
+    await wait_for_the_ask(runtime.engine, earlier_id)
+
+    started = await start_by_the_route(DIGEST, schedule_id="schedule-1")
+
+    assert started.status_code == 202
+    await wait_for_the_ask(runtime.engine, started.json()["id"])
+    earlier = await wait_for_the_end(runtime.engine, earlier_id)
+    assert (earlier.state, earlier.failure) == (RunState.CANCELLED, REPLACED_FAILURE)
+    # The default of the file is no input of the schedule, and the run still reads it.
+    assert list_stdins(box, "gather")[-1]["workflow"]["topic"] == "news"
+
+
+@pytest.mark.parametrize(
+    ("kind", "schedule_id", "schedule_item", "is_cancelled"),
+    [
+        (DIGEST, "schedule-1", None, True),
+        # Each item of the list of a schedule gets its run.
+        (DIGEST, "schedule-1", {"topic": "tax"}, False),
+        (DIGEST, None, None, False),
+        (AUDIT, None, None, True),
+    ],
+    ids=["schedule", "item", "person", "overlap-false"],
+)
+async def test_a_start_by_the_route_cancels_the_run_that_waits_only_when_it_must_not_overlap(
+    runtime, gather, kind, schedule_id, schedule_item, is_cancelled
+):
+    earlier_id = await get_workflow(kind).start(subject=None)
+    await wait_for_the_ask(runtime.engine, earlier_id)
+
+    # A schedule gives its arguments with each call, and they do not change the rule.
+    started = await start_by_the_route(
+        kind, {"topic": "tax"}, schedule_id=schedule_id, schedule_item=schedule_item
+    )
+
+    assert started.status_code == 202
+    await wait_for_the_ask(runtime.engine, started.json()["id"])
+    async with get_session(runtime.engine) as session:
+        assert (await session.get(Run, earlier_id)).is_replaced == is_cancelled
+
+
+@pytest.mark.parametrize(
+    ("kind", "fire", "is_cancelled"),
+    [
+        (DIGEST, trigger_schedule, False),
+        (SURVEY, fire_due_tick, False),
+        (AUDIT, trigger_schedule, True),
+    ],
+    ids=["run-now", "overlap-true", "run-now-overlap-false"],
+)
+async def test_a_tick_cancels_the_run_that_waits_only_when_it_must_not_overlap(
+    runtime, gather, kind, fire, is_cancelled
+):
+    earlier_id = await get_workflow(kind).start(subject=None)
+    await wait_for_the_ask(runtime.engine, earlier_id)
+
+    tick_id = await fire(kind)
+
+    await wait_for_the_ask(runtime.engine, tick_id)
+    async with get_session(runtime.engine) as session:
+        assert (await session.get(Run, earlier_id)).is_replaced == is_cancelled

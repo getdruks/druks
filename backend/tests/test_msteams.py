@@ -22,8 +22,10 @@ from druks.chat.enums import ConversationSource, MessageRole
 from druks.chat.exceptions import FormError
 from druks.chat.models import Conversation
 from druks.durable import Run
+from druks.durable.dbos_state import workflow_status
 from druks.files import File
 from druks.files.storage import get_file_storage
+from druks.notifications.buttons import encode_action, encode_button
 from druks.notifications.exceptions import DeliveryError
 from druks.notifications.models import Notification
 from druks.notifications.outbox import close_notifications
@@ -36,6 +38,7 @@ from druks.services.microsoft_teams.services import SERVICE_URL_KEY
 from druks.services.microsoft_teams.webhooks import FILE_DOWNLOAD_INFO, KEYS_KEY, replace_buttons
 from druks.testing import seed_run
 from druks_field_notes.workflows import Summarize
+from sqlalchemy import update
 
 TENANT = "0f3c5b2a-1111-4222-8333-444455556666"
 CLIENT = "6731de76-14a6-49ae-97bc-6eba6914391e"
@@ -1138,6 +1141,44 @@ async def test_a_thread_approval_needs_its_note_and_resumes_the_run_as_the_chat_
     assert card_body(teams[-1])[-1]["text"] == (
         "Ana Lima chose Approve.\n\nWhich plan?: Pro\n\nWhen?: (no answer)\n\nNote: Today"
     )
+
+
+@pytest.mark.parametrize("is_closed", [False, True], ids=["open", "closed"])
+@pytest.mark.parametrize(
+    "get_verb",
+    [lambda token: encode_button(token, "approve"), lambda token: encode_action(token, 1)],
+    ids=["choice", "action"],
+)
+async def test_a_click_on_the_question_that_a_newer_run_cancelled_shows_why_in_place_of_the_buttons(
+    thread, druks_db, druks_client, teams, delivery, monkeypatch, get_verb, is_closed
+):
+    resume = AsyncMock()
+    monkeypatch.setattr(Run, "resume", resume)
+    archive = ui.Action(label="Archive", operation="archive_note", arguments={"note_id": 7})
+    notice = await approval(druks_db, thread, archive)
+    run = await druks_db.get(Run, notice.run_id)
+    run.input_gate = None
+    run.input_request = None
+    run.failure = "A newer run replaced this run."
+    await druks_db.execute(
+        update(workflow_status)
+        .where(workflow_status.c.workflow_uuid == run.id)
+        .values(status="CANCELLED")
+    )
+    if is_closed:
+        await notice.mark_acknowledged()
+    await druks_db.commit()
+
+    response = await invoke(druks_client, notice, {"verb": get_verb(notice.correlation_token)})
+
+    assert response.json()["value"] == "A newer run replaced this run."
+    # The click starts only the edit of its message, so it runs no action.
+    [edit] = delivery.await_args_list
+    assert (edit.args, edit.kwargs["outcome"]) == (
+        (replace_buttons, notice.id),
+        "A newer run replaced this run.",
+    )
+    resume.assert_not_awaited()
 
 
 async def test_next_and_back_keep_an_answer_until_the_person_clears_it(

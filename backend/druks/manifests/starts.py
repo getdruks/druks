@@ -3,13 +3,11 @@ checkpoint lists its starts as plain JSON, and the body then starts each one."""
 
 import copy
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import UTC
 from typing import TYPE_CHECKING, Annotated, Self
 
 import jinja2
 import pydantic
-from dbos import StepOptions
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,7 +17,7 @@ from druks.apps import App
 from druks.catalog import Catalog
 from druks.chat.service import get_start_question, require_start_confirmation
 from druks.durable import FatalError, engine
-from druks.durable.engine import bound_session, step_session
+from druks.durable.engine import step_session
 from druks.durable.exceptions import DefinitionError
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
@@ -274,7 +272,7 @@ class Start:
                 await start.report(session, trigger)
 
         if refused:
-            await run_recorded("manifest.not_started", report_refused)
+            await engine.run_recorded("manifest.not_started", report_refused)
         return [start for start in starts if not start.is_refused]
 
     async def report(self, session: AsyncSession, trigger: str) -> None:
@@ -285,21 +283,6 @@ class Start:
         # A row that is gone has no feed.
         if row := await session.get(row_class, self.row_id):
             await Event.announce(session, row, "workflow.not_started", {"summary": self.line})
-
-
-async def run_recorded(name: str, work: Callable[[AsyncSession], Awaitable]):
-    """In a workflow body, ``work`` is one checkpoint named ``name`` with a transaction of
-    its own, and a replay does not run it again. Elsewhere it runs in the session of the
-    caller."""
-
-    async def checkpoint():
-        async with step_session() as session:
-            return await work(session)
-
-    if engine.get_workflow_id() and not engine.is_in_step():
-        return await engine.run_step(StepOptions(name=name), checkpoint)
-    async with bound_session() as session:
-        return await work(session)
 
 
 class EventDelivery:
@@ -757,7 +740,7 @@ async def start_on_event(name: str, /, **published) -> None:
         return
     # A watcher publishes in the body of its run. Any other signal has one session for its
     # delivery, whose rows and runs hold only when it commits.
-    listed = await run_recorded(
+    listed = await engine.run_recorded(
         f"{name}.rows", lambda session: EventDelivery.list_event_starts(session, name, published)
     )
     await Start.start_for_trigger(listed, f"The event {name}")

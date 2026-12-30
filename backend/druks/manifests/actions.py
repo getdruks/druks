@@ -25,6 +25,7 @@ from druks.apps import App
 from druks.chat.bots.dependencies import get_bot_user
 from druks.chat.dependencies import current_conversation
 from druks.chat.models import Conversation
+from druks.durable.exceptions import RunOverlapError
 from druks.durable.schemas import WorkflowStart
 from druks.models import snake_name
 from druks.services.github.exceptions import GitHubUnavailableError
@@ -650,7 +651,10 @@ class StartRoute(ActionRoutes):
         # ast-grep-ignore: rule-2
         filled = {name: value for name, value in start.inputs.items() if value is not None}
         inputs = await self.body.check_given(session, filled)
-        run_id = await start.start_run(inputs)
+        try:
+            run_id = await start.start_run(inputs)
+        except RunOverlapError as error:
+            raise RowRefusedError(str(error)) from error
         message = f"“{label}” started"
         if row:
             message += f" for “{row.key}”"

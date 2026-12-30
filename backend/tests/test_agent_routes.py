@@ -942,6 +942,29 @@ async def test_the_resume_route_takes_only_a_valid_answer_to_an_open_gate(
     assert len(resume_spy) == 1
 
 
+async def test_the_resume_route_tells_an_answer_that_a_newer_run_started(
+    client: TestClient, druks_db, resume_spy
+):
+    note = await Note.create(body="superseded run")
+    superseded = await seed_run(
+        druks_db,
+        kind=Summarize.kind,
+        subject=note,
+        state="cancelled",
+        failure="A newer run replaced this run.",
+    )
+    stopped = await seed_run(
+        druks_db, kind=Survey.kind, subject=note, state="cancelled", failure="wrong branch"
+    )
+
+    late = client.post(f"/api/runs/{superseded.id}/resume", json={"control": "approve"})
+    other = client.post(f"/api/runs/{stopped.id}/resume", json={"control": "approve"})
+
+    assert (late.status_code, late.json()["detail"]) == (409, "A newer run replaced this run.")
+    assert other.json()["detail"] == "run is not waiting on an in-app decision"
+    assert resume_spy == []
+
+
 async def test_usage_agent_route_matches_the_service(client: TestClient, druks_db, account):
     note = await Note.create(body="usage route")
     run = await seed_run(

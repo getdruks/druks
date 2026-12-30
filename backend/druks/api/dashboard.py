@@ -114,7 +114,10 @@ async def run_schedule(session: SessionDep, kind: str) -> dict[str, str | None]:
         tick = await trigger_schedule(kind)
     except ScheduleUnavailable as error:
         raise HTTPException(503, str(error)) from error
-    if workflow.has_dispatch:
-        # dispatch() starts the runs. The tick is none of them.
+    # dispatch() starts the runs. The tick is none of them. A tick that must not overlap can
+    # start nothing, and then it has no run to open.
+    if workflow.has_dispatch or (
+        workflow.manifest and workflow.manifest.runs.must_not_overlap(is_by_schedule=False)
+    ):
         return {"run": None}
     return {"run": tick}

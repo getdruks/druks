@@ -101,6 +101,9 @@ export const isFailed = (run: WorkflowRun) => run.state === 'failed' || run.stat
 
 export const NOT_VALID = 'Not valid. Druks cannot start again until you fix this file.'
 
+/** The reason of a stopped run, such as a newer run that replaced it. */
+export const cancelReason = (run?: WorkflowRun) => (run?.state === 'cancelled' ? run.failure : null)
+
 export const KEEPS_VERSION = 'A run that goes on keeps the version that it started on.'
 
 // Druks uses a saved file at once. It waits only for a changed App file, which a start loads.

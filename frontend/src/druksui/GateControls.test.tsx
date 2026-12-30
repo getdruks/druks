@@ -47,6 +47,7 @@ const GATE: Gate = {
 
 const CLOSED = new ApiError('Run run-6f0a is not parked on a gate.', 409, null)
 const SENT = { role: 'status', text: 'Answer sent for **Plan**.' }
+const REPLACED = new ApiError('A newer run replaced this run.', 409, null, 'GATE_NOT_OPEN')
 
 /** Render the controls in a shell whose message bar is a spy, and return the spy. */
 function renderControls({ expected, onAnswer, client }: {
@@ -125,6 +126,13 @@ describe('GateControls', () => {
     getGate.mockResolvedValue(GATE)
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('Approve')).toBeTruthy()
+  })
+
+  it('says that a newer run replaced the run when that closed the request', async () => {
+    getGate.mockRejectedValue(REPLACED)
+    renderControls()
+
+    expect(await screen.findByText('A newer run replaced this run.')).toBeTruthy()
   })
 
   it('rejects an owner link for a different request round', async () => {
@@ -291,6 +299,15 @@ describe('GateControls', () => {
     }, '/'))
     await waitFor(() => expect(getGate).toHaveBeenCalledTimes(2))
     expect(screen.queryByText(/is not parked/)).toBeNull()
+  })
+
+  it('says that a newer run replaced the run when that refuses the answer', async () => {
+    getGate.mockResolvedValue(GATE)
+    answerGate.mockRejectedValue(REPLACED)
+    const showMessage = renderControls()
+    fireEvent.click(await screen.findByText('Approve'))
+
+    await waitFor(() => expect(showMessage).toHaveBeenCalledWith({ role: 'alert', text: 'A newer run replaced this run.' }, '/'))
   })
 
   it('shows the refusal of a request that is answered at its source', async () => {

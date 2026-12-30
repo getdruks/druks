@@ -5,8 +5,10 @@ class GateNotOpen(AgentApiError):
     status_code = 409
     code = "GATE_NOT_OPEN"
 
-    def __init__(self, run_id: str) -> None:
-        super().__init__(f"Run {run_id} is not parked on a gate.")
+    def __init__(self, run_id: str, reason: str = "") -> None:
+        """``reason`` is why Druks cancelled the run at its question, when the run
+        recorded it."""
+        super().__init__(reason or f"Run {run_id} is not parked on a gate.")
 
 
 class GateRoundStale(AgentApiError):

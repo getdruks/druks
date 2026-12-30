@@ -11,7 +11,7 @@ title: "Choose a start rule"
 | [onWorkflowFinished](/build/yaml/after) | A preceding workflow finishes |
 | [onEvent](/build/yaml/events) | A webhook or watcher publishes a matching event |
 
-Put these rules under `runs`. To use a watcher on a personal sign-in, [define a workflow without a record](/build/yaml/sign-in-events).
+Put these rules under `runs`. To use a watcher on a personal sign-in, [define a workflow without a record](/build/yaml/sign-in-events). To choose whether two runs of a workflow without a record can work at once, [set `overlap`](/build/yaml/overlap).
 
 ## Which inputs can you require?
 

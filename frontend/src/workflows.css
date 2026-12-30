@@ -36,7 +36,7 @@ button.wf-name { padding: 0; border: 0; background: none; font-family: inherit; 
 /* The state of a run: an icon and a word. Only a state that needs a person has a colour. */
 .wf-state { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
 .wf-state > svg { flex: none; }
-.wf-state + .wf-sub { padding-left: 23px; }
+.wf-state ~ .wf-sub { padding-left: 23px; }
 .wf-state--finished > svg { color: var(--druks-color-status-success); }
 .wf-state--running, .wf-state--running > svg { color: var(--druks-color-status-info); }
 .wf-state--waits, .wf-state--waits > svg { color: var(--druks-color-status-warning); }

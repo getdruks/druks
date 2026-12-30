@@ -21,7 +21,8 @@ app has other controls. Omit settings for Python apps without controls. In Conne
 Agents and Schedules share `ScheduleWindow`. Read
 `GET /api/dashboard/schedules` and show each schedule in its own timezone.
 A failed save keeps the window open. On success refresh the schedules and,
-for a workflow change, app settings.
+for a workflow change, app settings. For an invocation with `earlierRun`, show
+**Skipped** and link to that run, which had not finished.
 
 | Change | Request |
 | --- | --- |

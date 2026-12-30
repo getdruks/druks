@@ -2,6 +2,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import column_property, registry
 
+from druks.durable.constants import EARLIER_RUN_EVENT
 from druks.durable.enums import RunState
 
 # DBOS keeps its bookkeeping in this schema of the app database (init_dbos
@@ -156,7 +157,8 @@ def subject_filter(
 def latest_invocations(schedule_names: list[str], limit: int) -> sa.Select:
     """The newest invocations of each schedule, newest first. It includes manual triggers.
     The tick of a workflow on a record also gives its event ``rows``: what it did with
-    each row."""
+    each row. A tick that started nothing, because it must not overlap an earlier run,
+    gives that run: its event ``earlier_run``."""
     # DBOS indexes schedule_name. It does not index the workflow name.
     ranked = (
         sa.select(
@@ -182,7 +184,11 @@ def latest_invocations(schedule_names: list[str], limit: int) -> sa.Select:
         .subquery()
     )
     return (
-        sa.select(ranked, sa.cast(event_expression(ranked.c.run, "rows"), JSONB).label("rows"))
+        sa.select(
+            ranked,
+            sa.cast(event_expression(ranked.c.run, "rows"), JSONB).label("rows"),
+            event_expression(ranked.c.run, EARLIER_RUN_EVENT).label("earlier_run"),
+        )
         .where(ranked.c.position <= limit)
         .order_by(ranked.c.schedule_name, ranked.c.position)
     )

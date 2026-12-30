@@ -9,6 +9,10 @@ Check the count in **Studio → Schedules**.
 - [`skipUnchanged`](/build/yaml/schedules) skips repositories with no new commit since the last success. Push a commit, start the row manually or remove `skipUnchanged`.
 - A [row with a sign-in](/build/yaml/sign-ins) runs as its owner. If the feed says the owner “cannot use the app”, ask an admin for [app access](/operate/teams). Check the next run.
 
+## A schedule shows Skipped
+
+An earlier run of the workflow had not finished, so the tick started nothing. Open the linked run in **Studio → Schedules**. Wait for it or stop it. To let the runs work at once, set [`overlap: true`](/build/yaml/overlap).
+
 ## Druks cannot find your sign-in
 
 For “You have no sign-in”, select or connect your account in **Settings → Connections**. Add the row again. Rows tied to another person’s sign-in stay hidden and return a missing ID error.

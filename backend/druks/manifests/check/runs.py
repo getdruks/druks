@@ -25,6 +25,7 @@ class RunsCheck(WorkflowPartCheck):
         yield from self.check_circle()
         yield from self.check_schedule()
         yield from self.check_skip_unchanged()
+        yield from self.check_overlap()
 
     def check_record_change(self, change: str) -> Iterator[Refusal]:
         record, records = self.record, self.records
@@ -190,6 +191,25 @@ class RunsCheck(WorkflowPartCheck):
                 "record tells whether a row changed. Only a field of the type "
                 f"{', '.join(map(repr, changing_types))} does. Give the record "
                 "such a field, or remove 'skipUnchanged'.",
+            )
+
+    def check_overlap(self) -> Iterator[Refusal]:
+        """A row and a sign-in have one going run of a workflow at a time already."""
+        # False is a setting. Only a file with no 'overlap' sets nothing.
+        # ast-grep-ignore: rule-2
+        if self.runs.overlap is None:
+            return
+        if self.record:
+            yield self.refuse(
+                "runs.overlap",
+                f"The workflow '{self.workflow.name}' works on the record '{self.record.name}', "
+                "and a row has one going run of a workflow at a time. Remove 'overlap'.",
+            )
+        elif self.workflow_check.sign_in_events.keys() & self.runs.on_event:
+            yield self.refuse(
+                "runs.overlap",
+                f"The workflow '{self.workflow.name}' works on the sign-in of a person, and a "
+                "sign-in has one going run of a workflow at a time. Remove 'overlap'.",
             )
 
     def check_finished(self) -> Iterator[Refusal]:

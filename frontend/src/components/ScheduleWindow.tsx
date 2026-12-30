@@ -262,8 +262,10 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
           {last && (
             <div><dt>Last run</dt><dd>
               {relTimeFromIso(last.createdAt)}
-              {/* Only a record with a repository has unchanged rows, so a count of none says nothing. */}
-              <p>{RUN_LABELS[last.status] === 'Failed' ? <b>Failed</b> : RUN_LABELS[last.status] ?? last.status}{last.rows && ` · ${last.rows.started.length} started, ${last.rows.emptyNeeds.length} not started${last.rows.upToDate.length ? `, ${last.rows.upToDate.length} unchanged` : ''}`}</p>
+              {last.earlierRun
+                ? <p>Skipped. An earlier run of the workflow has not finished. <Link className="druks-action-link" href={`/runs/${last.earlierRun}`}>Open the earlier run</Link></p>
+                // Only a record with a repository has unchanged rows, so a count of none says nothing.
+                : <p>{RUN_LABELS[last.status] === 'Failed' ? <b>Failed</b> : RUN_LABELS[last.status] ?? last.status}{last.rows && ` · ${last.rows.started.length} started, ${last.rows.emptyNeeds.length} not started${last.rows.upToDate.length ? `, ${last.rows.upToDate.length} unchanged` : ''}`}</p>}
               {last.rows?.emptyNeeds.length ? <ul>{last.rows.emptyNeeds.map((row) => <li key={row.id}><code>{row.key}</code> · empty: {row.needs.join(', ')}</li>)}</ul> : null}
             </dd></div>
           )}

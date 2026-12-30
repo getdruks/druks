@@ -161,6 +161,9 @@ class ScheduledRun(Schema):
     finished_at: datetime | None
     # Only a finished tick of a workflow on a record has one.
     rows: ScheduledRows | None
+    # Only a tick that started nothing has one: the earlier run of the workflow that had
+    # not finished. Such a tick has no run of its own.
+    earlier_run: str | None
 
 
 class DashboardSchedule(Schema):

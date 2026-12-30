@@ -177,6 +177,18 @@ class SubjectBusy(AgentApiError):
         super().__init__(f"The subject already has active run {run_id}.")
 
 
+class WorkflowBusy(AgentApiError):
+    status_code = 409
+    code = "WORKFLOW_BUSY"
+    retryable = True
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(
+            f"The workflow must not overlap, and it already has active run {run_id}. Wait "
+            "for that run, or stop it. Then try again."
+        )
+
+
 class SubjectDeleted(AgentApiError):
     status_code = 409
     code = "SUBJECT_DELETED"

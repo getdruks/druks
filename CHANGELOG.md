@@ -58,6 +58,16 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   `can_use_workflow`, `list_usable_apps` and `list_usable_workflows` raise
   `DetachedRowError` for a loose `Account(...)`, also for an admin. In a test, take the
   account from `Account.get_or_create`.
+- **A workflow with no record that runs on a schedule no longer overlaps
+  itself.** The new key `runs.overlap` of a manifest file says which starts must
+  not overlap. With no key, a start by a schedule starts nothing while an
+  earlier run of the workflow is queued or running. It cancels an earlier run
+  that still waits for an answer, with the reason "A newer run replaced this
+  run." So a workflow that already runs on a schedule loses its waiting run at
+  the next tick. Write `overlap: true` in a workflow that must keep the waiting
+  run, such as a daily draft. `overlap: false` applies the rule to each start.
+  A call of a Chat schedule for one item of its list is not held back. See
+  [Keep runs from overlapping](docs/build/yaml/overlap.md).
 - **An App file with a record named `guest` does not load.** `guest` is now a
   type of a field, and a type is a reserved name for a record. Give the record
   another name.

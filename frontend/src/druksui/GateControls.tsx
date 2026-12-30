@@ -20,6 +20,9 @@ import { PagesContext } from './pages'
 import './GateControls.css'
 
 const QUESTION_CHANGED = 'This question has changed.'
+// Druks cancels a run that waits at a question when a newer run of its workflow replaces it.
+// The refusal of that question has the code of each closed gate, so only this text names it.
+const RUN_REPLACED = 'A newer run replaced this run.'
 // The wait before each read of a gate whose answer Druks accepted. Six reads
 // in three seconds, then the page goes on with what it has.
 const ANSWER_WAITS = [0, 100, 200, 400, 800, 1500]
@@ -28,6 +31,10 @@ const STARTED_AGAIN_CODES = ['RUN_NOT_FAILED', 'RUN_NOT_LATEST', 'SUBJECT_BUSY']
 
 function isGateClosedError(error: unknown) {
   return error instanceof ApiError && [404, 409].includes(error.status)
+}
+
+function isReplacedError(error: unknown) {
+  return error instanceof ApiError && error.code === 'GATE_NOT_OPEN' && error.message === RUN_REPLACED
 }
 
 export function RetryWorkflow({ run, label, primary, onRetried }: { run: string; label: string; primary: boolean; onRetried?: (id: string) => void }) {
@@ -180,9 +187,11 @@ export function GateControls({ run, expected, onAnswer, short, onWorkflow, pager
   let gateError = gate.error
   if (isSending && isGateClosedError(gateError)) gateError = null
   if (!gate.data || isGateClosedError(gateError)) {
-    const closed = isGateClosedError(gateError)
+    let title = 'The question did not load'
+    if (isGateClosedError(gateError)) title = 'This question has an answer already'
+    if (isReplacedError(gateError)) title = RUN_REPLACED
     return <section className="dui-callout dui-callout-warning" role="alert">
-      <h2 className="dui-callout-title">{closed ? 'This question has an answer already' : 'The question did not load'}</h2>
+      <h2 className="dui-callout-title">{title}</h2>
       <button className="druks-button" onClick={() => void gate.refetch()}>Try again</button>
     </section>
   }
@@ -238,12 +247,14 @@ export function GateControls({ run, expected, onAnswer, short, onWorkflow, pager
             query.delete('parkedAt')
             navigate(`${path.slice(base.length)}?${query}`, { replace: true })
           }
+          let refusal = QUESTION_CHANGED
           try {
             response = await api.answerGate(run, { parkedAt, ...answer })
           } catch (error) {
             // A request that is answered at its source also refuses with a 409, and
             // that refusal has its own text.
             if (!isGateClosedError(error) || ask.presentation !== 'in_app') throw error
+            if (isReplacedError(error)) refusal = RUN_REPLACED
           } finally {
             setSendingRound(null)
           }
@@ -282,7 +293,7 @@ export function GateControls({ run, expected, onAnswer, short, onWorkflow, pager
             onAnswer?.()
           } else {
             // Someone answered this round first, or the question closed.
-            showMessage({ role: 'alert', text: response?.message ?? QUESTION_CHANGED }, address)
+            showMessage({ role: 'alert', text: response?.message ?? refusal }, address)
             void queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' })
             await queryClient.invalidateQueries({ queryKey: ['gate', run] })
           }

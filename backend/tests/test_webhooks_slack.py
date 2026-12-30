@@ -22,6 +22,7 @@ from druks.chat.models import Conversation, Message
 from druks.chat.service import deliver
 from druks.db import db_session as ambient_db_session
 from druks.durable import Run
+from druks.durable.dbos_state import workflow_status
 from druks.locks import lock
 from druks.models import Base
 from druks.notifications.buttons import encode_action, encode_button
@@ -60,7 +61,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse, Response
 from fastapi.testclient import TestClient
 from slack_sdk.errors import SlackApiError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from uuid_utils import uuid7
 
 _SIGNING_SECRET = "slack-test-signing-secret"
@@ -1261,6 +1262,43 @@ async def test_a_click_on_an_action_of_a_past_round_takes_the_buttons_off_its_me
     started.assert_awaited_once_with(
         replace_buttons, approval.id, channel="C1", message_ts=_MESSAGE_TS, outcome=CLOSED_MESSAGE
     )
+
+
+@pytest.mark.parametrize("is_closed", [False, True], ids=["open", "closed"])
+@pytest.mark.parametrize(
+    "get_button",
+    [lambda token: encode_button(token, "approve"), lambda token: encode_action(token, 1)],
+    ids=["choice", "action"],
+)
+async def test_a_click_on_the_question_that_a_newer_run_cancelled_shows_why_in_place_of_the_buttons(
+    druks_db, slack_card, member, started, resume_spy, get_button, is_closed
+):
+    note = await Note.create(body="Fan noise on rack 3.")
+    run, approval = await _approval(druks_db, _archive(note))
+    run.input_gate = None
+    run.input_request = None
+    run.failure = "A newer run replaced this run."
+    await druks_db.execute(
+        update(workflow_status)
+        .where(workflow_status.c.workflow_uuid == run.id)
+        .values(status="CANCELLED")
+    )
+    if is_closed:
+        await approval.mark_acknowledged()
+    await druks_db.commit()
+
+    response = await _click(get_button(approval.correlation_token))
+
+    assert response.json() == {"accepted": False}
+    # The click starts only the edit of its message, so it runs no action.
+    started.assert_awaited_once_with(
+        replace_buttons,
+        approval.id,
+        channel="C1",
+        message_ts=_MESSAGE_TS,
+        outcome="A newer run replaced this run.",
+    )
+    assert resume_spy == []
 
 
 @pytest.mark.parametrize(

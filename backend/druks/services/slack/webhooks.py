@@ -232,7 +232,7 @@ class SlackInteractivity(SlackWebhook):
                 notification.id,
                 channel=channel,
                 message_ts=message_ts,
-                outcome=CLOSED_MESSAGE,
+                outcome=error.reason or CLOSED_MESSAGE,
             )
             return JSONResponse({"accepted": False})
         except (

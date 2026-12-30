@@ -250,7 +250,7 @@ class MsteamsMessages(Webhook):
                 notification.id,
                 chat_id=chat_id,
                 activity_id=activity_id,
-                outcome=CLOSED_MESSAGE,
+                outcome=error.reason or CLOSED_MESSAGE,
             )
             return get_click_response(str(error))
         except (exceptions.NotificationError, ObjectNotFound) as error:

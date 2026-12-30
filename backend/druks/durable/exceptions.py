@@ -110,5 +110,17 @@ class SubjectlessGate(FatalError):
         self.gate = gate
 
 
+class RunOverlapError(FatalError):
+    """A start that must not overlap met the earlier run ``run_id`` of its workflow, which
+    is queued or running, so it started nothing. ``link`` is the page of that run."""
+
+    def __init__(self, run_id: str, link: str | None) -> None:
+        super().__init__(
+            f"An earlier run of the workflow has not finished: {link or run_id}. Wait for "
+            "that run, or stop it. Then start the workflow again."
+        )
+        self.run_id = run_id
+
+
 class ScheduleUnavailable(DruksError):
     """DBOS holds no schedule with this name, so there is nothing to trigger."""

@@ -4,7 +4,7 @@ import { Link } from 'wouter'
 
 import type { WorkflowRow } from '../api/types'
 import { relTimeFromIso } from '../lib/format'
-import { NOT_VALID, STATE_NOTES, workflowLabel } from '../lib/workflows'
+import { cancelReason, NOT_VALID, STATE_NOTES, workflowLabel } from '../lib/workflows'
 import { RunStateLabel, StartWhen } from './WorkflowParts'
 import '../workflows.css'
 
@@ -15,8 +15,10 @@ export function StartWorkflows({ rows }: { rows: WorkflowRow[] }) {
   ]} />
 }
 
+/** The latest run, and the run before it when that one is cancelled for a reason. A newer
+ * run that replaces a cancelled run is the latest run. */
 export function LatestRun({ row }: { row: WorkflowRow }) {
-  return <td><RunStateLabel run={row.runs[0]} question={row.question} />{row.runs[0] && <span className="wf-sub">{relTimeFromIso(row.runs[0].updatedAt)}</span>}</td>
+  return <td><RunStateLabel run={row.runs[0]} question={row.question} />{row.runs[0] && <span className="wf-sub">{relTimeFromIso(row.runs[0].updatedAt)}</span>}{cancelReason(row.runs[1]) && <RunStateLabel run={row.runs[1]} />}</td>
 }
 
 /** What the file of a workflow needs, or else what the workflow does. */
@@ -60,6 +62,7 @@ export function WorkflowTable({ id, title, rows, columns, cells }: {
               <RowNote row={row} />
               <div className="wf-facts">
                 <RunStateLabel run={row.runs[0]} question={row.question} />
+                {cancelReason(row.runs[1]) && <RunStateLabel run={row.runs[1]} />}
                 <StartWhen manifest={row.manifest} schedule={row.schedule} isPaused={row.isPaused} isAdmin={id === 'all'} />
               </div>
             </div>
