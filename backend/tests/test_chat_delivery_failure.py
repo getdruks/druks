@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from conftest import connect_anthropic_subscription
+from conftest import connect_anthropic_subscription, publish_turn_text
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.models import Agent
@@ -25,14 +25,36 @@ from druks.testing import asgi_client, configure_app_for_test, make_settings
 from sqlalchemy import select
 
 
-@pytest.mark.parametrize("source,held", [("web", False), ("slack", False), ("slack", True)])
-async def test_a_failed_delivery_ends_the_pending_messages_and_replies_on_a_live_channel(
-    druks_db, monkeypatch, source, held
+@pytest.mark.parametrize(
+    "source,held,expected_replies",
+    [
+        (
+            "web",
+            False,
+            [
+                ("Found it.", "delivered", "claude", False),
+                (DELIVERY_FAILED_MESSAGE, "pending", None, False),
+            ],
+        ),
+        (
+            "slack",
+            False,
+            [
+                ("Found it.", "delivered", "claude", False),
+                (DELIVERY_FAILED_MESSAGE, "pending", None, True),
+            ],
+        ),
+        ("slack", True, [("Found it.", "delivered", "claude", False)]),
+    ],
+)
+async def test_a_failed_delivery_ends_the_turn_and_the_pending_messages_and_says_why(
+    druks_db, monkeypatch, source, held, expected_replies
 ):
     account = await Account.get_or_create(druks_db, "op@example.com")
     conversation = await Conversation.create(druks_db, account_id=account.id, body="Read the run")
     delivered = await conversation.get_unanswered_message(druks_db)
     delivered.state = MessageState.DELIVERED
+    delivered.harness = "claude"
     pending = await conversation.create_message(druks_db, "And its logs")
     conversation.source = source
     if source != "web":
@@ -53,28 +75,43 @@ async def test_a_failed_delivery_ends_the_pending_messages_and_replies_on_a_live
     monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
     monkeypatch.setattr(service, "get_turn_sandbox", AsyncMock(side_effect=ChatBridgeError("down")))
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=held))
+    show_working = AsyncMock()
+    monkeypatch.setattr(channel_registry.get("slack"), "show_working", show_working)
+    await publish_turn_text(conversation.id, delivered.id, ["Found ", "it."])
 
     await inspect.unwrap(service.deliver)(conversation.id)
 
     await druks_db.refresh(delivered)
     await druks_db.refresh(pending)
-    assert (delivered.state, pending.state) == (MessageState.DELIVERED, MessageState.FAILED)
-    replies = list(
-        await druks_db.scalars(select(Message).where(Message.role == MessageRole.ASSISTANT))
+    await druks_db.refresh(conversation)
+    assert (delivered.state, pending.state) == (MessageState.INTERRUPTED, MessageState.FAILED)
+    assert not conversation.active_message_id
+    saved_replies = await druks_db.scalars(
+        select(Message)
+        .where(Message.role == MessageRole.ASSISTANT)
+        .order_by(Message.created_at, Message.id)
     )
-    queued = list(
+    queued = set(
         await druks_db.scalars(
             select(workflow_status.c.workflow_uuid).where(
                 workflow_status.c.workflow_uuid.startswith(f"{DELIVER_REPLY_WORKFLOW}:")
             )
         )
     )
-    if source == "web" or held:
-        assert (replies, queued) == ([], [])
-    else:
-        [reply] = replies
-        assert reply.reply_to == pending.id
-        assert queued == [f"{DELIVER_REPLY_WORKFLOW}:{reply.id}"]
+    message_names = {delivered.id: "delivered", pending.id: "pending"}
+    assert [
+        (
+            reply.body,
+            message_names[reply.reply_to],
+            reply.harness,
+            f"{DELIVER_REPLY_WORKFLOW}:{reply.id}" in queued,
+        )
+        for reply in saved_replies
+    ] == expected_replies
+    # The retry failed before it followed the turn, so Druks clears the channel's sign.
+    assert [(args[2].id, kwargs) for args, kwargs in show_working.await_args_list] == (
+        [(delivered.id, {"is_working": False})] if source == "slack" else []
+    )
 
 
 async def test_a_queued_reply_goes_to_no_chat_that_a_person_took_over(druks_db, monkeypatch):
@@ -246,22 +283,18 @@ async def test_a_turn_fails_without_a_retry_once_a_public_agent_turns_private(
     async def run_inline(options, function, *args):
         return await function(*args)
 
-    publish = AsyncMock()
     monkeypatch.setattr(service, "step_session", session_scope)
     monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
-    monkeypatch.setattr(service, "publish", publish)
 
     await inspect.unwrap(service.deliver)(conversation.id)
 
     await druks_db.refresh(message)
     assert message.state == MessageState.FAILED
-    assert publish.await_args.args[1] == {
-        "type": "error",
-        "detail": (
-            "The agent cannot answer: "
-            "Only the agent's owner, owner@example.com, can talk to a private agent."
-        ),
-    }
+    reply = await druks_db.scalar(select(Message).where(Message.reply_to == message.id))
+    assert reply.body == (
+        "The agent cannot answer: "
+        "Only the agent's owner, owner@example.com, can talk to a private agent."
+    )
 
 
 async def test_a_public_agent_turn_with_no_api_key_and_no_unattended_subscription_names_both_fixes(
@@ -284,23 +317,19 @@ async def test_a_public_agent_turn_with_no_api_key_and_no_unattended_subscriptio
     async def run_inline(options, function, *args):
         return await function(*args)
 
-    publish = AsyncMock()
     monkeypatch.setattr(service, "step_session", session_scope)
     monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
-    monkeypatch.setattr(service, "publish", publish)
     monkeypatch.setattr(service, "get_settings", lambda: SimpleNamespace(urls=Urls(endpoint="")))
 
     await inspect.unwrap(service.deliver)(conversation.id)
 
     await druks_db.refresh(message)
     assert message.state == MessageState.FAILED
-    assert publish.await_args.args[1] == {
-        "type": "error",
-        "detail": (
-            "The agent cannot run: add the Anthropic API key, or connect the unattended "
-            "account's Anthropic subscription, in Settings → Providers."
-        ),
-    }
+    reply = await druks_db.scalar(select(Message).where(Message.reply_to == message.id))
+    assert reply.body == (
+        "The agent cannot run: add the Anthropic API key, or connect the unattended "
+        "account's Anthropic subscription, in Settings → Providers."
+    )
 
 
 async def test_a_public_agent_on_a_harness_with_no_subscription_asks_only_for_the_api_key(
@@ -320,20 +349,18 @@ async def test_a_public_agent_on_a_harness_with_no_subscription_asks_only_for_th
     async def run_inline(options, function, *args):
         return await function(*args)
 
-    publish = AsyncMock()
     monkeypatch.setattr(service, "step_session", session_scope)
     monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
-    monkeypatch.setattr(service, "publish", publish)
     monkeypatch.setattr(service, "get_settings", lambda: SimpleNamespace(urls=Urls(endpoint="")))
 
     await inspect.unwrap(service.deliver)(conversation.id)
 
     await druks_db.refresh(message)
     assert message.state == MessageState.FAILED
-    assert publish.await_args.args[1] == {
-        "type": "error",
-        "detail": "The agent cannot run: add the Anthropic API key in Settings → Providers.",
-    }
+    reply = await druks_db.scalar(select(Message).where(Message.reply_to == message.id))
+    assert reply.body == (
+        "The agent cannot run: add the Anthropic API key in Settings → Providers."
+    )
 
 
 async def test_a_public_agent_never_answers_a_bot_account_on_a_subscription(druks_db, monkeypatch):
@@ -351,21 +378,19 @@ async def test_a_public_agent_never_answers_a_bot_account_on_a_subscription(druk
     async def run_inline(options, function, *args):
         return await function(*args)
 
-    publish = AsyncMock()
+    record_failed = AsyncMock(wraps=service.record_failed)
     monkeypatch.setattr(service, "step_session", session_scope)
     monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
-    monkeypatch.setattr(service, "publish", publish)
+    monkeypatch.setattr(service, "record_failed", record_failed)
     monkeypatch.setattr(service, "get_agent", AsyncMock(return_value=("chat.bot", "", ())))
 
     await inspect.unwrap(service.deliver)(conversation.id)
 
     await druks_db.refresh(message)
     assert message.state == MessageState.FAILED
-    assert publish.await_args.args[1] == {
-        "type": "error",
-        "detail": (
-            "The agent cannot run: A public Bot cannot use subscription billing. Select API key "
-            "billing, and add the Anthropic API key in Settings → Providers. Send the message "
-            "again to retry."
-        ),
-    }
+    # A stranger reads only that the reply is unavailable.
+    assert record_failed.await_args.args[1] == (
+        "The agent cannot run: A public Bot cannot use subscription billing. Select API key "
+        "billing, and add the Anthropic API key in Settings → Providers. Send the message "
+        "again to retry."
+    )

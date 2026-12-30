@@ -470,6 +470,8 @@ async def follow_interrupted_turn(session, conversation, monkeypatch, *, source_
     await session.commit()
 
     async def request(self, method, **values):
+        if method == "events":
+            return {"events": []}
         return {
             "cost": 0,
             "costBefore": 0,

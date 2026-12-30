@@ -31,7 +31,7 @@ class Socket {
   receive(action: ConversationAction) { act(() => this.onmessage?.({ data: JSON.stringify(action) })) }
 }
 
-const message: Message = { id: '10', role: 'user', body: 'Check the active runs', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], question: null, lessonId: null, lessonsUsed: [], isInternal: false, file: null, transcript: '', createdAt: '2026-09-18T10:24:00Z', deliveredAt: '2026-09-18T10:24:01Z' }
+const message: Message = { id: '10', role: 'user', body: 'Check the active runs', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], harness: null, question: null, lessonId: null, lessonsUsed: [], isInternal: false, file: null, transcript: '', createdAt: '2026-09-18T10:24:00Z', deliveredAt: '2026-09-18T10:24:01Z' }
 const conversation: Conversation = {
   deletedAt: null,
   costUsd: 0,
@@ -680,6 +680,35 @@ describe('Chat page', () => {
     await connected()
     expect(screen.getByRole('link', { name: 'https://druks.example/settings/providers' })).toBeTruthy()
     expect(screen.queryByText('This turn stopped before it finished.')).toBeNull()
+  })
+
+  it('keeps the text of an interrupted turn beside the cause that stopped it', async () => {
+    const cause = 'Claude hit its usage limit. Check it in Settings → Providers.'
+    vi.mocked(chatApi.get).mockResolvedValue({ ...conversation, activeMessageId: null, messages: [
+      { ...message, state: 'interrupted' },
+      { ...message, id: '11', role: 'assistant', body: 'partial text', state: null, replyTo: message.id, harness: 'claude' },
+      { ...message, id: '12', role: 'assistant', body: cause, state: null, replyTo: message.id },
+    ] })
+    mount()
+    await connected()
+    expect(screen.getByText('partial text')).toBeTruthy()
+    expect(screen.getByText(cause)).toBeTruthy()
+    expect(screen.queryByText('This turn stopped before it finished.')).toBeNull()
+    expect(screen.getByText('Interrupted')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Send again' })).toBeTruthy()
+  })
+
+  it.each(['web', 'slack'] as const)('says why a failed turn of a %s chat failed', async (source) => {
+    const reason = 'The agent cannot run: connect your Anthropic subscription in Settings → Providers.'
+    vi.mocked(chatApi.get).mockResolvedValue({ ...conversation, source, activeMessageId: null, messages: [
+      { ...message, state: 'failed', deliveredAt: null },
+      { ...message, id: '11', role: 'assistant', body: reason, state: null, replyTo: message.id, deliveredAt: null },
+    ] })
+    mount()
+    await connected()
+    expect(screen.getByText(reason)).toBeTruthy()
+    expect(screen.queryByText('Druks could not start this turn.')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send again' })).toBeTruthy()
   })
 
   it("keeps its own line for an interrupted turn of a channel's chat", async () => {

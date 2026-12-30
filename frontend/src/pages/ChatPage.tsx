@@ -457,7 +457,11 @@ export function ConversationThread({ id, summary, onSnapshot, onPin, pinPending 
   }, [conversation?.deletedAt, onDeleted])
   // A run whose status shows needs no line of its own.
   const reportedRuns = new Set(statuses.data?.map((status) => status.run))
-  const replies = new Map(messages.filter((message) => message.role === 'assistant').map((message) => [message.replyTo, message]))
+  const assistantMessages = messages.filter((message) => message.role === 'assistant')
+  const replies = new Map(assistantMessages.map((message) => [message.replyTo, message]))
+  // On a stopped turn, the agent's text has a harness, and the notice of Druks has none.
+  const agentReplies = new Map(assistantMessages.filter((message) => message.harness).map((message) => [message.replyTo, message]))
+  const notices = new Map(assistantMessages.filter((message) => !message.harness).map((message) => [message.replyTo, message]))
   const userMessages = messages.filter((message) => message.role === 'user')
   const lastReply = messages.findLast((message) => message.role === 'assistant')
   // A channel draws the questions of its chat itself.
@@ -543,14 +547,17 @@ export function ConversationThread({ id, summary, onSnapshot, onPin, pinPending 
             </article>
           }
           const reply = message.state === 'replied' || (message.state === 'cancelled' && message.deliveredAt)
-            ? replies.get(message.id) : undefined
+            ? replies.get(message.id)
+            : message.state === 'interrupted' ? agentReplies.get(message.id) : undefined
           const rows = reply ? savedReplyRows(reply) : state.turns[message.id]?.rows ?? []
           const isQueued = message.state === 'pending' && unansweredMessage?.id !== message.id
-          const isWaiting = unansweredMessage?.id === message.id && rows.length === 0 && !state.error
+          const isWaiting = unansweredMessage?.id === message.id && rows.length === 0
           const stoppedTurn = message.state && stoppedTurns[message.state]
-          // In a web chat, Druks replies to an interrupted turn only to name its cause, such as a
-          // refused key. A chat on a channel always gets a reply, which the channel shows.
-          const stopReason = message.state === 'interrupted' && conversation?.source === 'web' ? replies.get(message.id)?.body : undefined
+          // Druks replies to a failed turn with its reason. In a web chat, Druks replies to an
+          // interrupted turn only to name its cause, such as a refused key. A chat on a channel
+          // always gets that notice, which the channel shows.
+          const stopReason = message.state === 'failed' || (message.state === 'interrupted' && conversation?.source === 'web')
+            ? notices.get(message.id)?.body : undefined
           const hasReplyBlock = rows.length > 0 || reply?.blocks.length || reply?.shownPage || isWaiting || stoppedTurn || reply?.question
           // An internal message is for the agent. The page draws only the agent's side of its turn.
           if (message.isInternal && !hasReplyBlock) return null
@@ -608,8 +615,8 @@ export function ConversationThread({ id, summary, onSnapshot, onPin, pinPending 
       ? <p role="alert">Could not load agents. <Button onClick={() => void agents.refetch()}>Try again</Button></p>
       : <p role="status">Loading agent…</p>)}
     {preview?.disabledReason && <p className="chat-notice" role="status">{preview.disabledReason}</p>}
-    {(error || state.error) && <div className="chat-error" role="alert">
-      <p>{error || state.error?.detail}</p>
+    {error && <div className="chat-error" role="alert">
+      <p>{error}</p>
     </div>}
     {conversation?.kind === 'schedule'
       ? <p className="chat-notice">A schedule reports here. You cannot write in this chat.</p>
@@ -632,7 +639,7 @@ export function ConversationThread({ id, summary, onSnapshot, onPin, pinPending 
           }}
         />
         <div className="chat-composer-actions">
-          {unansweredMessage && !state.error && <button type="button" className="druks-button druks-button--compact" onClick={() => void stop(unansweredMessage.id)} disabled={stopping}>{stopping ? 'Stopping…' : 'Stop'}</button>}
+          {unansweredMessage && <button type="button" className="druks-button druks-button--compact" onClick={() => void stop(unansweredMessage.id)} disabled={stopping}>{stopping ? 'Stopping…' : 'Stop'}</button>}
           <button type="submit" className="druks-button druks-button--primary druks-button--compact druks-button--icon-only" aria-label={sending ? 'Sending…' : 'Send'} title="Send" disabled={!draft.trim() || sending || waitingForAgent || Boolean(preview?.disabledReason) || Boolean(preview && unansweredMessage) || (Boolean(id) && !conversation) || isWaitingForModel}><ArrowUp size={18} aria-hidden="true" /></button>
         </div>
       </div>

@@ -117,6 +117,9 @@ class MessageResponse(Schema):
     reply_to: str | None
     state: enums.MessageState | None
     tool_calls: list[dict]
+    # The harness that wrote the reply, or that ran the turn of the message. A reply that
+    # Druks wrote itself has none.
+    harness: str | None
     question: QuestionResponse | None
     # The lesson that the reply refers to.
     lesson_id: str | None

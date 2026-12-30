@@ -24,6 +24,8 @@ CONFIRMATIONS = ("yes", "start")
 # Longer than any retry of a delivery, so that a message never starts anything twice.
 START_CLAIM_KEY = "chat:start:{message}"
 START_CLAIM_SECONDS = 7 * 24 * 60 * 60
+# The stream that holds the live events of the running turn.
+EVENTS_KEY = "chat:{conversation_id}:events"
 MAX_UNCONFIRMED_STARTS = 10
 # The longest question. Its buttons need the whole question in one message.
 START_QUESTION_LIMIT = 10_000

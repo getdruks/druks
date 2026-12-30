@@ -13,6 +13,7 @@ from druks.sandbox.layout import get_remote_home, get_work_root
 
 from .constants import BRIDGE_VERSION, CHAT_BRIDGE_PORT
 from .exceptions import ChatBridgeError, ChatBridgeUnavailable
+from .models import Message
 
 
 class Bridge:
@@ -99,28 +100,11 @@ class Bridge:
                 event["notification"] = notification.model_dump(by_alias=True, exclude_unset=True)
         return events
 
-    async def reply(self, conversation_id: str, message_id: str) -> tuple[str, list[dict]]:
-        """The turn's reply text and the tool calls it made."""
-        body = ""
-        tools: dict[str, dict] = {}
+    async def reply(self, message: Message) -> tuple[str, list[dict]]:
+        """The text and the tool calls of the turn of ``message``."""
+        events = []
         after = 0
-        while events := await self.events(conversation_id, after):
-            for event in events:
-                if event["messageId"] == message_id:
-                    update = event["notification"]["update"]
-                    kind = update["sessionUpdate"]
-                    if kind == "agent_message_chunk" and update["content"]["type"] == "text":
-                        body += update["content"]["text"]
-                    elif kind == "tool_call":
-                        tools[update["toolCallId"]] = {**update, "textOffset": len(body)}
-                    elif kind == "tool_call_update" and (tool := tools.get(update["toolCallId"])):
-                        # The adapter can finish an earlier turn's tool call after a Stop.
-                        tool.update(
-                            {
-                                key: value
-                                for key, value in update.items()
-                                if value is not None or key in ("rawInput", "rawOutput")
-                            }
-                        )
-            after = events[-1]["sequence"]
-        return body, list(tools.values())
+        while page := await self.events(message.conversation_id, after):
+            events += page
+            after = page[-1]["sequence"]
+        return message.get_text_and_tool_calls(events)

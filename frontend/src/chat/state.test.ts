@@ -10,7 +10,7 @@ const conversation: Conversation = {
   id: '01995a3c-0000-7000-8000-000000000001', title: 'Read the gate', source: 'web', userId: null, userName: '', createdAt: '2026-09-18T10:00:00Z',
   messageCount: 1, activeMessageId: '2',
   isPinned: false, kind: 'default', lastMessageAt: '2026-09-18T10:00:00Z', agentId: null, agentName: null,
-  messages: [{ id: '2', role: 'user', body: 'Read the gate', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], question: null, lessonId: null, lessonsUsed: [], isInternal: false, file: null, transcript: '', createdAt: '2026-09-18T10:00:00Z', deliveredAt: '2026-09-18T10:00:01Z' }],
+  messages: [{ id: '2', role: 'user', body: 'Read the gate', blocks: [], shownPage: null, state: 'delivered', replyTo: null, toolCalls: [], harness: null, question: null, lessonId: null, lessonsUsed: [], isInternal: false, file: null, transcript: '', createdAt: '2026-09-18T10:00:00Z', deliveredAt: '2026-09-18T10:00:01Z' }],
 }
 
 function event(sequence: number, update: SessionUpdate, epoch = 'one'): ConversationAction {
@@ -60,18 +60,17 @@ describe('Chat events', () => {
     expect(state.turns['2']?.rows).toEqual([{ type: 'text', text: 'New turn' }])
   })
 
-  it.each(['replied', 'cancelled', 'failed'] as const)('uses stored %s replies, ignores old events, and clears an error on the next snapshot', (messageState) => {
+  it.each(['replied', 'cancelled', 'failed'] as const)('uses stored %s replies and ignores old events', (messageState) => {
     const completed: Conversation = { ...conversation, activeMessageId: null, messages: conversation.messages.map((message) => ({ ...message, state: messageState })) }
     const state = conversationReducer(initialConversation, { type: 'snapshot', ...completed })
     expect(conversationReducer(state, event(1, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'duplicate' } }))).toBe(state)
-    const failed = conversationReducer(state, { type: 'error', detail: 'Unavailable' })
-    expect(conversationReducer(failed, { type: 'snapshot', ...completed }).error).toBeNull()
+    expect(conversationReducer(state, { type: 'error', detail: 'Unavailable' } as never)).toBe(state)
   })
 
   it('restores tool positions after non-BMP text and multiple tools at the same position', () => {
     expect(savedReplyRows({
       id: '4', role: 'assistant', state: null, replyTo: '2', createdAt: conversation.createdAt, body: '🌱 Read.Done.', blocks: [], shownPage: null, deliveredAt: null,
-      question: null, lessonId: null, lessonsUsed: [], isInternal: false, file: null, transcript: '',
+      harness: 'claude', question: null, lessonId: null, lessonsUsed: [], isInternal: false, file: null, transcript: '',
       toolCalls: [
         { toolCallId: 'one', title: 'Read', textOffset: 7 },
         { toolCallId: 'two', title: 'Check', textOffset: 7 },

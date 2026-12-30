@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -48,6 +49,7 @@ from .bots.constants import THREAD_TOOLS
 from .constants import (
     CANCEL_TURNS_WORKFLOW,
     CONNECT_TOOL,
+    EVENTS_KEY,
     LESSON_QUESTIONS,
     LESSON_REVIEW_CUT_MARKER,
     LESSON_REVIEW_EARLIER_MESSAGES,
@@ -290,6 +292,39 @@ class Message(Base, Uuid7Pk):
             kept = (LESSON_REVIEW_MESSAGE_CHARS - len(LESSON_REVIEW_CUT_MARKER)) // 2
             return f"{text[:kept]}{LESSON_REVIEW_CUT_MARKER}{text[-kept:]}"
         return text
+
+    def get_text_and_tool_calls(self, events: list[dict]) -> tuple[str, list[dict]]:
+        """What the agent wrote and the tool calls that it made in the turn of this message,
+        out of the bridge ``events``."""
+        text = ""
+        tool_calls: dict[str, dict] = {}
+        for event in events:
+            if event["messageId"] == self.id:
+                update = event["notification"]["update"]
+                update_type = update["sessionUpdate"]
+                call = tool_calls.get(update.get("toolCallId"))
+                if update_type == "agent_message_chunk" and update["content"]["type"] == "text":
+                    text += update["content"]["text"]
+                elif update_type == "tool_call":
+                    tool_calls[update["toolCallId"]] = {**update, "textOffset": len(text)}
+                # The adapter can finish an earlier turn's tool call after a Stop.
+                elif update_type == "tool_call_update" and call:
+                    call.update(
+                        {
+                            key: value
+                            for key, value in update.items()
+                            # ast-grep-ignore: rule-2
+                            if value is not None or key in ("rawInput", "rawOutput")
+                        }
+                    )
+        return text, list(tool_calls.values())
+
+    async def get_live_text_and_tool_calls(self) -> tuple[str, list[dict]]:
+        """What the live events hold of the turn of this message."""
+        entries = await get_client().xrange(EVENTS_KEY.format(conversation_id=self.conversation_id))
+        events = [json.loads(fields[b"event"]) for _cursor, fields in entries]
+        # The live stream also holds the page's own entries, such as messages and cost.
+        return self.get_text_and_tool_calls([event for event in events if event["type"] == "event"])
 
     def get_tool_arguments(self, tool: str) -> dict:
         """The arguments of the reply's last call to the Druks tool ``tool``, also of a call
@@ -1341,6 +1376,31 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
                 .execution_options(synchronize_session="fetch")
             )
         )
+
+    async def interrupt_turn(
+        self,
+        session: AsyncSession,
+        turn: Message,
+        bridge_reply: tuple[str, list[dict]] | None = None,
+    ) -> list[Message]:
+        """End the running turn as interrupted, save what the agent wrote before it stopped as
+        its reply, and return the messages of the turn. ``turn`` is the newest of them. Without
+        ``bridge_reply``, the text and the tool calls come from the live events. A channel does
+        not get this reply, as with a cancelled turn."""
+        text, tool_calls = bridge_reply or await turn.get_live_text_and_tool_calls()
+        await Conversation.get_locked(session, self.id)
+        messages = await self.end_turn(session, MessageState.INTERRUPTED)
+        # A deleted conversation takes no message.
+        if messages and self.is_active and (text or tool_calls):
+            await self.create_message(
+                session,
+                text,
+                role=MessageRole.ASSISTANT,
+                reply_to=turn,
+                tool_calls=tool_calls,
+                harness=turn.harness,
+            )
+        return messages
 
     async def end_pending_messages(
         self, session: AsyncSession, state: MessageState
