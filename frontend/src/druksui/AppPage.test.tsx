@@ -256,14 +256,10 @@ describe('the post preview on an add page', () => {
     callOperation.mockResolvedValue([facebook, instagram])
     renderAt('/field_notes/notes/new', 'new_note', page)
     fireEvent.change(await screen.findByLabelText('Text'), { target: { value: 'One price' } })
-    fireEvent.change(screen.getByLabelText('File'), {
-      target: { files: [new File(['photo'], 'photo.jpg', { type: 'image/jpeg' })] },
-    })
 
     await waitFor(() => expect(callOperation).toHaveBeenLastCalledWith(
       'POST', '/api/field_notes/notes/preview', expect.objectContaining({ body: 'One price' }),
     ))
-    expect(callOperation.mock.lastCall?.[2]).not.toHaveProperty('clip')
     expect((await screen.findAllByRole('tab')).map((tab) => tab.textContent)).toEqual([
       'Facebook · Druks', 'Instagram · druks.ai',
     ])
@@ -316,6 +312,8 @@ describe('the post preview on an add page', () => {
     expect(preview.queryByRole('img')).toBeNull()
     fireEvent.change(screen.getByLabelText('File'), { target: { files: [picture] } })
     expect(preview.getByRole('img').getAttribute('src')).toBe('blob:photo.jpg')
+    // Druks holds no picked file, so the shell does not send it.
+    await waitFor(() => expect(callOperation.mock.lastCall?.[2]).not.toHaveProperty('clip'))
     fireEvent.change(screen.getByLabelText('File'), { target: { files: [video] } })
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:photo.jpg')
     const movie = preview.getByLabelText('clip.mp4')
