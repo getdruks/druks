@@ -492,9 +492,12 @@ function WorkflowDetail({ item, apps, username, isClosed, onAnswer }: DetailProp
           ))}
           <Link href={destination}>{item.title}</Link>
         </nav>
-        <Link className="druks-button druks-button--compact" href={destination}>
-          Open the {rowPath && item.subjectLabel ? item.subjectLabel.toLowerCase() : 'workflow'}
-        </Link>
+        <div>
+          <Link className="druks-button druks-button--compact" href={destination}>
+            Open the {rowPath && item.subjectLabel ? item.subjectLabel.toLowerCase() : 'workflow'}
+          </Link>
+          {question?.conversationId && <Link className="druks-button druks-button--compact" href={`/chat/${question.conversationId}`}>Open the chat</Link>}
+        </div>
       </div>
       {'doneAt' in item && <DoneCard item={item} username={username} />}
       {'at' in item && <UpdateCard item={item} />}

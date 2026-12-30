@@ -729,7 +729,9 @@ message text. Search does not close the current conversation or clear its draft.
 
 Select the pin beside a conversation or in its header to keep it in **Pinned**.
 Druks saves pins for your account. They stay after a page reload. Select the pin
-again to remove it. A pin does not change a conversation's message times.
+again to remove it. A pin does not change a conversation's message times. A chat
+that Druks made for a [workflow](#start-a-workflow-from-a-chat) has a pin only
+after you write in it.
 
 The remaining conversations appear under **Today**, **Yesterday**, or **Earlier**,
 in the timezone of your preferences. Each group shows the most recent message
@@ -889,6 +891,17 @@ is the conversation, and each start of the workflow gets its own thread. In each
 other case, the conversation is a web chat. There, a notification tells you of
 the result, with a link to the chat. A question, a failure and a wait for quota
 keep their notifications.
+
+Such a conversation stays out of the list of
+[conversations](#find-and-pin-conversations) until you write in it. A web chat
+opens from its address, from the link in the notification, from
+**Open the chat** on a question of the workflow in the [Inbox](concepts.md#inbox),
+and from **Older chats** on [the agent page](#the-agent-page).
+Opening the chat does not put it in the list. After you send a message there, the
+list shows it as each other conversation. A Slack thread enters the list when you
+write in the thread. A question of a workflow in a Slack thread has no
+**Open the chat**, because you already talk to the agent in the thread. A chat
+that you started stays in the list when a workflow reports in it.
 
 ## Questions
 

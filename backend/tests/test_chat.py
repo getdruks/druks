@@ -2741,6 +2741,26 @@ async def test_conversation_recency_comes_from_messages_not_pins(druks_db):
     assert [conversation.id for conversation in conversations] == [later.id, earlier.id, empty.id]
 
 
+async def test_the_list_has_a_chat_that_druks_made_for_a_workflow_after_its_person_writes(
+    druks_db, conversation
+):
+    owner = conversation.account
+    workflow_chat = await Conversation.create(druks_db, account_id=owner.id)
+    workflow_chat.kind = ConversationKind.WORKFLOW
+    await workflow_chat.create_message(druks_db, "Review a push", role=MessageRole.ASSISTANT)
+    for chat in (conversation, workflow_chat):
+        await service.report_outcome(druks_db, chat.id, "The run finished.")
+        await chat.create_message(druks_db, "The review is ready.", role=MessageRole.ASSISTANT)
+
+    assert await Conversation.list_for_account(druks_db, owner) == [conversation]
+    assert await Conversation.get_for_account(druks_db, workflow_chat.id, owner) is workflow_chat
+
+    await workflow_chat.create_message(druks_db, "Why?")
+
+    listed = await Conversation.list_for_account(druks_db, owner)
+    assert {chat.id for chat in listed} == {conversation.id, workflow_chat.id}
+
+
 async def test_a_conversation_lists_the_runs_it_started_that_are_still_active(
     druks_db, conversation, tmp_path
 ):

@@ -239,7 +239,7 @@ describe('Inbox', () => {
   const parkedAt = '2026-12-17T16:40:00Z'
   const post = {
     run: 'review', app: 'marketing', askedAt: parkedAt, title: 'Launch video', question: 'Approve the post',
-    subjectType: 'post', subjectId: '4', subjectLabel: 'Post', unreadNotification: null,
+    subjectType: 'post', subjectId: '4', subjectLabel: 'Post', unreadNotification: null, conversationId: null,
     parents: [{ block: 'link' as const, label: 'Posts', page: 'posts', arguments: {}, url: '', subject: null }],
   }
   const approval = {
@@ -658,6 +658,23 @@ describe('Inbox', () => {
     await screen.findByRole('heading', { name: 'Nothing needs you' })
     expect(api.answerGate).toHaveBeenCalledWith(post.run, { parkedAt, control, answers: {}, note })
     expect(screen.getByRole('status').textContent).toBe(message)
+  })
+
+  it('opens the chat of a workflow question beside its row, and offers none for a question with no chat', async () => {
+    vi.mocked(api.needsYouItems).mockResolvedValue([
+      { ...post, conversationId: 'chat-one' },
+      { ...post, run: 'text', question: 'Check the text' },
+    ])
+    renderApp('/')
+    await screen.findByRole('heading', { name: 'Approve this post?' })
+    expect(screen.getByRole('link', { name: 'Open the chat' }).getAttribute('href')).toBe('/chat/chat-one')
+    expect(screen.getByRole('link', { name: 'Open the post' }).getAttribute('href'))
+      .toBe(`/marketing/post/4?run=review&parkedAt=${encodeURIComponent(parkedAt)}`)
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
+    fireEvent.click(within(screen.getByRole('tabpanel')).getByText('Check the text'))
+    await screen.findByRole('heading', { name: 'Check text?' })
+    expect(screen.getByRole('link', { name: 'Open the post' })).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Open the chat' })).toBeNull()
   })
 
   it('opens the chat of the question and reads the list again on return', async () => {

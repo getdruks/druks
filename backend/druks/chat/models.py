@@ -1115,6 +1115,11 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     async def list_for_account(
         cls, session: AsyncSession, account: Account
     ) -> list["Conversation"]:
+        own_message = select(Message.id).where(
+            Message.conversation_id == cls.id,
+            Message.role == MessageRole.USER,
+            Message.is_internal.is_(False),
+        )
         return list(
             await session.scalars(
                 select(cls)
@@ -1123,6 +1128,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
                     cls.is_active,
                     cls.in_current_scope(),
                     cls.kind != ConversationKind.PREVIEW,
+                    sqlalchemy.or_(cls.kind != ConversationKind.WORKFLOW, own_message.exists()),
                 )
                 .order_by(cls.last_message_at.desc(), cls.id.desc())
             )

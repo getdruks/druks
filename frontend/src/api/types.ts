@@ -52,7 +52,7 @@ interface InboxLesson {
   replaces: string[]
 }
 
-export type NeedsYouItem = InboxNotice | InboxLesson | (WorkflowQuestion & { question: string }) | {
+export type NeedsYouItem = InboxNotice | InboxLesson | (WorkflowQuestion & { question: string; conversationId: string | null }) | {
   id: string
   conversation: string
   askedAt: string
