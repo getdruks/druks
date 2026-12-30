@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, Base64Bytes, BaseModel, JsonValue, StringConstraints
 
+from druks.durable.enums import RunState
 from druks.durable.schemas import SubjectStatus
 
 
@@ -231,12 +232,22 @@ class OpenQuestion(BaseModel):
     since: datetime
 
 
+class RecentRun(BaseModel):
+    """A run that Overview lists under "Recent"."""
+
+    id: str
+    label: str
+    state: RunState
+    created_at: datetime
+
+
 class PageNeeds(BaseModel):
     """What the page of an App file reads in the tables of core, for the caller."""
 
     row_runs: list[RowRun]
     row_statuses: list[RowStatus]
     questions: list[OpenQuestion]
+    recent_runs: list[RecentRun]
     # The users, and the logins by service, that a form of the app offers.
     usernames: list[str]
     logins: dict[str, list[str]]

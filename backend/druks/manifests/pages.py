@@ -37,7 +37,7 @@ from sqlalchemy.types import TypeEngine
 from druks import models, registry, ui
 from druks.accounts.models import Account
 from druks.app_server.calls import get_page_needs
-from druks.app_server.schemas import OpenQuestion
+from druks.app_server.schemas import OpenQuestion, RecentRun
 from druks.apps import App
 from druks.db import db_session
 from druks.durable.enums import STOPPED_STATES, RunState
@@ -99,7 +99,7 @@ async def get_overview_page(app: type[App]) -> ui.Page:
         # Activity lists only the work on a row, so these runs show here.
         kinds = [f"{app.name}.{workflow.name}" for workflow in workflows]
         rows = []
-        for run in await Run.list_recent(db_session(), kinds, account, constants.RECENT_RUNS):
+        for run in await list_recent_runs(kinds, account):
             word, tone = constants.RECENT_STATES[run.state]
             link = ui.Link(url=f"/runs/{run.id}")
             rows.append(
@@ -217,6 +217,14 @@ def get_sent_rows(rows: list[dict], **columns: TypeEngine) -> FromClause:
         .table_valued(*(table_column(name, type_) for name, type_ in columns.items()))
         .render_derived(with_types=True)
     )
+
+
+async def list_recent_runs(kinds: Sequence[str], account: Account | None) -> list[RecentRun]:
+    """The newest runs of all workflows ``kinds`` together that ``account`` may see."""
+    if needs := get_page_needs():
+        return needs.recent_runs
+    runs = await Run.list_recent(db_session(), kinds, account, constants.RECENT_RUNS)
+    return [RecentRun.model_validate(run, from_attributes=True) for run in runs]
 
 
 async def list_open_questions(

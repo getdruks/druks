@@ -3445,6 +3445,8 @@ async def test_the_pages_the_boards_and_the_counts_are_those_of_web(
     assert failed.state == RunState.FAILED
     asking = await start(engine, "probe.converse", {"type": "counter", "id": str(rows.counter_id)})
     await park(engine, asking, "review")
+    hosts.script = printing({"chart": None})
+    await run_to_end(engine, "errands.chart")
     paths = [
         "/api/bulletin/pages",
         "/api/bulletin/pages/post/add",
@@ -3493,6 +3495,8 @@ async def test_the_pages_the_boards_and_the_counts_are_those_of_web(
             # The pages hold a question, a failure and a status to compare.
             pages = json.dumps(expected)
             assert "Draft" in pages and "is closed." in pages
+            overview = expected[paths.index("/api/errands/pages")][1]
+            assert '"Recent"' in json.dumps(overview)
             counts = expected[paths.index("/api/inbox/waiting")][1]
             assert counts["byPage"]["/bulletin/post"] and counts["byApp"]["probe"]
 

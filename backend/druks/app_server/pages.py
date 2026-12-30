@@ -134,11 +134,20 @@ async def _read_needs(session: AsyncSession, app: type[App], account: Account) -
     services = [
         service for service in registry.service_registry.all() if service.slug in form_types
     ]
+    # The workflows that a person starts without a row, as Overview lists them.
+    overview_kinds = [
+        workflow.kind
+        for workflow in app.workflows.all()
+        if workflow._app_server_file
+        and workflow._app_server_file["start_operation"]
+        and not workflow._app_server_row
+    ]
     return PageNeeds(
         row_runs=await _list_row_runs(session, app, account),
         row_statuses=await _list_row_statuses(session, app, account),
         # The app server knows which rows have a page, and leaves out the questions about them.
         questions=await file_pages.list_open_questions(app, [], account),
+        recent_runs=await file_pages.list_recent_runs(overview_kinds, account),
         usernames=await file_pages.list_usernames(app) if "user" in form_types else [],
         logins={service.slug: await file_pages.list_logins(service) for service in services},
     )

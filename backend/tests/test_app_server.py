@@ -1649,6 +1649,7 @@ workflows:
     steps:
       - {name: confirm, ask: [note], approves: approval}
   - name: chart
+    runs: {onDemand: true}
     steps:
       - {name: draw, run: draw, outputs: [{name: chart, type: file}]}
       - {name: tell, run: tell}
