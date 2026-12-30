@@ -44,6 +44,7 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Added
 
+- An Agent file can name channels, their instructions and the apps a guest can use.
 - A channel of an agent can wait for its address. **Channels** shows **Needs a
   number** or **Needs a Slack channel** until an admin selects one.
 - On **Channels**, an admin can choose the apps a guest can use on each

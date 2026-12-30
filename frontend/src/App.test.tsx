@@ -439,7 +439,10 @@ describe('Inbox', () => {
     vi.mocked(api.inboxUpdates).mockResolvedValue([
       { file: 'rotate.yaml', kind: 'Workflow', at: parkedAt, title: 'Rotate keys', problems: ['Missing name.', 'Missing steps.'] },
       { file: 'incident.yaml', kind: 'Watcher', at: parkedAt, title: 'Incidents', problems: [] },
-      { file: 'reviewer.md', kind: 'Agent', at: parkedAt, title: 'Reviewer', problems: ['Missing label.'] },
+      {
+        file: 'reviewer.md', kind: 'Agent', at: parkedAt, title: 'Reviewer',
+        problems: ["The channel 'phone' needs a number. An admin selects it on the Channels tab of the agent."],
+      },
       { collection: 'shared', at: parkedAt, title: 'Shared', syncFailure: 'Offline.' },
     ])
     renderApp('/')
@@ -451,7 +454,8 @@ describe('Inbox', () => {
     fireEvent.click(screen.getByText('Does not run. Nothing takes its event.'))
     expect(screen.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?file=incident.yaml')
     fireEvent.click(screen.getByText('reviewer.md has 1 problem.'))
-    expect(screen.getByRole('heading', { name: 'Problems in the Agent file' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Check the agent or its file' })).toBeTruthy()
+    expect(screen.getByText(/The channel 'phone' needs a number/)).toBeTruthy()
     const path = within(screen.getByRole('navigation', { name: 'Breadcrumb' }))
     expect(path.getByRole('link', { name: 'Agents' }).getAttribute('href')).toBe('/agents')
     expect(path.getByText('reviewer.md')).toBeTruthy()

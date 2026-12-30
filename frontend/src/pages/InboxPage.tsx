@@ -53,9 +53,8 @@ function updateText(item: InboxUpdate, timezone: string) {
       return { title, source, action: `Does not run. ${body}`, heading: 'The watcher does not run', body }
     }
     const problems = count === 1 ? '1 problem' : `${count} problems`
-    // Druks also lists an Agent file that is valid, such as one whose parent no agent has.
     if (item.kind === 'Agent') {
-      return { title, source, action: `${item.file} has ${problems}.`, heading: 'Problems in the Agent file', body: item.file }
+      return { title, source, action: `${item.file} has ${problems}.`, heading: 'Check the agent or its file', body: item.file }
     }
     return { title, source, action: `Not valid. ${item.file} has ${problems}.`, heading: 'The file is not valid', body: item.file }
   }
@@ -413,7 +412,7 @@ const FILE_LISTS: Record<string, { href: string; name: string }> = {
 }
 
 function FileDetail({ item }: { item: ItemWith<'file'> }) {
-  // No page opens an Agent file. An admin corrects it on the server.
+  // No page opens an Agent file.
   const isAgent = item.kind === 'Agent'
   const list = FILE_LISTS[item.kind ?? ''] ?? { href: '/workflows', name: 'Workflows' }
   return (
