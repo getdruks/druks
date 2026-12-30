@@ -41,7 +41,7 @@ from druks.accounts.context import (
 )
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
-from druks.agents.models import Agent
+from druks.agents.models import Agent, AgentChannel
 from druks.api import runs
 from druks.apps.loader import mount
 from druks.apps_box import actions, events, routes, steps
@@ -85,6 +85,7 @@ from druks.manifests.loader import declare_watcher
 from druks.manifests.models import WatcherPosition
 from druks.manifests.workflow_map import list_event_targets
 from druks.mcp.server import create_mcp_app
+from druks.notifications.exceptions import InvalidChoiceError
 from druks.notifications.models import Notification
 from druks.notifications.services import validate_in_app_answer
 from druks.registry import (
@@ -1027,6 +1028,51 @@ async def answer_the_ask(engine, run: Run, control: str, answers: dict) -> None:
             session, run, account_id=person.id, control=control, answers=answers, edits={}, note=""
         )
         await run.resume(**reply)
+
+
+@pytest.mark.parametrize(("note", "changed"), [("mail-1", {}), ("mail-2", {"note": "Note"})])
+async def test_approve_compares_the_values_of_the_question_with_the_row_in_the_box(
+    engine, errand, note, changed
+):
+    run_id = await start(engine, "errands.confirm", errand.subject)
+    run = await wait_for(engine, run_id, RunState.PARKED, RunState.FAILED)
+    assert run.state == RunState.PARKED, run.failure
+    errand.execute(f"UPDATE errands_errand SET note = '{note}' WHERE id = :id")
+
+    await answer_the_ask(engine, run, "continue", {})
+
+    run = await wait_for(engine, run_id, RunState.FINISHED, RunState.FAILED)
+    assert run.state == RunState.FINISHED, run.failure
+    [(approval,)] = errand.execute("SELECT approval FROM errands_errand WHERE id = :id")
+    assert (approval["by"], approval["values"]) == ("other@example.com", {"note": "mail-1"})
+    async with get_session(engine) as session:
+        answer = await session.scalar(
+            select(Event.payload["result"]).where(
+                Event.payload["run"].astext == run_id, Event.payload.has_key("result")
+            )
+        )
+    assert answer.get("changed_fields", {}) == changed
+
+
+async def test_an_approval_that_the_box_cannot_check_leaves_the_question_open(
+    engine, errand, monkeypatch
+):
+    run_id = await start(engine, "errands.confirm", errand.subject)
+    run = await wait_for(engine, run_id, RunState.PARKED, RunState.FAILED)
+
+    with monkeypatch.context() as away:
+        away.setattr(BoxClient, "_request", AsyncMock(side_effect=BoxDownError("away")))
+        with pytest.raises(InvalidChoiceError, match="The app errands does not answer now"):
+            await answer_the_ask(engine, run, "continue", {})
+
+    assert (await wait_for(engine, run_id, RunState.PARKED)).input_request
+    await answer_the_ask(engine, run, "stop", {})
+    await wait_for(engine, run_id, RunState.FINISHED)
+
+
+async def test_a_channel_names_no_app_of_the_box(engine):
+    assert "errands" in app_registry
+    assert "errands" not in [app.name for app in AgentChannel.list_guest_apps()]
 
 
 @pytest.mark.parametrize("control", ["continue", "stop"])

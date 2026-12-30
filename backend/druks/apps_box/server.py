@@ -12,7 +12,7 @@ from pydantic import StringConstraints
 
 from druks.apps.exceptions import InvalidSettingsError
 from druks.database import configure_session, create_async_engine_from_url
-from druks.durable.engine import configure_engine
+from druks.durable.engine import configure_engine, step_session
 from druks.manifests.steps import list_held_timers, list_timer_starts, read_tick_rows
 from druks.registry import get_app, get_workflow, workflow_registry
 from druks.settings import get_settings
@@ -229,6 +229,16 @@ def create_app(release_name: str) -> SignatureMiddleware:
             )
             return {"starts": starts}
         return await read_tick_rows(workflow(), workflow.manifest, workflow.records)
+
+    @app.post("/_druks/approvals")
+    async def post_approval(request: schemas.ApprovalRequest) -> dict:
+        """The values of an approval that changed in the row while its question was open."""
+        workflow = release.get_workflow(request.kind, request.release)
+        async with step_session() as session:
+            changed_fields = await workflow.list_changed_fields(
+                session, row_id=request.row_id, approves=request.approves, shown=request.shown
+            )
+        return {"changed_fields": changed_fields}
 
     @app.post("/_druks/settings")
     async def post_settings(request: schemas.SettingsRequest) -> dict:

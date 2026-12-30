@@ -752,17 +752,16 @@ def declare_steps(
         return await try_answer(self, given)
 
     async def list_changed_fields(
-        cls: type[Workflow], session: AsyncSession, run: Run, shown: dict
+        cls: type[Workflow], session: AsyncSession, *, row_id: int, approves: str, shown: dict
     ) -> dict[str, str]:
-        """The label of each value of ``shown`` that the row of ``run`` no longer holds, by
-        the name of its field. ``shown`` holds values of the approval that the question of
-        ``run`` asks for, as ``get_covered_values`` gives them. A change of the file can
-        take a field out of the approval while the question is open."""
-        subject = await run.get_subject()
+        """The label of each value of ``shown`` that the row no longer holds, by the name of
+        its field. ``shown`` holds values of the approval ``approves``, which a question asks
+        for, as ``get_covered_values`` gives them. A change of the file can take a field out
+        of the approval while the question is open."""
         table = cls.subject.__table__
-        query = actions.select_rows(record, table).where(table.c.id == int(subject["id"]))
+        query = actions.select_rows(record, table).where(table.c.id == row_id)
         row = (await session.execute(query)).mappings().one()
-        covered = record.get_covered_values(approvals[run.input_request["approves"]], row)
+        covered = record.get_covered_values(approvals[approves], row)
         fields = record.fields_by_name
         return {
             name: fields[name].get_label()

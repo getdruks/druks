@@ -122,6 +122,13 @@ class BoxClient:
         request = {"release": self.release, "kind": kind, "timer": timer}
         return await self._post_until_answered("/_druks/starts", request, timeout=READ_SECONDS)
 
+    async def list_changed_fields(self, kind: str, approval: dict) -> dict[str, str]:
+        """What ``list_changed_fields`` of the workflow ``kind`` gives for ``approval``. This
+        calls one time, because a person waits for the answer."""
+        request = {"release": self.release, "kind": kind, **approval}
+        answer = await self._request("/_druks/approvals", request, timeout=READ_SECONDS)
+        return answer["changed_fields"]
+
     async def check_setting(self, kind: str, overrides: dict, field: str, value: object) -> object:
         """What ``Workflow._check_setting`` of the workflow ``kind`` gives. This calls one time,
         because a person waits for the answer."""
