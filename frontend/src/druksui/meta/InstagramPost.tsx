@@ -1,7 +1,8 @@
 import { Heart, MessageCircle, Send } from 'lucide-react'
 import { useState } from 'react'
 
-import { PostMedia, PostPreview, type PostProps } from './PostPreview'
+import type { PostProps } from '../posts'
+import { PostMedia, PostPreview } from './PostPreview'
 
 const CAPTION_LENGTH = 125
 

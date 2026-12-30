@@ -1,9 +1,8 @@
-from typing import Annotated
 from urllib.parse import quote
 
 from druks.files import File
 from druks.services.meta import MetaAccountsClient, MetaClient, MetaError
-from druks.services.meta.constants import GRAPH_VERSION, VIDEO_TYPES
+from druks.services.meta.constants import GRAPH_VERSION
 
 
 class FacebookVideoClient(MetaClient):
@@ -39,11 +38,7 @@ class FacebookPagesClient(MetaAccountsClient):
         return {"message_id": reply["id"]}
 
     async def publish_post(
-        self,
-        account: str,
-        text: str,
-        file: Annotated[File | None, *picture_types, *VIDEO_TYPES] = None,
-        cover: Annotated[File | None, *picture_types] = None,
+        self, account: str, text: str, file: File | None = None, cover: File | None = None
     ) -> dict:
         """Publish a post on the Page. Give ``live_post``, the key that each comment on the
         post carries, the ``url`` of the post, and the time ``published_at``. A call that

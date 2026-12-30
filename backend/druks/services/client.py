@@ -35,6 +35,13 @@ class ServiceClient:
     timeout = httpx.Timeout(30.0, connect=5.0)
     calls: ClassVar[tuple[str, ...]] = ()
 
+    @classmethod
+    def check_arguments(cls, call: str, arguments: dict) -> None:
+        """Refuse the arguments of the method ``call`` that the client can refuse with no
+        request, with the error of the client. A file is what a record holds of it, with its
+        ``content_type``. Druks calls this before a person sends or approves the values, so
+        the person learns of a refusal before the call runs."""
+
     async def remember_sent(self, message_id: str) -> None:
         """Keep the ID of a message that a call of this client sent."""
         key = f"{SENT_MESSAGE_PREFIX}{self.name}:{message_id}"

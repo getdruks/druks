@@ -9,7 +9,8 @@
 @container (min-width: 560px) {
   .review-post { grid-template-columns: minmax(0, 420px) minmax(190px, 1fr); }
 }
-.review-changes .review-post { margin-top: 16px; }
+.ins-needs > .druks-tabs { margin-bottom: 16px; }
+.review-changes > .druks-tabs { margin-top: 16px; }
 .review-post > .review-note { grid-column: 1 / -1; margin: 0; }
 .review-post-details, .review-post-details .dui-fact-list {
   display: grid;

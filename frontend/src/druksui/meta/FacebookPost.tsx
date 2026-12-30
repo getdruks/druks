@@ -1,23 +1,13 @@
-import { httpUrl } from '../lib/format'
-import { useFormatters } from '../lib/preferences'
-import { PostMedia, PostPreview, type PostProps } from './PostPreview'
+import { httpUrl } from '../../lib/format'
+import type { PostProps } from '../posts'
+import { PostMedia, PostPreview } from './PostPreview'
 
-export function FacebookPost({ account, time, text, file, cover }: PostProps) {
-  const { timezone, clockTime } = useFormatters()
-  const day = time && new Date(time).toLocaleDateString('en-GB', {
-    timeZone: timezone, day: 'numeric', month: 'long',
-  })
+export function FacebookPost({ account, text, file, cover }: PostProps) {
   return (
     <PostPreview
       network="Facebook"
       account={account}
-      audience={
-        <>
-          {time && <time dateTime={time}>{day} at {clockTime(time)}</time>}
-          {time && ' · '}
-          Public
-        </>
-      }
+      audience="Public"
       note="Facebook can draw it a little differently."
     >
       <p>

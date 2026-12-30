@@ -151,30 +151,30 @@ The client calls version `v27.0` of the Graph API.
 
 ## Preview a post before approval
 
-When an `ask` step has `approves`, Druks looks for a step that calls
-`facebook_pages.publish_post` or `instagram.publish_post` in any workflow
-on the same record. Each value in `with` must read one field directly,
-as in `{{ record.text }}`. A longer template or a read from `workflow`
-prevents a preview for that step.
-
-The question must name the fields for `account` and `text`, and for
-`file` and `cover` if the call uses them. Druks shows the post for the
-account on the row. If the approval covers one `time` field with a
-single value, the preview uses that time. The page shows the exact text
-without Markdown formatting. When you edit the text, the preview changes
-as you type.
-
-When you add a row, Druks shows a live preview for each selected account
-if the form has the account and text fields of a post that a step publishes.
-If the row lists the rows that the step publishes, Druks matches the account
-by service and the other fields by name.
-
-Druks checks the type of the file and of the cover for each selected account
-when you add a post or change its account, file or cover, and again before it
-asks you to approve the post. See
+A step publishes a post for an account when it calls
+`facebook_pages.publish_post` or `instagram.publish_post` and its `account`
+only reads a field with the type of the service, as in
+`account: "{{ record.page }}"`. The step can work on the record itself, or on
+a row that the record lists and that has a link to the record. See
 [a step that calls a client](/manifest-files#a-step-that-calls-a-client).
-Only a video takes a cover: Druks refuses a cover on a picture when it
-publishes the post.
+
+When an `ask` step with `approves` asks about such a record, the question
+has one tab for each account. The tab shows the post as the step sends it:
+Druks fills `text`, `file` and `cover` with the templates of the step. A
+template can thus choose between two fields or add a link, and the tab shows
+the result. The tab shows the exact text without Markdown formatting. The
+other values of the question stay beside the post. When you edit a text that
+the post reads, the post changes after you stop typing.
+
+The add form of the record shows the same tabs, one for each account that
+you pick, and fills them from the values of the form. A value that only a
+later step gives, such as the key of the row of an account, is empty there.
+The tabs show no time, because a step can publish later than a time that the
+row holds.
+
+Druks asks the client about the file and the cover of each account when you
+add a post, when you change an account, the file or the cover, and before it
+asks you to approve the post. Only a video takes a cover.
 
 ## Instagram
 

@@ -8,8 +8,8 @@ const picture = { url: '/api/files/1', contentType: 'image/jpeg', name: 'cover.j
 
 afterEach(cleanup)
 
-it('shows a Facebook post without a file or a time', () => {
-  render(<FacebookPost account="Studio" time={null} text="Hello" file={null} cover={null} />)
+it('shows a Facebook post without a file', () => {
+  render(<FacebookPost account="Studio" text="Hello" file={null} cover={null} />)
 
   expect(screen.getByText('Public')).toBeTruthy()
   expect(screen.getByText('Hello')).toBeTruthy()
@@ -20,7 +20,7 @@ it('shows a Facebook post without a file or a time', () => {
 
 it('opens the full Instagram caption with its address as plain text', () => {
   const text = 'Read **this**. '.repeat(12) + '\n\nhttps://example.com'
-  render(<InstagramPost account="studio" time={null} text={text} file={picture} cover={null} />)
+  render(<InstagramPost account="studio" text={text} file={picture} cover={null} />)
 
   const post = screen.getByRole('article', { name: 'Preview of the Instagram post' })
   expect(screen.getByRole('img', { name: 'cover.jpg' }).getAttribute('src')).toBe(picture.url)
@@ -31,7 +31,7 @@ it('opens the full Instagram caption with its address as plain text', () => {
 })
 
 it('shows the empty Instagram frame until the person adds a video with a cover', () => {
-  const post = { account: 'studio', time: null, text: 'Watch', cover: picture }
+  const post = { account: 'studio', text: 'Watch', cover: picture }
   const { rerender } = render(<InstagramPost {...post} file={null} />)
   expect(screen.getByText('No file yet')).toBeTruthy()
 

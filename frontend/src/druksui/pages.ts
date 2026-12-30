@@ -37,6 +37,29 @@ export const PagesContext = createContext<{
   operations: [],
 })
 
+// The operation's path parameters come out of the payload; everything left is
+// the JSON body. A path the payload cannot fill is named rather than sent.
+export function address(
+  target: Operation,
+  payload: Record<string, unknown>,
+): { path: string; body: Record<string, unknown>; missing: string[] } {
+  const body = { ...payload }
+  const missing: string[] = []
+  const path = target.path.replace(
+    /\{([a-zA-Z_][a-zA-Z0-9_]*)(:path)?\}/g,
+    (_whole, name: string) => {
+      const value = body[name]
+      delete body[name]
+      if (value === undefined || value === null || value === '') {
+        missing.push(name)
+        return ''
+      }
+      return encodeURIComponent(String(value))
+    },
+  )
+  return { path, body, missing }
+}
+
 // The named region a block sits in, if any. An action that refreshes its region
 // reads this to know which one.
 export const RegionContext = createContext('')
