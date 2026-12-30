@@ -9,7 +9,7 @@ from mcp.client.session_group import StreamableHttpParameters
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import EndWorkerFrame, LLMRunFrame
+from pipecat.frames.frames import LLMRunFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -34,6 +34,7 @@ from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
 )
+from pipecat.turns.user_mute import MuteUntilFirstBotCompleteUserMuteStrategy
 from pipecat.workers.runner import WorkerRunner
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,8 @@ def get_model(
     vendor, _, model_id = voice["model"].partition("/")
     instructions = f"{pickup['prompt']}\n\n{json.dumps(pickup['facts'], ensure_ascii=False)}"
     no_speech_seconds = pickup["limits"]["no_speech_seconds"]
+    # A sound on the line, such as an echo of the greeting, must not cut the greeting off.
+    mute_strategies = [MuteUntilFirstBotCompleteUserMuteStrategy()]
     if vendor == "openai":
         # OpenAI gives the caller's words as text only when the session names a model to
         # transcribe them.
@@ -75,7 +78,9 @@ def get_model(
         # OpenAI's own voice detection reports the caller's turns.
         return (
             OpenAIRealtimeLLMService(api_key=voice["api_key"], settings=settings),
-            LLMUserAggregatorParams(user_idle_timeout=no_speech_seconds),
+            LLMUserAggregatorParams(
+                user_idle_timeout=no_speech_seconds, user_mute_strategies=mute_strategies
+            ),
             OPENAI_INPUT_SAMPLE_RATE,
         )
     # The Voice card takes only an OpenAI or a Google model.
@@ -86,7 +91,9 @@ def get_model(
     return (
         GeminiLiveLLMService(api_key=voice["api_key"], settings=settings, tools=tools),
         LLMUserAggregatorParams(
-            vad_analyzer=SileroVADAnalyzer(), user_idle_timeout=no_speech_seconds
+            vad_analyzer=SileroVADAnalyzer(),
+            user_idle_timeout=no_speech_seconds,
+            user_mute_strategies=mute_strategies,
         ),
         GEMINI_INPUT_SAMPLE_RATE,
     )
@@ -103,6 +110,7 @@ class Call:
         self.sequence = itertools.count(1)
         self.caller_sequence = 0
         self.assistant_sequence = 0
+        self.is_ending = False
 
     async def post(self, action: str, **fields) -> httpx.Response:
         return await self.druks.post(
@@ -127,9 +135,9 @@ class Call:
             self.lines.task_done()
 
     async def end_call(self, params: FunctionCallParams) -> None:
-        """The model's tool: the call ends after the words already said."""
-        await params.result_callback({"ended": True})
-        await params.llm.push_frame(EndWorkerFrame())
+        """The model's tool: the call ends after the model's next words, the goodbye."""
+        self.is_ending = True
+        await params.result_callback("Say goodbye to the caller now.")
 
     async def run(self, *, websocket: WebSocket, pickup: dict) -> None:
         """Run the call with the voice model until it ends, then tell Druks."""
@@ -156,7 +164,10 @@ class Call:
         async with MCPClient(server_params=server_params) as druks_mcp:
             end_call = FunctionSchema(
                 name="end_call",
-                description="End the call. Say goodbye first.",
+                description=(
+                    "End the call. Call this when the call is over, before you say goodbye. "
+                    "The answer asks you for the goodbye, and the call ends after it."
+                ),
                 properties={},
                 required=[],
                 handler=self.end_call,
@@ -221,6 +232,11 @@ class Call:
                 self.add_line(
                     sequence=self.assistant_sequence, role="assistant", text=message.content
                 )
+                if message.interrupted:
+                    # The caller cut in on the goodbye, so the call goes on.
+                    self.is_ending = False
+                elif self.is_ending and message.content:
+                    await worker.stop_when_done()
 
             line_poster = asyncio.create_task(self.post_lines())
             cap_timer = asyncio.create_task(end_at_cap())
