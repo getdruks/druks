@@ -6,7 +6,7 @@ import { Link, useLocation, useSearch } from 'wouter'
 import { api, ApiError } from '../api/client'
 import { appLabel } from '../apps/registry'
 import { chatApi } from '../chat/api'
-import type { Account, Agent, AgentBilling, AgentChannelInput, AgentDraft, AgentListEntry, AgentService, AgentUsage, Billing, Harness, SkillCollection } from '../api/types'
+import { ALLOWED_EFFORTS, type Account, type Agent, type AgentBilling, type AgentChannelInput, type AgentDraft, type AgentEffort, type AgentListEntry, type AgentService, type AgentUsage, type Billing, type Harness, type SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { AgentPreview } from '../components/AgentPreview'
 import { Dialog } from '../components/ConnectionControls'
@@ -26,7 +26,7 @@ const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif']
 const SKILL_NOT_ENABLED = 'Not enabled in Settings → Skills. Remove it to save.'
 const FIELD_LABELS: Record<keyof AgentDraft, string> = {
   name: 'name', description: 'description', parentId: 'shown under', picture: 'picture', instructions: 'instructions',
-  skills: 'skills', services: 'services', harness: 'harness', model: 'model', isPrivate: 'who can use it',
+  skills: 'skills', services: 'services', harness: 'harness', model: 'model', effort: 'effort', isPrivate: 'who can use it',
   ownerId: 'owner', channels: 'channels',
 }
 const DRAFT_FIELDS = Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]
@@ -81,7 +81,7 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
   const catalogs = catalogsQuery.data!
   const harnesses = harnessesQuery.data!
   const catalog = buildCatalog(harnesses, providersQuery.data!, catalogs, [], [])
-  const { defaultHarness, defaultModel } = settingsQuery.data!
+  const { defaultHarness, defaultModel, defaultEffort } = settingsQuery.data!
   // A new agent is private, so it starts on the Settings default model only when a subscription can run it.
   const isDefaultRunnable = harnesses.some((harness) => harness.name === defaultHarness && harness.hasChat && harness.billingOptions.includes('subscription'))
     && catalog.modelsOf(defaultHarness, 'subscription').some((model) => model.id === defaultModel)
@@ -100,12 +100,13 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
       harnesses={harnesses.filter((harness) => harness.hasChat)}
       catalog={catalog}
       initialModel={isDefaultRunnable ? { harness: defaultHarness, model: defaultModel } : undefined}
+      defaultEffort={defaultEffort}
       jobFromLink={!id && !sourceId ? new URLSearchParams(search).get('description') ?? '' : ''}
     />
   )
 }
 
-function AgentEditor({ agent, duplicate, account, accounts, collections, services, harnesses, catalog, initialModel, jobFromLink }: {
+function AgentEditor({ agent, duplicate, account, accounts, collections, services, harnesses, catalog, initialModel, defaultEffort, jobFromLink }: {
   agent?: AgentListEntry
   duplicate?: Agent
   account: Account
@@ -115,6 +116,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   harnesses: Harness[]
   catalog: Catalog
   initialModel?: { harness: string; model: string }
+  defaultEffort: string
   jobFromLink: string
 }) {
   const [location, navigate] = useLocation()
@@ -135,13 +137,13 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const [previewPending, setPreviewPending] = useState(false)
   const [original] = useState<AgentDraft>(() => agent ? {
     name: agent.name, description: agent.description, parentId: agent.parentId, instructions: agent.instructions,
-    skills: agent.skills, services: agent.services, harness: agent.harness, model: agent.model, isPrivate: agent.isPrivate,
+    skills: agent.skills, services: agent.services, harness: agent.harness, model: agent.model, effort: agent.effort, isPrivate: agent.isPrivate,
     ownerId: agent.ownerId, channels: agent.channels.map(channelInput), picture: agent.picture,
   } : duplicate ? {
     ...copyAgent(duplicate), ownerId: account.id, picture: null,
   } : {
     name: '', description: '', instructions: '', skills: [], services: [], harness: initialModel?.harness ?? '', model: initialModel?.model ?? '',
-    isPrivate: true, ownerId: account.id, parentId: null, channels: [], picture: null,
+    effort: null, isPrivate: true, ownerId: account.id, parentId: null, channels: [], picture: null,
   })
   const [savedDraft] = useState<{ original: AgentDraft; draft: AgentDraft; savedAt: string; job?: string; isDrafted?: boolean; lastFilled?: AgentDraft } | null>(() => {
     try {
@@ -579,6 +581,13 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               <span>{reason}</span>
             </p>
           ))}
+          <div className="druks-field-group agents-field">
+            <label htmlFor="agent-effort">Effort</label>
+            <Select id="agent-effort" value={draft.effort ?? ''} disabled={busy} onChange={(event) => change({ effort: (event.target.value || null) as AgentEffort | null })}>
+              <option value="">default · {defaultEffort}</option>
+              {ALLOWED_EFFORTS.map((effort) => <option key={effort} value={effort}>{effort}</option>)}
+            </Select>
+          </div>
         </section>
         <section className="druks-panel agents-section" aria-labelledby="s-instructions">
           <div className="druks-section-header agents-section-head"><div><h2 id="s-instructions">Instructions</h2><p>The agent reads these before every message.</p></div><Button size="compact" disabled={busy || Boolean(improvement) || !draft.instructions.trim()} onClick={() => void improveInstructions()}><Sparkles size={16} aria-hidden="true" />{assistance === 'instructions' ? 'Improving instructions…' : 'Improve with AI'}</Button></div>

@@ -99,10 +99,10 @@ class AgentChannel(Model, Uuid7Pk):
 
 
 class Agent(Model, Uuid7Pk, SoftDelete):
-    """An agent a person saves with its own instructions, skills, services, harness and model.
-    Its owner can use it. Everyone can use it when it is public, and a public agent can
-    have no owner. A draft is the form of the agent editor, kept so that Try it can run it
-    before a save."""
+    """An agent a person saves with its own instructions, skills, services, harness, model
+    and effort. Its owner can use it. Everyone can use it when it is public, and a public
+    agent can have no owner. A draft is the form of the agent editor, kept so that Try it
+    can run it before a save."""
 
     __tablename__ = "agents"
     __table_args__ = (
@@ -143,6 +143,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     )
     harness: Mapped[str]
     model: Mapped[str]
+    # An agent with none runs at the default effort of the installation.
+    effort: Mapped[str | None] = mapped_column(default=None)
     owner_id: Mapped[str | None] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     is_private: Mapped[bool]
     channels: Mapped[list[AgentChannel]] = relationship(
@@ -467,6 +469,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         harness: str,
         model: str,
         is_private: bool,
+        effort: str | None = None,
         slug: str | None = None,
         parent_id: str | None = None,
         channels: Sequence[dict] = (),
@@ -494,6 +497,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             services=await cls.get_services(session, services),
             harness=harness,
             model=model,
+            effort=effort,
             owner_id=owner_id,
             is_private=is_private,
             channels=[],
@@ -665,6 +669,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         services: list[str],
         harness: str,
         model: str,
+        effort: str | None,
         is_private: bool,
     ) -> Conversation:
         """Keep the form of the agent editor as a draft, and return the preview
@@ -714,6 +719,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         draft.services = services
         draft.harness = harness
         draft.model = model
+        draft.effort = effort
         draft.is_private = is_private
         if not draft.is_visible_to(editor):
             owner = await session.get(Account, owner_id)
@@ -1179,8 +1185,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     async def _build_config(
         self, session: AsyncSession, *, account_id: str | None, billing: str
     ) -> AgentConfig:
-        """The agent's harness and model on this billing, with the installation's other
-        execution defaults. No account id means the unattended account."""
+        """The agent's harness, model and effort on this billing, with the installation's
+        other execution defaults. No account id means the unattended account."""
         settings = await InstallationSettings.get_or_create(session)
         return await build_config(
             session,
@@ -1188,7 +1194,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             harness_name=self.harness,
             model=self.model,
             billing=billing,
-            effort=settings.default_effort,
+            effort=self.effort or settings.default_effort,
             timeout=settings.default_timeout,
             fast_mode=settings.fast_mode,
             # A public agent runs on a subscription that is not the asker's. It loads no apps.

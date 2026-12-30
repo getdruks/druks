@@ -503,7 +503,7 @@ async def test_a_save_writes_the_file_and_the_same_agent_survives_a_restart(
 ):
     path = manifests / "release.md"
     url = f"/api/agents/{file_agent['id']}"
-    response = await client.patch(url, json={"instructions": "Check the tag."})
+    response = await client.patch(url, json={"instructions": "Check the tag.", "effort": "max"})
     assert response.json()["fileName"] == path.name
     assert path.read_text() == RELEASE.replace("Check the build.", "Check the tag.")
     # The save kept the hash of the bytes that it wrote, so the next save finds its file.
@@ -512,6 +512,7 @@ async def test_a_save_writes_the_file_and_the_same_agent_survives_a_restart(
     await Agent.load_files(druks_db)
     agent = await druks_db.get(Agent, file_agent["id"])
     assert agent.instructions == "Check the notes."
+    assert agent.effort == "max"
     assert agent.file_hash == hashlib.sha256(path.read_bytes()).hexdigest()
 
 

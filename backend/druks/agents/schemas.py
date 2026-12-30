@@ -9,6 +9,7 @@ from druks.durable.schemas import RunResponse
 from druks.schedules.schemas import AgentScheduleUsageResponse
 from druks.schemas import Schema
 from druks.ui import FileSummary
+from druks.user_settings.datastructures import Effort
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -61,6 +62,7 @@ class AgentRequest(BaseModel):
     services: list[str]
     harness: str
     model: str
+    effort: Effort | None = None
     is_private: bool = Field(alias="isPrivate")
     parent_id: NonBlank | None = Field(default=None, alias="parentId")
     channels: list[AgentChannelRequest] = Field(default_factory=list)
@@ -81,6 +83,7 @@ class AgentUpdateRequest(BaseModel):
     services: list[str] = None
     harness: str = None
     model: str = None
+    effort: Effort | None = None
     is_private: bool = Field(default=None, alias="isPrivate")
     owner_id: NonBlank | None = Field(default=None, alias="ownerId")
     parent_id: NonBlank | None = Field(default=None, alias="parentId")
@@ -90,6 +93,7 @@ class AgentUpdateRequest(BaseModel):
 
 class AgentPreviewRequest(AgentDraft):
     name: str
+    effort: Effort | None = None
     owner_id: NonBlank | None = Field(alias="ownerId")
 
 
@@ -117,6 +121,7 @@ class AgentResponse(Schema):
     services: list[str]
     harness: str
     model: str
+    effort: str | None
     owner_id: str | None
     is_private: bool
     parent_id: str | None

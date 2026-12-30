@@ -75,7 +75,7 @@ afterEach(() => {
 it('lists the servers for an unknown name and links the agents of a service', async () => {
   vi.mocked(api.agents).mockResolvedValue([{
     id: '93', slug: 'writer', name: 'Writer', services: ['docs'], description: 'Drafts', instructions: 'Write.',
-    owner: admin, ownerId: admin.id, isPrivate: false, harness: 'claude', model: 'test', modelLabel: 'Test',
+    owner: admin, ownerId: admin.id, isPrivate: false, harness: 'claude', model: 'test', effort: null, modelLabel: 'Test',
     skills: [], workflows: [], picture: null, channels: [], parentId: null, fileName: null, billing: null, channelName: null,
     activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null },
   }])

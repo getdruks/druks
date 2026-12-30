@@ -40,7 +40,7 @@ export function AgentPreview({ agent, draft, account, previewAgentId, previewSto
   const values = {
     name: draft.name, description: draft.description, instructions: draft.instructions,
     skills: draft.skills, services: draft.services, harness: draft.harness, model: draft.model,
-    isPrivate: draft.isPrivate, ownerId: draft.ownerId,
+    effort: draft.effort, isPrivate: draft.isPrivate, ownerId: draft.ownerId,
   }
   const paidWith = billing && canTalk && !conversation.isLoading && !conversation.isError && !disabled ? payerLabel(billing, account.id) : ''
 

@@ -15,7 +15,7 @@ import { AgentEditorPage } from './AgentEditorPage'
 const admin: Account = { id: 'admin', username: 'admin@example.com', isDefault: true, role: 'admin' }
 const member: Account = { id: 'member', username: 'member@example.com', isDefault: false, role: 'member' }
 const other: Account = { id: 'other', username: 'ana@example.com', isDefault: false, role: 'member' }
-const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: member.id, channels: [{ id: 'room', source: 'slack', roomId: 'C1', connectionId: null, instructions: '', guestApps: [], name: '#security' }], parentId: null, fileName: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', workflows: [] }
+const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer', description: 'Reviews code', instructions: 'Be brief.', skills: ['review'], services: [], harness: 'claude', model: 'anthropic/opus', effort: 'max', isPrivate: false, ownerId: member.id, channels: [{ id: 'room', source: 'slack', roomId: 'C1', connectionId: null, instructions: '', guestApps: [], name: '#security' }], parentId: null, fileName: null, picture: null, owner: member, modelLabel: 'Claude Opus', activity: { runs: 0, costUsd: 0, people: 0, lastAskAt: null }, billing: null, channelName: 'security', workflows: [] }
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600 }
 
@@ -90,6 +90,7 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
   localStorage.setItem('druks:agent-draft:admin:new:preview', 'draft-1')
   const first = renderEditor(admin)
   fireEvent.change(await screen.findByRole('textbox', { name: 'Describe the job' }), { target: { value: 'Research companies' } })
+  fireEvent.change(screen.getByLabelText('Effort'), { target: { value: 'low' } })
   fireEvent.click(screen.getByRole('button', { name: 'Fill in the form' }))
   await screen.findByText('Drafted from your description')
   expect(draft).toHaveBeenCalledWith('Research companies', { harness: 'claude', model: 'anthropic/opus', isPrivate: true })
@@ -111,7 +112,7 @@ it('fills the form from a description, keeps a browser draft, and saves only on 
   fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
   await waitFor(() => expect(create).toHaveBeenCalledWith({
     name: proposal.name, description: proposal.description, instructions: proposal.instructions,
-    skills: proposal.skills, services: proposal.services, harness: proposal.harness, model: proposal.model, isPrivate: false,
+    skills: proposal.skills, services: proposal.services, harness: proposal.harness, model: proposal.model, effort: 'low', isPrivate: false,
     picture: null, channels: [], parentId: null,
   }))
   expect(localStorage.length).toBe(0)
@@ -330,6 +331,7 @@ it('opens a copy with the Duplicate fields from the chosen usable agent', async 
   expect(screen.getByDisplayValue('No one')).toBeTruthy()
   expect(screen.getByRole('radio', { name: /^Only you/ })).toHaveProperty('checked', true)
   expect(screen.getByLabelText('Description')).toHaveProperty('value', agent.description)
+  expect(screen.getByLabelText('Effort')).toHaveProperty('value', agent.effort)
   expect(screen.getByRole('textbox', { name: 'Instructions' }).textContent).toBe(agent.instructions)
   expect(create).not.toHaveBeenCalled()
   fireEvent.change(screen.getByRole('textbox', { name: 'Describe the job' }), { target: { value: 'Improve this copy' } })
@@ -338,6 +340,30 @@ it('opens a copy with the Duplicate fields from the chosen usable agent', async 
   expect(screen.getByLabelText('Name')).toHaveProperty('value', 'Drafted copy')
   expect(localStorage.getItem('druks:agent-draft:member:copy:agent-1')).toContain('Drafted copy')
   expect(location.history.at(-1)).toBe(`/agents/new?duplicate=${agent.id}`)
+})
+
+it('starts a new agent on the default of the installation, before the five levels', async () => {
+  const create = vi.spyOn(api, 'createAgent').mockResolvedValue({ ...agent, id: 'created' })
+  renderEditor()
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Helper' } })
+  const runsOn = within(screen.getByRole('region', { name: 'What it runs on' }))
+  const effort = runsOn.getByLabelText<HTMLSelectElement>('Effort')
+  expect(runsOn.getByRole('button', { name: /^Model:/ }).compareDocumentPosition(effort)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+  expect(within(effort).getAllByRole('option').map((option) => option.textContent)).toEqual(['default · high', 'low', 'medium', 'high', 'xhigh', 'max'])
+  expect(effort.value).toBe('')
+  fireEvent.click(screen.getByRole('button', { name: 'Create agent' }))
+  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helper', effort: null })))
+})
+
+it('opens the saved effort and saves the default as no effort', async () => {
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue({ ...agent, effort: null })
+  renderEditor(member, agent.id)
+  const effort = await screen.findByLabelText<HTMLSelectElement>('Effort')
+  expect(effort.value).toBe('max')
+  fireEvent.change(effort, { target: { value: '' } })
+  expect(screen.getByText('Unsaved change: effort')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, { effort: null }))
 })
 
 it('creates with a picture, an admin channel and a harness/model pair, then opens the agent page', async () => {

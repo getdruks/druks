@@ -76,7 +76,8 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
     shared_key = await VaultSecret.paste(
         druks_db, Audience.provider("anthropic"), "sk-shared", pasted_by=editor
     )
-    agent_id = (await client.post("/api/agents", json=AGENT)).json()["id"] if saved else None
+    published = {**AGENT, "effort": "low"}
+    agent_id = (await client.post("/api/agents", json=published)).json()["id"] if saved else None
     url = f"/api/agents/previews/{agent_id}" if saved else "/api/agents/previews"
     draft = {
         **AGENT,
@@ -85,6 +86,7 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
         "services": [],
         "ownerId": editor.id,
         "model": "anthropic/claude-sonnet-4-6",
+        "effort": "max",
         "isPrivate": private,
     }
     started = await client.post(url, json={"draft": draft, "body": "Hello"})
@@ -159,7 +161,7 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
     assert config.charged_account_id == (editor.id if private else None)
     if not private:
         assert config.api_key.id == shared_key.id
-    assert config.model == draft["model"]
+    assert (config.model, config.effort) == (draft["model"], draft["effort"])
     assert sandbox.await_args.args[1].account_id == editor.id
     assert f"You are {draft['name']}." in str(starts[0])
     assert draft["instructions"] in str(starts[0])
@@ -173,7 +175,7 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
     listed = (await client.get("/api/agents")).json()
     assert [each["id"] for each in listed] == ([agent_id] if saved else [])
     if saved:
-        assert {field: listed[0][field] for field in AGENT} == AGENT
+        assert {field: listed[0][field] for field in published} == published
 
 
 async def test_a_preview_reads_the_accepted_lessons_of_the_agent_that_its_draft_edits(

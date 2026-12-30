@@ -37,6 +37,43 @@ async def test_a_member_creates_an_agent_and_owns_it(tmp_path: Path, druks_db):
     assert [agent["id"] for agent in listed.json()] == [created.json()["id"]]
 
 
+async def test_a_save_changes_and_clears_the_effort_of_an_agent(tmp_path: Path, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    headers = {IDENTITY_HEADER: admin.username}
+
+    with header_client(tmp_path) as client:
+        created = client.post("/api/agents", json={**AGENT, "effort": "max"}, headers=headers)
+        url = f"/api/agents/{created.json()['id']}"
+        changed = client.patch(url, json={"effort": "low"}, headers=headers)
+        listed = client.get("/api/agents", headers=headers).json()
+        cleared = client.patch(url, json={"effort": None}, headers=headers)
+
+    assert created.json()["effort"] == "max"
+    assert changed.json()["effort"] == "low"
+    assert [agent["effort"] for agent in listed] == ["low"]
+    assert (cleared.status_code, cleared.json()["effort"]) == (200, None)
+
+
+async def test_an_effort_is_one_of_the_five_levels(tmp_path: Path, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    headers = {IDENTITY_HEADER: admin.username}
+    refused = {**AGENT, "name": "Reviewer", "effort": "extreme"}
+
+    with header_client(tmp_path) as client:
+        agent = client.post("/api/agents", json=AGENT, headers=headers).json()
+        responses = [
+            client.post("/api/agents", json=refused, headers=headers),
+            client.patch(f"/api/agents/{agent['id']}", json={"effort": "extreme"}, headers=headers),
+            client.post(
+                "/api/agents/previews",
+                json={"draft": {**refused, "ownerId": admin.id}},
+                headers=headers,
+            ),
+        ]
+
+    assert [response.status_code for response in responses] == [422, 422, 422]
+
+
 async def test_agent_names_are_unique_in_any_case(tmp_path: Path, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     headers = {IDENTITY_HEADER: admin.username}
