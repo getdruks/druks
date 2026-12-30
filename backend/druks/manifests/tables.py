@@ -3,6 +3,7 @@ tables in the database are the only state, and Druks compares them with the file
 
 import logging
 import sys
+from collections.abc import Collection
 
 from alembic.autogenerate import produce_migrations
 from alembic.autogenerate.rewriter import Rewriter
@@ -77,6 +78,22 @@ def check_file_tables(connection: Connection) -> None:
         )
 
 
+def get_table_owner(table: str, app_names: Collection[str]) -> str:
+    """The app of ``app_names`` that ``table`` belongs to, or "". The tables of the app
+    'peer_tracker' start with 'peer_' too, so the longest name wins."""
+    return max((name for name in app_names if table.startswith(f"{name}_")), key=len, default="")
+
+
+def list_python_tables() -> set[str]:
+    """The tables of Druks and of the Python apps. The loader keeps the classes of an App file
+    in the module ``<package>.manifest``, and their tables do not count."""
+    return set(Base.metadata.tables) - {
+        mapper.local_table.name
+        for mapper in Base.registry.mappers
+        if mapper.class_.__module__.endswith(".manifest")
+    }
+
+
 def list_table_changes(
     connection: Connection, app: type[App]
 ) -> tuple[list[Table], list[ops.MigrateOperation], list[str], list[str]]:
@@ -90,15 +107,9 @@ def list_table_changes(
     in_database = set(inspect(connection).get_table_names())
     # A turned-off app keeps its tables, so its prefix counts too.
     names = {other.name for other in iter_apps()} | list_disabled_apps()
-    prefixes = [f"{name}_" for name in names]
     kept = []
     for table in sorted(in_database):
-        # The tables of the app 'peer_tracker' start with 'peer_' too, so a table
-        # belongs to the app with the longest prefix that starts its name.
-        owner = max(
-            (prefix for prefix in prefixes if table.startswith(prefix)), key=len, default=""
-        )
-        if owner == app.table_prefix and table not in Base.metadata.tables:
+        if get_table_owner(table, names) == app.name and table not in Base.metadata.tables:
             kept.append(
                 f"The App file '{app.name}' has no record for the table '{table}'. Druks "
                 "keeps the table with its data."

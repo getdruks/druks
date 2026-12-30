@@ -50,7 +50,7 @@ async def main(files: dict, rows_url: str, paths: list[str], headers: dict) -> d
     [identity_header] = headers
     settings = Settings(identity={"mode": "header", "header": identity_header})
     configure_settings(settings)
-    load_files(files)
+    load_files(files, [])
     # The box leaves an app out that does not load.
     app_registry._items.pop("broken_import")
     url = settings.database_url.get_secret_value()

@@ -2,7 +2,6 @@
 
 import asyncio
 import hashlib
-import json
 from base64 import b64encode
 from typing import Annotated
 
@@ -21,7 +20,7 @@ from . import requests, schemas
 from .copies import save_copies
 from .exceptions import CallRefusedError, FilesRefusedError, InstallError
 from .loader import load_files
-from .packages import check_size, get_release
+from .packages import check_size, get_digest, get_release
 from .polls import poll
 from .runs import take_step
 from .signature import HEALTH_PATH, PROTOCOL, SignatureMiddleware
@@ -60,9 +59,10 @@ class Release:
             "wheels": {name: b64encode(wheel).decode() for name, wheel in wheels.items()},
         }
 
-    def load(self, files: dict[str, str]) -> dict:
-        """The manifest of ``files``. The same files again give the same answer."""
-        digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    def load(self, files: dict[str, str], disabled_apps: list[str]) -> dict:
+        """The manifest of ``files`` without ``disabled_apps``. The same call again gives the
+        same answer."""
+        digest = get_digest(files, disabled_apps)
         if self.digest and self.digest != digest:
             raise CallRefusedError(
                 409, "other_files", "The box has other files. Start a new box for these."
@@ -70,7 +70,7 @@ class Release:
         if not self.digest:
             self.digest = digest
             try:
-                self.manifest = load_files(files)
+                self.manifest = load_files(files, disabled_apps)
             except FilesRefusedError as error:
                 self.refusals = error.refusals
         if self.refusals:
@@ -152,8 +152,10 @@ def create_app(release_name: str) -> SignatureMiddleware:
 
     # The load holds the event loop, so a second call waits for the first one.
     @app.put("/_druks/files")
-    async def put_files(files: Annotated[dict[FileName, str], Body(embed=True)]) -> dict:
-        return release.load(files)
+    async def put_files(
+        files: Annotated[dict[FileName, str], Body()], disabled_apps: Annotated[list[str], Body()]
+    ) -> dict:
+        return release.load(files, disabled_apps)
 
     @app.get("/_druks/manifest")
     async def get_manifest() -> dict:
@@ -268,7 +270,7 @@ def create_app(release_name: str) -> SignatureMiddleware:
 
     @app.post("/_druks/runs/{run_id}/step")
     async def post_step(run_id: str, call: schemas.StepCall, request: Request) -> dict:
-        workflow = release.get_workflow(call.run.kind, call.run.release)
+        workflow = release.get_workflow(call.run.kind, call.run.release or release.name)
         await save_copies(call.copies)
         # Core lost the connection of a call that still runs, and calls again. Two copies of
         # one step must not run together.

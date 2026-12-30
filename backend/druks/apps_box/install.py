@@ -34,7 +34,7 @@ from druks.manifests import spec, watchers
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError, TableChangeError
 from druks.mcp.server import check_agent_tools, refresh_tools
-from druks.settings import Settings, get_settings
+from druks.settings import Settings, get_settings, list_disabled_apps
 
 from . import boxes, constants, packages, secrets, signature
 from . import tables as app_tables
@@ -70,6 +70,13 @@ def is_starting() -> bool:
     return bool(get_settings().apps_box_image) and not _declared
 
 
+async def wait_until_connected() -> None:
+    """Return when web knows the apps of the box. It is no checkpoint, so a workflow can call
+    it, and a replay waits only when web is not connected then."""
+    while is_starting():
+        await asyncio.sleep(0.5)
+
+
 def read_files(folder: Path) -> dict[str, str]:
     """The text of each manifest file of ``folder``, by its name."""
     return {
@@ -77,11 +84,6 @@ def read_files(folder: Path) -> dict[str, str]:
         for path in sorted(folder.glob("*.yaml"))
         if path.is_file() and not path.is_symlink()
     }
-
-
-def get_digest(files: dict[str, str]) -> str:
-    """The digest that a box gives in its health for ``files``."""
-    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
 def get_file_digests(files: dict[str, str]) -> dict[str, str]:
@@ -432,6 +434,7 @@ async def _install_packages(
 async def _change_tables(
     client: BoxClient,
     manifests: dict[Path, spec.Manifest],
+    app_names: set[str],
     switch: Callable[[], None],
     *,
     is_confirmed: bool,
@@ -439,7 +442,8 @@ async def _change_tables(
     """Run the changes of the tables that the new box of ``client`` lists for the App files
     of ``manifests`` and the migrations of the Python apps, in one transaction of the apps
     database. Return their SQL and the backups of the tables that core made first. A finding
-    of Squawk refuses the changes, unless the operator confirmed them.
+    of Squawk refuses the changes, unless the operator confirmed them. ``app_names`` holds
+    each app of the installation, also one that is turned off.
 
     ``switch`` moves web to the new box before the commit. When it fails, no table changes,
     so the box of before still fits them.
@@ -455,22 +459,28 @@ async def _change_tables(
         logger.info(line)
     changes = listed["changes"]
     migrations = listed["migrations"]
-    # Core keeps the rows that an app brings from there, so no change of a move loses one.
-    examined = [
-        {
-            "kind": "migration",
-            "sql": migration["changes"],
-        }
-        for migration in migrations
-        if not migration["is_moved"]
-    ]
     backups = []
     tables_engine = create_async_engine(get_tables_url(get_settings()), poolclass=NullPool)
     try:
         # The names of the apps come from the check of core, and not from the box.
         app_tables.check_changes(
-            changes, [file.name for file in manifests.values() if file.kind == "App"]
+            changes,
+            [file.name for file in manifests.values() if file.kind == "App"],
+            app_names,
         )
+        moved_apps = set()
+        if migrations:
+            async with tables_engine.connect() as apps:
+                moved_apps = await app_tables.list_moved_apps(apps, core_revisions)
+        # Core keeps the rows that an app brings from there, so no change of a move loses one.
+        examined = [
+            {
+                "kind": "migration",
+                "sql": migration["changes"],
+            }
+            for migration in migrations
+            if migration["app"] not in moved_apps
+        ]
         findings = "\n".join(await app_tables.examine_changes([*changes, *examined]))
         if findings and not is_confirmed:
             raise InstallError(
@@ -489,9 +499,17 @@ async def _change_tables(
         if changes or migrations:
             async with durable_engine.step_session() as session, tables_engine.begin() as apps:
                 core = await session.connection()
-                backups = await app_tables.apply_changes(core, apps, changes)
+                backups = await app_tables.apply_changes(core, apps, changes, app_names)
                 keys = secrets.get_encryption_keys(get_settings())
-                backups += await app_tables.apply_migrations(core, apps, migrations, keys)
+                backups += await app_tables.apply_migrations(
+                    core,
+                    apps,
+                    migrations,
+                    keys,
+                    moved_apps,
+                    # The box can leave out the name of an app that has tables in core.
+                    app_names | core_revisions.keys(),
+                )
                 switch()
         else:
             switch()
@@ -588,7 +606,7 @@ async def install(
                 manifests = await _check_folder(settings, record)
                 files = read_files(folder)
             try:
-                manifest = await client.put_files(files)
+                manifest = await client.put_files(files, sorted(list_disabled_apps()))
             except FatalError as error:
                 raise InstallError(str(error)) from error
             failed_apps = {
@@ -605,8 +623,8 @@ async def install(
                 raise InstallError(
                     "\n".join(
                         f"The app {name} does not load in the apps box: {error}. Fix the app, "
-                        f"or set `enabled = false` under `[apps.{name}]` in druks.toml. Then "
-                        "run `druks apps install` again."
+                        f"then run `druks apps install` again. Or set `enabled = false` under "
+                        f"`[apps.{name}]` in druks.toml, then start web again."
                         for name, error in failed_apps.items()
                         if name not in kept_apps
                     )
@@ -614,9 +632,14 @@ async def install(
             old_box = read_box(settings)
             folders = packages.list_folders(settings.data_dir, record)
             switch = partial(switch_to_box, api, new_box, manifest, manifests, folders)
+            await boxes.keep_box(settings, new_box)
             state = _read_state(api)
+            app_names = {file.name for file in manifests.values() if file.kind == "App"}
+            app_names |= {app["name"] for app in manifest["apps"]} | set(settings.apps)
             try:
-                tables = await _change_tables(client, manifests, switch, is_confirmed=is_confirmed)
+                tables = await _change_tables(
+                    client, manifests, app_names, switch, is_confirmed=is_confirmed
+                )
             except BaseException:
                 if _declared is not state["declared"]:
                     # The commit failed after the switch.
@@ -629,21 +652,23 @@ async def install(
                 _client.release_requests()
             await boxes.stop_box(settings, new_box)
             raise
-        # web uses the new box from here on, also when a later step fails.
+        # web uses the new box from here on, so a later failure is no failure of the install.
         packages.save_record(settings.data_dir, record)
         _save_box(
             settings,
             new_box | {"image": settings.apps_box_image, "files": get_file_digests(files)},
         )
+        cancelled = 0
         try:
             cancelled = await _refresh_web(api)
+        except Exception:
+            logger.exception(
+                "web uses the new apps box, but did not update all of its tools, schedules, "
+                "runs and timers. Fix the cause below, then run `druks apps install` again."
+            )
         finally:
             if old_box:
-                with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(_FINISH_SECONDS):
-                        while _client.requests_in_flight.get(old_box["url"]):
-                            await asyncio.sleep(0.1)
-                await boxes.stop_box(settings, old_box)
+                await _stop_old_box(settings, old_box)
     return {
         "apps": [app.name for app in _declared["apps"]],
         "failed_apps": failed_apps,
@@ -658,14 +683,29 @@ async def install(
     }
 
 
+async def _stop_old_box(settings: Settings, box: dict) -> None:
+    """Delete ``box``, which web used before, when its requests ended. Log a failure."""
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(_FINISH_SECONDS):
+            while _client.requests_in_flight.get(box["url"]):
+                await asyncio.sleep(0.1)
+    try:
+        await boxes.stop_box(settings, box)
+    except Exception:
+        logger.exception(
+            "Druks did not delete the host %s of the apps box of before. Delete it in Drukbox.",
+            box["host_id"],
+        )
+
+
 async def ensure_box(api: FastAPI) -> None:
     """After the start of web, make sure that web uses a box that serves the files of the
     folder in this release.
 
     Keep the box of the last install when it does. Start a new box when that one is gone,
-    when it refuses the signature of a new secrets key, and when a file of the folder or the
-    image of Druks changed while web was down. Log a failure: the apps of the box then do not
-    run."""
+    when it refuses the signature of a new secrets key, and when a file of the folder, the
+    apps that druks.toml turns off or the image of Druks changed while web was down. Log a
+    failure: the apps of the box then do not run."""
     settings = get_settings()
     box = read_box(settings)
     reason = "there is no box yet"
@@ -676,8 +716,9 @@ async def ensure_box(api: FastAPI) -> None:
         except (BoxDownError, FatalError) as error:
             reason = f"the box does not answer: {error}"
         else:
-            if health["files"] != get_digest(read_files(settings.manifests_dir)):
-                reason = "the files of the folder changed"
+            files = read_files(settings.manifests_dir)
+            if health["files"] != packages.get_digest(files, sorted(list_disabled_apps())):
+                reason = "the files of the folder or the apps that are turned off changed"
             # Each image of the channel ``main`` has the version of the last release.
             elif box.get("image") != settings.apps_box_image:
                 reason = "the image of Druks changed"

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import sysconfig
 import threading
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,7 +44,7 @@ from druks.apps_box.routes import join_openapi
 from druks.database import _ALEMBIC_INI, configure_session, get_session, session_scope
 from druks.durable import Run, RunState
 from druks.durable import engine as durable_engine
-from druks.durable.constants import FILE_CHANGED_FAILURE
+from druks.durable.constants import FILE_CHANGED_FAILURE, TASK_QUEUE
 from druks.durable.engine import (
     configure_engine,
     get_dbos_client,
@@ -55,7 +56,7 @@ from druks.durable.engine import (
 from druks.harnesses.providers import AnthropicProvider
 from druks.manifests import watchers
 from druks.manifests.exceptions import ManifestError
-from druks.manifests.folder import read_folder
+from druks.manifests.folder import change_file, read_folder
 from druks.manifests.routes import router as workflows_router
 from druks.mcp.server import create_mcp_app
 from druks.registry import (
@@ -145,7 +146,7 @@ outputs: [{name: note}]
 """
 # The proof app of the suite is installed in the process of each box. It has a secret
 # setting, so it does not load there.
-WITHOUT_PROOF_APP = "[apps.field_notes]\nenabled = false\n"
+WITHOUT_PROOF_APP = {"field_notes": {"enabled": False}}
 
 
 class Stranger(BaseHTTPRequestHandler):
@@ -169,8 +170,7 @@ class Boxes:
     def __init__(self, folder: Path, database_url: str) -> None:
         self.folder = folder
         self.database_url = database_url
-        self.config = folder / "druks.toml"
-        self.config.write_text(WITHOUT_PROOF_APP)
+        self.kept: list[str] = []
         self.processes: dict[str, subprocess.Popen] = {}
         self.has_own_python = False
         (folder / "site").mkdir()
@@ -180,7 +180,6 @@ class Boxes:
         serve = ["apps", "serve", "--host", "127.0.0.1", "--port", str(port), "--release", release]
         environment = get_environment(self.folder, self.database_url) | {
             "DRUKS_APPS_BOX_SECRET": secrets.get_box_secret(settings, box_id),
-            "DRUKS_CONFIG": str(self.config),
             "DRUKS_SECRETS_KEY": secrets.get_encryption_keys(settings),
         }
         python = sys.executable
@@ -212,6 +211,9 @@ class Boxes:
         python.symlink_to(Path(sys.prefix) / "bin" / "python")
         shutil.copy(Path(sys.prefix) / "pyvenv.cfg", folder)
         return python
+
+    async def keep(self, settings: Settings, box: dict) -> None:
+        self.kept.append(box["host_id"])
 
     async def stop(self, settings: Settings, box: dict) -> None:
         process = self.processes.pop(box["host_id"])
@@ -258,6 +260,7 @@ async def installation(apps_engine, tmp_path_factory):
         data_dir=data_dir,
         redis_url=TEST_REDIS_URL,
         identity={"mode": "header", "header": IDENTITY_HEADER},
+        apps=WITHOUT_PROOF_APP,
         DRUKS_APPS_BOX_IMAGE="the image of Druks",
     )
     configure_settings(settings)
@@ -287,6 +290,7 @@ async def installation(apps_engine, tmp_path_factory):
     started = Boxes(tmp_path_factory.mktemp("boxes"), apps_engine.url.render_as_string(False))
     patches = pytest.MonkeyPatch()
     patches.setattr(boxes, "start_box", started.start)
+    patches.setattr(boxes, "keep_box", started.keep)
     patches.setattr(boxes, "stop_box", started.stop)
     try:
         # Each test of the module runs on the box of this install, or of a later one. A
@@ -345,8 +349,16 @@ async def folder(installation):
     # A test that failed can leave a package, which a box with the Python of the suite would
     # install there.
     shutil.rmtree(installation.settings.data_dir / constants.PACKAGES_FOLDER, ignore_errors=True)
-    if (await install._client.get_health())["files"] != install.get_digest(files):
+    if (await install._client.get_health())["files"] != packages.get_digest(files, ["field_notes"]):
         await install.install(installation.web, is_confirmed=True)
+
+
+@pytest.fixture
+def with_proof_app(installation):
+    """druks.toml no longer turns off the proof app."""
+    configure_settings(installation.settings.model_copy(update={"apps": {}}))
+    yield
+    configure_settings(installation.settings)
 
 
 async def read_output(run: Run) -> object:
@@ -436,24 +448,29 @@ async def test_a_file_that_the_check_refuses_changes_nothing(installation, folde
     assert set(installation.boxes.processes) == {box["host_id"]}
 
 
-async def test_an_app_that_does_not_load_in_the_new_box_refuses_the_install(installation):
+async def test_an_app_that_does_not_load_refuses_the_install_until_druks_toml_turns_it_off(
+    installation, with_proof_app
+):
     box = install.read_box(installation.settings)
-    installation.boxes.config.write_text("")
-    try:
-        with pytest.raises(InstallError) as refused:
-            await install.install(installation.web)
+    with pytest.raises(InstallError) as refused:
+        await install.install(installation.web)
 
-        assert str(refused.value).startswith("The app field_notes does not load in the apps box:")
-        assert set(installation.boxes.processes) == {box["host_id"]}
+    assert str(refused.value).startswith("The app field_notes does not load in the apps box:")
+    assert set(installation.boxes.processes) == {box["host_id"]}
 
-        # The start of web takes the other apps, so that one app does not stop each of them.
-        done = await install.install(installation.web, is_strict=False)
-    finally:
-        installation.boxes.config.write_text(WITHOUT_PROOF_APP)
+    # The start of web takes the other apps, so that one app does not stop each of them.
+    done = await install.install(installation.web, is_strict=False)
 
     assert list(done["failed_apps"]) == ["field_notes"]
     assert done["apps"] == ["jotter"]
-    await install.install(installation.web)
+    failed = install.read_box(installation.settings)
+
+    # The operator turns the app off, and starts web again.
+    configure_settings(installation.settings)
+    await install.ensure_box(installation.web)
+
+    assert install.read_box(installation.settings)["box_id"] != failed["box_id"]
+    assert [app["name"] for app in install._declared["manifest"]["apps"]] == ["jotter"]
 
 
 async def test_the_requests_wait_only_for_a_change_that_the_box_of_before_cannot_live_with(
@@ -625,20 +642,16 @@ async def test_a_delete_of_a_broken_file_needs_no_valid_folder(installation, cli
 
 
 async def test_a_save_takes_an_app_that_failed_in_the_box_of_before(
-    installation, client, admin, folder
+    installation, client, admin, folder, with_proof_app
 ):
-    installation.boxes.config.write_text("")
-    try:
-        await install.install(installation.web, is_strict=False)
-        opened = await read_file(client, "greet.yaml", admin)
+    await install.install(installation.web, is_strict=False)
+    opened = await read_file(client, "greet.yaml", admin)
 
-        saved = await client.put(
-            "/api/workflows/files/greet.yaml",
-            json={"text": GREET.replace("Hello", "Hi"), "changedAt": opened["changedAt"]},
-            headers=admin,
-        )
-    finally:
-        installation.boxes.config.write_text(WITHOUT_PROOF_APP)
+    saved = await client.put(
+        "/api/workflows/files/greet.yaml",
+        json={"text": GREET.replace("Hello", "Hi"), "changedAt": opened["changedAt"]},
+        headers=admin,
+    )
 
     assert saved.status_code == 200, saved.text
     assert await greet(installation) == {"greeting": "Hi Ada"}
@@ -662,22 +675,71 @@ async def test_a_move_that_fails_leaves_web_on_the_box_of_before(installation, f
     assert set(installation.boxes.processes) == {box["host_id"]}
 
 
-async def test_a_failure_after_the_move_keeps_web_on_the_new_box(installation, folder, monkeypatch):
+async def test_a_failure_after_the_move_keeps_the_new_box_and_the_file_of_a_save(
+    installation, client, admin, folder, monkeypatch, caplog
+):
     old = install.read_box(installation.settings)
-    (folder / "greet.yaml").write_text(GREET.replace("Hello", "Hi"))
+    opened = await read_file(client, "greet.yaml", admin)
+    text = GREET.replace("Hello", "Hi")
 
-    async def fail(api) -> int:
+    async def fail(*args) -> int:
         raise RuntimeError("no schedule applies")
+
+    async def stop(settings, box) -> None:
+        await installation.boxes.stop(settings, box)
+        raise ConnectionError("Drukbox is down")
 
     with monkeypatch.context() as broken:
         broken.setattr(install, "_refresh_web", fail)
-        with pytest.raises(RuntimeError, match="no schedule applies"):
-            await install.install(installation.web)
+        broken.setattr(boxes, "stop_box", stop)
+        saved = await client.put(
+            "/api/workflows/files/greet.yaml",
+            json={"text": text, "changedAt": opened["changedAt"]},
+            headers=admin,
+        )
 
+    assert saved.status_code == 200, saved.text
+    assert (folder / "greet.yaml").read_text() == text
     new = install.read_box(installation.settings)
     assert new["box_id"] != old["box_id"]
     assert set(installation.boxes.processes) == {new["host_id"]}
+    assert installation.boxes.kept[-1] == new["host_id"]
     assert await greet(installation) == {"greeting": "Hi Ada"}
+    assert "no schedule applies" in caplog.text
+    assert f"did not delete the host {old['host_id']}" in caplog.text
+
+
+async def test_a_cancel_after_the_move_keeps_the_file_that_the_new_box_runs(
+    installation, folder, monkeypatch
+):
+    text = GREET.replace("Hello", "Hi")
+
+    async def cancel(api) -> int:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as broken, pytest.raises(asyncio.CancelledError):
+        broken.setattr(install, "_refresh_web", cancel)
+        await change_file(installation.web, folder / "greet.yaml", text)
+
+    assert (folder / "greet.yaml").read_text() == text
+    assert await greet(installation) == {"greeting": "Hi Ada"}
+
+
+async def test_a_run_of_a_file_goes_on_in_a_box_of_another_release(
+    installation, client, monkeypatch
+):
+    run_id = await start(installation.engine, "confirm-a-guest", person="Bo")
+    await wait_for(installation.engine, run_id, RunState.PARKED)
+
+    with monkeypatch.context() as later:
+        # As after an install or a removal of a Python package.
+        later.setattr(packages, "get_release", lambda wheels: "another-release")
+        await install.install(installation.web)
+        await answer(client, run_id)
+        run = await wait_for(installation.engine, run_id, RunState.FINISHED, RunState.FAILED)
+    await install.install(installation.web)
+
+    assert await read_output(run) == {"greeting": "Confirmed Bo"}, run.failure
 
 
 async def test_the_first_move_that_fails_gives_its_own_error(installation, monkeypatch):
@@ -923,6 +985,45 @@ async def test_dbos_knows_the_kind_of_a_live_run_before_a_box_declares_it(instal
     assert "a-guest-of-later" in known
     # The kind of a class that web has keeps the workflow of that class.
     assert workflows._entries["greet-a-guest"] is get_workflow("greet-a-guest")._entry
+
+
+async def test_a_tick_waits_for_the_box_that_declares_its_workflow(installation, monkeypatch):
+    engine = installation.engine
+    fired = []
+
+    async def fire(cls, context) -> None:
+        fired.append(cls)
+
+    monkeypatch.setattr(workflows, "_run_scheduled_instance", fire)
+    options = {"queue_name": TASK_QUEUE, "workflow_name": "sweep-of-later.scheduled"}
+    handle = await get_dbos_client().enqueue_async(options, datetime.now(UTC), None)
+    async with session_scope(engine) as session:
+        kinds = await Run.list_live_ticks(session)
+    assert kinds == ["sweep-of-later"]
+
+    # As a start of web, which finds the tick of the web of before.
+    shutdown()
+    init_dbos()
+    workflows.register_live_ticks(kinds)
+    await launch()
+    await asyncio.sleep(1)
+    assert not fired
+
+    later = SimpleNamespace(kind="sweep-of-later", dispatch=None)
+    monkeypatch.setitem(workflow_registry._items, later.kind, later)
+    await handle.get_result()
+    assert fired == [later]
+
+
+async def test_web_with_no_apps_box_files_no_schedule_for_it():
+    names = {name for name, _, _ in durable_engine._task_schedules}
+
+    assert not server.settings.apps_box_image
+    assert "core.reap_deleted_files.scheduled" in names
+    assert not names & {
+        "core.do_remaining_actions.scheduled",
+        "core.reap_webhook_receipts.scheduled",
+    }
 
 
 async def test_before_web_has_its_box_an_unknown_path_answers_that_druks_starts_its_apps(
@@ -1227,7 +1328,7 @@ async def test_an_install_moves_the_tables_of_a_python_app_and_runs_its_migratio
 
     # A command of druks has no code of the app. It asks the box.
     config = tmp_path / "druks.toml"
-    config.write_text(f"{WITHOUT_PROOF_APP}\n[apps.ledger]\nenabled = true\n")
+    config.write_text("[apps.field_notes]\nenabled = false\n\n[apps.ledger]\nenabled = true\n")
     settings = installation.settings
     doctor = await asyncio.create_subprocess_exec(
         *(sys.executable, "-m", "druks.cli", "doctor"),
@@ -1298,6 +1399,12 @@ async def test_an_install_moves_the_tables_of_a_python_app_and_runs_its_migratio
     reads = commit(**make_migration(4, "op.get_bind().execute(sa.text('SELECT 1')).all()"))
     with pytest.raises(InstallError, match="ledger cannot become SQL"):
         await install.install(installation.web, **reads)
+    # The database would refuse this, because no value has the name.
+    unnamed = commit(
+        **make_migration(4, "op.execute('UPDATE ledger_kind SET title = $${\"a\":true}$$')")
+    )
+    with pytest.raises(InstallError, match="names the value :true and gives none"):
+        await install.install(installation.web, **unnamed)
     assert len((await client.get(books)).json()) == 2
 
     # A restart of web finds the box that runs.

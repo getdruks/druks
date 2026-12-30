@@ -39,11 +39,13 @@ from druks.durable.constants import (
     ANSWER_CLAIM_KEY,
     ANSWER_CLAIM_SECONDS,
     FOR_EACH_STEP_SUFFIX,
+    LIVE_STATUSES,
     NOTIFICATIONS_QUEUE,
     RUN_QUEUE,
     STEP_CHANGED_WORKFLOW,
     SUBJECT_RUN_QUEUE,
     TASK_QUEUE,
+    TICK_SUFFIX,
 )
 from druks.durable.dbos_state import (
     event_expression,
@@ -687,12 +689,24 @@ class Run(Base):
             await session.scalars(
                 select(cls.kind)
                 .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
-                .where(
-                    workflow_status.c.status.in_(["ENQUEUED", "PENDING", "DELAYED", "SUSPENDED"])
-                )
+                .where(workflow_status.c.status.in_(LIVE_STATUSES))
                 .distinct()
             )
         )
+
+    @classmethod
+    async def list_live_ticks(cls, session: AsyncSession) -> list[str]:
+        """The name of each workflow and each task with a tick that can still go on. A tick
+        that starts runs is no run itself."""
+        names = await session.scalars(
+            select(workflow_status.c.name)
+            .where(
+                workflow_status.c.status.in_(LIVE_STATUSES),
+                workflow_status.c.name.endswith(TICK_SUFFIX, autoescape=True),
+            )
+            .distinct()
+        )
+        return [name.removesuffix(TICK_SUFFIX) for name in names]
 
     @classmethod
     async def list_changed(cls, session: AsyncSession) -> list["Run"]:
@@ -704,7 +718,7 @@ class Run(Base):
             select(cls, fingerprint)
             .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
             .where(
-                workflow_status.c.status.in_(["ENQUEUED", "PENDING", "DELAYED", "SUSPENDED"]),
+                workflow_status.c.status.in_(LIVE_STATUSES),
                 fingerprint.is_not(None),
             )
         )

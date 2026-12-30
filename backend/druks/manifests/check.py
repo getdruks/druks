@@ -23,7 +23,7 @@ from jinja2 import meta, nodes
 from druks import registry, services
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
 from druks.files import File
-from druks.models import Base, snake_name
+from druks.models import snake_name
 from druks.prompts.filters import add_regex_filters, compile_pattern
 from druks.secrets.enums import SecretKind
 from druks.services.github import Github
@@ -36,6 +36,7 @@ from druks.webhooks import WebhookEvent
 from . import constants, models, spec  # noqa: F401
 from .exceptions import ManifestError
 from .python_types import IS_UNCHANGED, value_type
+from .tables import list_python_tables
 
 
 def parse_agent(text: str) -> spec.Agent:
@@ -490,14 +491,7 @@ class Installation:
         for path, manifest in manifests.items():
             if manifest.kind == "App" and manifest.python:
                 self.package_holders.setdefault(manifest.python, path)
-        # The tables of Druks and of the Python apps. The loader keeps the classes of an
-        # App file in the module ``<package>.manifest``, and a check after a load does
-        # not count their tables.
-        self.python_tables = set(Base.metadata.tables) - {
-            mapper.local_table.name
-            for mapper in Base.registry.mappers
-            if mapper.class_.__module__.endswith(".manifest")
-        }
+        self.python_tables = list_python_tables()
         # The apps of Python. The loader files the app of an App file in the same
         # registry, and a check after a load does not count it.
         python_apps = [app for app in registry.app_registry.all() if not app.has_app_file]

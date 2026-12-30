@@ -7,8 +7,10 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from druks.durable.exceptions import FatalError
 from druks.files import File
 from druks.manifests.check import check_manifests
+from druks.manifests.steps import find_method
 from druks.registry import service_registry
 from druks.services import ServiceConnectError
 from druks.services.constants import RESULTS_PER_POLL
@@ -756,3 +758,12 @@ async def test_each_figure_is_the_newest_total_of_its_labels_and_null_when_posti
         {"views": 900, "likes": 12, "comments": 3, "shares": 5},
         {"views": None, "likes": None, "comments": None, "shares": None},
     ]
+
+
+@pytest.mark.parametrize("method", ["request", "send", "remember_sent", "gone"])
+def test_a_step_takes_only_a_call_that_the_client_names(declared_services, method):
+    service_registry.register(import_module("druks.services.postiz").Postiz)
+
+    assert "channel_id" in find_method("postiz.get_channel", "The step")[1].parameters
+    with pytest.raises(FatalError, match=f"the client of 'postiz' has no call '{method}'"):
+        find_method(f"postiz.{method}", "The step")

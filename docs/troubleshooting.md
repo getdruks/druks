@@ -502,7 +502,9 @@ The command prints the reason, and the apps run as before:
 - **"The app … does not load in the apps box"** names an app whose code or files
   the box cannot load, with the error. An app with a `@task` is one such case:
   the box runs no task. Use a `Workflow`. See the
-  [other cases](deployment.md#what-the-apps-box-does-not-run).
+  [other cases](deployment.md#what-the-apps-box-does-not-run). To run the other apps
+  without it, set `enabled = false` under its `[apps.<name>]` in `druks.toml`, then
+  restart `web`.
 - **"The App file … changes the type of the field …"**, and each other line
   about a table, is the refusal of
   [the tables of an App file](manifest-files.md#install-an-app-file).
@@ -529,7 +531,7 @@ The command prints the reason, and the apps run as before:
 - **"The migrations of the app … do not fit its tables"** means that the commit does
   not have the revision of the tables. Install a newer commit.
 - **"The migrations of the app … cannot become SQL"** names a migration that reads the
-  database. See
+  database, or a colon in its SQL that names no value. See
   [the tables of a Python app](deployment.md#the-tables-of-a-python-app).
 - **"Druks did not move the rows of the table …"** is followed by the row that does not
   fit, or by an encrypted value that no key in `secrets_key` opens. A link can also fail
@@ -540,6 +542,16 @@ The command prints the reason, and the apps run as before:
   the log of the box.
 - **"This installation has no apps box"** means that `DRUKS_APPS_BOX_IMAGE` is
   empty. See [The apps box](deployment.md#the-apps-box).
+
+### An install went live, and the log of `web` has an error
+
+`web` uses the new box. The command does not print these errors:
+
+- **"web uses the new apps box, but did not update all of its tools …"** is followed
+  by the error. Fix it, then run `druks apps install` again.
+- **"Druks did not delete the host …"** means that the box of before still runs. See
+  step 4 of [Turn the apps box off](deployment.md#turn-the-apps-box-off), and use the
+  host of the message.
 
 ## An app does not load
 

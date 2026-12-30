@@ -20,6 +20,7 @@ from druks.durable.constants import (
     RUN_QUEUE,
     SUBJECT_RUN_QUEUE,
     TASK_QUEUE,
+    TICK_SUFFIX,
 )
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
 from druks.durable.exceptions import FatalError, ScheduleUnavailable
@@ -95,8 +96,14 @@ def init_dbos() -> None:
 def register_schedule(workflow: "type[Workflow]", run: Callable[[dict], Awaitable[object]]) -> None:
     """File the schedule of ``workflow``. A kind has one schedule, and its tick registers
     with DBOS one time: a class that takes the place of another of its kind takes its row."""
-    kind = workflow.kind
-    name = f"{kind}.scheduled"
+    register_tick(workflow.kind, run)
+    remove_schedule(workflow.kind)
+    _workflow_schedules.append((workflow, _ticks[workflow.kind]))
+
+
+def register_tick(kind: str, run: Callable[[dict], Awaitable[object]]) -> None:
+    """Register the DBOS workflow of the ticks of ``kind``, when DBOS does not have it."""
+    name = f"{kind}{TICK_SUFFIX}"
     # A test can build a new DBOS registry, which knows no tick.
     if kind not in _ticks or name not in _get_or_create_dbos_registry().workflow_info_map:
         # DBOS requires the scheduled time and context in this signature.
@@ -105,8 +112,6 @@ def register_schedule(workflow: "type[Workflow]", run: Callable[[dict], Awaitabl
             await run(context or {})
 
         _ticks[kind] = scheduled_workflow
-    remove_schedule(kind)
-    _workflow_schedules.append((workflow, _ticks[kind]))
 
 
 def has_schedule(workflow: "type[Workflow]") -> bool:
@@ -123,6 +128,13 @@ def remove_schedule(kind: str) -> None:
 
 def register_task_schedule(name: str, cron: str, entry: Callable) -> None:
     _task_schedules.append((name, cron, entry))
+
+
+def remove_task_schedule(task_name: str) -> None:
+    """Take out the schedule of the task ``task_name``, as ``remove_schedule`` does for a
+    workflow."""
+    name = f"{task_name}{TICK_SUFFIX}"
+    _task_schedules[:] = [row for row in _task_schedules if row[0] != name]
 
 
 async def apply_schedules(session: AsyncSession) -> None:

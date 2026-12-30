@@ -76,18 +76,18 @@ The schema `druks_backup` of `druks_apps` holds
 `druks init-db` makes it. Only `druks_apps_tables` makes and drops tables there,
 and `druks_apps_box` cannot read them.
 
-Postgres listens on port 5432 of two addresses: `127.0.0.1`, and the address of
-the host on the Docker network `bridge`, by default `172.17.0.1`. The file
-`~/druks/postgres/pg_hba.conf` says who can connect. The installer writes it
-again on each run:
+Postgres listens on port 5432 of `127.0.0.1`. With [an apps box](#the-apps-box), it
+also listens on the address of the host on the Docker network `bridge`, by default
+`172.17.0.1`. The file `~/druks/postgres/pg_hba.conf` says who can connect. The
+installer writes it again on each run:
 
 - Each login can connect from the host itself, without a password.
 - From the `bridge` network, only `druks_apps_box` can connect, only to
   `druks_apps`, and only with its password.
 - Postgres refuses all other connections.
 
-A container on the `bridge` network, such as a sandbox of the `docker` provider,
-can open a TCP connection to the port. It cannot log in.
+With an apps box, a container on the `bridge` network, such as a sandbox of the
+`docker` provider, can open a TCP connection to the port. It cannot log in.
 
 `druks init-db` also removes the right of all logins to connect to `druks` and
 `drukbox`. The owner of a database keeps its access. If you made a login of your
@@ -138,6 +138,36 @@ the secrets proxy, so the `docker-sbx` provider has none.
 The installer does not turn the apps box on by itself, because the box does not
 run [everything that `web` runs](#what-the-apps-box-does-not-run).
 
+Turn it on when no run of the apps that move is live. A Python run that `web`
+started, and that is not finished, fails in the box, because the box saves the
+steps of a run in another way. A retry of such a run starts from the beginning, so
+it does each step again, also one that sent a message.
+
+### Turn the apps box off
+
+1. Read what stays behind. The rows that the apps wrote since the first install are
+   only in `druks_apps`, and nothing moves them back. `web` then reads the tables in
+   `druks`, which are as they were at that install. A new row there can get an id
+   that a row in `druks_apps` has. `web` also does not have the
+   [Python packages](#install-a-python-package) of the box, and does not start with
+   an App file whose package is missing.
+2. Wait until no run of the apps is live. A run that the box started fails in `web`.
+3. In `.env`, make `DRUKS_APPS_BOX_IMAGE` and `DRUKS_APPS_DATABASE_HOST` empty. Then
+   make the tables of the App files fit in `druks`, and start `web`:
+
+   ```bash
+   docker compose run --rm web druks init-db
+   docker compose up -d
+   ```
+
+4. The box still runs. Delete it with the `host_id` in
+   `<DRUKS_DATA_DIR>/apps-box.json` and the `DRUKS_SANDBOX_SERVICE_TOKEN` in `.env`:
+
+   ```bash
+   curl -X DELETE http://127.0.0.1:8780/hosts/<host_id> \
+     -H "Authorization: Bearer <token>"
+   ```
+
 ### What the apps box does not run
 
 These features work only in `web`. An app that needs one of them needs an
@@ -153,6 +183,10 @@ A file that uses one of these installs, and only the feature is missing:
 | The steps of a run as a status in its chat | The chat shows no status. The page of the run shows the steps. |
 | The guests of a channel | A guest can use no action of the app. |
 | `SubjectActivity` in the question of a run of a Python app | The block shows no lines. It shows them on a page. |
+
+The `poll` of a Watcher file in the box can call only the methods that Druks defines
+on the client of a service. A method that the client has from a library, such as
+`conversations_history` of Slack, fails the poll. So does `follow_redirects`.
 
 An app with Python code does not load with one of these, and the install says so:
 
@@ -315,13 +349,17 @@ the other changes. Squawk examines each migration of tables that `druks_apps` ha
 **Druks trusts this SQL.** It runs with the login `druks_apps_tables`, which owns the
 tables of every app of the box. Squawk looks for changes that block or break a table,
 and not for harmful SQL. A migration can thus read, change and delete the rows of
-another app. It cannot open the core database `druks`. Read the migrations of a commit
-before you install it.
+another app. It cannot open the core database `druks`. The first install of an app copies
+from there only the tables whose names start with the name of the app, and refuses a
+migration that makes another table. Read the migrations of a commit before you install
+it.
 
 - A migration cannot read rows with Python, for example with `op.get_bind()`. The box
   has no rights to change a table, so it only writes SQL. Use the operations of
   Alembic, or SQL in `op.execute()`. For the same reason, no migration can rename a
   table or a column with encrypted values.
+- A colon before a word in `op.execute()` names a value. Write `\\:` for a colon of
+  the text, as in `'{"is_open"\\:true}'`. The install refuses a name with no value.
 - Alembic writes a tab in the values of a migration as four spaces.
 - `COMMIT` in a migration does nothing. The install is one transaction.
 - The first install cannot move two tables that link each other, unless the links are
@@ -359,7 +397,8 @@ takes the folder without it.
 
 `web` asks the box what it runs, and uses it when the box serves the files of the
 folder in the version of `web`. Else `web` starts a new box right after its own
-start: when no box exists yet, when the box is gone, when a file of the folder
+start: when no box exists yet, when the box is gone, when a file of the folder or
+[the apps that `druks.toml` turns off](configuration.md#disabled-apps-and-services)
 changed while `web` was down, when Druks has a new version, and when the first
 `secrets_key` changed.
 
@@ -370,7 +409,8 @@ that runs, the apps of the box do not run until `druks apps install --confirm`.
 Until the box is connected, `web` does not know the apps of the box. A request
 to one of them, and to a run of one of them, gets a `503` with "Druks is
 starting its apps. Try again in a moment." A run that wakes in that time waits
-for the box, for up to ten minutes.
+for the box, for up to ten minutes. So does the tick of a schedule. A timer, and a
+start or an answer that an app saved, wait until the box is connected.
 
 ### What the box runs as
 
@@ -789,6 +829,11 @@ Pin a specific build by setting `DRUKS_TAG` in `.env`:
 DRUKS_TAG=sha-0123456789abcdef0123456789abcdef01234567 docker compose up -d
 docker compose exec web druks sandboxes build
 ```
+
+With [the apps box](#the-apps-box), first set `DRUKS_APPS_BOX_IMAGE` in `.env` to the
+same image, here
+`ghcr.io/getdruks/druks:sha-0123456789abcdef0123456789abcdef01234567`. If you do not,
+the box keeps the newer image. The next run of the installer sets the variable again.
 
 If you roll back to a release, also set `DRUKS_SANDBOX_TAG` to its tag. It selects
 the Druks sandbox image.

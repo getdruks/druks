@@ -44,7 +44,7 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent, AgentChannel
 from druks.api import runs
 from druks.apps.loader import mount
-from druks.apps_box import actions, events, routes, steps
+from druks.apps_box import actions, events, install, routes, steps
 from druks.apps_box import client as box_client
 from druks.apps_box.apps import connect_box
 from druks.apps_box.client import BoxClient
@@ -2099,6 +2099,24 @@ async def wait_until_it_waits(run_id: str, topic: str) -> None:
             await asyncio.sleep(0.05)
 
 
+async def test_an_action_waits_for_the_box_that_declares_its_workflow(
+    engine, counter, apps_engine, account_id, list_actions, monkeypatch
+):
+    items = get_app("probe").workflows._items
+    asked = items.pop("probe.ask")
+    monkeypatch.setattr(install, "is_starting", lambda: "probe.ask" not in items)
+    try:
+        run_id = save_start(apps_engine, account_id, counter.subject)
+        await enqueue_remaining(engine)
+        await asyncio.sleep(1)
+        assert len(list_actions()) == 1
+    finally:
+        items["probe.ask"] = asked
+
+    await park(engine, run_id, "password")
+    await wait_until(lambda: not list_actions())
+
+
 async def test_a_step_announces_and_publishes_to_the_subscribers_in_web(engine, counter):
     heard = []
 
@@ -2278,6 +2296,25 @@ async def test_a_timer_fails_when_the_box_gives_no_answer(engine, place, monkeyp
     assert (
         f"started no run on the row {place.subject['id']}: no answer in 0.2 seconds" in caplog.text
     )
+
+
+async def test_a_timer_waits_for_the_box_that_declares_its_workflow(engine, place, monkeypatch):
+    passed = datetime.now(UTC) - timedelta(minutes=1)
+    items = get_app("diary").workflows._items
+    opened = items.pop(OPEN)
+    monkeypatch.setattr(install, "is_starting", lambda: OPEN not in items)
+
+    async def connect() -> None:
+        await asyncio.sleep(1)
+        items[OPEN] = opened
+
+    connected = asyncio.create_task(connect())
+    try:
+        [run] = await let_timer_go_off(engine, place, held=passed, set_to=passed)
+    finally:
+        await connected
+
+    await wait_for(engine, run.id, RunState.FINISHED)
 
 
 async def tick(engine, kind: str) -> str:
@@ -4412,6 +4449,24 @@ class Shop:
         self.calls.append("counted")
         return 1
 
+    async def request(self, _id: int, **values) -> None:
+        self.calls.append("sent")
+
+    async def api_call(self, _id: int) -> None:
+        self.calls.append("sent")
+
+
+# Druks defines each method that a test calls but one, which comes from a library.
+for method in (
+    Shop.read_page,
+    Shop.get_order,
+    Shop.get_item,
+    Shop.get_time,
+    Shop.refuse,
+    Shop.request,
+):
+    method.__module__ = "druks.services.shop.client"
+
 
 @pytest.fixture
 async def shop(engine, postiz, monkeypatch):
@@ -4480,6 +4535,8 @@ async def test_the_code_of_a_watcher_polls_in_the_box_as_in_web(
         ("_delete", "called _delete, which is no async method of its client", 1),
         ("token", "called token, which is no async method of its client", 1),
         ("count", "called count, which is no async method of its client", 1),
+        ("redirect", "called request with follow_redirects", 1),
+        ("api_call", "called api_call, which its client has from a library", 1),
         ("exit", "raised SystemExit", 1),
         ("wait", "ran longer than 3 seconds", 1),
         ("fail", "No order in north.", 3),
@@ -4498,7 +4555,7 @@ async def test_a_poll_that_the_box_cannot_end_fails_and_keeps_the_position(
     assert (run.state, failure in run.failure) == (RunState.FAILED, True), run.failure
     assert await read_position(engine) == position
     assert shop.calls.count((position, "north")) == tries
-    assert not {"deleted", "counted"} & set(shop.calls)
+    assert not {"deleted", "counted", "sent"} & set(shop.calls)
 
 
 async def test_a_poll_fails_while_the_box_is_away_and_the_next_one_goes_on(

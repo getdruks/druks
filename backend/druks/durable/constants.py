@@ -2,6 +2,10 @@
 # launched DBOS. A workflow whose runs wait in line uses SUBJECT_RUN_QUEUE.
 RUN_QUEUE = "druks"
 TASK_QUEUE = "druks_tasks"
+# The DBOS workflow of the tick of a schedule has the name of its workflow or task, and this.
+TICK_SUFFIX = ".scheduled"
+# The DBOS statuses of a workflow that can still go on.
+LIVE_STATUSES = ("ENQUEUED", "PENDING", "DELAYED", "SUSPENDED")
 # The runs of a workflow whose runs on a subject wait in line. The queue runs one run of
 # each workflow and subject at a time: its partition key is the workflow and the subject.
 SUBJECT_RUN_QUEUE = "druks_subject_runs"

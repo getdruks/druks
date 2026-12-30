@@ -21,6 +21,7 @@ from druks.manifests.spec import list_user_sign_ins
 from druks.manifests.steps import list_sign_in_events
 from druks.manifests.workflow_pages import list_text_outputs
 from druks.services.base import Connection, ScopedService
+from druks.settings import configure_settings, get_settings
 from druks.user_settings.schemas import SettingsFieldResponse
 from druks.workflows import Workflow
 
@@ -30,11 +31,14 @@ from .exceptions import AppRefusedError, FilesRefusedError
 logger = logging.getLogger(__name__)
 
 
-def load_files(files: dict[str, str]) -> dict:
-    """Load every app of the installation together with ``files``, the text of each manifest
-    file by its name, and return the manifest of the box. An app that fails is in the
-    manifest with its error. ``FilesRefusedError`` when the files do not load. Python cannot
-    unload a class, so a process calls this once."""
+def load_files(files: dict[str, str], disabled_apps: list[str]) -> dict:
+    """Load every app of the installation but ``disabled_apps`` together with ``files``, the
+    text of each manifest file by its name, and return the manifest of the box. An app that
+    fails is in the manifest with its error. ``FilesRefusedError`` when the files do not load.
+    Python cannot unload a class, so a process calls this once."""
+    # The box has no druks.toml.
+    tables = {name: {"enabled": False} for name in disabled_apps}
+    configure_settings(get_settings().model_copy(update={"apps": tables}))
     errors: dict[str, Exception] = {}
     with tempfile.TemporaryDirectory() as name:
         folder = Path(name)

@@ -252,7 +252,8 @@ enabled = false
 `enabled` defaults to true. A disabled app or service does not exist in this
 installation. Druks does not load a disabled app. Its pages, its settings, and
 the services that it declares are absent. A disabled service is absent from the
-Connections page and from `druks doctor`.
+Connections page and from `druks doctor`. Start Druks again after a change of
+`enabled`.
 
 `[apps.<name>]` also names the app of an App file in
 `<DRUKS_DATA_DIR>/manifests/`. Druks makes no app for a disabled App file. It
@@ -395,7 +396,7 @@ rejects execution settings. The installation API rejects timezone changes.
 | `DRUKS_DATABASE_URL` | local `druks` Postgres | Runtime and DBOS database. A [secret](#secrets) |
 | `DRUKS_APPS_DATABASE_URL` | `druks_apps` on the server of `DRUKS_DATABASE_URL` | The [database for the apps box](deployment.md#databases-and-access-to-postgres). It must be on the same server. Its login has the name of the database with `_box` at the end. The Postgres of Compose admits only the default. A [secret](#secrets) |
 | `DRUKS_APPS_BOX_IMAGE` | empty | The Druks image that [the apps box](deployment.md#the-apps-box) runs. With a value, the apps that do not ship with Druks run in the box, and `druks apps install` changes them with no restart. Without one, `web` runs them. The installer sets it when you run it with `DRUKS_APPS_BOX=1` |
-| `DRUKS_APPS_DATABASE_HOST` | set by the installer | The second address where the Postgres of Compose listens. Without a value, it listens only on `127.0.0.1`. Druks gives this address to the apps box when the host of `DRUKS_APPS_DATABASE_URL` is `localhost`, `127.0.0.1`, or `::1` |
+| `DRUKS_APPS_DATABASE_HOST` | set by the installer with an apps box | The second address where the Postgres of Compose listens. Without a value, it listens only on `127.0.0.1`. Druks gives this address to the apps box when the host of `DRUKS_APPS_DATABASE_URL` is `localhost`, `127.0.0.1`, or `::1` |
 | `DRUKS_DATABASE_POOL_SIZE` | `20` | Connections each process keeps open for requests and workflow steps |
 | `DRUKS_DATABASE_MAX_OVERFLOW` | `30` | Extra connections each process opens under load and closes after use |
 | `DRUKS_DBOS_POOL_SIZE` | `20` | Connections each process keeps for DBOS |

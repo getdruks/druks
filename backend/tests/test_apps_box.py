@@ -132,8 +132,9 @@ class Box:
         headers = {name.replace("_", "-"): value for name, value in headers.items()}
         return self.client.request(method, path, content=body, headers=signed | headers)
 
-    def put_files(self, files: dict[str, str]) -> httpx.Response:
-        return self.call("PUT", "/_druks/files", json.dumps({"files": files}).encode())
+    def put_files(self, files: dict[str, str], disabled_apps=()) -> httpx.Response:
+        call = {"files": files, "disabled_apps": list(disabled_apps)}
+        return self.call("PUT", "/_druks/files", json.dumps(call).encode())
 
     def post_step(self, run_id: str, kind: str, history=(), release="r1", **fields):
         call = {
@@ -425,6 +426,17 @@ def test_the_box_serves_the_apps_that_load_beside_those_that_fail(tmp_path):
     } in (health["apps"])
 
 
+def test_a_box_loads_no_app_that_druks_toml_turns_off(tmp_path):
+    write_app(tmp_path / "site", "works", workflows="")
+
+    with serve(tmp_path) as box:
+        answer = box.put_files(BULLETIN, ["bulletin", "field_notes"])
+
+        assert answer.status_code == 200, answer.text
+        assert [app["name"] for app in answer.json()["apps"]] == ["works"]
+        assert box.put_files(BULLETIN).status_code == 409
+
+
 def test_files_that_the_check_refuses_end_the_box(tmp_path):
     refused = {
         "sweep.yaml": SWEEP.replace("steps:", "stops:"),
@@ -468,7 +480,7 @@ from druks.settings import Settings, configure_settings
 
 settings = Settings()
 configure_settings(settings)
-load_files(json.load(sys.stdin))
+load_files(json.load(sys.stdin), [])
 tables = [
     table
     for name, table in Base.metadata.tables.items()
@@ -1904,6 +1916,8 @@ run: |
               await client.get_order(1)
           case "give a time":
               await client.get_order(datetime.now())
+          case "redirect":
+              await client.request(1, follow_redirects=True)
           case "exit":
               sys.exit()
           case "wait":

@@ -120,12 +120,14 @@ async def read_tables(connection) -> dict:
     return found
 
 
-async def bring_tables(core, apps, app: str = "boards") -> list[dict]:
+async def bring_tables(
+    core, apps, app: str = "boards", app_names: tuple[str, ...] = ("boards",)
+) -> list[dict]:
     """List the changes of ``app`` as a box does, and run them as core does."""
     listed = await apps.run_sync(tables.list_changes)
     changes = [change for change in listed["changes"] if change["app"] == app]
-    tables.check_changes(changes, [app])
-    await tables.apply_changes(core, apps, changes)
+    tables.check_changes(changes, [app], set(app_names) | {app})
+    await tables.apply_changes(core, apps, changes, set(app_names))
     return changes
 
 
@@ -167,6 +169,18 @@ async def test_the_tables_of_an_app_file_move_with_their_rows(druks_db, apps, bo
         {"box": box},
     )
     assert rights.one() == (True, True, False)
+
+
+async def test_the_tables_of_an_app_whose_name_starts_another_name_move_with_their_rows(
+    druks_db, apps, boards
+):
+    core = await druks_db.connection()
+    # A table of the app boards_archive, which moved first.
+    await apps.execute(text("CREATE TABLE boards_archive_note (id integer)"))
+
+    await bring_tables(core, apps, app_names=("boards", "boards_archive"))
+
+    assert await apps.scalar(text("SELECT count(*) FROM boards_board")) == 2
 
 
 async def test_a_later_change_keeps_the_old_box_only_for_a_column_that_takes_no_value(
@@ -397,7 +411,7 @@ def test_core_refuses_a_change_that_is_not_one_statement_on_a_table_of_its_app_f
     change, refusal
 ):
     with pytest.raises(TableChangeError) as refused:
-        tables.check_changes([{"kind": "change", **change}], ["boards"])
+        tables.check_changes([{"kind": "change", **change}], ["boards"], {"boards"})
 
     assert refusal in str(refused.value)
 
@@ -417,10 +431,10 @@ async def test_the_sql_of_a_box_has_only_the_rights_of_the_login_of_the_tables(
     ]
 
     for statement in refused:
-        tables.check_changes([change | {"sql": [statement]}], ["boards"])
+        tables.check_changes([change | {"sql": [statement]}], ["boards"], {"boards"})
         with pytest.raises(TableChangeError, match="Druks did not change the tables"):
             async with apps.begin_nested():
-                await tables.apply_changes(core, apps, [change | {"sql": [statement]}])
+                await tables.apply_changes(core, apps, [change | {"sql": [statement]}], {"boards"})
 
     assert await apps.scalar(text("SELECT session_user")) != login
 
@@ -507,7 +521,7 @@ async def test_core_keeps_the_three_newest_backups_of_each_table_that_changes(
         for table in ("boards_card", *long_names)
     ]
 
-    made = [await tables.apply_changes(core, apps, changes) for _ in range(4)]
+    made = [await tables.apply_changes(core, apps, changes, {"boards"}) for _ in range(4)]
 
     assert await list_backups(apps) == sorted(backup for backups in made[1:] for backup in backups)
     # The oldest backup that stays has the rows of after the first change.
@@ -516,7 +530,7 @@ async def test_core_keeps_the_three_newest_backups_of_each_table_that_changes(
 
     empty_column = ["ALTER TABLE boards_card ADD COLUMN note VARCHAR"]
     added = [{"table": "boards_card", "kind": "add_empty_column", "sql": empty_column}]
-    assert not await tables.apply_changes(core, apps, added)
+    assert not await tables.apply_changes(core, apps, added, {"boards"})
 
 
 async def test_changes_that_fail_leave_no_backup(druks_db, apps, boards):
@@ -527,10 +541,21 @@ async def test_changes_that_fail_leave_no_backup(druks_db, apps, boards):
     with pytest.raises(TableChangeError, match="could not create unique index"):
         async with apps.begin_nested():
             await tables.apply_changes(
-                core, apps, [{"table": "boards_card", "kind": "change", "sql": unique}]
+                core, apps, [{"table": "boards_card", "kind": "change", "sql": unique}], {"boards"}
             )
 
     assert not await list_backups(apps)
+
+
+async def test_a_migration_backs_up_no_table_of_a_turned_off_app(apps, monkeypatch):
+    load_app("field_notes")
+    monkeypatch.setattr(tables, "list_disabled_apps", lambda: {"field_notes_archive"})
+    for table in ("field_notes_note", "field_notes_archive_note"):
+        await apps.execute(text(f"CREATE TABLE {table} (id integer)"))
+
+    listed = await apps.run_sync(tables.list_migrations, ["field_notes"], {})
+
+    assert [migration["tables"] for migration in listed["migrations"]] == [["field_notes_note"]]
 
 
 async def test_the_box_writes_migrations_with_no_settings_in_its_environment(apps, monkeypatch):
@@ -543,9 +568,49 @@ async def test_the_box_writes_migrations_with_no_settings_in_its_environment(app
 
     assert not listed["refusals"]
     [migration] = listed["migrations"]
-    assert migration["is_moved"]
     assert any("CREATE TABLE field_notes_note" in sql for sql in migration["new"])
     assert [sql.split(" SET ")[0] for sql in migration["changes"]] == [
         "ALTER TABLE field_notes_note ADD COLUMN written_by VARCHAR",
         "UPDATE alembic_version_field_notes",
     ]
+
+
+@pytest.mark.parametrize("table", ["accounts_copy", "field_notes_note", "notes_more_page"])
+async def test_a_migration_copies_no_table_of_core_that_is_not_its_own(druks_db, apps, table):
+    load_app("field_notes")
+    core = await druks_db.connection()
+    # The app of a migration can take the name of an app that web runs.
+    app = "field_notes" if table == "field_notes_note" else "notes"
+    if app == "notes":
+        await core.execute(text(f"CREATE TABLE {table} (id integer)"))
+    new = [
+        f"CREATE TABLE alembic_version_{app} (version_num varchar)",
+        f"CREATE TABLE {table} (id integer)",
+    ]
+    migration = {"app": app, "new": new, "changes": [], "tables": [], "encrypted": []}
+
+    with pytest.raises(TableChangeError, match=f"make the table '{table}'"):
+        await tables.apply_migrations(
+            core, apps, [migration], "", {app}, {"field_notes", "notes", "notes_more"}
+        )
+
+
+async def test_an_install_moves_an_app_one_time_and_no_app_that_is_turned_off(apps, monkeypatch):
+    monkeypatch.setattr(tables, "list_disabled_apps", lambda: {"notes_off"})
+    await apps.execute(text("CREATE TABLE alembic_version_notes_old (version_num varchar)"))
+    in_core = dict.fromkeys(("notes_new", "notes_old", "notes_off"), "0001")
+
+    assert await tables.list_moved_apps(apps, in_core) == {"notes_new"}
+
+
+@pytest.mark.parametrize(("app", "table"), [("agent", "agent_calls"), ("notes", "notes_more_page")])
+def test_the_box_makes_no_table_of_druks_or_of_another_app(app, table):
+    change = {
+        "app": app,
+        "table": table,
+        "kind": "create_table",
+        "sql": [f"CREATE TABLE {table} (id INTEGER)"],
+    }
+
+    with pytest.raises(TableChangeError, match=f"asks for a change of the table '{table}'"):
+        tables.check_changes([change], [app], {"agent", "notes", "notes_more"})
