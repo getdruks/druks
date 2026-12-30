@@ -681,7 +681,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
                 })}
               </ul>
             ) : <p className="agents-note">People reach this agent in Druks only.</p>}
-            {canEditChannels && !availableSources.length && draft.channels.length < CHANNEL_SOURCES.length && roomsQuery.isSuccess && numbersQueries.every((query) => query.isSuccess) && (
+            {canEditChannels && !availableSources.length && !draft.channels.length && roomsQuery.isSuccess && numbersQueries.every((query) => query.isSuccess) && (
               <p className="agents-note">No channel is free. Invite the bot to a Slack channel, link a WhatsApp number to a public Bot, or connect Twilio with a free phone number.</p>
             )}
             {canEditChannels && roomsQuery.isError && <span role="alert">Could not load Slack channels. <Button size="compact" onClick={() => void roomsQuery.refetch()}>Try again</Button></span>}
