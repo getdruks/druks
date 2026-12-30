@@ -1760,7 +1760,7 @@ def discover(app: type[App]) -> list[ModuleType]:
         )
         if record.name in manifest.subjects and not record.saves:
             entries = actions.list_add_entries(record, manifest, records)
-            post_fields = posts.list_add_posts(record, manifest, records, entries)
+            post_fields = posts.list_row_posts(record, manifest, records, entries)
             if entries and not post_fields and all(entry.has_short_input for entry in entries):
                 add_dialogs[record.name] = entries
             elif not holds_rows_in_a_row(entries):

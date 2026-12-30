@@ -8383,6 +8383,34 @@ async def test_an_approval_shows_the_post_for_the_account_of_the_row(
     assert message["body"].count("**First**") == 1
 
 
+async def test_an_approval_fails_before_it_asks_when_one_network_refuses_the_file(runtime):
+    async with session_scope(runtime.engine):
+        await install_service(
+            "instagram", access_token="token", identity={"accounts": {"201": "studio"}}
+        )
+    review = get_workflow("post_creatives.approve_copy")
+    row = await add_row(
+        runtime.engine,
+        review.subject,
+        code="shop",
+        page="301",
+        text="Open today",
+        instagram_account="201",
+        caption="Open today",
+        file=await store_file(runtime, "shop.png"),
+    )
+    run = await wait_for_the_end(runtime.engine, await review.start(subject=row))
+    async with session_scope(runtime.engine) as session:
+        await service_registry.get("instagram").disconnect(session)
+
+    assert run.state == RunState.FAILED
+    assert run.failure == (
+        "The step 'approve' cannot ask for approval. The file has type 'image/png'. "
+        "Give Instagram a picture (image/jpeg) or a video (MP4 or MOV)."
+    )
+    assert not await list_asked(runtime.engine, run.id, 0)
+
+
 async def test_an_approval_shows_the_name_of_an_account_from_its_checkpoint(runtime, box):
     async with session_scope(runtime.engine):
         await install_service(

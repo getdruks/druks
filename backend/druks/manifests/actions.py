@@ -52,6 +52,7 @@ from druks.services.constants import NO_SIGN_IN_CLIENT
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.services.github import Github
 from druks.services.github.exceptions import RepositoryNotFoundError
+from druks.services.meta import MetaError
 from druks.signals import following_event
 from druks.workflows import Workflow
 
@@ -59,6 +60,8 @@ from . import constants, python_types, schemas, spec, steps
 from .contracts import StoredFile
 from .datastructures import BodyEntry
 from .exceptions import StartRefusedError
+from .models import RecordRow
+from .posts import list_row_posts
 
 
 def require_guest_access(
@@ -348,6 +351,7 @@ def declare_add(
     ]
     fields = record.fields_by_name
     entries = list_add_entries(record, manifest, records)
+    posts = list_row_posts(record, manifest, records, entries)
     declarations = {entry.name: entry.declaration for entry in entries}
     body = {entry.name: get_body_field(entry, records) for entry in entries}
     body_model = python_types.create_model(
@@ -377,6 +381,7 @@ def declare_add(
         row |= await get_link_columns(session, module, table, links, records, row, guest=guest)
         row |= await get_user_columns(session, app, record, row)
         row |= await get_file_columns(session, app, record, row)
+        check_post_media(posts, row)
         try:
             async with session.begin_nested():
                 row_id = await session.scalar(insert(table).values(row).returning(table.c.id))
@@ -466,6 +471,7 @@ def declare_edit(
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     entries = list_edit_entries(record, records)
+    posts = list_row_posts(record, manifest, records, record.fields)
     body = {}
     for entry in entries:
         python_type = python_types.value_type(entry.declaration, records)
@@ -486,17 +492,18 @@ def declare_edit(
         existing = await get_row(session, model, record, row_id, guest)
         checked = await check_repositories(values.model_dump(exclude_unset=True), declarations)
         given = await check_sign_ins(session, checked, declarations)
+        columns = await get_row_columns(session, module, record, records, values=given, guest=guest)
+        check_post_media(posts, columns, existing=existing)
         try:
             async with session.begin_nested():
-                changed = await update_row(
+                changed = await update_columns(
                     session,
                     module,
                     manifest.workflows,
                     record,
                     records,
                     row_id=row_id,
-                    values=given,
-                    guest=guest,
+                    columns=columns,
                 )
         except IntegrityError as error:
             # Only a row with the key of another row is for the person to correct.
@@ -520,7 +527,7 @@ def declare_edit(
                     f"key '{existing.read_value(key)}'. Link another row, or give another key."
                 )
             raise HTTPException(status.HTTP_409_CONFLICT, conflict) from error
-        # update_row uses an UPDATE statement, so the loaded row can still have the old key.
+        # The loaded row can still have the old key after the UPDATE.
         await session.refresh(existing)
         starts, not_started = await list_listeners(
             session, module, manifest.workflows, records, changed, guest=guest
@@ -1029,24 +1036,17 @@ async def list_empty_needs(
     return empty
 
 
-async def update_row(
+async def get_row_columns(
     session: AsyncSession,
     module: ModuleType,
-    workflows: list[spec.AppWorkflow],
     record: spec.Record,
     records: dict[str, spec.Record],
     *,
-    row_id: int,
     values: dict,
     guest: str | None,
-) -> dict[tuple[str, int], set[str]]:
-    """Write ``values``, by the names of the fields of ``record``, to its row with the id
-    ``row_id``. A link gives the key of a row, a ``user`` field gives a username, and a
-    ``file`` field gives a file as ``get_file_columns`` takes it. Druks writes only the
-    columns whose value differs, as ``is_changed`` says, and sets the timers of the
-    columns that it writes, as ``set_timers`` says.
-    Give the names that match in ``onRecordChange`` for each changed row. A move
-    between lists also changes both owner rows."""
+) -> dict:
+    """The columns that an edit or a step writes. Resolve each account, link, user and
+    file before the write."""
     table = getattr(module, record.name).__table__
     links = [field for field in record.fields if field.type in records and not field.many]
     await check_agents(session, record, values)
@@ -1057,9 +1057,7 @@ async def update_row(
     app = registry.get_app_by_module(module.__name__)
     columns |= await get_user_columns(session, app, record, values)
     columns |= await get_file_columns(session, app, record, values)
-    return await update_columns(
-        session, module, workflows, record, records, row_id=row_id, columns=columns
-    )
+    return columns
 
 
 async def update_columns(
@@ -1527,6 +1525,37 @@ async def get_user(
             "or give another user.",
         )
     return account
+
+
+def check_post_media(
+    posts: list[schemas.PostFields], values: dict, *, existing: RecordRow | None = None
+) -> None:
+    """Refuse a file or a cover that the network of a picked account does not take. An edit
+    of the row ``existing`` skips a post that keeps its account, file and cover, so a person
+    can correct the text of a row that already holds a wrong file."""
+    for post in posts:
+        row = values
+        if existing:
+            parts = {post.account, post.file, post.cover} - {None}
+            stored = {name: existing.read_value(name) for name in parts}
+            if not any(is_changed(values[name], stored[name]) for name in parts & values.keys()):
+                continue
+            row = stored | values
+        if not row.get(post.account):
+            continue
+        file = row.get(post.file)
+        cover = row.get(post.cover)
+        field = post.file
+        try:
+            post.client.check_post_media(file=file, cover=None)
+            if cover:
+                field = post.cover
+                post.client.check_post_media(file=file, cover=cover)
+        except MetaError as error:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                [{"loc": ["body", field], "msg": str(error)}],
+            ) from error
 
 
 async def get_file(session: AsyncSession, app: type[App], name: str, file_id: str) -> File:

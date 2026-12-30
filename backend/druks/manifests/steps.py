@@ -95,6 +95,7 @@ from druks.services.github.exceptions import (
     GitHubUnavailableError,
     RepositoryNotFoundError,
 )
+from druks.services.meta import MetaError
 from druks.webhooks import WebhookEvent
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
@@ -104,7 +105,7 @@ from .check import get_field_reads, is_cron
 from .contracts import ManifestOutput, StoredFile
 from .datastructures import NoBox
 from .exceptions import StartRefusedError, StepCheckError, StepStoppedError
-from .posts import find_post, get_preview, list_posts
+from .posts import get_preview, list_posts, list_shown_posts
 
 logger = logging.getLogger(__name__)
 
@@ -504,6 +505,7 @@ def declare_steps(
             record=record,
             columns=columns,
             asked_values=other_values,
+            posts=posts,
             editable_fields=editable_fields,
             link_keys=link_keys,
             records=records,
@@ -596,9 +598,7 @@ def declare_steps(
                 result = None
                 given = await getattr(self, f"step.{workflow_step.name}.read")(values)
                 if given:
-                    shown = {
-                        name: read_value(name, given, set(link_keys)) for name in workflow_step.ask
-                    }
+                    shown = get_shown_values(workflow_step, given, set(link_keys))
                     other_values, editable_fields = asked[workflow_step.name]
                     # A run that parked before a checkpoint kept the names has none, and
                     # shows the IDs.
@@ -639,7 +639,8 @@ def declare_steps(
                         request["covered_values"] = record.get_covered_values(
                             approvals[workflow_step.approves], shown
                         )
-                        if post := find_post(posts, shown):
+                        if shown_posts := list_shown_posts(posts, shown):
+                            post = shown_posts[0]
                             names = accounts.get(record_holders[post.account], {})
                             parts = (post.text, post.file, post.cover)
                             details = [each for each in other_values if each[0] not in parts]
@@ -838,6 +839,7 @@ def declare_step(
     record: spec.Record | None,
     columns: list[spec.Field],
     asked_values: list[tuple[str, spec.Entry]],
+    posts: list[schemas.PostFields],
     editable_fields: dict[str, spec.Field],
     link_keys: dict[str, str],
     records: dict[str, spec.Record],
@@ -920,7 +922,8 @@ def declare_step(
     output after the answer, so its template reads the answer as ``workflow.<name>``.
 
     A step with ``ask`` has the method ``step.<name>.read``. The body asks the person
-    with what the method returns. With ``approves``, ``step.<name>.write`` saves the
+    with what the method returns. With ``approves``, the read fails the run when a network
+    does not take the file of a post that the question shows. ``step.<name>.write`` saves the
     approval of those values after Approve, with each text that the person changed.
 
     A step with ``uses`` runs ``step_file``, its Step file, as a step with the ``run`` or
@@ -1157,6 +1160,20 @@ def declare_step(
                     slug: await services[slug].list_granted_accounts()
                     for slug in sorted(asked_types & set(services))
                 }
+        if given and workflow_step.approves:
+            shown = get_shown_values(workflow_step, given, link_names)
+            try:
+                for post in list_shown_posts(posts, shown):
+                    file = shown.get(post.file)
+                    cover = shown.get(post.cover)
+                    post.client.check_post_media(
+                        file=File(**file) if file else None,
+                        cover=File(**cover) if cover else None,
+                    )
+            except MetaError as error:
+                raise FatalError(
+                    f"The step '{workflow_step.name}' cannot ask for approval. {error}"
+                ) from error
         return given
 
     async def is_true(key: str, text: str, given: dict) -> bool:
@@ -2302,6 +2319,10 @@ def read_value(name: str, given: dict, link_names: set[str]):
     return value
 
 
+def get_shown_values(workflow_step: spec.WorkflowStep, given: dict, link_names: set[str]) -> dict:
+    return {name: read_value(name, given, link_names) for name in workflow_step.ask}
+
+
 def get_asked(
     asked: list[tuple[str, spec.Entry]],
     shown: dict,
@@ -3260,11 +3281,14 @@ async def write_fields(
     failure: str,
 ) -> dict[tuple[str, int], set[str]]:
     """Write ``fields`` to the row of ``record`` with the id ``row_id``, and give the rows
-    that the write changed, as ``actions.update_row`` does. A value that the row refuses
+    that the write changed, as ``actions.update_columns`` does. A value that the row refuses
     fails the run, and the reason starts with ``failure``."""
     try:
-        return await actions.update_row(
-            session, module, workflows, record, records, row_id=row_id, values=fields, guest=None
+        columns = await actions.get_row_columns(
+            session, module, record, records, values=fields, guest=None
+        )
+        return await actions.update_columns(
+            session, module, workflows, record, records, row_id=row_id, columns=columns
         )
     except HTTPException as error:
         raise FatalError(f"{failure} wrote no field: {error.detail}") from error
