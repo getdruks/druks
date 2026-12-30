@@ -297,9 +297,7 @@ async def test_a_save_writes_the_new_channels_without_addresses(
         {"source": "call"},
     ]
 
-    response = await client.put(
-        f"/api/agents/{agent.id}", json={**file_agent, "channels": channels}
-    )
+    response = await client.patch(f"/api/agents/{agent.id}", json={"channels": channels})
 
     assert response.is_success
     keys = yaml.safe_load((manifests / "release.md").read_text().partition("\n---\n")[0])
@@ -316,10 +314,8 @@ async def test_a_save_keeps_an_unavailable_guest_app_in_the_file(
     agent = await druks_db.get(Agent, file_agent["id"])
     agent.channels.append(AgentChannel(source="whatsapp", guest_apps=["missing"]))
     await druks_db.flush()
-    url = f"/api/agents/{agent.id}"
-    saved = (await client.get(url)).json()
 
-    response = await client.put(url, json={**saved, "description": "Ships."})
+    response = await client.patch(f"/api/agents/{agent.id}", json={"description": "Ships."})
 
     assert response.is_success
     keys = yaml.safe_load((manifests / "release.md").read_text().partition("\n---\n")[0])
@@ -507,11 +503,11 @@ async def test_a_save_writes_the_file_and_the_same_agent_survives_a_restart(
 ):
     path = manifests / "release.md"
     url = f"/api/agents/{file_agent['id']}"
-    response = await client.put(url, json={**file_agent, "instructions": "Check the tag."})
+    response = await client.patch(url, json={"instructions": "Check the tag."})
     assert response.json()["fileName"] == path.name
     assert path.read_text() == RELEASE.replace("Check the build.", "Check the tag.")
     # The save kept the hash of the bytes that it wrote, so the next save finds its file.
-    response = await client.put(url, json={**file_agent, "instructions": "Check the notes."})
+    response = await client.patch(url, json={"instructions": "Check the notes."})
     assert response.json()["instructions"] == "Check the notes."
     await Agent.load_files(druks_db)
     agent = await druks_db.get(Agent, file_agent["id"])
@@ -525,7 +521,7 @@ async def test_a_save_keeps_a_parent_that_no_agent_has(manifests, druks_db, clie
     await Account.get_or_create(druks_db, ADMIN)
     await Agent.load_files(druks_db)
     [child] = (await client.get("/api/agents")).json()
-    await client.put(f"/api/agents/{child['id']}", json={**child, "description": "Ships."})
+    await client.patch(f"/api/agents/{child['id']}", json={"description": "Ships."})
     assert "description: Ships.\n" in path.read_text()
     assert "parent: lead\n" in path.read_text()
 
@@ -548,8 +544,8 @@ async def test_a_save_refuses_a_file_that_changed_after_the_load(
         path.unlink()
     else:
         path.write_text(RELEASE + "\n")
-    response = await client.put(
-        f"/api/agents/{file_agent['id']}", json={**file_agent, "instructions": "Skip the build."}
+    response = await client.patch(
+        f"/api/agents/{file_agent['id']}", json={"instructions": "Skip the build."}
     )
     assert response.status_code == 422
     assert response.json()["detail"] == (
@@ -561,9 +557,7 @@ async def test_a_save_refuses_a_file_that_changed_after_the_load(
 
 
 async def test_an_agent_of_a_file_cannot_be_private(client, file_agent):
-    response = await client.put(
-        f"/api/agents/{file_agent['id']}", json={**file_agent, "isPrivate": True}
-    )
+    response = await client.patch(f"/api/agents/{file_agent['id']}", json={"isPrivate": True})
     assert response.status_code == 422
     assert "Everyone" in response.json()["detail"]
 
@@ -588,9 +582,9 @@ async def test_removing_the_file_frees_the_agent_at_the_next_start(
     path.unlink()
     await Agent.load_files(druks_db)
     admin = await Account.get_default(druks_db)
-    response = await client.put(
+    response = await client.patch(
         f"/api/agents/{file_agent['id']}",
-        json={**file_agent, "isPrivate": True, "ownerId": admin.id},
+        json={"isPrivate": True, "ownerId": admin.id},
     )
     assert response.json()["fileName"] is None
     assert response.json()["isPrivate"]
@@ -604,8 +598,8 @@ async def test_a_save_on_the_page_ends_a_circle_of_parents_that_the_files_give(
     page_agent = await client.post("/api/agents", json={**AGENT, "parentId": a_id})
     assert page_agent.status_code == 201
 
-    response = await client.put(
-        f"/api/agents/{circle_agents['b']['id']}", json={**circle_agents["b"], "parentId": a_id}
+    response = await client.patch(
+        f"/api/agents/{circle_agents['b']['id']}", json={"parentId": a_id}
     )
 
     assert response.json()["parentId"] == a_id
@@ -617,9 +611,9 @@ async def test_a_refused_save_writes_no_file(manifests, client, circle_agents):
     await client.post("/api/agents", json=AGENT)
     texts = {path.name: path.read_text() for path in manifests.glob("*.md")}
 
-    response = await client.put(
+    response = await client.patch(
         f"/api/agents/{circle_agents['b']['id']}",
-        json={**circle_agents["b"], "parentId": circle_agents["a"]["id"], "name": AGENT["name"]},
+        json={"parentId": circle_agents["a"]["id"], "name": AGENT["name"]},
     )
 
     assert response.status_code == 422

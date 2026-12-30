@@ -19,9 +19,8 @@ const agent: AgentListEntry = { id: 'agent-1', name: 'Reviewer', slug: 'reviewer
 const picture = { id: 'picture', name: 'face.png', contentType: 'image/png', size: 3, url: '/api/files/picture' }
 const settings = { updatedAt: '', defaultHarness: 'claude', defaultModel: 'anthropic/opus', defaultBilling: 'subscription' as const, defaultEffort: 'high', fastMode: false, includeApps: false, defaultTimeout: 3600 }
 
-function renderEditor(account = member, id?: string, search = '') {
+function renderEditor(account = member, id?: string, search = '', client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const location = memoryLocation({ path: id ? `/agents/${id}/edit${search}` : `/agents/new${search}`, record: true })
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rendered = render(<QueryClientProvider client={client}><Router hook={location.hook}><AgentEditorPage account={account} id={id} /></Router></QueryClientProvider>)
   return { ...rendered, location, client }
 }
@@ -206,6 +205,22 @@ it.each(['changes only its activity', 'fails'])('keeps the open editor when a la
   await act(async () => { await client.invalidateQueries({ queryKey: ['agents', agent.id] }) })
   await act(async () => { await new Promise((resolve) => setTimeout(resolve)) })
   expect(screen.getByRole('dialog', { name: 'Add skills' })).toBeTruthy()
+})
+
+it('opens the editor on a new read of the agent, never on the cached one', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } })
+  client.setQueryData(['agents', agent.id], { ...agent, name: 'Old name' })
+  renderEditor(member, agent.id, '', client)
+  expect(await screen.findByLabelText('Name')).toHaveProperty('value', agent.name)
+})
+
+it('says that the agent did not load, and does not open on the cached one', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } })
+  client.setQueryData(['agents', agent.id], { ...agent, name: 'Old name' })
+  vi.mocked(api.agent).mockRejectedValue(new Error('Server error'))
+  renderEditor(member, agent.id, '', client)
+  expect((await screen.findByRole('alert')).textContent).toContain('Could not load the agent editor.')
+  expect(screen.queryByLabelText('Name')).toBeNull()
 })
 
 it('asks before replacing edits after a draft and keeps that protection through a reload', async () => {
@@ -562,7 +577,7 @@ it('keeps the channel when its owner saves another field before it has a number'
   expect(screen.getByRole('radio', { name: /^Only you/ })).toHaveProperty('disabled', true)
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Reception' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ channels: [whatsapp] })))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, { name: 'Reception' }))
 })
 
 it('explains how to get a free Slack channel and lets an admin remove the channel', async () => {
@@ -607,7 +622,7 @@ it('warns the owner before a private save and updates the badge', async () => {
   expect(screen.getByText(/Only you can use this agent, so it has no channels/)).toBeTruthy()
   expect(screen.getByText('Unsaved change: who can use it')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ isPrivate: true, channels: [] })))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, { isPrivate: true }))
 })
 
 it('lets an admin give an agent a public number that no other agent answers', async () => {
@@ -767,32 +782,21 @@ it.each(['private', 'rename'])('saves a %s change when the billing read fails', 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New name' } })
   }
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining(
-    change === 'private' ? { isPrivate: true, channels: [] } : { name: 'New name' },
-  )))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, change === 'private' ? { isPrivate: true } : { name: 'New name' }))
 })
 
-it('drops an old draft when the saved agent changes', async () => {
-  const first = renderEditor(member, agent.id)
-  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Old draft' } })
-  first.unmount()
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, model: 'anthropic/sonnet', isPrivate: true, channels: [] })
-  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
-  renderEditor(member, agent.id)
-  expect(await screen.findByLabelText('Name')).toHaveProperty('value', agent.name)
-  expect(localStorage.length).toBe(0)
-  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New draft' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ model: 'anthropic/sonnet', isPrivate: true })))
-})
-
-it('keeps a draft when only the parent in the read changes', async () => {
+it('keeps only the changed fields of a draft when the saved agent changes', async () => {
   const first = renderEditor(member, agent.id)
   fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Draft name' } })
   first.unmount()
-  vi.mocked(api.agent).mockResolvedValue({ ...agent, parentId: 'parent' })
+  vi.mocked(api.agent).mockResolvedValue({ ...agent, description: 'Reviews every change', parentId: 'parent' })
+  const update = vi.spyOn(api, 'updateAgent').mockResolvedValue(agent)
   renderEditor(member, agent.id)
   expect(await screen.findByLabelText('Name')).toHaveProperty('value', 'Draft name')
+  expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Reviews every change')
+  expect(screen.getByText('Unsaved change: name')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, { name: 'Draft name' }))
 })
 
 it('removes a draft when edits or skill choices return to the saved values', async () => {
@@ -834,7 +838,7 @@ it('keeps the exact source through view switches and an unrelated save', async (
   expect(localStorage.length).toBe(0)
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Renamed' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, expect.objectContaining({ instructions })))
+  await waitFor(() => expect(update).toHaveBeenCalledWith(agent.id, { name: 'Renamed' }))
 })
 
 it('shows source edits as formatted text and restores the saved instructions on discard', async () => {

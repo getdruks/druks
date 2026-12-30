@@ -318,22 +318,7 @@ async def test_an_agents_message_shows_its_name_and_picture_and_the_bots_shows_n
     picture = await File.create(
         name="face.png", content_type="image/png", content=b"png", app="core", uploaded_by=ana.id
     )
-    await agent.replace(
-        druks_db,
-        editor=ana,
-        owner_id=ana.id,
-        name=agent.name,
-        description=agent.description,
-        instructions=agent.instructions,
-        skills=agent.skills,
-        services=agent.services,
-        harness=agent.harness,
-        model=agent.model,
-        is_private=agent.is_private,
-        parent_id=None,
-        channels=[],
-        picture=picture.id,
-    )
+    await agent.update(druks_db, editor=ana, picture=picture.id)
 
     await send(druks_db, card, ana, agent.id)
     await send(druks_db, card, ana, None)
@@ -872,21 +857,10 @@ async def create_agent(session, owner, name, *, is_private=False):
 
 async def bind_channel(session, agent, room_id):
     """Give the agent the channel as its owner, an admin, does on the agent's page."""
-    await agent.replace(
+    await agent.update(
         session,
         editor=await Account.get(session, id=agent.owner_id),
-        owner_id=agent.owner_id,
-        name=agent.name,
-        description=agent.description,
-        instructions=agent.instructions,
-        skills=agent.skills,
-        services=agent.services,
-        harness=agent.harness,
-        model=agent.model,
-        is_private=agent.is_private,
-        parent_id=None,
         channels=[{"source": "slack", "room_id": room_id}] if room_id else [],
-        picture=None,
     )
     await session.commit()
 

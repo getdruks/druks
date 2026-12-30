@@ -42,6 +42,10 @@ function channelAddress({ roomId, connectionId, sid }: AgentChannelInput) {
   return roomId ?? connectionId ?? sid
 }
 
+function changedFieldsOf(original: AgentDraft, draft: AgentDraft) {
+  return DRAFT_FIELDS.filter((field) => JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
+}
+
 function channelInput({ source, roomId, connectionId, instructions, guestApps }: AgentChannelInput) {
   return { source, roomId, connectionId, instructions, guestApps }
 }
@@ -60,7 +64,8 @@ function billingText(billing: AgentBilling, isPrivate: boolean, viewerId: string
 export function AgentEditorPage({ id, account }: { id?: string; account: Account }) {
   const search = useSearch()
   const sourceId = id ?? new URLSearchParams(search).get('duplicate')
-  const agentQuery = useQuery({ queryKey: ['agents', sourceId], queryFn: () => api.agent(sourceId!), enabled: Boolean(sourceId) })
+  // The editor has a read of its own that no cache keeps, so it never opens on old values.
+  const agentQuery = useQuery({ queryKey: ['agents', sourceId, 'editor'], queryFn: () => api.agent(sourceId!), enabled: Boolean(sourceId), gcTime: 0 })
   const accountsQuery = useQuery({ queryKey: ['accounts'], queryFn: api.accounts })
   const skillsQuery = useQuery({ queryKey: ['skills'], queryFn: api.skillCollections })
   const servicesQuery = useQuery({ queryKey: ['agentServices'], queryFn: api.agentServices })
@@ -138,24 +143,19 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   })
   const [savedDraft] = useState<{ original: AgentDraft; draft: AgentDraft; savedAt: string; job?: string; isDrafted?: boolean; lastFilled?: AgentDraft } | null>(() => {
     try {
-      const saved = localStorage.getItem(storageKey)
-      if (saved) {
-        const parsed = JSON.parse(saved)
-        // The parent in a read changes when the other agent changes, so it does not make a draft old.
-        const isSameAgent = JSON.stringify({ ...parsed.original, parentId: null }) === JSON.stringify({ ...original, parentId: null })
-        if ((!agent && !duplicate) || isSameAgent) return parsed
-        localStorage.removeItem(storageKey)
-      }
+      return JSON.parse(localStorage.getItem(storageKey) ?? 'null')
     } catch {
       return null
     }
-    return null
   })
-  // A kept draft takes the parent of the read, unless the person chose another one.
-  const keptParentId = savedDraft && savedDraft.draft.parentId !== savedDraft.original.parentId ? savedDraft.draft.parentId : original.parentId
-  // A kept draft cannot make the agent of a file private.
-  const keptIsPrivate = agent?.fileName ? false : (savedDraft?.draft ?? original).isPrivate
-  const [draft, setDraft] = useState<AgentDraft>({ ...original, ...savedDraft?.draft, parentId: keptParentId, isPrivate: keptIsPrivate })
+  const [draft, setDraft] = useState<AgentDraft>(() => {
+    if (!savedDraft) return original
+    // The agent can have changed since, so a kept draft gives only the fields that the person changed.
+    const kept = changedFieldsOf(savedDraft.original, savedDraft.draft).map((field) => [field, savedDraft.draft[field]])
+    const next = { ...original, ...Object.fromEntries(kept) }
+    // A kept draft cannot make the agent of a file private.
+    return agent?.fileName ? { ...next, isPrivate: false } : next
+  })
   const [lastFilled, setLastFilled] = useState(savedDraft?.lastFilled ?? original)
   const [savedAt, setSavedAt] = useState<string | null>(savedDraft?.savedAt ?? null)
   const [saving, setSaving] = useState(false)
@@ -288,8 +288,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     : checkedChoices
   const hiddenReasons = [...new Set(checkedChoices.filter((choice) => !choices.includes(choice)).map((choice) => `${choice.providerLabel} models on ${choice.harnessLabel}: ${choice.unavailableReason}`))]
   const skills = collections.flatMap((collection) => collection.skills).filter((skill) => skill.enabled)
-  const changedFields = DRAFT_FIELDS.filter((field) =>
-    JSON.stringify(draft[field]) !== JSON.stringify(original[field]))
+  const changedFields = changedFieldsOf(original, draft)
 
   function tab(name: string) {
     const params = new URLSearchParams(search)
@@ -421,7 +420,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     setError(null)
     try {
       const { ownerId, ...input } = { ...draft, picture: draft.picture?.id ?? null }
-      const saved = agent ? await api.updateAgent(agent.id, { ...input, ownerId }) : await api.createAgent(input)
+      const values = { ...input, ownerId }
+      const saved = agent ? await api.updateAgent(agent.id, Object.fromEntries(changedFields.map((field) => [field, values[field]]))) : await api.createAgent(input)
       if (!agent && preview.agentId) void chatApi.deletePreview(preview.agentId).catch(() => {})
       storeDraft(original, '', false)
       if (!agent) {

@@ -237,7 +237,10 @@ async def improve_agent_instructions(
 
 
 async def check_channels(
-    session: AsyncSession, body: schemas.AgentRequest, account: Account, agent: Agent | None = None
+    session: AsyncSession,
+    body: schemas.AgentRequest | schemas.AgentUpdateRequest,
+    account: Account,
+    agent: Agent | None = None,
 ) -> None:
     """Check each address that the save gives the agent. An address that the agent keeps
     saves as it is: the bot can have left the room since."""
@@ -274,7 +277,7 @@ async def get_agent_billing(
     account: Account = Depends(current_session_account),
 ) -> dict:
     agent = Agent(harness=harness, model=model, is_private=is_private, owner_id=owner_id)
-    await Agent.check_owner(session, owner_id=owner_id, is_private=is_private)
+    await Agent.check_access(session, owner_id=owner_id, is_private=is_private)
     if is_private and not account.can_edit(agent):
         raise PermissionDenied("Only an admin can read another owner's plan.")
     try:
@@ -512,7 +515,7 @@ async def list_agent_schedules(
     return rows
 
 
-@router.put(
+@router.patch(
     "/{agent_id}",
     response_model=schemas.AgentResponse,
     response_model_by_alias=True,
@@ -526,7 +529,9 @@ async def update_agent(
 ) -> dict:
     agent = await Agent.get_for_account(session, agent_id, account)
     await check_channels(session, body, account, agent)
-    await agent.replace(session, editor=account, **body.model_dump())
+    # ``exclude_unset`` would also drop what a channel in the body leaves out.
+    changes = body.model_dump(include=body.model_fields_set)
+    await agent.update(session, editor=account, **changes)
     parent_ids_by_agent = await Agent.list_parents(session)
     return {
         **schemas.AgentResponse.model_validate(agent).model_dump(),

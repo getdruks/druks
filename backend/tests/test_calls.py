@@ -211,7 +211,9 @@ async def test_a_save_keeps_the_link_when_only_the_instructions_change(
     channel["instructions"] = "Ask for the date."
     twilio.clear()
 
-    response = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
+    response = await druks_client.patch(
+        f"/api/agents/{phone_agent['id']}", json={"channels": phone_agent["channels"]}
+    )
 
     assert response.json()["channels"][0]["instructions"] == "Ask for the date."
     assert not twilio
@@ -220,7 +222,9 @@ async def test_a_save_keeps_the_link_when_only_the_instructions_change(
 async def save_guest_app(druks_client, phone_agent, name):
     [channel] = phone_agent["channels"]
     channel["guestApps"] = [name]
-    response = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
+    response = await druks_client.patch(
+        f"/api/agents/{phone_agent['id']}", json={"channels": phone_agent["channels"]}
+    )
     assert response.is_success
     return channel["name"]
 
@@ -249,7 +253,9 @@ async def test_a_number_skips_removed_apps_and_apps_that_lost_their_guest_fields
     _, prompt, tools = await service.get_agent(druks_db, caller)
     assert tools == ()
     assert "You have no tools here, so you can only talk." in prompt
-    response = await druks_client.put(f"/api/agents/{agent.id}", json=phone_agent)
+    response = await druks_client.patch(
+        f"/api/agents/{agent.id}", json={"channels": phone_agent["channels"]}
+    )
     assert response.json()["channels"][0]["guestApps"] == []
     assert channel.guest_apps == ["removed", "team_books"]
 
@@ -279,7 +285,9 @@ workflows:
     phone_agent["channels"].append(
         {"source": "whatsapp", "connectionId": whatsapp.id, "guestApps": ["requests"]}
     )
-    saved = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
+    saved = await druks_client.patch(
+        f"/api/agents/{phone_agent['id']}", json={"channels": phone_agent["channels"]}
+    )
     assert saved.is_success
     number = await druks_db.get(VaultSecret, phone["connectionId"])
     caller = await call(druks_db, number)
@@ -372,9 +380,8 @@ async def test_a_phone_channel_gets_its_first_number_without_an_unlink(
     unlink = AsyncMock()
     monkeypatch.setattr(CallsChannel, "unlink_number", unlink)
 
-    response = await druks_client.put(
-        f"/api/agents/{agent['id']}",
-        json={**agent, "channels": [{"source": "call", "sid": "PN1"}]},
+    response = await druks_client.patch(
+        f"/api/agents/{agent['id']}", json={"channels": [{"source": "call", "sid": "PN1"}]}
     )
 
     [channel] = response.json()["channels"]
@@ -395,7 +402,7 @@ async def test_losing_a_phone_channel_without_a_number_skips_unlink(
     if change == "delete":
         response = await druks_client.delete(url)
     else:
-        response = await druks_client.put(url, json={**agent, "channels": []})
+        response = await druks_client.patch(url, json={"channels": []})
 
     assert response.is_success
     unlink.assert_not_awaited()
@@ -407,7 +414,9 @@ async def test_replacing_the_phone_number_frees_the_first_number(
     phone_agent["channels"] = [{"source": "call", "sid": "PN2"}]
     twilio.clear()
 
-    response = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
+    response = await druks_client.patch(
+        f"/api/agents/{phone_agent['id']}", json={"channels": phone_agent["channels"]}
+    )
 
     assert response.is_success
     agent = await druks_client.get(f"/api/agents/{phone_agent['id']}")
@@ -423,7 +432,9 @@ async def test_a_save_cannot_link_a_number_twice(druks_client, twilio, phone_age
     twilio.clear()
     phone_agent["channels"] = [{"source": "call", "sid": "PN1"}]
 
-    response = await druks_client.put(f"/api/agents/{phone_agent['id']}", json=phone_agent)
+    response = await druks_client.patch(
+        f"/api/agents/{phone_agent['id']}", json={"channels": phone_agent["channels"]}
+    )
 
     assert response.status_code == 409
     assert response.json()["detail"] == "This number is already linked. Remove it first."
@@ -438,7 +449,7 @@ async def test_losing_the_phone_channel_frees_the_number(
     if change == "delete":
         response = await druks_client.delete(url)
     else:
-        response = await druks_client.put(url, json={**phone_agent, "channels": []})
+        response = await druks_client.patch(url, json={"channels": []})
 
     assert response.is_success
     assert not await Twilio.list_linked_sids(druks_db)
@@ -460,9 +471,8 @@ async def test_a_save_that_the_file_of_the_agent_refuses_links_no_number(
     [agent] = (await druks_client.get("/api/agents")).json()
     path.write_text(RELEASE + "\n")
 
-    response = await druks_client.put(
-        f"/api/agents/{agent['id']}",
-        json={**agent, "channels": [{"source": "call", "sid": "PN1"}]},
+    response = await druks_client.patch(
+        f"/api/agents/{agent['id']}", json={"channels": [{"source": "call", "sid": "PN1"}]}
     )
 
     assert response.status_code == 422

@@ -2,6 +2,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+import sqlalchemy
 from conftest import IDENTITY_HEADER, connect_anthropic_subscription, header_client
 from druks.accounts.models import Account
 from druks.agents.models import Agent, AgentChannel
@@ -37,17 +38,33 @@ async def test_only_an_admin_can_remove_the_owner_and_change_the_agent_afterward
     with header_client(tmp_path) as client:
         agent = client.post("/api/agents", json=AGENT, headers=as_member).json()
         url = f"/api/agents/{agent['id']}"
-        update = {**agent, "ownerId": None}
-        assert client.put(url, json=update, headers=as_member).status_code == 403
-        assert client.put(url, json=update, headers=as_admin).status_code == 200
+        no_owner = {"ownerId": None}
+        assert client.patch(url, json=no_owner, headers=as_member).status_code == 403
+        assert client.patch(url, json=no_owner, headers=as_admin).status_code == 200
         public = client.get(url, headers=as_member).json()
         assert public["owner"] is None
         assert public["ownerId"] is None
-        assert client.put(url, json=agent, headers=as_member).status_code == 403
-        private = client.put(url, json={**update, "isPrivate": True}, headers=as_admin)
+        update = {"ownerId": member.id}
+        assert client.patch(url, json=update, headers=as_member).status_code == 403
+        private = client.patch(url, json={"isPrivate": True}, headers=as_admin)
         assert private.status_code == 422
         assert "needs an owner" in private.json()["detail"]
-        assert client.put(url, json=agent, headers=as_admin).json()["ownerId"] == member.id
+        assert client.patch(url, json=update, headers=as_admin).json()["ownerId"] == member.id
+
+
+async def test_a_save_keeps_a_field_that_another_save_changed_after_the_read(druks_db):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    draft = AgentDraft.model_validate(AGENT)
+    agent = await Agent.create(druks_db, owner=owner, **draft.model_dump())
+    # Another person's rename lands after this read of the agent.
+    await druks_db.execute(
+        sqlalchemy.update(Agent)
+        .where(Agent.id == agent.id)
+        .values(name="Coordinator")
+        .execution_options(synchronize_session=False)
+    )
+    await agent.update(druks_db, editor=owner, description="Reviews every change.")
+    assert (agent.name, agent.description) == ("Coordinator", "Reviews every change.")
 
 
 async def test_a_private_agent_needs_an_owner_at_creation(druks_db):
@@ -88,13 +105,13 @@ async def test_only_setting_a_parent_needs_edit_rights_on_both_agents(tmp_path: 
         ).json()
         agent = client.post("/api/agents", json=AGENT, headers=headers).json()
         url = f"/api/agents/{agent['id']}"
-        update = {**agent, "parentId": parent["id"]}
-        assert client.put(url, json=update, headers=headers).status_code == 403
-        assigned = client.put(url, json=update, headers={IDENTITY_HEADER: admin.username})
+        update = {"parentId": parent["id"]}
+        assert client.patch(url, json=update, headers=headers).status_code == 403
+        assigned = client.patch(url, json=update, headers={IDENTITY_HEADER: admin.username})
         assert assigned.json()["parentId"] == parent["id"]
-        renamed = client.put(url, json={**update, "name": "Reviewer A"}, headers=headers)
+        renamed = client.patch(url, json={**update, "name": "Reviewer A"}, headers=headers)
         assert renamed.json()["parentId"] == parent["id"]
-        detached = client.put(url, json={**renamed.json(), "parentId": None}, headers=headers)
+        detached = client.patch(url, json={"parentId": None}, headers=headers)
         assert detached.json()["parentId"] is None
 
 
@@ -107,8 +124,8 @@ async def test_an_agent_cannot_be_shown_under_itself_or_at_a_second_level(tmp_pa
         assert child["parentId"] == parent["id"]
         other = client.post("/api/agents", json={**AGENT, "name": "Other"}).json()
         for agent, new_parent in ((other, other), (other, child), (parent, other)):
-            response = client.put(
-                f"/api/agents/{agent['id']}", json={**agent, "parentId": new_parent["id"]}
+            response = client.patch(
+                f"/api/agents/{agent['id']}", json={"parentId": new_parent["id"]}
             )
             assert response.status_code == 422
 
@@ -138,17 +155,17 @@ async def test_an_agent_is_under_its_parent_only_while_the_parent_has_a_row_of_i
         child = client.post("/api/agents", json={**AGENT, "parentId": parent["id"]}).json()
         parent_url = f"/api/agents/{parent['id']}"
         child_url = f"/api/agents/{child['id']}"
-        client.put(parent_url, json={**parent, "isPrivate": True})
-        alone = client.get(child_url).json()
-        assert alone["parentId"] is None
-        assert client.put(child_url, json=child).json()["parentId"] is None
-        edit = client.put(child_url, json={**alone, "description": "Check the change."})
+        client.patch(parent_url, json={"isPrivate": True})
+        assert client.get(child_url).json()["parentId"] is None
+        under_parent = client.patch(child_url, json={"parentId": parent["id"]})
+        assert under_parent.json()["parentId"] is None
+        edit = client.patch(child_url, json={"parentId": None, "description": "Check the change."})
         assert edit.status_code == 200
         other = client.post("/api/agents", json={**AGENT, "name": "Other"}).json()
-        moved = client.put(parent_url, json={**parent, "parentId": other["id"]})
+        moved = client.patch(parent_url, json={"isPrivate": False, "parentId": other["id"]})
         assert moved.json()["parentId"] == other["id"]
         assert client.get(child_url).json()["parentId"] is None
-        client.put(parent_url, json=parent)
+        client.patch(parent_url, json={"parentId": None})
         assert client.get(child_url).json()["parentId"] == parent["id"]
         client.delete(parent_url)
         assert client.get(child_url).json()["parentId"] is None
@@ -161,8 +178,8 @@ async def test_two_agents_never_name_each_other_as_parent(tmp_path: Path, druks_
         parent = client.post("/api/agents", json={**AGENT, "name": "Coordinator"}).json()
         child = client.post("/api/agents", json={**AGENT, "parentId": parent["id"]}).json()
         parent_url = f"/api/agents/{parent['id']}"
-        client.put(parent_url, json={**parent, "isPrivate": True})
-        swapped = client.put(parent_url, json={**parent, "parentId": child["id"]})
+        client.patch(parent_url, json={"isPrivate": True})
+        swapped = client.patch(parent_url, json={"isPrivate": False, "parentId": child["id"]})
         assert swapped.json()["parentId"] == child["id"]
 
 
@@ -231,9 +248,7 @@ async def test_an_owner_can_save_an_agent_while_its_phone_channel_waits(
 
     with header_client(tmp_path) as client:
         client.headers[IDENTITY_HEADER] = owner.username
-        url = f"/api/agents/{agent.id}"
-        saved = client.get(url).json()
-        response = client.put(url, json={**saved, "description": "Take bookings."})
+        response = client.patch(f"/api/agents/{agent.id}", json={"description": "Take bookings."})
 
     assert response.status_code == 200
     assert response.json()["channels"] == [
@@ -254,7 +269,7 @@ async def test_a_private_agent_cannot_wait_for_a_slack_channel(druks_client):
     )
 
     assert response.status_code == 422
-    assert response.json()["detail"] == "Only an agent for Everyone can have a Slack channel."
+    assert response.json()["detail"] == "Only an agent for Everyone can have a channel."
 
 
 async def test_a_save_cannot_clear_the_address_of_a_channel(druks_db, druks_client):
@@ -262,8 +277,8 @@ async def test_a_save_cannot_clear_the_address_of_a_channel(druks_db, druks_clie
     druks_db.add(AgentChannel(agent_id=agent["id"], source="slack", room_id="C1"))
     await druks_db.flush()
 
-    response = await druks_client.put(
-        f"/api/agents/{agent['id']}", json={**agent, "channels": [{"source": "slack"}]}
+    response = await druks_client.patch(
+        f"/api/agents/{agent['id']}", json={"channels": [{"source": "slack"}]}
     )
 
     assert response.status_code == 422
@@ -332,7 +347,7 @@ async def test_only_an_admin_can_link_a_free_number_to_a_public_agent(tmp_path: 
         )
 
     assert member.status_code == 403
-    assert private.json()["detail"] == "Only an agent for Everyone can answer a number."
+    assert private.json()["detail"] == "Only an agent for Everyone can have a channel."
 
 
 @pytest.mark.parametrize("editor", ["owner", "admin"])
@@ -353,17 +368,12 @@ async def test_private_save_needs_no_channel_and_stops_other_accounts_schedules(
             "/api/agents", json=AGENT, headers={IDENTITY_HEADER: owner.username}
         ).json()
         url = f"/api/agents/{saved['id']}"
-        update = {
-            **AGENT,
-            "ownerId": owner.id,
-            "channels": [{"source": "slack", "roomId": "C1"}],
-            "parentId": None,
-            "picture": None,
-        }
-        assert (
-            client.put(url, json=update, headers={IDENTITY_HEADER: admin.username}).status_code
-            == 200
+        with_channel = client.patch(
+            url,
+            json={"channels": [{"source": "slack", "roomId": "C1"}]},
+            headers={IDENTITY_HEADER: admin.username},
         )
+        assert with_channel.status_code == 200
         schedules = []
         for account in (owner, other):
             conversation = await Conversation.create(
@@ -385,10 +395,9 @@ async def test_private_save_needs_no_channel_and_stops_other_accounts_schedules(
         headers = {IDENTITY_HEADER: owner.username if editor == "owner" else admin.username}
         usage = client.get(f"{url}/usage", headers=headers)
         forbidden = client.get(f"{url}/usage", headers={IDENTITY_HEADER: other.username})
-        refused = client.put(url, json={**update, "isPrivate": True}, headers=headers)
-        update["channels"] = []
-        client.put(url, json=update, headers={IDENTITY_HEADER: admin.username})
-        result = client.put(url, json={**update, "isPrivate": True}, headers=headers)
+        refused = client.patch(url, json={"isPrivate": True}, headers=headers)
+        client.patch(url, json={"channels": []}, headers={IDENTITY_HEADER: admin.username})
+        result = client.patch(url, json={"isPrivate": True}, headers=headers)
         remaining = client.get(f"{url}/usage", headers={IDENTITY_HEADER: owner.username})
 
     assert usage.status_code == 200
@@ -403,7 +412,7 @@ async def test_private_save_needs_no_channel_and_stops_other_accounts_schedules(
     }
     assert forbidden.status_code == 403
     assert refused.status_code == 422
-    assert refused.json()["detail"] == "Only an agent for Everyone can have a Slack channel."
+    assert refused.json()["detail"] == "Only an agent for Everyone can have a channel."
     assert result.status_code == 200
     stopped.assert_awaited_once_with(schedules[1].schedule_name)
     assert [row["id"] for row in remaining.json()["schedules"]] == [schedules[0].id]

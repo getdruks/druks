@@ -473,7 +473,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         picture: str | None = None,
     ) -> "Agent":
         owner_id = owner.id if owner else None
-        await cls.check_owner(session, owner_id=owner_id, is_private=is_private)
+        await cls.check_access(session, owner_id=owner_id, is_private=is_private, channels=channels)
         if await cls.get_for_name(session, name):
             raise ValidationError(f"An agent named {name!r} already exists.")
         # An Agent file gives the slug. A name with no letter from a to z and no digit gives
@@ -561,53 +561,43 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 folder.write_agent_file, self.file_name, manifest
             )
 
-    async def replace(
-        self,
-        session: AsyncSession,
-        *,
-        editor: Account,
-        owner_id: str | None,
-        name: str,
-        description: str,
-        instructions: str,
-        skills: list[str],
-        services: list[str],
-        harness: str,
-        model: str,
-        is_private: bool,
-        parent_id: str | None,
-        channels: Sequence[dict],
-        picture: str | None,
-    ) -> None:
-        """Set every field. Making an agent private stops other accounts' schedules, and an
-        agent with a channel stays for Everyone. Only an admin assigns an owner or changes
-        a channel."""
+    async def update(self, session: AsyncSession, *, editor: Account, **changes) -> None:
+        """Set ``changes``. SQLAlchemy writes only the columns that change, so a save puts no
+        old value back over a newer one. Making an agent private stops other accounts'
+        schedules. Only an admin assigns an owner or changes a channel."""
         async with Agent.lock_with_folder(session, self.id):
+            owner_id = changes.get("owner_id", self.owner_id)
+            is_private = changes.get("is_private", self.is_private)
             if self.file_name and is_private:
                 raise ValidationError(
                     "This agent comes from a file on the server, so it is for Everyone."
                 )
             if owner_id != self.owner_id and not editor.is_admin:
                 raise PermissionDenied("Only an admin can change an agent's owner.")
-            await self.check_owner(session, owner_id=owner_id, is_private=is_private)
-            freed_ancestor = await self.set_parent(session, editor=editor, parent_id=parent_id)
-            becomes_private = not self.is_private and is_private
-            # The owner goes with the access: a private agent with no owner fails the next
-            # flush.
-            self.owner_id = owner_id
-            self.is_private = is_private
-            other = await Agent.get_for_name(session, name)
-            if other and other.id != self.id:
-                raise ValidationError(f"An agent named {name!r} already exists.")
-            await self.check_harness(session, harness, model)
-            await self.set_picture(session, editor=editor, picture=picture)
-            self.name = name
-            self.description = description
-            self.instructions = instructions
-            self.skills = await self.get_skills(session, skills)
-            self.services = await self.get_services(session, services)
-            self.harness = harness
-            self.model = model
+            await self.check_access(
+                session,
+                owner_id=owner_id,
+                is_private=is_private,
+                channels=changes.get("channels", self.channels),
+            )
+            if "name" in changes:
+                other = await Agent.get_for_name(session, changes["name"])
+                if other and other.id != self.id:
+                    raise ValidationError(f"An agent named {changes['name']!r} already exists.")
+            if "harness" in changes or "model" in changes:
+                harness = changes.get("harness", self.harness)
+                await self.check_harness(session, harness, changes.get("model", self.model))
+            if "skills" in changes:
+                changes["skills"] = await self.get_skills(session, changes["skills"])
+            if "services" in changes:
+                changes["services"] = await self.get_services(session, changes["services"])
+            freed_ancestor = None
+            if "parent_id" in changes:
+                freed_ancestor = await self.set_parent(
+                    session, editor=editor, parent_id=changes.pop("parent_id")
+                )
+            if "picture" in changes:
+                await self.set_picture(session, editor=editor, picture=changes.pop("picture"))
             # The files come after the last check, so that a refused save writes no file
             # and changes no phone number. Druks reads both files first, because a file
             # that changed on the server refuses the save.
@@ -616,7 +606,11 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                     await asyncio.to_thread(
                         folder.read_agent_file, agent.file_name, agent.file_hash
                     )
-            await self.set_channels(session, editor=editor, channels=channels)
+            if "channels" in changes:
+                await self.set_channels(session, editor=editor, channels=changes.pop("channels"))
+            becomes_private = is_private and not self.is_private
+            for field, value in changes.items():
+                setattr(self, field, value)
             await self.write_file(session)
             if freed_ancestor:
                 await freed_ancestor.write_file(session)
@@ -706,7 +700,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         current_owner_id = published.owner_id if published else editor.id
         if owner_id != current_owner_id and not editor.is_admin:
             raise PermissionDenied("Only an admin can change an agent's owner.")
-        await cls.check_owner(session, owner_id=owner_id, is_private=is_private)
+        await cls.check_access(session, owner_id=owner_id, is_private=is_private)
         draft = (
             conversation.agent
             if conversation
@@ -741,8 +735,16 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         return conversation
 
     @staticmethod
-    async def check_owner(session: AsyncSession, *, owner_id: str | None, is_private: bool) -> None:
-        """The owner is an operator account. A private agent has one."""
+    async def check_access(
+        session: AsyncSession,
+        *,
+        owner_id: str | None,
+        is_private: bool,
+        channels: Sequence[dict | AgentChannel] = (),
+    ) -> None:
+        """The owner is an operator account. A private agent has one, and no channel."""
+        if is_private and channels:
+            raise ValidationError("Only an agent for Everyone can have a channel.")
         if owner_id:
             owner = await session.get(Account, owner_id)
             if not owner or owner.kind != AccountKind.OPERATOR:
@@ -823,10 +825,6 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             raise PermissionDenied("Only an admin can change an agent's channels.")
         for source, values in requested.items():
             AgentChannel.check_guest_apps(values.get("guest_apps", []))
-            if self.is_private:
-                if source == ConversationSource.SLACK:
-                    raise ValidationError("Only an agent for Everyone can have a Slack channel.")
-                raise ValidationError("Only an agent for Everyone can answer a number.")
             room_id = values.get("room_id")
             connection_id = values.get("connection_id")
             has_address = room_id or connection_id or values.get("sid")
