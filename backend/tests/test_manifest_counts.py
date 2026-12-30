@@ -395,14 +395,14 @@ async def test_the_row_shows_the_number_as_a_fact_and_the_add_omits_it(
 
     async with asgi_client(mount_app_files()) as client:
         row = (await client.get(f"/api/desk_facts/pages/lead/{lead}")).json()
-        add = (await client.get("/api/desk_facts/pages/lead/add")).json()
+        listing = (await client.get("/api/desk_facts/pages/lead")).json()
 
     details, inputs = read_row_form(row)
     minutes = next(entry for entry in details["fields"] if entry["label"] == "Minutes")
     assert minutes["value"]["number"] == 12
     assert list(inputs) == ["stage"]
-    [form] = add["blocks"]
-    assert [field["name"] for field in form["fields"]] == ["company"]
+    [add] = listing["controls"]
+    assert [field["name"] for field in add["fields"]] == ["company"]
 
 
 async def test_the_metrics_of_a_row_are_first_and_details_does_not_repeat_the_number(
@@ -416,6 +416,7 @@ async def test_the_metrics_of_a_row_are_first_and_details_does_not_repeat_the_nu
     path = f"/api/lead_metrics/pages/lead/{lead}"
     async with asgi_client(mount_app_files()) as client:
         plain = (await client.get(path)).json()
+        plain_list = (await client.get("/api/lead_metrics/pages/lead")).json()
 
     app_file = app_file.replace(
         "  - name: Lead",
@@ -427,7 +428,7 @@ async def test_the_metrics_of_a_row_are_first_and_details_does_not_repeat_the_nu
     await load_records(manifests, druks_db, "lead_metrics", app_file)
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(path)).json()
-        add = (await client.get("/api/lead_metrics/pages/lead/add")).json()
+        listing = (await client.get("/api/lead_metrics/pages/lead")).json()
 
     metrics = page["blocks"].pop(0)
     assert metrics["block"] == "metrics"
@@ -443,7 +444,7 @@ async def test_the_metrics_of_a_row_are_first_and_details_does_not_repeat_the_nu
     details, _ = read_row_form(plain)
     details["fields"] = [entry for entry in details["fields"] if entry["label"] != "Minutes"]
     assert page == plain
-    assert [block["block"] for block in add["blocks"]] == ["form"]
+    assert listing["controls"] == plain_list["controls"]
 
 
 async def test_the_row_description_reads_both_counts_of_each_product(

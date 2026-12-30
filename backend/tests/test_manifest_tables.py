@@ -233,7 +233,6 @@ async def test_a_record_groups_by_link_without_app_views(manifests, declared_ser
     assert {page.route for page in app.pages()} == {
         "/",
         "/lead",
-        "/lead/add",
         "/lead/{row_id}",
         "/lead/{row_id}/contacts",
         "/contact",

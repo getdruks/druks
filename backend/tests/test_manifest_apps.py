@@ -2000,13 +2000,13 @@ async def test_a_guest_field_is_text_on_the_page_and_in_neither_form(
     pages = "/api/guest_pages/pages/shelf"
     async with asgi_client(mount_app_files()) as client:
         listing = (await client.get(pages)).json()
-        add = (await client.get(f"{pages}/add")).json()
         detail = (await client.get(f"{pages}/{row}")).json()
 
+    [add] = listing["controls"]
     headers, [cells] = read_table(listing, "shelf")
     form, inputs = read_row_form(detail)
     assert cells[headers.index("Patron")] == "call-1"
-    assert [field["name"] for field in add["blocks"][0]["fields"]] == ["code"]
+    assert [field["name"] for field in add["fields"]] == ["code"]
     assert list(inputs) == ["label"]
     [fact] = [field for field in form["fields"] if field["label"] == "Patron"]
     assert fact["value"]["text"] == "call-1"
@@ -2688,6 +2688,31 @@ async def granted_accounts(declared_services, druks_db):
     )
 
 
+async def test_the_add_dialog_offers_checkboxes_for_accounts_and_agents(
+    manifests, granted_accounts, druks_db
+):
+    workflow = """
+workflows:
+  - name: review
+    record: Channel
+    runs: {onRecordAdd: true}
+    inputs:
+      - {name: instagram}
+      - {name: reviewers, type: agent, many: true}
+    steps:
+      - {name: review, run: "true"}
+"""
+    await load_records(manifests, druks_db, "channel_add", GRANTED_ACCOUNTS + workflow)
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/channel_add/pages/channel")).json()
+
+    [add] = page["controls"]
+    _, accounts, reviewers = add["fields"]
+    assert accounts["field"] == reviewers["field"] == "multi_select"
+    assert [option["label"] for option in accounts["options"]] == ["garden", "studio"]
+
+
 async def test_the_edit_form_offers_each_granted_account_by_name(
     manifests, granted_accounts, druks_db
 ):
@@ -2992,7 +3017,7 @@ async def test_a_form_and_a_start_take_a_user_by_username_and_refuse_one_who_can
     )
 
     async with call_as(ana) as client:
-        page = (await client.get("/api/user_desk/pages/ticket/add")).json()
+        page = (await client.get("/api/user_desk/pages/ticket")).json()
         added = await client.post(f"{tickets}/add", json={"title": "Door", "owner": ana.username})
         refused = await client.post(
             f"{tickets}/add", json={"title": "Lamp", "owner": "bo@example.com"}
@@ -3002,7 +3027,8 @@ async def test_a_form_and_a_start_take_a_user_by_username_and_refuse_one_who_can
         taken = await client.post(start_path, json={"owner": "admin@example.com"})
         not_taken = await client.post(start_path, json={"owner": "bo@example.com"})
 
-    owner = page["blocks"][0]["fields"][1]
+    [add] = page["controls"]
+    owner = add["fields"][1]
     # Bo is on no team that lists the app, and an admin can use each app.
     assert (owner["field"], owner["name"]) == ("select", "owner")
     assert [option["value"] for option in owner["options"]] == [admin.username, ana.username]
@@ -3116,6 +3142,7 @@ async def test_the_add_form_uploads_a_file_and_an_edit_keeps_it_unless_it_gives_
         return druks_db.scalar(text("SELECT asset FROM file_desk_creative"))
 
     async with call_as(ana) as client:
+        listing = (await client.get("/api/file_desk/pages/creative")).json()
         add_page = (await client.get("/api/file_desk/pages/creative/add")).json()
         uploaded = await client.post(
             "/api/file_desk/uploads", files={"file": ("launch.png", b"png", "image/png")}
@@ -3134,6 +3161,8 @@ async def test_the_add_form_uploads_a_file_and_an_edit_keeps_it_unless_it_gives_
         replaced = await read_asset()
         await client.patch(f"{creatives}/{creative}/edit", json={"asset": None})
 
+    [add] = listing["controls"]
+    assert add["page"] == "add:creative"
     [form] = add_page["blocks"]
     _, edit_fields = read_row_form(page)
     assert [(field["field"], field["name"]) for field in form["fields"]] == [
@@ -4921,10 +4950,51 @@ async def test_the_run_card_of_a_task_shows_its_item_and_its_task_on_one_short_l
     ]
 
 
+async def test_the_list_opens_a_dialog_for_a_name_and_a_choice(
+    manifests, declared_services, druks_db
+):
+    posts = POSTS.replace(
+        "    runs: {onDemand: true}",
+        """    runs: {onRecordAdd: true}
+    inputs:
+      - {name: stage, choices: [new, ready], default: new, optional: true}""",
+    )
+    await load_records(manifests, druks_db, "post_dialog", posts)
+    app = get_app("post_dialog")
+    routes = {page.name: page.route for page in app.pages()}
+    assert "/article/add" not in routes.values()
+
+    async with asgi_client(mount_app_files()) as client:
+        home = (await client.get("/api/post_dialog/pages")).json()
+        [add] = home["controls"]
+        operation = app.operations()[add["operation"]]
+        added = await client.post(operation.path, json={"name": "Launch", "stage": "ready"})
+        post_id = str(added.json()["id"])
+        listing = routes[add["link"]["page"]]
+        page = (await client.get(f"/api/post_dialog/pages{listing}")).json()
+
+    assert (add["label"], add["tone"], add["operation"]) == ("Add post", "primary", "add_article")
+    name, stage = add["fields"]
+    assert (name["name"], name["field"]) == ("name", "text")
+    assert (stage["name"], stage["field"], stage["value"]) == ("stage", "select", "new")
+    [next_add] = page["controls"]
+    assert next_add == {**add, "link": None}
+    assert next_add["refresh"] == "page"
+    assert added.json()["message"] == "**Launch** added."
+    _, [row] = read_table(page, "article")
+    assert row[0] == ("Launch", "article", post_id)
+
+
 async def test_add_opens_a_page_and_returns_to_the_list_with_the_first_row(
     manifests, declared_services, druks_db
 ):
-    await load_records(manifests, druks_db, "post_new", POSTS)
+    posts = POSTS.replace(
+        "    runs: {onDemand: true}",
+        """    runs: {onRecordAdd: true}
+    inputs:
+      - {name: body, type: markdown, optional: true}""",
+    )
+    await load_records(manifests, druks_db, "post_new", posts)
     app = get_app("post_new")
     routes = {page.name: page.route for page in app.pages()}
 
@@ -4946,8 +5016,7 @@ async def test_add_opens_a_page_and_returns_to_the_list_with_the_first_row(
     assert add["tone"] == "primary"
     assert add["label"] == form_page["title"] == action["label"] == "Add post"
     assert form["layout"] == "inplace"
-    # The form asks for the title, and Druks makes the key from it.
-    assert [field["name"] for field in form["fields"]] == ["name"]
+    assert [field["name"] for field in form["fields"]] == ["name", "body"]
     assert form_page["parents"] == [action["link"]]
     [cancel] = form_page["controls"]
     assert (cancel["label"], cancel["page"]) == ("Cancel", action["link"]["page"])
@@ -5684,7 +5753,6 @@ async def test_only_records_with_a_workflow_or_an_editable_field_have_a_page(
 
     assert {page.route for page in app.pages()} == {
         "/product",
-        "/product/add",
         "/product/{row_id}",
         "/product/{row_id}/peers",
         "/peer/{row_id}",
@@ -6000,9 +6068,7 @@ async def test_a_subject_link_opens_the_generated_page_for_its_row(
     assert {name: page.route for name, page in pages.items()} == {
         "app:overview": "/",
         "list:peer": "/peer",
-        "add:peer": "/peer/add",
         "list:product": "/product",
-        "add:product": "/product/add",
         "peer": "/peer/{row_id}",
         "peer.features": "/peer/{row_id}/features",
         "product": "/product/{row_id}",
