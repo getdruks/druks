@@ -9,15 +9,7 @@ import pytest
 from calls.call import Call, get_model
 from fastapi import WebSocket
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
-from pipecat.frames.frames import (
-    BotStartedSpeakingFrame,
-    BotStoppedSpeakingFrame,
-    InputAudioRawFrame,
-    LLMContextFrame,
-    LLMFullResponseEndFrame,
-    LLMFullResponseStartFrame,
-    LLMTextFrame,
-)
+from pipecat.frames import frames
 from pipecat.pipeline.worker import PipelineWorker
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.mcp_service import MCPClient
@@ -128,9 +120,9 @@ class Model(FrameProcessor):
         self.heard = []
 
     async def say(self, text):
-        await self.push_frame(LLMFullResponseStartFrame())
-        await self.push_frame(LLMTextFrame(text))
-        await self.push_frame(LLMFullResponseEndFrame())
+        await self.push_frame(frames.LLMFullResponseStartFrame())
+        await self.push_frame(frames.LLMTextFrame(text))
+        await self.push_frame(frames.LLMFullResponseEndFrame())
 
     async def answer_tool(self, result):
         # The model answers a tool in a turn of its own, after the tool.
@@ -140,9 +132,9 @@ class Model(FrameProcessor):
 
     async def process_frame(self, frame, direction):
         await super().process_frame(frame, direction)
-        if isinstance(frame, LLMContextFrame):
+        if isinstance(frame, frames.LLMContextFrame):
             await self.say("Hello.")
-        elif isinstance(frame, InputAudioRawFrame):
+        elif isinstance(frame, frames.InputAudioRawFrame):
             self.heard.append(frame.audio)
             await self.call.end_call(SimpleNamespace(result_callback=self.answer_tool, llm=self))
         else:
@@ -201,17 +193,17 @@ def test_the_greeting_is_not_cut_off_and_the_call_ends_after_the_goodbye(monkeyp
 
             async def make_sound(audio):
                 await caller.push_frame(
-                    InputAudioRawFrame(audio=audio, sample_rate=24000, num_channels=1)
+                    frames.InputAudioRawFrame(audio=audio, sample_rate=24000, num_channels=1)
                 )
                 await asyncio.sleep(0.05)
 
             running = asyncio.create_task(call.run(websocket=None, pickup=pickup))
             await asyncio.sleep(0.2)
             await handlers["on_client_connected"](transport, None)
-            await speaker.broadcast_frame(BotStartedSpeakingFrame)
+            await speaker.broadcast_frame(frames.BotStartedSpeakingFrame)
             await asyncio.sleep(0.05)
             await make_sound(b"echo")
-            await speaker.broadcast_frame(BotStoppedSpeakingFrame)
+            await speaker.broadcast_frame(frames.BotStoppedSpeakingFrame)
             await asyncio.sleep(0.05)
             await make_sound(b"bye.")
             await asyncio.wait_for(running, timeout=5)
