@@ -82,8 +82,17 @@ from druks.notifications.buttons import decode_button
 from druks.notifications.clicks import take_choice
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.models import Notification
-from druks.notifications.services import get_rendered_ask, validate_in_app_answer
-from druks.registry import app_registry, get_workflow, service_registry
+from druks.notifications.services import (
+    get_rendered_ask,
+    validate_in_app_answer,
+)
+from druks.registry import (
+    app_registry,
+    get_workflow,
+    instruction_registry,
+    service_registry,
+    workflow_registry,
+)
 from druks.sandbox.datastructures import McpServer
 from druks.sandbox.layout import get_files_root, get_repo_root, get_work_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
@@ -1640,8 +1649,8 @@ async def poll(mailhost, position, folder):
 async def runtime(tmp_path_factory):
     """A launched engine on a database of its own, with the files above."""
     original_settings = get_settings()
-    apps = dict(app_registry._items)
-    services = dict(service_registry._items)
+    registries = (app_registry, workflow_registry, instruction_registry, service_registry)
+    found = [(registry, dict(registry._items)) for registry in registries]
     restore_apps = snapshot_apps()
     tables = set(Base.metadata.tables)
     admin = psycopg.connect(f"{PG_BASE}/postgres", autocommit=True)
@@ -1902,10 +1911,9 @@ async def runtime(tmp_path_factory):
         for name, topic in default_namespace.items():
             if steps.start_on_event in topic.receivers_for(name):
                 topic.disconnect(steps.start_on_event)
-        app_registry._items.clear()
-        app_registry._items.update(apps)
-        service_registry._items.clear()
-        service_registry._items.update(services)
+        for registry, items in found:
+            registry._items.clear()
+            registry._items.update(items)
         restore_apps()
         for name in set(Base.metadata.tables) - tables:
             Base.metadata.remove(Base.metadata.tables[name])
