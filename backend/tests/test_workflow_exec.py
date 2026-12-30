@@ -26,6 +26,8 @@ async def survey(druks_db, monkeypatch):
     box = SimpleNamespace(
         id="host-1",
         ssh_username="exedev",
+        agent_folder="",
+        work_root="/home/exedev/work",
         exec=AsyncMock(return_value=subprocess.CompletedProcess([], 1, "out", "")),
     )
     boxes = []

@@ -259,7 +259,9 @@ async def test_the_codex_wrapper_writes_its_login_around_the_placeholder(druks_d
         "https://api.openai.com/auth": {"chatgpt_account_id": "acc-1", "chatgpt_plan_type": "pro"},
         "email": "op@example.com",
     }
-    assert wrapper.index('chmod 600 "$HOME/.codex/auth.json"') < wrapper.index("codex exec")
+    assert wrapper.index(
+        'mv -f "$HOME/.codex/auth.json.$$" "$HOME/.codex/auth.json"'
+    ) < wrapper.index("codex exec")
     for secret in (tokens["access_token"], tokens["refresh_token"], tokens["id_token"]):
         assert secret not in wrapper
     assert not any(type(entry) is HomeFile for entry in invocation.credentials.home)

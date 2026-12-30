@@ -50,5 +50,11 @@ RIG_TOOLS = ("provision_rig",)
 # A rig outlives the call that asked for it by this long. The next call of the run then
 # finds it.
 RIG_LEASE_MARGIN_SECONDS = 10 * 60
+# The sandbox that the agents of a run share with the runs that it calls, by its name:
+# the id of the first run of the run that owns it.
+SHARED_SANDBOX_KEY = "sandbox:shared:{name}"
+# The id of the owner of a shared sandbox that ended. The last agent that leaves the box
+# then releases it, unless a retry of that run goes on.
+SHARED_SANDBOX_ENDED_KEY = "sandbox:shared:{name}:ended"
 # A tailcat address is "tc" and base64url text.
 TAILCAT_ADDRESS_PATTERN = re.compile(r"tc[A-Za-z0-9_-]+")

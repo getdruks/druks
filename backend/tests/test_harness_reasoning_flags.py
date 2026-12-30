@@ -355,5 +355,5 @@ async def test_claude_continues_a_session_as_a_fork_of_its_copy_on_the_box():
 
     wrapper = inv.args[2]
     copy = HomeCopy(path="work/runs/run-2/continued-session.jsonl", source=session)
-    assert copy in inv.credentials.home
+    assert inv.credentials.continued_session == copy
     assert "--resume /home/exedev/work/runs/run-2/continued-session.jsonl --fork-session" in wrapper

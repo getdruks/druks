@@ -272,4 +272,7 @@ class HomeCopy:
 class Credentials:
     """What lands in the sandbox home before the CLI runs."""
 
+    # The files that the agents of a shared box have in common. Druks writes them once.
     home: tuple[HomeFile | HomeCopy, ...] = ()
+    # The copy of the session that this call continues. Druks writes it for each call.
+    continued_session: HomeCopy | None = None

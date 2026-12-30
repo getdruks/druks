@@ -535,8 +535,12 @@ class CodexHarness(Harness):
             auth_file = _auth_file(identity).replace('"', '\\"')
             login = (
                 'mkdir -p "$HOME/.codex" && '
-                f'printf %s "{auth_file}" > "$HOME/.codex/auth.json" && '
-                'chmod 600 "$HOME/.codex/auth.json" && '
+                # An agent in the same box can read the file now, so it changes in one step.
+                f'printf %s "{auth_file}" > "$HOME/.codex/auth.json.$$" && '
+                'chmod 600 "$HOME/.codex/auth.json.$$" && '
+                '{ cmp -s "$HOME/.codex/auth.json.$$" "$HOME/.codex/auth.json" && '
+                'rm -f "$HOME/.codex/auth.json.$$" || '
+                'mv -f "$HOME/.codex/auth.json.$$" "$HOME/.codex/auth.json"; } && '
             )
         # Codex runs against its real ``~/.codex`` because CODEX_HOME re-homes
         # all home-resolved state: auth, skills, and future features. A marker
@@ -582,6 +586,8 @@ class CodexHarness(Harness):
         schema: dict[str, object],
         run_id: str,
         ssh_username: str,
+        # The directory that the agent works in. Empty for the work root of the box.
+        work_root: str = "",
         # Accepted for signature parity with ClaudeHarness; codex has no
         # plugin layer so there's nothing to skip, and it runs with full FS
         # access so it needs no per-dir grants.
@@ -604,7 +610,7 @@ class CodexHarness(Harness):
             )
             in_home = continued_copy.removeprefix(f"{get_remote_home(ssh_username)}/")
             copy = HomeCopy(in_home, self.continued_session)
-            credentials = Credentials(home=(*credentials.home, copy))
+            credentials = Credentials(home=credentials.home, continued_session=copy)
         cmd = self._build_codex_wrapper(
             ssh_username=ssh_username,
             schema=schema,
@@ -613,7 +619,7 @@ class CodexHarness(Harness):
                 *self._prompt_flags(include_apps=include_apps),
                 *self._mcp_flags(mcp_servers),
             ),
-            cwd=get_work_root(ssh_username),
+            cwd=work_root or get_work_root(ssh_username),
             identity=identity,
             hooks=hooks,
             timeout=timeout,

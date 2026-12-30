@@ -89,6 +89,10 @@ class Host:
         # The secrets that the box holds. Drukbox binds them at its creation.
         self.secrets_hash = ""
         self.secret_ref_keys: set[tuple] = set()
+        # The folder of the agent in a box that agents share. Empty in a box of one agent.
+        self.agent_folder = ""
+        # The lock for the common home files of a shared box. Empty in a box of one agent.
+        self.shared_lock = ""
         self._conn: asyncssh.SSHClientConnection | None = None
         # Concurrent first-callers can both observe ``self._conn is
         # None`` and race to create two connections, leaking one.
@@ -113,6 +117,11 @@ class Host:
     @property
     def ssh_username(self) -> str:
         return self.record.ssh_username
+
+    @property
+    def work_root(self) -> str:
+        """The directory that the agent of this handle works in."""
+        return get_work_root(self.ssh_username, self.agent_folder)
 
     async def upload_file(
         self,
@@ -203,7 +212,7 @@ class Host:
             await self.download(
                 remote=reported,
                 local=temp,
-                workspace_root=get_work_root(self.ssh_username),
+                workspace_root=self.work_root,
                 max_bytes=MAX_FILE_BYTES,
             )
             sha256 = await asyncio.to_thread(_file_sha256, temp)
@@ -292,17 +301,23 @@ class Host:
             )
 
     async def download_work_files(self, *, local: Path) -> None:
-        """Save the files that the agent wrote in the work root of the box as a tar archive at
-        ``local``: every file there but the checkouts and the folders of Druks. A box with no
+        """Save the files that the agent wrote in its work root as a tar archive at
+        ``local``: every file there but the checkouts and the folders of Druks. In a box
+        that agents share, the archive holds no file of another agent. A work root with no
         such file leaves no archive. More than ``MAX_WORK_ARCHIVE_BYTES`` of them raise
         ``SandboxDownloadError``."""
         conn = await self._ensure_conn()
-        work_root = get_work_root(self.ssh_username)
+        work_root = self.work_root
         # Git holds the state of a checkout. Druks writes the other folders for each call.
-        skipped = (get_repo_root, get_related_root, get_runs_root, get_files_root)
+        skipped = [
+            get_repo_root(self.ssh_username, self.agent_folder),
+            get_files_root(self.ssh_username, self.agent_folder),
+        ]
+        if not self.agent_folder:
+            # Only the work root of the box holds these two.
+            skipped += [get_related_root(self.ssh_username), get_runs_root(self.ssh_username)]
         excludes = " ".join(
-            f"--exclude=./{PurePosixPath(get_root(self.ssh_username)).relative_to(work_root)}"
-            for get_root in skipped
+            f"--exclude=./{PurePosixPath(root).relative_to(work_root)}" for root in skipped
         )
         local.parent.mkdir(parents=True, exist_ok=True)
         process = await conn.create_process(
@@ -340,9 +355,9 @@ class Host:
 
     async def upload_work_files(self, *, local: Path) -> None:
         """Put the files of the archive at ``local``, which ``download_work_files`` saved,
-        back in the work root of the box."""
+        back in the work root of the agent."""
         conn = await self._ensure_conn()
-        work_root = get_work_root(self.ssh_username)
+        work_root = self.work_root
         await self.exec(["mkdir", "-p", work_root], timeout=10.0)
         completed = await conn.run(
             f"tar -xmf - -C {shlex.quote(work_root)}", stdin=local, encoding=None
@@ -510,6 +525,7 @@ class Host:
             schema=schema,
             run_id=run_id,
             ssh_username=self.ssh_username,
+            work_root=self.work_root,
             include_plugins=include_plugins,
             add_dirs=add_dirs,
             extra_env=extra_env,
@@ -796,7 +812,7 @@ class Host:
 
         # Any repo the agent reads was cloned into the VM before this exec;
         # the run itself only needs a working dir.
-        cwd_resolved = cwd or get_work_root(self.ssh_username)
+        cwd_resolved = cwd or self.work_root
         await self.exec(["mkdir", "-p", cwd_resolved], timeout=10.0)
 
         return await _runner.start_exec(

@@ -686,6 +686,30 @@ async def test_the_files_of_the_agent_come_back_on_a_new_box(tmp_path, local_box
     assert (new / "table.csv").read_text() == "a,b"
 
 
+async def test_only_the_files_of_one_agent_of_a_shared_box_come_back(tmp_path, local_boxes):
+    box, use = local_boxes
+    box.agent_folder = "mine"
+    old = use("old")
+    for path, text in [
+        ("agents/mine/table.csv", "a,b"),
+        ("agents/mine/repo/src.py", "pushed"),
+        ("agents/mine/.druks-files/call-1/file-1/input.pdf", "pdf"),
+        ("agents/other/table.csv", "of another agent"),
+        ("repo/src.py", "the one clone"),
+        ("runs/call-1/stdout.jsonl", "{}"),
+    ]:
+        (old / path).parent.mkdir(parents=True, exist_ok=True)
+        (old / path).write_text(text)
+    archive = tmp_path / "artifacts" / "call-1" / "work.tar"
+
+    await box.download_work_files(local=archive)
+    new = use("new")
+    await box.upload_work_files(local=archive)
+
+    kept = sorted(str(path.relative_to(new)) for path in new.rglob("*") if path.is_file())
+    assert kept == ["agents/mine/table.csv"]
+
+
 async def test_a_box_with_no_file_of_the_agent_leaves_no_archive(tmp_path, local_boxes):
     box, use = local_boxes
     old = use("old")

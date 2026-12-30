@@ -700,7 +700,7 @@ async def test_sleep_releases_the_sandbox_and_ends_on_an_answer(
     reaped: list[str] = []
     answered: list[bool] = []
 
-    async def reap(self) -> None:
+    async def reap(self, *, is_ending: bool = False) -> None:
         reaped.append(self.workflow_id)
 
     monkeypatch.setattr(Workflow, "_reap_run", reap)
@@ -729,7 +729,7 @@ async def test_sleep_takes_an_answer_sent_while_it_releases_the_sandbox(
     releasing: list[str] = []
     answered: list[bool] = []
 
-    async def slow_reap(self) -> None:
+    async def slow_reap(self, *, is_ending: bool = False) -> None:
         releasing.append(self.workflow_id)
         while not answered:
             await asyncio.sleep(0.05)
@@ -756,7 +756,7 @@ async def test_sleep_without_a_topic_ends_after_its_seconds(
 ):
     answered: list[bool] = []
 
-    async def reap(self) -> None: ...
+    async def reap(self, *, is_ending: bool = False) -> None: ...
 
     monkeypatch.setattr(Workflow, "_reap_run", reap)
 

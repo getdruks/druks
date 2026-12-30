@@ -388,6 +388,95 @@ async def test_a_replayed_call_starts_no_browser(monkeypatch, current_run, lent_
     assert lent_browser == []
 
 
+@pytest.fixture
+def shared_boxes(monkeypatch, current_run, in_step):
+    """The run shares a sandbox. ``opened`` holds the id of each box that it opened.
+    ``lease`` gives a call its handle of the box, and its workspace. The call is of the
+    agent ``agent`` with ``skills`` on ``harness``, with the sign-in ``sign_in`` and the
+    repository ``repo``. It goes on with the call that works on ``running_host_id``."""
+    opened = []
+
+    async def provision(self, **_kwargs):
+        opened.append(f"host-{len(opened) + 1}")
+        return Host(record=SimpleNamespace(id=opened[-1], ssh_username="root"))  # type: ignore[arg-type]
+
+    @asynccontextmanager
+    async def attach(self, *, host_id):
+        yield Host(record=SimpleNamespace(id=host_id, ssh_username="root"))  # type: ignore[arg-type]
+
+    async def lease(
+        *,
+        agent="a.look",
+        harness="claude",
+        skills=("beta",),
+        sign_in=None,
+        repo="acme/site",
+        running_host_id=None,
+    ):
+        workspace = SimpleNamespace(repo=repo, prepare=AsyncMock(), prepare_folder=AsyncMock())
+        refs = []
+        if sign_in:
+            refs = [SecretRef(name="notes", secret_id=sign_in, host="notes.example")]
+        host = await current_run._lease_shared_host(
+            SimpleNamespace(harness=harness, secrets_hash="one-key", secrets={}),  # type: ignore[arg-type]
+            refs,
+            {},
+            agent=agent,
+            skills=skills,
+            include_plugins=False,
+            workspace=workspace,  # type: ignore[arg-type]
+            connections=[],
+            running_host_id=running_host_id,
+        )
+        return host, workspace
+
+    monkeypatch.setattr("druks.sandbox.client.Client.provision", provision)
+    monkeypatch.setattr("druks.sandbox.client.Client.attach", attach)
+    monkeypatch.setattr(workflows, "get_template_id", AsyncMock(return_value="tpl"))
+    monkeypatch.setattr(current_run, "_shared_sandbox", "run-1")
+    return SimpleNamespace(opened=opened, lease=lease)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"sign_in": "sign-in-of-another-account"},
+        {"skills": ("alpha",)},
+        {"repo": "acme/docs"},
+        # Claude Code and OpenCode can run on one provider key.
+        {"harness": "opencode"},
+    ],
+)
+async def test_an_agent_that_differs_from_the_shared_box_gets_none_and_the_box_stays(
+    druks_db, shared_boxes, other
+):
+    first, _ = await shared_boxes.lease()
+
+    differing, _ = await shared_boxes.lease(**other)
+    second, _ = await shared_boxes.lease(agent="a.study")
+
+    assert differing is None
+    assert (first.id, second.id, shared_boxes.opened) == ("host-1", "host-1", ["host-1"])
+    # Two agents that can work at the same time have a folder each.
+    assert first.work_root != second.work_root
+
+
+async def test_a_call_in_a_shared_box_gets_an_empty_folder_at_the_path_of_its_instruction(
+    druks_db, shared_boxes
+):
+    first, opening = await shared_boxes.lease()
+    second, following = await shared_boxes.lease()
+    # This call goes on with the call that works in the box, so its files stay.
+    going_on, kept = await shared_boxes.lease(running_host_id="host-1")
+
+    assert first.work_root == second.work_root == going_on.work_root
+    assert first.work_root.startswith("/root/work/agents/")
+    # Only the call that opens the box readies it, with its one clone.
+    assert (opening.prepare.await_count, following.prepare.await_count) == (1, 0)
+    assert (opening.prepare_folder.await_count, following.prepare_folder.await_count) == (1, 1)
+    kept.prepare_folder.assert_not_awaited()
+
+
 async def test_run_outside_workflow_raises():
     with pytest.raises(WorkflowError, match="inside a workflow"):
         await DUMMY_INSTRUCTION(repo="acme/widget")
@@ -1983,10 +2072,15 @@ def _patch_stopped_call(monkeypatch, tmp_path, current_run, *, saves_session=Tru
     return sandbox, order
 
 
+@pytest.mark.parametrize(
+    ("agent_folder", "work_root"), [("", "/root/work"), ("one", "/root/work/agents/one")]
+)
 async def test_the_call_after_a_usage_limit_gets_back_the_files_of_the_stopped_call(
-    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps, agent_folder, work_root
 ):
     sandbox, order = _patch_stopped_call(monkeypatch, tmp_path, current_run)
+    # In a box that agents share, the agent works in a folder of its own.
+    sandbox.agent_folder = agent_folder
 
     assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
 
@@ -1996,9 +2090,11 @@ async def test_the_call_after_a_usage_limit_gets_back_the_files_of_the_stopped_c
     sandbox.upload_work_files.assert_awaited_once_with(local=archive)
     # The files are back before prepare() readies the new box.
     assert order == ["prepare", "agent", "save", "put back", "prepare", "agent"]
-    assert retry.kwargs["prompt"] == (
-        f"PROMPT:dummy/agent.md:repo=None\n\n{USAGE_LIMIT_FILES_BACK_RETRY_PROMPT}"
-    )
+    # The prompt names the directory of the agent and the checkout there.
+    files_back = USAGE_LIMIT_FILES_BACK_RETRY_PROMPT.format(work_root=work_root)
+    assert retry.kwargs["prompt"] == f"PROMPT:dummy/agent.md:repo=None\n\n{files_back}"
+    assert f"wrote in {work_root} are back" in files_back
+    assert f"such as {work_root}/repo:" in files_back
 
 
 async def test_the_call_after_a_usage_limit_runs_when_the_files_do_not_come_back(

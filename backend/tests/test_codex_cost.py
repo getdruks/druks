@@ -408,7 +408,7 @@ async def _run_continued_call(tmp_path: Path, monkeypatch) -> tuple[list[str], l
         run_id="call",
         ssh_username="exedev",
     )
-    copy = invocation.credentials.home[-1]
+    copy = invocation.credentials.continued_session
     assert copy == HomeCopy("work/runs/call/continued-codex-session.jsonl", saved)
     (home / copy.path).parent.mkdir(parents=True)
     shutil.copy(saved, home / copy.path)

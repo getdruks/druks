@@ -45,6 +45,8 @@ class PiHarness(Harness):
         schema: dict[str, object],
         run_id: str,
         ssh_username: str,
+        # Accepted for signature parity: the host starts pi in this directory.
+        work_root: str = "",
         # Accepted for signature parity and dropped: pi has no plugin layer, it
         # runs with full filesystem access, and --no-skills is what keeps the
         # run hermetic.

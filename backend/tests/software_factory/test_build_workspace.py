@@ -196,6 +196,7 @@ async def test_the_github_token_reaches_the_project_siblings(druks_db, workspace
 
 class _IdentitySandbox:
     ssh_username = "exedev"
+    agent_folder = ""
 
     def __init__(self, repo_path: Path) -> None:
         self.repo_path = repo_path

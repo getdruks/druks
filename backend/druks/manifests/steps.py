@@ -171,17 +171,26 @@ class PinnedWorkspace(RepoWorkspace):
                     commit=self.commit,
                 )
         except CommitNotFoundError as error:
-            raise FatalError(
-                f"The commit {self.commit} that the workflow uses is no longer in the "
-                f"repository '{self.repo}', for example after a force push. Start the "
-                "workflow again."
-            ) from error
+            raise self._get_commit_gone_error() from error
 
     async def prepare(self) -> None:
         if self.pin["covered"] and not self.github_sign_in:
             await super().prepare()
         else:
             await self.clone()
+
+    async def prepare_folder(self) -> None:
+        try:
+            await super().prepare_folder()
+        except CommitNotFoundError as error:
+            raise self._get_commit_gone_error() from error
+
+    def _get_commit_gone_error(self) -> FatalError:
+        return FatalError(
+            f"The commit {self.commit} that the workflow uses is no longer in the "
+            f"repository '{self.repo}', for example after a force push. Start the "
+            "workflow again."
+        )
 
 
 def declare_steps(

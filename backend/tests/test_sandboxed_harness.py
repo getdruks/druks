@@ -103,7 +103,7 @@ def _fake_sandbox(run: _FakeRun) -> SimpleNamespace:
     ) -> None:
         downloads.append({"local_dir": local_dir, "extra_filenames": extra_filenames})
 
-    fake = SimpleNamespace(id="host-abc", ssh_username="root")
+    fake = SimpleNamespace(id="host-abc", ssh_username="root", work_root="/root/work")
     fake._start_instruction = _start_instruction
     fake._download_artifacts = _download_artifacts
     fake._watch_run = functools.partial(Host._watch_run, fake)
@@ -422,7 +422,7 @@ async def test_sandbox_unreachable_translates_to_harness_error(
     async def _download_artifacts(*args, **kwargs) -> None:
         downloads.append((args, kwargs))
 
-    sandbox = SimpleNamespace(id="host-abc", ssh_username="root")
+    sandbox = SimpleNamespace(id="host-abc", ssh_username="root", work_root="/root/work")
     sandbox._start_instruction = boom
     sandbox._download_artifacts = _download_artifacts
 
@@ -848,7 +848,7 @@ async def test_run_agent_carries_foreign_failures_as_harness_errors(
     """The result's error is always from the taxonomy: a foreign failure is
     wrapped unclassified, keeps its traceback via the chain, and — unlike an
     asyncssh or httpx error — survives DBOS's pickled step record."""
-    sandbox = SimpleNamespace(id="host-abc", ssh_username="root")
+    sandbox = SimpleNamespace(id="host-abc", ssh_username="root", work_root="/root/work")
     sandbox._capture_result = functools.partial(Host._capture_result, sandbox)
     original = RuntimeError("kaboom")
 
@@ -875,7 +875,7 @@ async def test_run_agent_carries_foreign_failures_as_harness_errors(
 
 
 async def test_run_agent_carries_a_taxonomy_failure_as_itself(ctx: SimpleNamespace, agent_config):
-    sandbox = SimpleNamespace(id="host-abc", ssh_username="root")
+    sandbox = SimpleNamespace(id="host-abc", ssh_username="root", work_root="/root/work")
     sandbox._capture_result = functools.partial(Host._capture_result, sandbox)
     timeout = HarnessTimeoutError("claude timed out after 60s.")
 

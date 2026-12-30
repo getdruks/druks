@@ -47,6 +47,13 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Added
 
+- **A workflow and the workflows that it calls can work in one sandbox.** A
+  workflow of an App file or a Workflow file with `sandbox: shared` gives one box
+  and one clone of its repository to its agent steps and to the agent steps of
+  each workflow that it calls with `uses`. Each agent step works in a folder and
+  a checkout of its own. An agent that the box does not fit, and each `run`
+  step, works in a box of its own. An agent step of these workflows gets no
+  browser. See "A run in its repository" in `docs/manifest-files.md`.
 - An Agent file can name channels, their instructions and the apps a guest can use.
 - A channel of an agent can wait for its address. **Channels** shows **Needs a
   number** or **Needs a Slack channel** until an admin selects one.
