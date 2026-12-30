@@ -145,6 +145,17 @@ class Channel:
         raise NotImplementedError
 
     @classmethod
+    async def update_question(
+        cls,
+        session: AsyncSession,
+        conversation: Conversation | None,
+        notification: Notification,
+    ) -> None:
+        """Show the notification's posted message as the notification is now, with its
+        inputs and its buttons."""
+        raise NotImplementedError
+
+    @classmethod
     async def show_status(
         cls,
         session: AsyncSession,

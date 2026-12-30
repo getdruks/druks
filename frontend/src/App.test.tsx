@@ -239,7 +239,7 @@ describe('Inbox', () => {
   const parkedAt = '2026-12-17T16:40:00Z'
   const post = {
     run: 'review', app: 'marketing', askedAt: parkedAt, title: 'Launch video', question: 'Approve the post',
-    subjectType: 'post', subjectId: '4', subjectLabel: 'Post', unreadNotification: null, conversationId: null,
+    subjectType: 'post', subjectId: '4', subjectLabel: 'Post', unreadNotification: null, conversationId: null, appChangedAt: null,
     parents: [{ block: 'link' as const, label: 'Posts', page: 'posts', arguments: {}, url: '', subject: null }],
   }
   const approval = {

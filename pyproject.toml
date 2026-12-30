@@ -59,6 +59,8 @@ dependencies = [
     "opentelemetry-instrumentation-sqlalchemy>=0.66b2",
     "opentelemetry-instrumentation-httpx>=0.66b2",
     "pillow>=11",
+    # The linter of the SQL that an install runs in the apps database.
+    "squawk-cli>=2.77.0",
 ]
 
 [project.urls]
@@ -140,6 +142,7 @@ ignore = ["SIM108"]
 "backend/druks/database.py" = ["TID251"]
 "backend/druks/testing.py" = ["E402", "TID251"]  # E402: the plugin sets the environment before its druks imports
 "backend/druks/models.py" = ["TID251"]
+"backend/druks/signals.py" = ["TID251"]
 "backend/druks/accounts/models.py" = ["TID251"]
 "backend/druks/durable/datastructures.py" = ["TID251"]
 "backend/druks/durable/engine.py" = ["TID251"]
@@ -198,3 +201,8 @@ exclude = ["backend/tests"]
 extraPaths = ["backend", "backend/tests", "backend/tests/druks-field_notes"]
 typeCheckingMode = "standard"
 reportAssignmentType = "warning"
+
+# No release has the calls for a host that runs a service yet
+# (czpython/drukbox-python-sdk#28).
+[tool.uv.sources]
+drukbox-python-sdk = { git = "https://github.com/czpython/drukbox-python-sdk", rev = "2a569ef53101101a6c8089fe91db7cd82752cb54" }

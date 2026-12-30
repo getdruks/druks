@@ -43,7 +43,7 @@ limits which files it reaches. With Full Dropbox access, a token reaches each
 file that the person has. An app with App folder access reaches only the folder
 `Apps/<app name>`.
 
-A Dropbox sign-in stays on the app server. Dropbox answers on two hosts, and a
+A Dropbox sign-in stays in `web`. Dropbox answers on two hosts, and a
 box sends a sign-in to one host only, so `dropbox` declares no host. The check
 refuses it in the `access` and the `secrets` of a step, and no chat sandbox gets
 it. A Python app and a [Watcher file](/manifest-files#a-watcher-file) use it.

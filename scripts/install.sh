@@ -33,6 +33,9 @@
 #   DRUKS_SKIP_PULL       set to skip the backend image pull and docker compose
 #                         pull, so DRUKS_TAG can name an image you built. Compose
 #                         still pulls the images that are missing.
+#   DRUKS_APP_SERVER      set to run the apps that do not ship with Druks in the
+#                         app server, which changes them with no restart. Later runs
+#                         keep it. Not for the docker-sbx provider.
 
 set -euo pipefail
 
@@ -154,22 +157,38 @@ main() {
   mkdir -p caddy
   fetch_from_repo deploy/caddy/Caddyfile caddy/Caddyfile
 
+  # Containers reach the host at the IPv4 gateway of Docker's bridge network.
+  # OrbStack does not use Docker's default address for it. Docker 28 and older
+  # can answer without one, and the defaults then hold.
+  BRIDGE_SUBNET="172.17.0.0/16"
+  BRIDGE_GATEWAY=""
+  while read -r SUBNET GATEWAY; do
+    if [[ "$SUBNET" == *.*.*.*/* ]]; then
+      BRIDGE_SUBNET="$SUBNET"
+      BRIDGE_GATEWAY="$GATEWAY"
+    fi
+  done < <(docker network inspect bridge --format '{{range .IPAM.Config}}{{println .Subnet .Gateway}}{{end}}')
+
+  # The access rules of Postgres. The app server is the one login that connects from
+  # the bridge. Postgres runs as a user of its own and does not start when it
+  # cannot read the file.
+  echo "→ fetching deploy/postgres/pg_hba.conf from $REPO@$REF"
+  mkdir -p postgres
+  fetch_from_repo deploy/postgres/pg_hba.conf postgres/pg_hba.conf
+  echo "host druks_apps druks_apps_server $BRIDGE_SUBNET scram-sha-256" >> postgres/pg_hba.conf
+  chmod 0755 postgres
+  chmod 0644 postgres/pg_hba.conf
+
   BACKEND_IMAGE="ghcr.io/getdruks/druks:$IMAGE_TAG"
   if [ -z "$SKIP_PULL" ]; then
     echo "→ pulling $BACKEND_IMAGE"
     docker pull -q "$BACKEND_IMAGE" >/dev/null
   fi
 
-  # Sandbox containers reach the host at the IPv4 gateway of Docker's bridge
-  # network. OrbStack does not use Docker's default address for it. Docker 28
-  # and older can answer without one, and setup then writes the default.
+  # Without a gateway, setup writes the default.
   SETUP_ARGS=(--provider "$PROVIDER" --home "$HOME")
-  if [ "$PROVIDER" = "docker" ] && [ ! -f druks.toml ]; then
-    for GATEWAY in $(docker network inspect bridge --format '{{range .IPAM.Config}}{{println .Gateway}}{{end}}'); do
-      if [[ "$GATEWAY" == *.*.*.* ]]; then
-        SETUP_ARGS+=(--set "sandbox.proxy_url=http://$GATEWAY:8880")
-      fi
-    done
+  if [ "$PROVIDER" = "docker" ] && [ ! -f druks.toml ] && [ -n "$BRIDGE_GATEWAY" ]; then
+    SETUP_ARGS+=(--set "sandbox.proxy_url=http://$BRIDGE_GATEWAY:8880")
   fi
 
   # TOML setup and .env render. ``druks setup`` decides the required values:
@@ -223,6 +242,21 @@ main() {
   else
     set_env_var DRUKS_DOCKER_GID "$(stat -c '%g' /var/run/docker.sock)"
   fi
+
+  # The app server runs the image of web. A run with DRUKS_APP_SERVER turns it on, and each
+  # later run moves it to the image of that run. docker-sbx has no secrets proxy,
+  # which the app server needs. A tag such as latest can name another image tomorrow, so the
+  # setting holds the digest, or the id of an image that no registry has. Druks starts a
+  # new app server when the setting changes. Postgres listens on the bridge only for the app server.
+  APPS_DATABASE_HOST=""
+  if [ "$PROVIDER" != "docker-sbx" ] \
+    && { [ -n "${DRUKS_APP_SERVER:-}" ] || grep -q '^DRUKS_APP_SERVER_IMAGE=.' .env; }; then
+    APP_SERVER_IMAGE=$(docker image inspect "$BACKEND_IMAGE" \
+      --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')
+    set_env_var DRUKS_APP_SERVER_IMAGE "$APP_SERVER_IMAGE"
+    APPS_DATABASE_HOST="${BRIDGE_GATEWAY:-172.17.0.1}"
+  fi
+  set_env_var DRUKS_APPS_DATABASE_HOST "$APPS_DATABASE_HOST"
 
   # Shape selection, written to .env. After that, `docker compose` in this
   # directory starts the services of the shape. The `hosted` profile adds the
@@ -307,6 +341,8 @@ main() {
 
   echo "→ docker compose up -d"
   docker compose up -d
+  # A Postgres that kept running still uses the old access rules.
+  docker compose exec -T postgres psql -U "$PG_USER" -d postgres -qtc "SELECT pg_reload_conf()" >/dev/null
 
   # drukbox pulls the sandbox image inside the request that creates a
   # template. A first pull can take longer than that request may. If this

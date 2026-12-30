@@ -41,3 +41,11 @@ class FileRecord(Base, Uuid7Pk):
             return set()
         statement = select(cls.id).where(cls.id.in_(ids), cls.deleted_at.is_not(None))
         return set(await session.scalars(statement))
+
+    @classmethod
+    async def get_deletion_times(cls, session: AsyncSession, app: str) -> dict[str, str]:
+        """When someone deleted each deleted file of ``app``, by the id of the file."""
+        statement = select(cls.id, cls.deleted_at).where(
+            cls.app == app, cls.deleted_at.is_not(None)
+        )
+        return {id: deleted_at.isoformat() for id, deleted_at in await session.execute(statement)}

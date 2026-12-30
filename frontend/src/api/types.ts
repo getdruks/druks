@@ -52,7 +52,12 @@ interface InboxLesson {
   replaces: string[]
 }
 
-export type NeedsYouItem = InboxNotice | InboxLesson | (WorkflowQuestion & { question: string; conversationId: string | null }) | {
+export type NeedsYouItem = InboxNotice | InboxLesson | (WorkflowQuestion & {
+  question: string
+  conversationId: string | null
+  /** When an install changed the code of the app, if that was after the question. */
+  appChangedAt: string | null
+}) | {
   id: string
   conversation: string
   askedAt: string
@@ -317,6 +322,8 @@ export interface InputRequest {
   context?: string | Block[]
   /** The reply fields that the gate declares. */
   reply_fields?: string[]
+  /** When an install changed the code of the app, if that was after the question. */
+  app_changed_at?: string
 }
 
 // The output of a call that the shell shows inside an in-app review.
@@ -922,6 +929,8 @@ export interface WorkflowDetail extends WorkflowRow {
   currentSteps: Record<string, string>
   /** The Step files that its steps use, by name. */
   stepFiles: string[]
+  /** As in ``WorkflowCheck``, for a delete of the file. */
+  otherChangedFiles: ChangedFile[] | null
   results: Record<string, string>
   changedAt: string | null
   nextRuns: string[]
@@ -1034,7 +1043,14 @@ export interface WorkflowCheck {
   timezone?: string
   // Each watcher of a service that the file replaces, because it has its name or its event.
   replacedWatchers: string[]
+  // With an app server, a save installs the folder at once: the other changed files that it
+  // puts in use too. Without one, a save waits for the next start of Druks.
+  otherChangedFiles?: ChangedFile[] | null
 }
+
+/** A file of the manifests folder that the app server does not run as the folder holds it.
+ * ``kind`` is null for a file that is gone. */
+export interface ChangedFile { file: string, kind: string | null }
 
 // The open gate of a parked run. ``parkedAt`` names the exact question. The answer
 // sends it back unchanged.
@@ -1048,6 +1064,8 @@ export interface Gate {
 
 export interface GateAnswer {
   parkedAt: string
+  /** The ``app_changed_at`` of the ask that the person read. */
+  appChangedAt?: string
   control: string
   answers: Record<string, string>
   edits?: Record<string, string>

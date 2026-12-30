@@ -33,6 +33,7 @@ from druks.services.constants import STOPPED_PREFIX
 from druks.services.exceptions import (
     OauthExchangeError,
     OauthRefreshError,
+    ServiceAddressError,
     ServiceConnectError,
     ServiceNotConnectedError,
     ServiceStoppedError,
@@ -1025,7 +1026,7 @@ def test_a_failed_callback_logs_its_reason_without_the_code_or_the_state(
         page = client.get("/api/oauth/callback", params={"state": "stale-s", "code": "secret-c"})
 
     assert page.status_code == 400
-    [record] = [record for record in caplog.records if record.name == "druks.api.server"]
+    [record] = [record for record in caplog.records if record.name == "druks.api.errors"]
     assert record.getMessage() == (
         "oauth page failure: 400 /api/oauth/callback: OAuth exchange for 'oauth' failed: "
         "unknown or expired state; start the connect flow again. Connect it again."
@@ -1987,6 +1988,23 @@ async def test_only_a_401_means_the_key_stopped(status, monkeypatch):
     with pytest.raises(ServiceConnectError) as caught, client.connecting():
         await client.send("GET", "/")
     assert (type(caught.value) is ServiceStoppedError) == (status == 401)
+
+
+@pytest.mark.parametrize("path", [".example.com/", "@example.com/", ":8443/"])
+async def test_a_path_cannot_send_the_key_to_another_address(path, monkeypatch):
+    client = ServiceClient()
+    client.name = "Acme"
+    client.headers = {"X-Key": "secret"}
+    client.url = "https://acme.test"
+    send = AsyncMock(return_value=httpx.Response(200))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+
+    with pytest.raises(ServiceAddressError, match="does not lead to https://acme.test"):
+        await client.request("GET", path)
+
+    assert not send.called
+    # A client can send to its own URL with no path.
+    await client.send("GET", "")
 
 
 async def test_a_removed_github_app_updates_the_card(druks_db, monkeypatch, tmp_path):

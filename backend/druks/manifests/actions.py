@@ -39,6 +39,9 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
+from druks.app_server.calls import current_route_call
+from druks.app_server.replay import get_app_server_call, get_core_refusal
+from druks.app_server.schemas import AgentCopy
 from druks.apps import App
 from druks.chat.bots.dependencies import get_bot_user
 from druks.chat.dependencies import current_conversation
@@ -252,6 +255,39 @@ def list_start_entries(
             )
         )
     return entries
+
+
+def get_checked_values(app: type[App] | None) -> dict[str, dict[str, dict]]:
+    """The values that only core can check, in the body of each action of the App file of
+    ``app``, by operation and by name: a repository, a sign-in, a user and a file. With no
+    ``app``, those of the Workflow files."""
+    entries = {}
+    if not app:
+        for _, manifest in list_workflow_files():
+            entries[get_start_operation(manifest)] = list_start_entries(manifest, {})
+    elif app.has_app_file:
+        records = {record.name: record for record in app.manifest.records}
+        for record in app.manifest.records:
+            entries[get_record_operation("add", record)] = list_add_entries(
+                record, app.manifest, records
+            )
+            entries[get_record_operation("edit", record)] = list_edit_entries(record, records)
+        for workflow in app.manifest.workflows:
+            entries[get_start_operation(workflow)] = list_start_entries(workflow, records)
+    services = {service.slug for service in registry.service_registry.declared()}
+    types = {"repository", "user", "file"} | services
+    return {
+        operation: {
+            entry.name: {
+                "type": entry.declaration.type,
+                "many": entry.declaration.many,
+                "default": entry.default,
+            }
+            for entry in given
+            if entry.declaration.type in types
+        }
+        for operation, given in entries.items()
+    }
 
 
 def get_body_field(entry: BodyEntry, records: dict[str, spec.Record]) -> tuple:
@@ -906,19 +942,14 @@ async def check_start(
     check. Give the inputs of the start: ``given`` with the ID of each account, as
     ``check_granted_accounts`` gives it."""
     manifest = listener.manifest
-    fields = listener.records[manifest.record].fields if manifest.record else []
     # A Workflow file has no app.
     app = registry.get_app(listener.app) if listener.app else None
     try:
         values = listener._run_input_model.model_validate(given)
-        for entry in manifest.inputs:
-            value = given.get(entry.name)
-            if value:
-                kind = spec.find_declaration(entry, fields).type
-                if kind == "user":
-                    await get_user(session, app, entry.name, value)
-                elif kind == "file":
-                    await get_file(session, app, entry.name, value)
+        # The app server has only copies. Core checks the users and the files at the start.
+        if not get_app_server_call():
+            await check_users_and_files(session, app, get_checked_inputs(listener), given)
+        fields = listener.records[manifest.record].fields if manifest.record else []
         declarations = [spec.find_declaration(entry, fields) for entry in manifest.inputs]
         inputs = await check_granted_accounts(declarations, given)
         needs = await list_empty_needs(
@@ -939,6 +970,29 @@ async def check_start(
     if needs:
         raise StartRefusedError(f"empty needs {', '.join(needs)}", needs)
     return inputs
+
+
+def get_checked_inputs(listener: type[Workflow]) -> dict[str, str]:
+    """The type of each input of ``listener``, the workflow of a file, that names a user, a
+    file or a sign-in, by the name of the input."""
+    manifest = listener.manifest
+    fields = listener.records[manifest.record].fields if manifest.record else []
+    types = {entry.name: spec.find_declaration(entry, fields).type for entry in manifest.inputs}
+    checked = {"user", "file"} | {service.slug for service in registry.service_registry.declared()}
+    return {name: type_ for name, type_ in types.items() if type_ in checked}
+
+
+async def check_users_and_files(
+    session: AsyncSession, app: type[App] | None, types: dict[str, str], given: dict
+) -> None:
+    """Refuse ``given``, the inputs of a start, when one names a user who cannot use ``app``
+    or a file that ``app`` does not have. ``types`` holds the type of each input to check, and
+    this leaves out each other type."""
+    checks = {"user": get_user, "file": get_file}
+    for name, type_ in types.items():
+        check = checks.get(type_)
+        if check and (value := given.get(name)):
+            await check(session, app, name, value)
 
 
 def is_empty_need(value) -> bool:
@@ -1144,19 +1198,27 @@ async def set_timers(
             # compares its time with the row, so it takes the time that the row holds.
             time = await session.scalar(select(table.c[schedule]).where(table.c.id == row_id))
             if time and time > now:
-                instant = time.astimezone(UTC)
+                timer = {"row_id": row_id, "time": time.astimezone(UTC).isoformat()}
                 kind = f"{app}.{workflow.name}"
-                options: EnqueueOptions = {
-                    "workflow_name": constants.TIMER_WORKFLOW,
-                    "queue_name": TASK_QUEUE,
-                    "workflow_id": (
-                        f"{constants.TIMER_WORKFLOW}:{kind}:{row_id}:{instant.isoformat()}"
-                    ),
-                    "delay_seconds": (instant - now).total_seconds(),
-                }
-                await enqueue_in_transaction(
-                    session, options, kind, row_id, instant.isoformat(), current_account_id.get()
-                )
+                if call := get_app_server_call():
+                    await call.save_action(session, "timer", kind, **timer)
+                else:
+                    await enqueue_timer(session, kind, account_id=current_account_id.get(), **timer)
+
+
+async def enqueue_timer(
+    session: AsyncSession, kind: str, *, row_id: int, time: str, account_id: str | None
+) -> None:
+    """Set the timer of the workflow ``kind`` on a row, as ``set_timers`` says. ``time`` is
+    an ISO time in UTC. A time that passed runs at once."""
+    delay = datetime.fromisoformat(time) - datetime.now(UTC)
+    options: EnqueueOptions = {
+        "workflow_name": constants.TIMER_WORKFLOW,
+        "queue_name": TASK_QUEUE,
+        "workflow_id": f"{constants.TIMER_WORKFLOW}:{kind}:{row_id}:{time}",
+        "delay_seconds": max(delay.total_seconds(), 0),
+    }
+    await enqueue_in_transaction(session, options, kind, row_id, time, account_id)
 
 
 def get_owner_changes(
@@ -1270,7 +1332,10 @@ async def check_repositories(values: dict, declarations: dict[str, spec.Entry]) 
     gives the part that types each name. GitHub answers the name in its own case, and the
     new name of a renamed repository, so a row keeps the name that the events of GitHub
     carry. A repository that GitHub does not find is a 422, and each other answer of
-    GitHub is a 502, so the action writes nothing and starts nothing."""
+    GitHub is a 502, so the action writes nothing and starts nothing. Core checked the
+    values before a route of the app server."""
+    if current_route_call.get():
+        return values
     checked = dict(values)
     for name, declaration in declarations.items():
         # The edit leaves out the fields that it does not change, and null empties one.
@@ -1303,7 +1368,10 @@ async def check_sign_ins(
     """``values`` with the id of a sign-in in place of each value typed with a service.
     ``declarations`` gives the part that types each name. A person gives the login of one
     of their own sign-ins, so nobody names the sign-in of another person.
-    A value that names none is a 422 that lists the sign-ins of the caller."""
+    A value that names none is a 422 that lists the sign-ins of the caller. Core checked the
+    values before a route of the app server."""
+    if current_route_call.get():
+        return values
     services = registry.service_registry.list_sign_in_services()
     checked = dict(values)
     for name, declaration in declarations.items():
@@ -1414,6 +1482,14 @@ async def check_granted_accounts(declarations: abc.Iterable[spec.Entry], values:
     return checked
 
 
+async def list_public_agents(session: AsyncSession) -> abc.Sequence[Agent | AgentCopy]:
+    """The agents that a field of the type ``agent`` can hold. Core sends them to the app server
+    with each call."""
+    if call := get_app_server_call():
+        return call.agents
+    return await Agent.list_public(session)
+
+
 async def check_agents(session: AsyncSession, record: spec.Record, row: dict) -> None:
     """Refuse ``row``, the values that a save gives a row of ``record``, when a field of
     the type ``agent`` holds a slug that is not the slug of a public agent."""
@@ -1427,7 +1503,7 @@ async def check_agents(session: AsyncSession, record: spec.Record, row: dict) ->
             # ast-grep-ignore: rule-2
             field_by_slug |= {slug: field.name for slug in slugs if slug is not None}
     if field_by_slug:
-        public_slugs = {agent.slug for agent in await Agent.list_public(session)}
+        public_slugs = {agent.slug for agent in await list_public_agents(session)}
         for slug, name in field_by_slug.items():
             if slug not in public_slugs:
                 raise HTTPException(
@@ -1511,7 +1587,10 @@ async def get_user(
     session: AsyncSession, app: type[App] | None, name: str, username: str
 ) -> Account:
     """The account of the user ``username``, which the ``user`` value ``name`` gives. A
-    username of no account that signs in, and a user who cannot use ``app``, is a 422."""
+    username of no account that signs in, and a user who cannot use ``app``, is a 422. The
+    app server has no teams. Core checked the user of a route or of a step before."""
+    if refusal := get_core_refusal("user", name, username):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, refusal)
     account = await Account.get_for_username(session, username)
     if not account or account.kind != AccountKind.OPERATOR:
         raise HTTPException(
@@ -1519,7 +1598,7 @@ async def get_user(
             f"'{name}' gives the username '{username}', and no user of Druks has it. Give "
             "the username of a user who can use the app.",
         )
-    if app and not await account.can_use_app(app):
+    if app and not get_app_server_call() and not await account.can_use_app(app):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"'{name}' gives the user '{account.username}', who cannot use the app "
@@ -1533,6 +1612,8 @@ async def get_file(session: AsyncSession, app: type[App], name: str, file_id: st
     """The file ``file_id``, which the ``file`` value ``name`` gives. A file of another app
     and a file that someone deleted are a 422, so a value names only a file that a person
     of ``app`` can open."""
+    if refusal := get_core_refusal("file", name, file_id):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, refusal)
     stored = await session.get(FileRecord, file_id)
     if not stored or stored.deleted_at or stored.app != app.name:
         raise HTTPException(

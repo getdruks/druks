@@ -5,7 +5,7 @@ from druks.settings import load_settings
 
 from .client import GmailClient
 
-# The verbs of a Python app on the app server (draft, send, archive) fit under
+# The verbs of a Python app in web (draft, send, archive) fit under
 # modify, and the app narrows the token of its sandbox to readonly. Both ride the
 # consent so a narrowed token ask validates as a subset of the grant — Google nests
 # readonly under modify, but the platform checks scope strings, not Google semantics.

@@ -12,13 +12,12 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from conftest import bind_ambient_session, set_endpoint
+from conftest import bind_ambient_session, change_app_file_tables, set_endpoint
 from druks.accounts.models import Account
 from druks.apps.loader import load_installed_apps
 from druks.manifests import loader
 from druks.manifests.check import check_manifests
 from druks.manifests.steps import take_event
-from druks.manifests.tables import change_file_tables
 from druks.registry import get_workflow, service_registry
 from druks.services.exceptions import (
     OauthExchangeError,
@@ -432,7 +431,7 @@ workflows:
     outputs: [{name: url}]
 """)
     load_installed_apps()
-    await (await druks_db.connection()).run_sync(change_file_tables)
+    await (await druks_db.connection()).run_sync(change_app_file_tables)
     await sign_in(druks_client, notion_api)
     owner = await Account.get_default(druks_db)
     [connection] = await public_connection.list_for_account(owner)

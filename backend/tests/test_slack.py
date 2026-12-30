@@ -50,7 +50,7 @@ from druks.testing import asgi_client, configure_app_for_test, make_settings, se
 from druks.webhooks.router import match_webhook
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from slack_sdk.errors import SlackApiError
+from slack_sdk.errors import SlackApiError, SlackRequestError
 from slack_sdk.http_retry import BackoffRetryIntervalCalculator
 
 SLACK_AUDIENCE = Audience.service("slack")
@@ -2089,3 +2089,10 @@ async def test_the_client_lists_the_channels_of_a_slack_user(monkeypatch):
 
     assert channels == [ENG]
     assert asked == [("users.conversations", ANA)]
+
+
+async def test_the_token_downloads_only_from_slack():
+    client = SlackClient(token="xoxb-1")
+
+    with pytest.raises(SlackRequestError, match="does not lead to https://files.slack.com/"):
+        await client.download("https://files.slack.com.example.com/F1/plan.pdf")

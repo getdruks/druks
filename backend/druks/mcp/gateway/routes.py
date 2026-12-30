@@ -34,7 +34,8 @@ async def get_gate(
     """A parked run's open gate: the ask, a bounded artifact chunk, and
     parkedAt. Echo parkedAt unchanged to answer_gate. ask.presentation is
     in_app when answer_gate takes this gate. A person answers an external ask at
-    ask.url. ask.label says what it waits for. Do not call answer_gate on it. Report
+    ask.url. ask.app_changed_at says that the app changed since this question: tell the
+    person. ask.label says what it waits for. Do not call answer_gate on it. Report
     where a person answers it instead."""
     return await services.get_gate(session, run)
 
@@ -56,6 +57,7 @@ async def get_gate(
         ),
         RunNotFound("run-123"),
         gate_errors.GateRoundStale("run-123"),
+        gate_errors.GateAppChanged(),
         gate_errors.GateNotOpen("run-123"),
         gate_errors.GateNotAnswerable("run-123"),
     ),
@@ -66,14 +68,16 @@ async def answer_gate(
     body: schemas.AnswerGateRequest,
 ) -> schemas.GateAnswerResponse:
     """Answer the gate that get_gate showed, and resume the run. parkedAt must echo
-    get_gate's value unchanged. A second answer to the same parkedAt reports
-    already_answered. request_changes needs a note when its control in get_gate's ask has
-    note_required."""
+    get_gate's value unchanged. When the ask has app_changed_at, the app changed after the
+    question: echo it as appChangedAt, or Druks refuses the answer. A second answer to the
+    same parkedAt reports already_answered. request_changes needs a note when its control in
+    get_gate's ask has note_required."""
     return await services.answer_gate(
         session,
         run,
         current_account_id.get(),
         parked_at=body.parked_at,
+        app_changed_at=body.app_changed_at,
         control=body.control,
         answers=body.answers,
         edits=body.edits,

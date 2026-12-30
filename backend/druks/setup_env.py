@@ -28,6 +28,8 @@ _COMPOSE_ENV_KEYS = (
     "COMPOSE_FILE",
     "COMPOSE_PROFILES",
     "DRUKS_SBX_HOME",
+    "DRUKS_APPS_DATABASE_HOST",
+    "DRUKS_APP_SERVER_IMAGE",
 )
 _ENV_KEY_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 

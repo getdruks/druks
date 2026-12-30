@@ -286,6 +286,10 @@ def make_settings(tmp_path: Path, **overrides: object) -> Settings:
     defaults = {
         "data_dir": tmp_path,
         "database_url": TEST_DATABASE_URL,
+        # A name of the test, so no test reads the apps database of a development server.
+        "apps_database_url": make_url(TEST_DATABASE_URL)
+        .set(database=worker_name("druks_test_apps"))
+        .render_as_string(hide_password=False),
         # The process key: secrets that a test stored stay readable after a swap.
         "secrets_key": os.environ["DRUKS_SECRETS_KEY"],
         "redis_url": TEST_REDIS_URL,

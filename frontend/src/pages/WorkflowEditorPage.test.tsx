@@ -86,6 +86,17 @@ describe('WorkflowEditorPage', () => {
     expect(update).toHaveBeenCalledWith('scan.yaml', expected, SAVED.changedAt)
   })
 
+  it('says that a save goes live at once with an app server, and names the other changed files', async () => {
+    vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: SAMPLE })
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({ ...VALID, otherChangedFiles: [{ file: 'mail.yaml', kind: 'Workflow' }, { file: 'jotter.yaml', kind: 'App' }] })
+    renderEditor(<WorkflowEditPage />, '/workflows/edit?file=scan.yaml')
+
+    expect(await screen.findByText(
+      'Ready to save. Druks runs the change at once and cancels the live runs of this workflow. '
+      + 'Druks also uses these changed files at once: mail.yaml and jotter.yaml. A changed App file can change its tables.',
+    )).toBeTruthy()
+  })
+
   it('opens the step and marks the field that the check names', async () => {
     vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: SAMPLE })
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({

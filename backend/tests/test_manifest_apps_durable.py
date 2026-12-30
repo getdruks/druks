@@ -6,7 +6,6 @@ import os
 import shutil
 import subprocess
 import sys
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import wraps
 from importlib import import_module
@@ -20,12 +19,14 @@ import httpx
 import psycopg
 import pytest
 import pytest_asyncio
-from blinker import signal
+from blinker import default_namespace, signal
 from conftest import (
     PINNED,
     Answer,
+    answering,
     connect_provider,
     connect_service,
+    fake_hosts,
     hide_row,
     install_service,
     make_agent_result,
@@ -81,11 +82,18 @@ from druks.notifications.buttons import decode_button
 from druks.notifications.clicks import take_choice
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.models import Notification
-from druks.notifications.services import get_rendered_ask, validate_in_app_answer
-from druks.registry import app_registry, get_workflow, service_registry
+from druks.notifications.services import (
+    get_rendered_ask,
+    validate_in_app_answer,
+)
+from druks.registry import (
+    app_registry,
+    get_workflow,
+    instruction_registry,
+    service_registry,
+    workflow_registry,
+)
 from druks.sandbox.datastructures import McpServer
-from druks.sandbox.exceptions import SandboxDownloadError
-from druks.sandbox.host import Host
 from druks.sandbox.layout import get_files_root, get_repo_root, get_work_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.sandbox.routes import router as secrets_router
@@ -1663,8 +1671,8 @@ async def poll(mailhost, position, folder):
 async def runtime(tmp_path_factory):
     """A launched engine on a database of its own, with the files above."""
     original_settings = get_settings()
-    apps = dict(app_registry._items)
-    services = dict(service_registry._items)
+    registries = (app_registry, workflow_registry, instruction_registry, service_registry)
+    found = [(registry, dict(registry._items)) for registry in registries]
     restore_apps = snapshot_apps()
     tables = set(Base.metadata.tables)
     admin = psycopg.connect(f"{PG_BASE}/postgres", autocommit=True)
@@ -1734,6 +1742,7 @@ async def runtime(tmp_path_factory):
             REPLY_WORKFLOW_FILE.replace("NAME", name).replace("CALL", call)
         )
     shutil.copy(Path(__file__).parent / "vendor-review.yaml", data_dir / "manifests")
+    shutil.copy(Path(__file__).parent / "bulletin.yaml", data_dir / "manifests")
     shutil.copy(Path(__file__).parent / "mailgun.yaml", data_dir / "manifests")
     restore_webhooks = snapshot_webhooks()
 
@@ -1866,6 +1875,8 @@ async def runtime(tmp_path_factory):
         )
     )
     loader.load_installed_apps()
+    # DBOS takes the workflow of the package of Bulletin only before it starts.
+    app_registry.get("bulletin").discover()
     workflow = get_workflow("run_peers.score_peer")
 
     class Relay(Workflow):
@@ -1946,14 +1957,19 @@ async def runtime(tmp_path_factory):
         await engine.dispose()
         configure_settings(original_settings)
         restore_webhooks()
-        app_registry._items.clear()
-        app_registry._items.update(apps)
-        service_registry._items.clear()
-        service_registry._items.update(services)
+        # Else a watcher of a later module finds a file that takes its event.
+        for name, topic in default_namespace.items():
+            if steps.start_on_event in topic.receivers_for(name):
+                topic.disconnect(steps.start_on_event)
+        for registry, items in found:
+            registry._items.clear()
+            registry._items.update(items)
         restore_apps()
         for name in set(Base.metadata.tables) - tables:
             Base.metadata.remove(Base.metadata.tables[name])
-        for name in [name for name in sys.modules if name.startswith("druks_manifest_")]:
+        for name in [
+            name for name in sys.modules if name.startswith(("druks_manifest_", "bulletin_code"))
+        ]:
             del sys.modules[name]
 
 
@@ -1981,65 +1997,9 @@ async def wait_for_the_state(engine, run_id, state):
 
 @pytest_asyncio.fixture(loop_scope="module")
 async def box(runtime, monkeypatch):
-    """The fake boxes of a run. A test gives it what its scripts, as ``script``, and its
-    agent answer. Each box that a run asks for is a new one, ``host-1`` and up. ``log``
-    holds when each box started, ran an agent, gave Druks a file and was released.
-    ``secrets`` holds the entries that each box started with. ``checkouts`` holds each git
-    command of a clone, with its box. ``uploads`` holds each file that Druks put in a box,
-    with its box and its path there, and a test gives in ``outputs`` the bytes of each
-    file that a box holds, by its path. Each other path names no file of the box."""
-    host = SimpleNamespace(log=[], secrets=[], checkouts=[], uploads=[], outputs={})
-
-    @asynccontextmanager
-    async def ephemeral(self, *, idempotency_key=None, secrets=None, **_kwargs):
-        host.secrets.append(secrets)
-        opened = sum(event == "start" for event, _ in host.log)
-        record = SimpleNamespace(id=f"host-{opened + 1}", ssh_username="root")
-        each = Host(record=record)  # type: ignore[arg-type]
-
-        async def exec(command, **kwargs):
-            # The workspace makes its work root before each command.
-            if command[0] == "mkdir":
-                return subprocess.CompletedProcess(command, 0, "", "")
-            # The checkout of a run's repository: each box is new, and holds no clone.
-            if command[0] == "test":
-                return subprocess.CompletedProcess(command, 1, "", "")
-            if command[0] == "git" or "git clone" in command[-1]:
-                host.checkouts.append((each.id, command))
-                return subprocess.CompletedProcess(command, 0, "", "")
-            return await host.script(command, **kwargs)
-
-        async def run_agent(*args, **kwargs):
-            host.log.append(("agent", each.id))
-            return await host.run_agent(*args, **kwargs)
-
-        async def upload_file(*, local, remote, mode=0o600):
-            host.uploads.append((each.id, remote, local.read_bytes()))
-
-        async def download(*, remote, local, workspace_root="", max_bytes=0):
-            host.log.append(("download", each.id))
-            if remote not in host.outputs:
-                raise SandboxDownloadError(f"druks-sandbox: reported file is missing: {remote}")
-            local.parent.mkdir(parents=True, exist_ok=True)
-            local.write_bytes(host.outputs[remote])
-
-        each.exec = exec
-        each.run_agent = run_agent
-        each.upload_file = upload_file
-        each.download = download
-        host.log.append(("start", each.id))
-        try:
-            yield each
-        finally:
-            host.log.append(("release", each.id))
-
-    @asynccontextmanager
-    async def lease(self, *, host_id):
-        yield
-
-    monkeypatch.setattr("druks.sandbox.client.Client.ephemeral", ephemeral)
-    monkeypatch.setattr("druks.sandbox.client.Client.lease", lease)
-    yield host
+    """The fake boxes of ``fake_hosts``, for one test."""
+    with fake_hosts(monkeypatch) as host:
+        yield host
     # A run that a test started and did not wait for would open its boxes in the next test.
     going = select(Run.id).where(Run.state.in_((RunState.SCHEDULED, RunState.RUNNING)))
     async with asyncio.timeout(15), get_session(runtime.engine) as session:
@@ -2795,22 +2755,6 @@ async def test_since_is_the_started_at_of_the_last_run_on_the_row_that_finished(
     _, third_since = await run_once(printing({}), hours_ago=1)
 
     assert (first_since, second_since, third_since) == (None, first_started_at, first_started_at)
-
-
-def answering(*answers: dict | BaseException, agent: str = "run_peers.review") -> AsyncMock:
-    """An agent of ``agent`` that gives ``answers`` in turn, and raises an answer that is
-    an error. It keeps a session file for each call, as a harness does."""
-
-    async def run_agent(harness, manifest, *, artifact_dir, call_id, **_kwargs):
-        (artifact_dir / call_id).mkdir(parents=True)
-        (artifact_dir / call_id / harness.session_filename).write_text("")
-        answer = next(remaining)
-        if type(answer) is dict:
-            return make_agent_result(answer, agent=agent)
-        raise answer
-
-    remaining = iter(answers)
-    return AsyncMock(side_effect=run_agent)
 
 
 async def review(runtime, box, repo, *answers):
@@ -8088,3 +8032,89 @@ async def test_a_reply_that_meta_refuses_fails_the_run_with_the_reason_of_meta(
         "https://graph.facebook.com/v27.0/ig-1/messages with HTTP 400: (#10) This message is "
         "sent outside of allowed window.",
     )
+
+
+@pytest.fixture
+def receiver(monkeypatch):
+    """The receiver of the posts of Bulletin, at ``posts.bulletin.example``. It keeps each
+    request, and ``deliveries`` holds one text for each key: a key that it saw before
+    adds no delivery. A test sets ``failures`` to make it keep a
+    delivery and then answer that many requests with HTTP 500."""
+    fake = SimpleNamespace(requests=[], deliveries={}, failures=0)
+    send = httpx.AsyncHTTPTransport.handle_async_request
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        fake.requests.append(request)
+        key = request.headers["Idempotency-Key"]
+        known = key in fake.deliveries
+        fake.deliveries.setdefault(key, json.loads(request.content)["text"])
+        if not known and fake.failures:
+            fake.failures -= 1
+            return httpx.Response(500)
+        return httpx.Response(200)
+
+    async def handle_async_request(self, request):
+        if request.url.host != "posts.bulletin.example":
+            return await send(self, request)
+        return await httpx.MockTransport(handle).handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async_request)
+    return fake
+
+
+async def add_post(runtime, title, **fields):
+    return await add_row(
+        runtime.engine,
+        get_workflow("bulletin.write").subject,
+        title=title,
+        address="https://posts.bulletin.example/in",
+        **fields,
+    )
+
+
+async def get_post(runtime, post):
+    table = get_workflow("bulletin.write").subject.__table__
+    async with get_session(runtime.engine) as session:
+        return (
+            await session.execute(
+                select(table.c.text, table.c.delivered_at).where(table.c.id == post.id)
+            )
+        ).one()
+
+
+@pytest.mark.parametrize(
+    ("control", "stopped"),
+    [("continue", []), ("stop", ["review: stopped by op@example.com"])],
+)
+async def test_bulletin_writes_the_text_of_a_post_and_a_person_continues_or_stops(
+    runtime, box, control, stopped
+):
+    post = await add_post(runtime, f"Launch, {control}", brief="We ship on Friday.")
+    box.run_agent = answering({"text": "# We ship on Friday"}, agent="bulletin.draft")
+
+    run_id = await get_workflow("bulletin.write").start({}, subject=post)
+    await wait_for_the_ask(runtime.engine, run_id)
+
+    prompt = box.run_agent.await_args.kwargs["prompt"]
+    assert prompt == f"Write the post Launch, {control} from this brief: We ship on Friday."
+    assert (await get_post(runtime, post)).text == "# We ship on Friday"
+    await answer_the_ask(runtime.engine, run_id, control, {})
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await list_feed_lines(runtime, "run.stopped", post) == stopped
+
+
+@pytest.mark.parametrize("failures", [0, 1])
+async def test_bulletin_delivers_a_post_one_time_also_when_the_receiver_fails_after_it_got_it(
+    runtime, receiver, failures
+):
+    post = await add_post(runtime, f"Notes, {failures}", text="# Notes")
+    receiver.failures = failures
+
+    run_id = await get_workflow("bulletin.deliver").start(subject=post)
+
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert len(receiver.requests) == failures + 1
+    assert receiver.deliveries == {f"{run_id}:deliver": "# Notes"}
+    assert (await get_post(runtime, post)).delivered_at

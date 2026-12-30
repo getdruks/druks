@@ -55,6 +55,12 @@ as a recovery step. Redis holds transient coordination, but losing it can drop
 in-flight webhook claims, OAuth state/cache entries, and provisioning-gate
 state.
 
+When the log of Postgres says `could not open file "/etc/postgresql/pg_hba.conf"`
+or `could not load /etc/postgresql/pg_hba.conf`, the file with its
+[access rules](deployment.md#databases-and-access-to-postgres) is missing, or
+Postgres cannot read it. Run the installer again. It writes the file and its
+permissions.
+
 ### A migration is missing
 
 The web service never migrates on boot. Apply both the Druks and the Drukbox
@@ -76,7 +82,20 @@ above. When the database has a revision that the image does not know, the check
 passes and names the revision. A [rollback](deployment.md#rollback) to an older
 image leaves the database in this state.
 
+The `app_server:migrations` check covers the database for the app server.
+`no apps database` is not a failure for an installation without [the app
+server](deployment.md#the-app-server). See [A Postgres that Compose does not
+run](deployment.md#a-postgres-that-compose-does-not-run).
+
+The check `app_server` fails with `does not answer` when no app server runs. The
+report then lacks the apps of the app server. See [The app
+server](#the-app-server).
+
 ### The tables of an App file do not match the file
+
+This section is for an installation with no
+[app server](deployment.md#the-app-server). With an app server,
+`druks apps install` changes the tables.
 
 `web` compares the tables of each enabled App file with the file when it
 starts, and changes no table. When they differ, `web` does not start:
@@ -322,9 +341,11 @@ the DBOS system state disappeared or why Druks uses the wrong database.
 
 When Druks starts, it cancels each live run of an App, Workflow or Watcher file
 whose workflow changed or went away since the run started. It cancels the run
-before DBOS can recover it. The failure of the run is "The file of the workflow
-changed while it worked". Druks posts the cancel to the chat that started
-the run and updates the status message of the run. Start the workflow again.
+before DBOS can recover it. With [the app server](deployment.md#the-app-server),
+an install cancels these runs too. The failure of the run is "The file of the
+workflow changed while it worked". Druks posts the cancel to the chat that
+started the run and updates the status message of the run. Start the workflow
+again.
 
 Druks also cancels each workflow that the run called with a `uses` step on a
 Workflow file and waits for, when that workflow has not ended. The file of such
@@ -347,6 +368,19 @@ run's ask and tells the person, as for any failed run.
 **Retry** starts the run again at that step, on the new code. The steps before
 it keep their results. Druks records the failure only for a run that failed in
 the last day and that nobody retried before then.
+
+With [the app server](deployment.md#the-app-server), a run also fails for these
+reasons after an install of a new version of a Python package:
+
+- **"The workflow took another way than before"** means that the new code has another
+  operation at a place where the run recorded one. **Retry** starts the run again at
+  that operation, on the new code.
+- **"The code of the workflow cannot read the saved result of its operation …"**
+  means that the new code expects another type of result there. **Retry** does this
+  operation again, with its writes.
+- **"The new code of the workflow does not take the input of this run"** means that
+  the inputs of the workflow changed. A retry keeps the input, so start the workflow
+  again.
 
 ### A run fails at its repository
 
@@ -432,7 +466,8 @@ See [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box) and
 The Schedules page omits all watchers. Open **Studio → Watchers** as an admin.
 If the watcher says **Paused**, select its row and then **Resume**.
 If it says **Nothing takes its event**, name the event in the `saves` of a
-record or the `onEvent` of a workflow, or subscribe in Python. Restart Druks.
+record or the `onEvent` of a workflow, or subscribe in Python. Then restart Druks,
+or run `druks apps install` with [the app server](deployment.md#the-app-server).
 See [A Watcher file](manifest-files.md#a-watcher-file).
 
 ### A watcher polls nobody
@@ -465,6 +500,86 @@ names, so it reads the configuration of the install. The command finds
 it on the host of the install, in the folder of `druks.toml`, or set
 `DRUKS_CONFIG` to its path. A check without `--step` needs no install. See
 [Try one step](manifest-files.md#try-one-step).
+
+## The app server
+
+These apply to an installation with [the app
+server](deployment.md#the-app-server). Some features work only without it. See
+[What the app server does not
+run](deployment.md#what-the-app-server-does-not-run).
+
+### "Druks is starting its apps. Try again in a moment."
+
+`web` started and is not connected to its app server yet. It connects in the first
+seconds, or starts a new app server, which takes about as long as
+`druks apps install`. If the answer stays, read the log of `web`:
+
+```bash
+docker compose logs web | grep "app server"
+```
+
+"Druks could not connect an app server" is followed by the reason. Fix it, then
+run `docker compose exec web druks apps install`.
+
+### `druks apps install` refuses
+
+The command prints the reason, and the apps run as before:
+
+- **A line that starts with a file name** is a refusal of the check. Fix the
+  file. `druks check manifest` shows the same lines.
+- **"The app … does not load in the app server"** names an app whose code or files
+  the app server cannot load, with the error. An app with a `@task` is one such
+  case: the app server runs no task. Use a `Workflow`. See the [other
+  cases](deployment.md#what-the-app-server-does-not-run). To run the other apps
+  without it, set `enabled = false` under its `[apps.<name>]` in `druks.toml`,
+  then restart `web`.
+- **"The App file … changes the type of the field …"**, and each other line
+  about a table, is the refusal of
+  [the tables of an App file](manifest-files.md#install-an-app-file).
+- **"Squawk found a risk in the changes of the tables"** is followed by a line
+  for each finding. Read them, then
+  [confirm the changes](deployment.md#confirm-a-change-of-a-table) or change the
+  App file or the migration. See also
+  [At a start of `web`](deployment.md#at-a-start-of-web).
+- **"Squawk, which examines each change of a table, does not start"** and
+  **"Squawk did not examine the changes of the tables"** mean that the program
+  `squawk` is missing or broken. It is a part of the Druks image, so run the
+  installer again. `--confirm` does not go around this refusal.
+- **"Druks cannot open the apps database with the login of the tables"** means
+  that the login `druks_apps_tables` does not exist, or that `web` could not set
+  its password. Run the installer again. On a
+  [Postgres that Compose does not run](deployment.md#a-postgres-that-compose-does-not-run),
+  the log of `druks init-db` gives the SQL for an administrator.
+- **"Git cannot get the commit …"** is followed by the error of Git. Make sure that
+  the commit is pushed. A private repository needs `--token-stdin`.
+- **"The app server cannot build the package"**, **"The app server cannot
+  install the packages"** and **"The app server cannot download the dependencies
+  of the packages"** are followed by the error of the tool. See the rules for [a
+  Python package](deployment.md#install-a-python-package).
+- **"The migrations of the app … do not fit its tables"** means that the commit does
+  not have the revision of the tables. Install a newer commit.
+- **"The migrations of the app … cannot become SQL"** names a migration that reads the
+  database, or a colon in its SQL that names no value. See
+  [the tables of a Python app](deployment.md#the-tables-of-a-python-app).
+- **"Druks did not move the rows of the table …"** is followed by the row that does not
+  fit, or by an encrypted value that no key in `secrets_key` opens. A link can also fail
+  for [two tables that link each other](deployment.md#the-tables-of-a-python-app). The
+  rows are still in `druks`.
+- **"The new app server did not answer in 90 seconds"** means that Drukbox started
+  no app server, or that the app server stopped. `docker compose logs drukbox`
+  shows the end of the log of the app server.
+- **"This installation has no app server"** means that `DRUKS_APP_SERVER_IMAGE` is
+  empty. See [The app server](deployment.md#the-app-server).
+
+### An install went live, and the log of `web` has an error
+
+`web` uses the new app server. The command does not print these errors:
+
+- **"web uses the new app server, but did not update all of its tools …"** is
+  followed by the error. Fix it, then run `druks apps install` again.
+- **"Druks did not delete the host …"** means that the app server of before
+  still runs. See step 4 of [Turn the app server
+  off](deployment.md#turn-the-app-server-off), and use the host of the message.
 
 ## An app does not load
 

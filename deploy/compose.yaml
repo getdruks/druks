@@ -177,8 +177,9 @@ services:
       SECRETS_EXCHANGE_URL: http://127.0.0.1:8781
       SECRETS_PROXY_BIND_HOST: ${DRUKS_SECRETS_PROXY_BIND_HOST:-127.0.0.1}
       # A sandbox reaches Druks' /mcp at druks.internal, a name that only the proxy
-      # answers. The proxy sends that path, and no other, to web.
-      SECRETS_PROXY_ROUTES: druks.internal/mcp=127.0.0.1:${DRUKS_WEB_PORT:-8001}
+      # answers. The app server gets its secrets at apps.druks.internal. The proxy sends
+      # these two paths, and no other, to web.
+      SECRETS_PROXY_ROUTES: druks.internal/mcp=127.0.0.1:${DRUKS_WEB_PORT:-8001},apps.druks.internal/api/app-server/secrets=127.0.0.1:${DRUKS_WEB_PORT:-8001}
     volumes:
       - secrets_proxy_ca:/home/mitmproxy/.mitmproxy
     depends_on:
@@ -221,14 +222,24 @@ services:
     network_mode: host
     # On the host network the image default listens on every host address,
     # which a tailnet peer or a sandbox behind the secrets proxy can reach.
-    # Every service connects on 127.0.0.1.
-    command: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+    # Every service connects on 127.0.0.1. The app server is a container on the
+    # bridge network of Docker, and install.sh writes the address of the host there
+    # for an installation with an app server.
+    command:
+      - postgres
+      - -c
+      - listen_addresses=127.0.0.1${DRUKS_APPS_DATABASE_HOST:+,${DRUKS_APPS_DATABASE_HOST}}
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
     environment:
       POSTGRES_USER: ${DRUKS_POSTGRES_USER:-druks}
       POSTGRES_PASSWORD: ${DRUKS_POSTGRES_PASSWORD}
       POSTGRES_DB: ${DRUKS_POSTGRES_DB:-druks}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      # The directory, not the file: install.sh replaces the file, and a mount of
+      # the file keeps the old one.
+      - ./postgres:/etc/postgresql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DRUKS_POSTGRES_USER:-druks}"]
       interval: 10s

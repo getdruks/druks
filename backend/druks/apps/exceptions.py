@@ -26,6 +26,11 @@ class InvalidSettingsError(DruksError, ValueError):
         self.problems = problems
 
 
+class SettingRefusedError(DruksError, ValueError):
+    """The settings of an app do not take a value that they already have. The message shows no
+    secret. An error in the code of the app, such as in ``clean()``, is another one."""
+
+
 class SecretFileError(DruksError):
     """A file ``apps.<name>.<field>`` in DRUKS_SECRETS_DIR names an app that is not
     enabled, a field the app does not declare, or a field that is not a ``Secret``.

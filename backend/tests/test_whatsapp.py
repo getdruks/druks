@@ -1597,6 +1597,13 @@ async def test_a_waiting_run_asks_the_admin_and_its_end_reaches_the_chat(druks_d
     admin = await bot_service.add_admin(druks_db, connection, user(ANA, "Ana"))
     assert phone_chat.user_id == NUMBER
     assert await bot_service.ask_for_answer(druks_db, run) == admin.id
+    # Only the admin answers, so only the admin hears that the app changed since.
+    heard = len(await chat.awaitable_attrs.messages)
+    assert await bot_service.report_app_change(druks_db, run) == admin.id
+    await druks_db.refresh(admin, ["messages"])
+    await druks_db.refresh(chat, ["messages"])
+    assert "The app changed since this question" in admin.messages[-1].body
+    assert len(chat.messages) == heard
     assert await service.report_result(druks_db, run, result={"granted": True}) == chat.id
     await druks_db.refresh(admin, ["messages"])
     await druks_db.refresh(chat, ["messages"])

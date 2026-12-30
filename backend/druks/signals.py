@@ -34,6 +34,18 @@ def following_event() -> Iterator[None]:
 _ROUTING = frozenset({"run", "kind"})
 
 
+def matches(published: dict, filters: dict) -> bool:
+    """Whether ``published`` has each value of ``filters``, whose names are the lookups of
+    ``subscribe``."""
+    for lookup, expected in filters.items():
+        value: object = published
+        for part in lookup.split("__"):
+            value = value.get(part) if isinstance(value, dict) else None
+        if value != expected:
+            return False
+    return True
+
+
 def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
     """Register an async subscriber for the named signal.
 
@@ -76,19 +88,13 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
                     "Subject or StoredSubject subclass."
                 )
             filters["subject__type"] = subject_class.subject_type
-        matches = {}
         for lookup, expected in filters.items():
             if isinstance(expected, type) and issubclass(expected, Gate):
-                expected = expected.name
-            matches[lookup] = expected
+                filters[lookup] = expected.name
 
         async def receiver(_sender: Any, **published: Any) -> None:
-            for lookup, expected in matches.items():
-                value: Any = published
-                for part in lookup.split("__"):
-                    value = value.get(part) if isinstance(value, dict) else None
-                if value != expected:
-                    return
+            if not matches(published, filters):
+                return
             delivered = {key: value for key, value in published.items() if key not in _ROUTING}
             if subject_class:
                 subject = await subject_class.get_or_none(id=published["subject"]["id"])
@@ -99,6 +105,8 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
 
         # The Map page finds the app of a subscriber by its module.
         receiver.__module__ = fn.__module__
+        # The app server tells core which events the subscriber takes.
+        receiver.filters = filters  # type: ignore[attr-defined]
         # weak=False: ``receiver`` is a local closure nothing else references, so a
         # weak ref would drop it the moment registration returns.
         signal(name).connect(receiver, weak=False)
@@ -114,6 +122,14 @@ async def publish(name: str, /, **kwargs: Any) -> None:
     and the provider redelivers; the durable publish steps (run lifecycle,
     ``announce`` fan-out) enable DBOS retries. Delivery is therefore
     at-least-once — subscribers must be idempotent. The name is the sender, so one
-    receiver of many signals knows which one it got."""
+    receiver of many signals knows which one it got. In the app server, core publishes the
+    signal after the step or the route."""
+    # The app server imports the workflows, which import this module.
+    from druks.app_server.replay import get_app_server_call
+    from druks.db import db_session
+
+    if call := get_app_server_call():
+        await call.save_action(db_session(), "announce", name, facts=kwargs)
+        return
     with following_event():
         await signal(name).send_async(name, **kwargs)

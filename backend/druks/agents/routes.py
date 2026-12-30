@@ -177,7 +177,7 @@ async def list_agent_details(
                 "billing": billing,
                 "channel_name": rooms.get(room.room_id) if room else None,
                 "workflows": [
-                    {"kind": workflow.kind, "agent": workflow.manifest.agent}
+                    {"kind": workflow.kind, "agent": workflow.get_agent_slug()}
                     for workflow in workflows[agent.id]
                 ],
             }

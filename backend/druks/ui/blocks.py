@@ -743,6 +743,11 @@ class SubjectActivity(PageBlock):
             entries = info.context["activity"][identity]
             lines = [self._get_line(entry) for entry in entries[: self.limit]]
             return {**serialize(self), "lines": lines}
+        if info.context and "activity_marks" in info.context:
+            # The app server has no events, so core puts the lines in the place of the mark.
+            identity = (self.subject.subject_type, self.subject.subject_id)
+            mark = info.context["activity_marks"].get((identity, self.limit), [])
+            return {**serialize(self), "lines": mark}
         return serialize(self)
 
     @staticmethod

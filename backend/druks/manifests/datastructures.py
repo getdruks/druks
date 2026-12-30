@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Self
 
 import pydantic
 
@@ -21,6 +22,30 @@ class BodyEntry:
     help: str | None
     is_required: bool
     default: pydantic.JsonValue
+
+
+@dataclass(frozen=True)
+class EventSignIn:
+    """The sign-in that the event of a watcher names, as plain values: the app server has no
+    sign-ins, so core sends it these. A run can start on it, or on one item of it."""
+
+    id: str
+    # How it shows itself.
+    key: str
+    # The slug of the service.
+    service: str
+    # The account that signed in.
+    owner_id: str
+    # The apps and the Workflow files that its person lets run on it.
+    apps: list[str]
+    # The apps that save the event: those of ``apps`` that its person can use, while the
+    # sign-in is live.
+    saves_for: list[str]
+
+    def get_item(self, key: str) -> Self:
+        """The item of the sign-in with the key ``key``, with the id that
+        ``services.Connection`` gives it."""
+        return replace(self, id=f"{self.id}/{key}", key=key)
 
 
 class WatchedCard(Subject):

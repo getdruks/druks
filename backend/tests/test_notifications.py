@@ -32,6 +32,7 @@ from druks.notifications.services import (
 )
 from druks.teams.models import Team
 from druks.testing import configure_app_for_test, make_settings, seed_dbos_status, seed_run
+from druks_field_notes.app import FieldNotes
 from druks_field_notes.workflows import Summarize
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
@@ -313,6 +314,88 @@ async def test_respond_resumes_and_marks_acknowledged(druks_db, resume_spy):
         {"id": run.id, "action": "approve", "answers": {"q1": "a"}, "note": "", "answered_by": ""}
     ]
     assert (await druks_db.get(Notification, notification.id)).state == "acknowledged"
+
+
+@pytest.fixture
+def changed_app(monkeypatch):
+    """An install changed the app after each question of the test."""
+    changed_at = Base.utc_now() + timedelta(hours=1)
+    monkeypatch.setattr(FieldNotes, "_app_server_changed_at", changed_at)
+
+
+@pytest.mark.parametrize(
+    "park", [_account_notification, _thread_notification], ids=["account", "chat"]
+)
+async def test_the_first_click_after_the_app_changed_tells_the_person(
+    druks_db, resume_spy, changed_app, park
+):
+    _, notification = await park(druks_db, ask=_IN_APP_ASK)
+    before = notification.body
+
+    with pytest.raises(AnswerNotAllowedError, match="The app changed since this question. Read"):
+        await _click(druks_db, notification, "approve")
+
+    assert resume_spy == []
+    await druks_db.refresh(notification)
+    assert notification.body == f"The app changed since this question.\n\n{before}"
+    assert ui.Stack(notification.blocks).to_markdown().startswith("The app changed since")
+    # The person knows now, whether or not an edit put the line in the message.
+    _, outcome = await _click(druks_db, notification, "approve")
+    assert outcome.startswith("Ana chose Approve.")
+    assert [call["action"] for call in resume_spy] == ["approve"]
+
+
+async def test_the_next_question_after_the_app_changed_shows_the_line(druks_db, changed_app):
+    run, notification = await _account_notification(
+        druks_db, ask={**_IN_APP_ASK, "questions": QUESTIONS}
+    )
+    run.input_gate = "ask"
+    await druks_db.flush()
+
+    with pytest.raises(AnswerNotAllowedError, match="The app changed"):
+        await _click(druks_db, notification, "question:question:note")
+
+    shown, _ = await _click(druks_db, notification, "question:question:note")
+    assert shown.body.count("The app changed since this question.") == 1
+
+
+async def test_the_waiting_runs_leave_out_a_wait_with_no_question(druks_db):
+    asks = await seed_run(
+        druks_db,
+        kind=Summarize.kind,
+        state="parked",
+        input_gate="review",
+        input_request=_IN_APP_ASK,
+    )
+    silent = await seed_run(
+        druks_db,
+        kind=Summarize.kind,
+        state="parked",
+        input_gate="webhook",
+        input_request=_IN_APP_ASK,
+    )
+    # After an answer to a question, the run waits with no ask.
+    silent.input_request = None
+    await druks_db.flush()
+
+    assert [run.id for run in await Run.list_waiting(druks_db, [Summarize.kind])] == [asks.id]
+
+
+async def test_a_link_answers_only_after_it_says_that_the_app_changed(
+    tmp_path, druks_db, resume_spy, changed_app
+):
+    _, notification = await _parked_notification(druks_db)
+    client = TestClient(configure_app_for_test(settings=make_settings(tmp_path)))
+    url = f"/_external/notifications/{notification.correlation_token}/respond"
+
+    refused = client.post(url, json={"control": "approve"})
+
+    assert (refused.status_code, refused.json()["detail"]) == (
+        403,
+        "The app changed since this question. Read it again, then answer.",
+    )
+    assert resume_spy == []
+    assert client.post(url, json={"control": "approve"}).status_code == 204
 
 
 async def test_respond_closes_the_round_that_took_an_answer_from_another_place(

@@ -40,7 +40,7 @@ acts as `service_role`, so Druks cannot narrow the key for an app, a step, or a
 request, and `supabase` gives no names for `access`. The table and the bucket
 that an app names do not limit the key.
 
-The secret key stays on the app server. Each project has a host of its own, and
+The secret key stays in `web`. Each project has a host of its own, and
 the key bypasses Row Level Security, so `supabase` declares no host. The check
 refuses `supabase.api_key` in the `secrets` of a step, and no box gets the key.
 A Python app uses it.

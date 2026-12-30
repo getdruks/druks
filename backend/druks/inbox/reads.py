@@ -4,10 +4,11 @@ from datetime import datetime
 from sqlalchemy import Select, and_, case, func, null, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import ui
+from druks import registry, ui
 from druks.accounts.models import Account
 from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
+from druks.app_server.pages import count_pages, read_rows
 from druks.browser.models import BrowserProfile
 from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.models import Conversation, Message
@@ -19,7 +20,6 @@ from druks.lessons.enums import LessonState
 from druks.lessons.models import Lesson
 from druks.manifests import pages, workflow_pages
 from druks.notifications.models import Notification
-from druks.registry import get_workflow, iter_apps, service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.skills.models import SkillCollection
@@ -37,12 +37,19 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
         .cte()
     )
     app_files = {
-        app.name: app for app in iter_apps() if app.has_app_file and app.name in owners.values()
+        app.name: app
+        for app in registry.iter_apps()
+        if app.has_app_file and app.name in owners.values()
     }
     # Inbox counts every question for the caller, even on a row the caller cannot see.
     counts = [select(waiting.c.app, null().label("page"), func.count()).group_by(waiting.c.app)]
+    app_servered = []
     # An App file gets its tile count from its pages. Each visible row counts once.
     for app in app_files.values():
+        # The rows of an app of an app server are in another database.
+        if app.app_server:
+            app_servered.append(app)
+            continue
         counts.extend(pages.list_page_count_queries(app, waiting, account))
     question_count = (
         Message.select_open_questions(account.id)
@@ -70,6 +77,17 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
             total += count
             if app_name and app_name not in app_files:
                 by_app[app_name] += count
+
+    if app_servered:
+        subjects = {app.name: [] for app in app_servered}
+        for app_name, subject_type, subject_id in await session.execute(
+            select(waiting).where(waiting.c.app.in_(subjects))
+        ):
+            subjects[app_name].append({"subject_type": subject_type, "subject_id": subject_id})
+        counted = await count_pages(session, app_servered, subjects, account)
+        for app_name, page_counts in counted.items():
+            by_page.update(page_counts)
+            by_app[app_name] += sum(page_counts.values())
 
     return schemas.WaitingCounts(total=total, by_app=by_app, by_page=by_page)
 
@@ -116,10 +134,11 @@ async def list_workflow_questions(
         .order_by(current.c.run_id.desc())
     )
     runs = (await session.execute(waiting)).all()
-    subjects = await pages.list_subject_fields(runs, account)
+    app_server_rows = await read_rows(session, runs, account)
+    subjects = await pages.list_subject_fields(runs, account, app_server_rows)
     questions = []
     for run, subject in zip(runs, subjects, strict=True):
-        workflow = get_workflow(run.kind)
+        workflow = registry.get_workflow(run.kind)
         questions.append(
             schemas.InboxWorkflowQuestion.model_validate(
                 {
@@ -127,6 +146,8 @@ async def list_workflow_questions(
                     "run": run.run_id,
                     "app": workflow.app,
                     "asked_at": run.input_requested_at,
+                    "app_changed_at": workflow.app
+                    and registry.get_app(workflow.app).get_change_since(run.input_requested_at),
                     "unread_notification": run.unread_notification,
                     "conversation_id": run.conversation_id,
                     "title": subject["title"] or workflow.get_label(),
@@ -201,7 +222,9 @@ def join_logins(notices: Select) -> Select:
     """``notices``, each with the name of its login: the provider of the subscription, the
     service of the sign-in, or the site of the browser profile."""
     labels = {Audience.provider(provider.id): provider.label for provider in get_providers()}
-    labels |= {Audience.service(service.slug): service.title for service in service_registry.all()}
+    labels |= {
+        Audience.service(service.slug): service.title for service in registry.service_registry.all()
+    }
     # A service that the installation no longer loads has no title.
     slug = func.split_part(VaultSecret.audience, ":", 2)
     name = func.coalesce(BrowserProfile.site, case(labels, value=VaultSecret.audience, else_=slug))
@@ -265,14 +288,15 @@ async def list_workflow_updates(
 ) -> list[schemas.WorkflowUpdate]:
     statement = select_workflow_updates(account, await account.list_workflow_names())
     found = (await session.execute(statement)).all()
-    deleted = await pages.list_deleted_rows(found)
+    app_server_rows = await read_rows(session, found, account)
+    deleted = await pages.list_deleted_rows(found, app_server_rows)
     rows = [
         row
         for row in found
         # Nobody can act on the failure of a deleted row.
         if row.Run.is_running or (row.Run.app, row.subject_type, row.subject_id) not in deleted
     ]
-    subjects = await pages.list_subject_fields(rows, account)
+    subjects = await pages.list_subject_fields(rows, account, app_server_rows)
     retryable = await Run.list_retryable_ids(session, [row.Run for row in rows], account)
     names_with_page = workflow_pages.list_names_with_page(account)
     failures = {
@@ -283,7 +307,7 @@ async def list_workflow_updates(
         and row.Run.workflow.manifest.inputs
     }
     reconnects = await workflow_pages.list_reconnects(
-        session, account, [get_workflow(kind).manifest for kind in failures], failures
+        session, account, [registry.get_workflow(kind).manifest for kind in failures], failures
     )
     tasks = await RunTask.list_tasks([row.Run for row in rows])
     updates = []
@@ -349,10 +373,11 @@ async def list_answers(
     names = await account.list_workflow_names()
     statement = Run.select_answers(account, names, before=before, limit=limit)
     rows = (await session.execute(statement)).all()
-    subjects = await pages.list_subject_fields(rows, account)
+    app_server_rows = await read_rows(session, rows, account)
+    subjects = await pages.list_subject_fields(rows, account, app_server_rows)
     answers = []
     for row, subject in zip(rows, subjects, strict=True):
-        workflow = get_workflow(row.kind)
+        workflow = registry.get_workflow(row.kind)
         ask = row.ask
         context = ask.get("context")
         # A saved question must not offer the actions of its context again.

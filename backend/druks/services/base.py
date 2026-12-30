@@ -13,6 +13,7 @@ from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
+from druks.app_server.replay import check_accounts_are_here
 from druks.apps.base import NAME_RE
 from druks.apps.settings import field_kind, field_multiline, get_redacted_problems
 from druks.db import db_session
@@ -159,6 +160,11 @@ class ServiceField:
     @property
     def is_secret(self) -> bool:
         return field_kind(self.service.settings_model.model_fields[self.name]) == "secret"
+
+    @property
+    def id(self) -> str:
+        """The name that a manifest file gives the field, such as ``acme.api_key``."""
+        return f"{self.service.slug}.{self.name}"
 
     @property
     def secret_name(self) -> str:
@@ -485,6 +491,7 @@ class Service:
     @classmethod
     async def get_grant(cls) -> VaultSecret | None:
         """The installed app's grant: the OAuth connection the service itself holds."""
+        check_accounts_are_here("get_grant()")
         return await VaultSecret.get_service_grant(db_session(), Audience.service(cls.slug))
 
     @classmethod
@@ -612,6 +619,7 @@ class Service:
     @classmethod
     async def list_for_account(cls, account: Account) -> list[Connection]:
         """The account's live sign-ins, without declaring an app's scope requirements."""
+        check_accounts_are_here("list_for_account()")
         return [
             Connection(cls, row)
             for row in await VaultSecret.list_account_connections(

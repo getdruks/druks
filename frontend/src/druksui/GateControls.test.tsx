@@ -104,6 +104,32 @@ describe('GateControls', () => {
     })
   })
 
+  it('says that the app changed since the question, and takes the answer that a person gives after', async () => {
+    const appChangedAt = '2026-08-29T10:00:00Z'
+    getGate.mockResolvedValueOnce(GATE)
+    answerGate.mockRejectedValueOnce(
+      new ApiError('The app changed since this question. Read it again, then answer.', 409, null, 'GATE_APP_CHANGED'),
+    )
+    renderControls()
+    await waitFor(() => expect(screen.getByText('Approve')).toBeTruthy())
+    getGate.mockResolvedValue({ ...GATE, ask: { ...GATE.ask, app_changed_at: appChangedAt } })
+    fireEvent.click(screen.getAllByRole('radio')[0]!)
+    fireEvent.click(screen.getByText('Approve'))
+
+    await waitFor(() => expect(screen.getByRole('note').textContent).toBe('The app changed since this question.'))
+    expect(screen.getByText(/Read it again, then answer/)).toBeTruthy()
+
+    mockAcceptedAnswer()
+    fireEvent.click(screen.getByText('Approve'))
+    await waitFor(() => expect(answerGate).toHaveBeenLastCalledWith('run-6f0a', {
+      parkedAt: GATE.parkedAt,
+      appChangedAt,
+      control: 'approve',
+      answers: { scope: 'yes' },
+      note: '',
+    }))
+  })
+
   it('shows the error of an answer that the server could not take, and keeps the question', async () => {
     getGate.mockResolvedValue(GATE)
     answerGate.mockRejectedValue(new ApiError('Druks is not available now.', 503, null))

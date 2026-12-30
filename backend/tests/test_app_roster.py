@@ -5,6 +5,7 @@ from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import loader
 from druks.apps.routes import router
+from druks.registry import iter_apps
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -50,3 +51,17 @@ async def test_the_roster_says_which_app_druks_made_from_an_app_file(manifests, 
 
     assert roster["peer_list"]["hasAppFile"] is True
     assert roster["field_notes"]["hasAppFile"] is False
+
+
+def test_a_web_with_an_app_server_leaves_each_app_that_does_not_ship_with_druks_to_the_app_server(
+    manifests, declared_services
+):
+    (manifests / "peer-list.yaml").write_text(PEER_LIST)
+
+    files = loader.load_installed_apps(has_app_server=True)
+
+    names = {app.name for app in iter_apps()}
+    assert not names & {"peer_list", "field_notes"}
+    assert {"core", "chat", "software_factory"} <= names
+    # The files as the check read them, for the watchers that web declares later.
+    assert [file.name for file in files.values() if file.kind == "App"] == ["peer_list"]

@@ -7,6 +7,7 @@ from functools import cache
 from typing import TYPE_CHECKING
 
 from dbos import DBOS, DBOSClient, DBOSConfig, EnqueueOptions
+from dbos._dbos import _get_or_create_dbos_registry
 from dbos._error import DBOSQueueDeduplicatedError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,7 @@ from druks.durable.constants import (
     RUN_QUEUE,
     SUBJECT_RUN_QUEUE,
     TASK_QUEUE,
+    TICK_SUFFIX,
 )
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
 from druks.durable.exceptions import FatalError, ScheduleUnavailable
@@ -42,6 +44,8 @@ _QUEUES = {
 
 _workflow_schedules: list[tuple["type[Workflow]", Callable]] = []
 _task_schedules: list[tuple[str, str, Callable]] = []
+# The DBOS workflow that the schedule of each kind fires.
+_ticks: dict[str, Callable] = {}
 
 _initialized = False
 _engine = None
@@ -52,8 +56,7 @@ def _dbos_database_url(database_url: str) -> str:
 
 
 def init_dbos() -> None:
-    """Construct the process DBOS singleton. Idempotent; call before app
-    autodiscovery registers workflows, and before launch()."""
+    """Construct the process DBOS singleton. Idempotent; call before launch()."""
     global _initialized
     if _initialized:
         return
@@ -91,16 +94,47 @@ def init_dbos() -> None:
 
 
 def register_schedule(workflow: "type[Workflow]", run: Callable[[dict], Awaitable[object]]) -> None:
-    # DBOS requires the scheduled time and context in this signature.
-    @DBOS.workflow(name=f"{workflow.kind}.scheduled")
-    async def scheduled_workflow(_scheduled_at: datetime, context: dict | None = None) -> None:
-        await run(context or {})
+    """File the schedule of ``workflow``. A kind has one schedule, and its tick registers
+    with DBOS one time: a class that takes the place of another of its kind takes its row."""
+    register_tick(workflow.kind, run)
+    remove_schedule(workflow.kind)
+    _workflow_schedules.append((workflow, _ticks[workflow.kind]))
 
-    _workflow_schedules.append((workflow, scheduled_workflow))
+
+def register_tick(kind: str, run: Callable[[dict], Awaitable[object]]) -> None:
+    """Register the DBOS workflow of the ticks of ``kind``, when DBOS does not have it."""
+    name = f"{kind}{TICK_SUFFIX}"
+    # A test can build a new DBOS registry, which knows no tick.
+    if kind not in _ticks or name not in _get_or_create_dbos_registry().workflow_info_map:
+        # DBOS requires the scheduled time and context in this signature.
+        @DBOS.workflow(name=name)
+        async def scheduled_workflow(_scheduled_at: datetime, context: dict | None = None) -> None:
+            await run(context or {})
+
+        _ticks[kind] = scheduled_workflow
+
+
+def has_schedule(workflow: "type[Workflow]") -> bool:
+    """Whether the schedule of its kind is the one of ``workflow``, and not of a class that
+    took its place."""
+    return any(filed is workflow for filed, _ in _workflow_schedules)
+
+
+def remove_schedule(kind: str) -> None:
+    """Take out the schedule of the workflow ``kind``. ``apply_schedules`` then deletes it
+    in DBOS."""
+    _workflow_schedules[:] = [row for row in _workflow_schedules if row[0].kind != kind]
 
 
 def register_task_schedule(name: str, cron: str, entry: Callable) -> None:
     _task_schedules.append((name, cron, entry))
+
+
+def remove_task_schedule(task_name: str) -> None:
+    """Take out the schedule of the task ``task_name``, as ``remove_schedule`` does for a
+    workflow."""
+    name = f"{task_name}{TICK_SUFFIX}"
+    _task_schedules[:] = [row for row in _task_schedules if row[0] != name]
 
 
 async def apply_schedules(session: AsyncSession) -> None:
@@ -194,6 +228,11 @@ async def trigger_schedule(kind: str) -> str:
 
 
 async def launch() -> None:
+    # The workflows module imports this one, so this import cannot be at the top.
+    from druks.workflows import register_workflows  # noqa: PLC0415
+
+    # DBOS.launch() recovers runs at once, and finds the workflow of each one by name.
+    register_workflows()
     # Called with the serving loop running, so DBOS captures it as the main
     # loop and async steps share it. Queues persist in the system database and
     # must be registered after launch.
@@ -204,6 +243,10 @@ async def launch() -> None:
         # Commit the singleton before concurrent settings requests can create it.
         await InstallationSettings.get_or_create(session)
         await apply_schedules(session)
+
+
+def is_dbos_initialized() -> bool:
+    return _initialized
 
 
 def shutdown() -> None:

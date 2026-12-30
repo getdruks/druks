@@ -31,6 +31,7 @@ from sqlalchemy.orm import (
 )
 
 from druks.accounts.models import Account
+from druks.app_server.answers import get_retry_position
 from druks.chat.constants import POST_CANCEL_WORKFLOW
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
@@ -40,16 +41,19 @@ from druks.durable.constants import (
     CALLED_INPUT_KEY,
     CALLER_FILE_CHANGED_FAILURE,
     FILE_CHANGED_FAILURE,
+    LIVE_STATUSES,
     NOTIFICATIONS_QUEUE,
     RUN_QUEUE,
     STEP_CHANGED_WORKFLOW,
     SUBJECT_RUN_QUEUE,
     TASK_LENGTH,
     TASK_QUEUE,
+    TICK_SUFFIX,
 )
 from druks.durable.dbos_state import (
     event_expression,
     is_dequeued,
+    is_started_before,
     operation_outputs,
     retry_chain,
     retry_from_expression,
@@ -74,9 +78,13 @@ from druks.durable.schemas import get_display_label
 from druks.events.models import Event
 from druks.harnesses.artifacts import normalize_token_usage
 from druks.models import Base
-from druks.notifications.constants import CLOSE_WORKFLOW, REFRESH_STATUS_WORKFLOW
+from druks.notifications.constants import (
+    APP_CHANGED_WORKFLOW,
+    CLOSE_WORKFLOW,
+    REFRESH_STATUS_WORKFLOW,
+)
 from druks.redis import get_client
-from druks.registry import get_workflow, iter_workflows
+from druks.registry import get_app, get_workflow, iter_workflows
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.signals import publish
@@ -261,6 +269,7 @@ class Run(Base):
         workflows: Sequence[str] | None = None,
         include_calls: bool = False,
         is_active: bool = False,
+        started_before: datetime | None = None,
         limit: int | None = None,
     ) -> list["Run"]:
         # Every run about this subject, newest first. Workflow.start() stamps the subject
@@ -283,6 +292,8 @@ class Run(Base):
             statement = statement.where(cls.kind.in_(workflows))
         if is_active:
             statement = statement.where(cls.state.in_([state.value for state in ACTIVE_STATES]))
+        if started_before:
+            statement = statement.where(is_started_before(cls.id, started_before))
         if include_calls:
             statement = statement.options(selectinload(cls.agent_calls))
         return list(await session.scalars(statement.limit(limit)))
@@ -477,12 +488,16 @@ class Run(Base):
         *,
         gate: str | None = None,
         state: RunState | None = None,
+        started_before: datetime | None = None,
+        asked_before: datetime | None = None,
     ) -> "Run | None":
         """The run that speaks for the subject: the run that DBOS dequeued, else the
         newest run. A Python workflow holds at most one active run per subject (queue
         dedup), so its newest run speaks. A workflow whose runs wait in line holds one
         going run, and newer runs that wait or were replaced. ``gate`` narrows to the
-        run parked on that gate, and ``state`` to the runs in that state."""
+        run parked on that gate, ``state`` to the runs in that state, ``started_before``
+        to the runs that DBOS got before, and ``asked_before`` to the runs that asked
+        their question before."""
         statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_type, subject_id))
@@ -496,6 +511,10 @@ class Run(Base):
             statement = statement.where(cls.input_gate == gate, cls.state == RunState.PARKED.value)
         if state:
             statement = statement.where(cls.state == state.value)
+        if started_before:
+            statement = statement.where(is_started_before(cls.id, started_before))
+        if asked_before:
+            statement = statement.where(cls.input_requested_at <= asked_before)
         return (await session.scalars(statement)).first()
 
     @classmethod
@@ -685,6 +704,47 @@ class Run(Base):
         return await session.scalar(statement)
 
     @classmethod
+    async def list_waiting(cls, session: AsyncSession, kinds: Iterable[str]) -> list["Run"]:
+        """The runs of ``kinds`` that wait for an answer, the oldest first."""
+        statement = (
+            select(cls)
+            .where(
+                cls.state == RunState.PARKED,
+                cls.kind.in_(kinds),
+                # A wait with no ask, such as for a webhook, stores JSON null.
+                cls.input_request != JSONB.NULL,
+            )
+            .order_by(cls.id)
+        )
+        return list(await session.scalars(statement))
+
+    @classmethod
+    async def list_live_kinds(cls, session: AsyncSession) -> list[str]:
+        """The kind of each run that can still go on."""
+        return list(
+            await session.scalars(
+                select(cls.kind)
+                .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
+                .where(workflow_status.c.status.in_(LIVE_STATUSES))
+                .distinct()
+            )
+        )
+
+    @classmethod
+    async def list_live_ticks(cls, session: AsyncSession) -> list[str]:
+        """The name of each workflow and each task with a tick that can still go on. A tick
+        that starts runs is no run itself."""
+        names = await session.scalars(
+            select(workflow_status.c.name)
+            .where(
+                workflow_status.c.status.in_(LIVE_STATUSES),
+                workflow_status.c.name.endswith(TICK_SUFFIX, autoescape=True),
+            )
+            .distinct()
+        )
+        return [name.removesuffix(TICK_SUFFIX) for name in names]
+
+    @classmethod
     async def list_changed(cls, session: AsyncSession) -> list["Run"]:
         """The live runs of a workflow of a file whose file changed or went away since the
         run started: the fingerprint that ``Workflow.start`` stamped on the run is not that
@@ -694,7 +754,7 @@ class Run(Base):
             select(cls, fingerprint)
             .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
             .where(
-                workflow_status.c.status.in_(["ENQUEUED", "PENDING", "DELAYED", "SUSPENDED"]),
+                workflow_status.c.status.in_(LIVE_STATUSES),
                 fingerprint.is_not(None),
             )
         )
@@ -743,6 +803,10 @@ class Run(Base):
         ``get_status_runs`` picks the run, so a subject is open when its status is.
         Cancelled work is not open: the person who cancelled it does not want it back in
         the list."""
+        # The app server imports the workflows, which import this module.
+        from druks.app_server.replay import check_runs_are_here  # noqa: PLC0415
+
+        check_runs_are_here()
         status_runs = cls.get_status_runs(workflows, None)
         return (
             select(status_runs.c.subject_id)
@@ -934,6 +998,21 @@ class Run(Base):
             )
         return self.created_at
 
+    async def get_since(self) -> datetime | None:
+        """When the last run of the workflow on the same subject that finished first started.
+        None when no run finished, or when this run has no subject."""
+        if subject := await self.get_subject():
+            finished_run = await Run.get_latest_for_subject(
+                self.session,
+                subject_type=subject["type"],
+                subject_id=subject["id"],
+                kind=self.kind,
+                state=RunState.FINISHED,
+            )
+            if finished_run:
+                return await finished_run.get_first_started_at()
+        return
+
     async def get_ask(self) -> dict:
         # The parked ask with its label and its artifact. An in-app review's ask names
         # neither. A parked run cannot produce new artifacts. The latest resolves here
@@ -951,11 +1030,16 @@ class Run(Base):
             ]
             ask = ask | {"controls": controls}
         artifact = await Artifact.get_latest_for_run(self.session, self.id)
-        return {
+        ask = {
             "label": f"Review: {artifact.title}" if artifact else "Review",
             "artifact_id": artifact.id if artifact else None,
             **ask,
         }
+        # A run of a workflow that its app no longer has has no app.
+        app = self.workflow and self.workflow.app
+        if app and (changed_at := get_app(app).get_change_since(self.input_requested_at)):
+            ask["app_changed_at"] = changed_at.isoformat()
+        return ask
 
     @staticmethod
     def get_control_label(ask: dict, control: str) -> str:
@@ -976,13 +1060,7 @@ class Run(Base):
         """The workflows whose runs work on a row of a class with an ``owner_id``. Only the
         owner starts a run on such a row, so the account of the run is the owner, also
         once the row is deleted."""
-        return [
-            workflow.kind
-            for workflow in iter_workflows()
-            # A SQL expression has no truth value.
-            # ast-grep-ignore: rule-2
-            if workflow.subject and workflow.subject.owner_id is not None
-        ]
+        return [workflow.kind for workflow in iter_workflows() if workflow._has_owned_rows()]
 
     async def is_hidden_from(self, account: Account | None) -> bool:
         """Whether ``is_visible_to`` hides the run from ``account``. A read of a hidden run
@@ -1061,6 +1139,18 @@ class Run(Base):
         }
         await enqueue_in_transaction(self.session, options, self.id, parked_at)
 
+    async def queue_app_change(self) -> None:
+        """Queue the line that the app changed for the messages that ask the question this
+        run is parked on, in the session's transaction. The fixed id makes a repeat a no-op,
+        so people hear it once."""
+        parked_at = self.input_requested_at.isoformat()
+        options: EnqueueOptions = {
+            "workflow_name": APP_CHANGED_WORKFLOW,
+            "queue_name": NOTIFICATIONS_QUEUE,
+            "workflow_id": f"{APP_CHANGED_WORKFLOW}:{self.id}:{parked_at}",
+        }
+        await enqueue_in_transaction(self.session, options, self.id, parked_at)
+
     async def resume(self, **fields) -> bool:
         """Answer the gate that this run is parked on, and say whether the round took
         the answer. A round takes one answer. A second resumer of the round gets False
@@ -1075,18 +1165,19 @@ class Run(Base):
         claim = ANSWER_CLAIM_KEY.format(run=self.id, parked_at=self.input_requested_at.isoformat())
         if not await get_client().set(claim, "1", nx=True, ex=ANSWER_CLAIM_SECONDS):
             return False
+        await DBOS.send_async(
+            self.id, fields, topic=self.input_gate, idempotency_key=self.answer_key
+        )
+        return True
+
+    @property
+    def answer_key(self) -> str:
         # The idempotency key names the parked round the resumer read (each park
         # stamps a fresh input_requested_at beside the gate). One round admits one
         # reply. DBOS keeps a consumed notification under its key. A duplicate —
         # concurrent or late — collapses against it instead of buffering FIFO on
         # the topic and ghost-resuming the gate's next round with a stale answer.
-        await DBOS.send_async(
-            self.id,
-            fields,
-            topic=self.input_gate,
-            idempotency_key=f"{self.input_gate}:{self.input_requested_at}",
-        )
-        return True
+        return f"{self.input_gate}:{self.input_requested_at}"
 
     async def get_subject(self) -> dict[str, str] | None:
         # Workflow.start() stamps it. A run with no subject has none, and its attributes
@@ -1241,9 +1332,30 @@ class Run(Base):
             if step["function_id"] > last_own_id and step["function_name"] == "DBOS.getResult"
         ]
         replacement_children = {}
-        # A replay that met a changed step goes on from that step, on the new code. The
-        # steps before it keep their results.
-        if step_change := await self.get_step_change():
+        step_change = await self.get_step_change()
+        # The steps of a run of the app server are its calls, ``<kind>.<position>``. Its retry
+        # calls again, so it also starts again a run that it waited for.
+        if calls := [
+            step
+            for step in own_steps
+            if step["function_name"].removeprefix(f"{self.kind}.").isdigit()
+        ]:
+            own_names = {step["function_name"] for step in own_steps}
+            position = get_retry_position(
+                [call["output"] for call in calls],
+                failed_operations={
+                    position
+                    for position in range(len(calls))
+                    if f"{self.kind}.{position}.error" in own_names
+                },
+            )
+            start_step = calls[position]["function_id"]
+            if step_change:
+                # The replay stops again at a changed step that the fork keeps.
+                start_step = min(start_step, step_change.inputs[1])
+        elif step_change:
+            # A replay that met a changed step goes on from that step, on the new code. The
+            # steps before it keep their results.
             start_step = step_change.inputs[1]
         elif waits:
             # The run stopped while it waited for runs that it started. The fork goes to

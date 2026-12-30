@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -9,6 +10,7 @@ from sqlalchemy import MetaData, create_engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy_encrypted_field import configure
 
+from druks.app_server.database import create_apps_database, open_copies, protect_table
 from druks.db import db_session
 from druks.models import Base
 from druks.registry import get_app, iter_apps
@@ -22,22 +24,36 @@ _ALEMBIC_INI = Path(__file__).resolve().parent / "alembic.ini"
 _MIGRATION_SUPPORT_ONLY = "migration_support_only"
 
 
-def run_migrations(database_url: str) -> None:
+def run_migrations(database_url: str, apps_database_url: str) -> None:
     """Bring the schema to head — the migrate container's job (``druks
     init-db``). Core first, then each installed app's own migrations: an
     external app owns an independent history, so this order is the contract,
     not a cross-repo revision link. Production schema is owned by Alembic. The
-    tables of the App files come last, in one transaction."""
+    tables of the App files come last, in one transaction. Without the rights to make
+    the apps database, Druks has none, and its history does not run."""
     from druks.manifests.tables import change_file_tables
 
+    core = create_engine_from_url(database_url)
+    apps = create_engine_from_url(apps_database_url)
     for _, _, config in list_migration_histories(database_url):
         command.upgrade(config, "head")
-    with create_engine_from_url(database_url).begin() as connection:
-        change_file_tables(connection)
+    if create_apps_database(core, apps):
+        _, version_table, config = get_app_server_history(apps_database_url)
+        command.upgrade(config, "head")
+        protect_table(apps, version_table)
+        open_copies(apps)
+    # With an app server, an install makes and changes these tables in the apps database.
+    if get_settings().app_server_image:
+        return
+    with core.begin() as connection:
+        for app in iter_apps():
+            if app.manifest:
+                change_file_tables(connection, app)
 
 
 def list_migration_histories(database_url: str):
-    """Each history ``druks init-db`` upgrades: its app (None for core), version table, config."""
+    """The history of core and of each installed app: its app (None for core), version table,
+    config."""
     core = Config(str(_ALEMBIC_INI))
     core.set_main_option("sqlalchemy.url", database_url)
     histories = [(None, "alembic_version", core)]
@@ -50,6 +66,17 @@ def list_migration_histories(database_url: str):
             config.attributes["version_table"] = version_table
             histories.append((app.name, version_table, config))
     return histories
+
+
+def get_app_server_history(apps_database_url: str):
+    """The history of the apps database, in the shape of ``list_migration_histories``."""
+    versions = Path(__file__).resolve().parent / "app_server" / "migrations" / "versions"
+    config = Config(str(_ALEMBIC_INI))
+    config.set_main_option("version_locations", str(versions))
+    config.set_main_option("sqlalchemy.url", apps_database_url)
+    version_table = "alembic_version_app_server"
+    config.attributes["version_table"] = version_table
+    return "app_server", version_table, config
 
 
 def make_app_migration(app_name: str, message: str, database_url: str) -> None:
@@ -122,9 +149,15 @@ def get_app_metadata(app: "type[App]") -> MetaData:
     return scoped
 
 
+# The keys for the encrypted columns in place of those of the settings, while core writes the
+# rows of an app for the app server.
+encryption_keys = ContextVar("encryption_keys", default="")
 # Every encrypted column reads its keys from the settings at each use. The
 # HKDF info predates the library and must never change: stored rows carry it.
-configure(lambda: get_settings().secrets_key.get_secret_value(), info=b"druks-secrets-v1")
+configure(
+    lambda: encryption_keys.get() or get_settings().secrets_key.get_secret_value(),
+    info=b"druks-secrets-v1",
+)
 
 
 def create_engine_from_url(database_url: str):

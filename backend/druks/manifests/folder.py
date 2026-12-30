@@ -1,6 +1,7 @@
 """The files of the manifests folder, as the Workflows page and the Agents page read and
-change them. Druks loads a file only when it starts, so the folder can differ from what
-this process runs."""
+change them. With no app server, Druks loads a file only when it starts, so the folder can
+differ from what this process runs. With an app server, a change of the Workflows page
+installs the folder at once."""
 
 import asyncio
 import contextlib
@@ -14,8 +15,11 @@ from pathlib import Path
 
 import pydantic
 import yaml
+from fastapi import FastAPI
 
 from druks import registry
+from druks.app_server.constants import INSTALL_LOCK
+from druks.app_server.packages import list_folders, read_record
 from druks.exceptions import ObjectNotFound, ValidationError
 from druks.locks import lock
 from druks.settings import get_settings
@@ -123,7 +127,10 @@ def read_folder() -> tuple[dict[str, spec.Manifest], dict[str, list[str]]]:
     check.register_named_services(manifests)
     manifests.update(check.read_service_watchers(manifests))
     if manifests:
-        installation = check.Installation(manifests, lint=False)
+        data_dir = get_settings().data_dir
+        installation = check.Installation(
+            manifests, lint=False, package_folders=list_folders(data_dir, read_record(data_dir))
+        )
         for refusal in installation.list_refusals():
             name, _, message = refusal.partition(": ")
             if not Path(name).is_absolute():
@@ -276,7 +283,13 @@ async def check_workflow(
         try:
             # A new installation has no folder until its first workflow is saved.
             installed = folder if folder.is_dir() else None
-            checked = await asyncio.to_thread(check.check_manifests, [given], installed)
+            data_dir = get_settings().data_dir
+            checked = await asyncio.to_thread(
+                check.check_manifests,
+                [given],
+                installed,
+                package_folders=list_folders(data_dir, read_record(data_dir)),
+            )
         except ManifestError as error:
             raise ManifestError(str(error).replace(f"{given}: ", "")) from error
     manifest = checked[given]
@@ -363,7 +376,61 @@ def write_file(target: Path, text: str) -> None:
     os.replace(partial, target)
 
 
-async def create_file(text: str) -> str:
+def list_other_changed_files(file_name: str | None = None) -> list[dict] | None:
+    """Each file other than ``file_name`` that a save or a delete here puts in use too,
+    because the install takes the whole folder: its name as ``file``, and its ``kind``, which
+    is None for a file that is gone. A changed App file can change its tables. None with no
+    app server, where each change waits for the next start of Druks."""
+    # The install imports the workflows, and their models import this module.
+    from druks.app_server import install  # noqa: PLC0415
+
+    settings = get_settings()
+    if settings.app_server_image:
+        names = [name for name in install.list_changed_files() if name != file_name]
+        held = install.read_files(settings.manifests_dir)
+        kinds = {name: get_identity(held[name])[0] for name in names if name in held}
+        return [{"file": name, "kind": kinds.get(name)} for name in names]
+
+
+async def change_file(api: FastAPI, path: Path, text: str) -> None:
+    """Make the file ``path`` of the folder hold ``text``, or remove it with no ``text``.
+    With an app server, install the folder then, so that Druks runs the change at once. The
+    install takes an app that failed before, because no change here repairs an App file.
+    An install that fails raises its ``ManifestError`` or ``InstallError`` and leaves the
+    file as it was, with its time, which ``update_file`` compares. A cancel after the move to
+    the new app server keeps the new file, which that app server runs. No other install runs
+    between the write and the end, so none takes a file that this one puts back. The caller
+    holds the lock of the folder."""
+    # The install imports the workflows, and their models import this module.
+    from druks.app_server import install  # noqa: PLC0415
+
+    has_app_server = bool(get_settings().app_server_image)
+    async with lock(INSTALL_LOCK) if has_app_server else contextlib.nullcontext():
+        kept_file = None
+        if has_app_server and path.is_file():
+            kept_file = path.read_bytes().decode("utf-8"), path.stat().st_mtime_ns
+        if text:
+            await asyncio.to_thread(write_file, path, text)
+        else:
+            path.unlink()
+        if has_app_server:
+            app_server = install.read_app_server(get_settings())
+            try:
+                await install.install(api, can_keep_failed_apps=True, has_lock=True)
+            except BaseException:
+                # A cancelled request can wait for no thread, so the file goes back here.
+                if install.read_app_server(get_settings()) != app_server:
+                    raise
+                if kept_file:
+                    kept_text, changed_at = kept_file
+                    write_file(path, kept_text)
+                    os.utime(path, ns=(changed_at, changed_at))
+                else:
+                    path.unlink()
+                raise
+
+
+async def create_file(api: FastAPI, text: str) -> str:
     """Put ``text`` in the folder as the new file ``<name>.yaml``, when it passes
     ``check_workflow``, and return the name of the file. Raise ``ManifestError`` also when
     the file is a watcher with ``run``, or when the folder has a file of that name. The
@@ -385,11 +452,11 @@ async def create_file(text: str) -> str:
                 f"the {manifest.kind.lower()} another name, or remove {target.name} from the "
                 "folder."
             )
-        await asyncio.to_thread(write_file, target, text)
+        await change_file(api, target, text)
     return target.name
 
 
-async def update_file(file_name: str, text: str, changed_at: datetime) -> None:
+async def update_file(api: FastAPI, file_name: str, text: str, changed_at: datetime) -> None:
     """Replace the file ``file_name`` of the folder with ``text``, when it passes
     ``check_workflow``. Raise ``ManifestError`` when the file changed after
     ``changed_at``, the time that its reader got with it."""
@@ -400,10 +467,10 @@ async def update_file(file_name: str, text: str, changed_at: datetime) -> None:
                 "again, and put your change in the new text."
             )
         await check_workflow(text, file_name)
-        await asyncio.to_thread(write_file, get_file(file_name), text)
+        await change_file(api, get_file(file_name), text)
 
 
-async def remove_file(file_name: str) -> None:
+async def remove_file(api: FastAPI, file_name: str) -> None:
     """Remove the file ``file_name`` from the folder. Raise ``ManifestError`` when the
     other files do not pass the check without it. An invalid file is removed with no
     check, because the folder does not pass the check while it is there."""
@@ -420,5 +487,17 @@ async def remove_file(file_name: str) -> None:
                 for other in sorted(folder.glob("*.yaml"))
                 if other != path and not other.is_symlink()
             ]
-            await asyncio.to_thread(check.check_manifests, others)
-        path.unlink()
+            data_dir = get_settings().data_dir
+            await asyncio.to_thread(
+                check.check_manifests,
+                others,
+                package_folders=list_folders(data_dir, read_record(data_dir)),
+            )
+        try:
+            await change_file(api, path, "")
+        except ManifestError:
+            if file_name not in problems:
+                raise
+            # Another file is not valid too, so no install passes the check now. The file
+            # goes, and the next install takes the folder without it.
+            path.unlink()

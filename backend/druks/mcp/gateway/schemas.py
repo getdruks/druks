@@ -39,6 +39,11 @@ class AnswerGateRequest(BaseModel):
         description="When the run parked, echoed from get_gate unchanged — it names the "
         "exact question being answered."
     )
+    app_changed_at: AwareDatetime | None = Field(
+        default=None,
+        description="ask.app_changed_at from get_gate, unchanged, when the ask has it. The app "
+        "changed after the question.",
+    )
     control: str = Field(
         description="The decision to take: one of the ids the ask offers as controls, e.g. approve."
     )

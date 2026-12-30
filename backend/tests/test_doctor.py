@@ -280,10 +280,21 @@ async def test_migrations_read_an_app_history_from_its_own_version_table(
     results = await doctor.check_migrations(make_settings(tmp_path))
 
     # The tables of the builtin apps and software_factory are in the migrations of Druks.
-    assert {result.name for result in results} == {"migrations", "field_notes:migrations"}
+    assert {result.name for result in results} == {
+        "migrations",
+        "field_notes:migrations",
+        "app_server:migrations",
+    }
     result = _named(results, "field_notes:migrations")
     assert not result.ok
     assert "field_notes_0001" in result.detail
+
+
+async def test_migrations_pass_without_an_apps_database(tmp_path: Path, doctor_db) -> None:
+    result = _named(await doctor.check_migrations(make_settings(tmp_path)), "app_server:migrations")
+
+    assert result.ok
+    assert result.detail == "no apps database"
 
 
 async def test_migrations_pass_for_an_app_with_no_revisions_yet(

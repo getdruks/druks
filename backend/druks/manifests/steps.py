@@ -36,6 +36,10 @@ with no repository, a step with a GitHub sign-in whose answer is from an agent g
 token in the checkpoint ``<kind>.step.<name>.github``. A step with a script gets the
 token in the checkpoint of its script.
 
+In the app server, core does each part that needs a sandbox, a sign-in, a client, a saved agent
+or the commit of a repository. ``step.<name>`` then gives the script or the call of the step as
+``work``, the body asks core for its answer, and ``step.<name>.write`` saves the answer.
+
 No checkpoint starts a run. A checkpoint lists what its work starts, as
 ``get_listed_start`` says, and the body starts it, as ``start_listed`` says."""
 
@@ -69,6 +73,9 @@ from druks import models, registry, ui
 from druks.accounts.models import Account
 from druks.agents.constants import AGENT_EVENT
 from druks.agents.models import Agent
+from druks.app_server.errors import dump_error
+from druks.app_server.replay import current_replay
+from druks.app_server.schemas import SavedFile
 from druks.apps import App
 from druks.chat.service import start_workflow_conversation
 from druks.core.models import uuid7_str
@@ -87,7 +94,7 @@ from druks.sandbox.exceptions import CommitNotFoundError, SandboxDownloadError
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import exceptions as service_errors
-from druks.services.base import Connection, ServiceField
+from druks.services.base import Connection, Service, ServiceField
 from druks.services.constants import NO_SIGN_IN_CLIENT
 from druks.services.github import Github
 from druks.services.github.exceptions import (
@@ -95,6 +102,7 @@ from druks.services.github.exceptions import (
     GitHubUnavailableError,
     RepositoryNotFoundError,
 )
+from druks.signals import publish
 from druks.webhooks import WebhookEvent
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
@@ -102,7 +110,7 @@ from druks.workspaces import RepoWorkspace
 from . import actions, constants, pages, python_types, schemas, spec
 from .check import get_field_reads, is_cron
 from .contracts import ManifestOutput, StoredFile
-from .datastructures import NoBox
+from .datastructures import EventSignIn, NoBox
 from .exceptions import StartRefusedError, StepCheckError, StepStoppedError
 
 logger = logging.getLogger(__name__)
@@ -313,44 +321,30 @@ def declare_steps(
     async def read_values(self: Workflow) -> dict:
         values = self.input.model_dump(mode="json")
         given = self.input.model_dump(exclude_none=True)
-        zone = ZoneInfo(self.account.local_timezone)
         fields = {}
         starts = []
         async with step_session() as session:
-            run = await session.get(Run, self.workflow_id)
-            started_at = (await run.get_first_started_at()).astimezone(zone)
-            values |= {"started_at": started_at.isoformat(), "since": None}
-            if record:
-                row = await self.subject
-                finished_run = await Run.get_latest_for_subject(
-                    session,
-                    subject_type=row.subject_type,
-                    subject_id=str(row.id),
-                    kind=self.kind,
-                    state=RunState.FINISHED,
-                )
-                if finished_run:
-                    since = (await finished_run.get_first_started_at()).astimezone(zone)
-                    values["since"] = since.isoformat()
-                if field_inputs:
-                    module = sys.modules[type(self).__module__]
-                    stored = await read_record(session, module, record, records, row.id)
-                    taken, fields = read_field_inputs(stored, given)
-                    values |= taken
-                    if fields:
-                        changed = await write_fields(
-                            session,
-                            module,
-                            workflows,
-                            record,
-                            records,
-                            row_id=row.id,
-                            fields=fields,
-                            failure=f"The inputs of the workflow '{self.kind}'",
-                        )
-                        starts = await list_change_starts(
-                            session, module, workflows, records, changed, own=self.kind
-                        )
+            row = await self.subject if record else None
+            values |= await read_run_times(session, self)
+            if field_inputs:
+                module = sys.modules[type(self).__module__]
+                stored = await read_record(session, module, record, records, row.id)
+                taken, fields = read_field_inputs(stored, given)
+                values |= taken
+                if fields:
+                    changed = await write_fields(
+                        session,
+                        module,
+                        workflows,
+                        record,
+                        records,
+                        row_id=row.id,
+                        fields=fields,
+                        failure=f"The inputs of the workflow '{self.kind}'",
+                    )
+                    starts = await list_change_starts(
+                        session, module, workflows, records, changed, own=self.kind
+                    )
             # The run reads a file that the start gave as what the file is, as a row holds it.
             for name in file_inputs & given.keys():
                 values[name] = StoredFile.model_validate(
@@ -368,56 +362,40 @@ def declare_steps(
         None,
     )
 
-    async def pin_repository(self: Workflow, values: dict) -> dict | None:
-        """The pin of the run, as ``get_pin`` gives it for the repository of the run."""
+    async def read_repository(self: Workflow, values: dict) -> str | None:
         if repository_field:
             # The row, after the first checkpoint wrote to it what the start gave.
             async with step_session() as session:
                 module = sys.modules[type(self).__module__]
                 row = await self.subject
-                repo = (await read_record(session, module, record, records, row.id))[
+                return (await read_record(session, module, record, records, row.id))[
                     repository_field.name
                 ]
-        else:
-            repo = values[repository_input.name]
-        return await get_pin(repo)
+        return values[repository_input.name]
 
-    async def find_agent(self: Workflow, values: dict) -> str:
+    async def pin_repository(self: Workflow, values: dict) -> dict | None:
+        """The pin of the run, as ``get_pin`` gives it for the repository of the run."""
+        return await get_pin(await read_repository(self, values))
+
+    async def find_run_agent(self: Workflow, values: dict) -> str:
         """The id of the saved agent that the workflow names, or that the input or the
-        field that ``agent`` reads names. ``values`` are the values of the start. A private
-        agent works only for its owner, and a schedule or an event starts a workflow for
-        the default account."""
+        field that ``agent`` reads names. ``values`` are the values of the start."""
         slug = workflow.agent
-        source = workflow.agent_source
-        slug_place = f"the {source}" if source else "'agent'"
-        async with step_session() as session:
-            if agent_read := workflow.agent_read:
-                root, name = agent_read
-                if root == "workflow":
-                    slug = values[name]
-                else:
+        if agent_read := workflow.agent_read:
+            root, name = agent_read
+            if root == "workflow":
+                slug = values[name]
+            else:
+                async with step_session():
                     slug = (await self.subject).read_value(name)
-                if not slug:
-                    raise FatalError(
-                        f"The workflow '{self.kind}' takes its agent from the {source}, "
-                        f"and the {source} is empty. Give it the slug of an agent, then "
-                        "start the workflow again."
-                    )
-            agent = await Agent.get_for_slug(session, slug)
-        source_note = f" in the {source}" if source else ""
-        failure = f"The workflow '{self.kind}' names the agent '{slug}'{source_note}, and"
-        if not agent:
-            raise FatalError(
-                f"{failure} no agent has that slug. Give {slug_place} the slug of an agent, "
-                "which its page in Agents shows, then start the workflow again."
-            )
-        if agent.is_private:
-            raise FatalError(
-                f"{failure} that agent is private. A workflow runs only as an agent for "
-                "Everyone. Make the agent public, or name another agent, then start the "
-                "workflow again."
-            )
-        return agent.id
+            if not slug:
+                source = workflow.agent_source
+                raise FatalError(
+                    f"The workflow '{self.kind}' takes its agent from the {source}, "
+                    f"and the {source} is empty. Give it the slug of an agent, then "
+                    "start the workflow again."
+                )
+        return await find_agent(self.kind, slug, source=workflow.agent_source)
 
     async def save_version(self: Workflow, value: str, version: str) -> None:
         """Save ``value`` and its ``version`` on the row as what this workflow last
@@ -454,9 +432,11 @@ def declare_steps(
         known.add("note")
     step_names = [workflow_step.name for workflow_step in workflow.steps]
     if workflow.agent:
-        attributes["run.agent"] = step(find_agent)
+        attributes["run.agent"] = step(find_run_agent)
     if repository_field or repository_input:
         attributes["run.repository"] = step(pin_repository, retries=4)
+        # The app server reads the name, and core reads the commit.
+        attributes["run.repository.read"] = step(read_repository)
     if workflow.runs.skip_unchanged:
         attributes["run.version"] = step(save_version)
     asked = {}
@@ -525,38 +505,40 @@ def declare_steps(
         await start_from_run(self, read["starts"])
         # Each agent step of the run reads the agent, on each replay too.
         self.agent_id = None
+        # The lines of the inputs, for the first message of the chat that gets the outputs.
+        input_lines = get_input_lines(workflow.inputs, values) if workflow.outputs else None
         # Only the start of a run gives it a conversation, so a replay and a retry make
         # the same choice here.
         has_status = False
-        if workflow.agent:
-            self.agent_id = await getattr(self, "run.agent")(values)
-            # The page of an agent reads which workflows worked as the agent.
-            await DBOS.set_event_async(
-                AGENT_EVENT, self.agent_id, serialization_type=WorkflowSerializationFormat.PORTABLE
-            )
-            # The agent tells the outputs to the person of the run. A run that a chat
-            # started has its conversation. The caller of a called run takes its outputs.
-            if workflow.outputs and not self.conversation_id and not self._is_called:
-                has_status = True
-                self.conversation_id = await DBOS.run_step_async(
-                    StepOptions(name="chat.start_workflow_conversation"),
-                    start_workflow_conversation,
-                    self.workflow_id,
-                    self.agent_id,
-                    get_input_lines(workflow.inputs, values),
+        replay = current_replay.get()
+        if workflow.agent and replay:
+            if workflow.agent_read:
+                raise FatalError(
+                    f"The workflow '{self.kind}' takes its agent from the "
+                    f"{workflow.agent_source}, and the app server cannot do that yet. Give "
+                    "'agent' the slug of an agent."
                 )
+            self.agent_id = await replay.ask_core("agent", workflow.agent, input_lines=input_lines)
+        elif workflow.agent:
+            self.agent_id = await getattr(self, "run.agent")(values)
+            has_status = await record_agent(self, input_lines)
         pin = None
-        if repository_field or repository_input:
+        if replay and (repository_field or repository_input):
+            if repo := await getattr(self, "run.repository.read")(values):
+                pin = await replay.ask_core("pin", repo)
+        elif repository_field or repository_input:
             try:
                 pin = await getattr(self, "run.repository")(values)
             except dbos_error.DBOSMaxStepRetriesExceeded as error:
                 # DBOS tries the read again on each failure, and keeps them. The last one
                 # says why the run stops.
                 raise error.errors[-1] from error
-            if pin:
-                # Each box of the run reads the pin, on each replay too.
-                self.pin = pin
-                self.workspace_class = PinnedWorkspace
+        if pin:
+            # Each box of the run reads the pin, on each replay too.
+            self.pin = pin
+            # Only core knows the sign-in of a step in the app server.
+            self.github_sign_in = None
+            self.workspace_class = PinnedWorkspace
         # A step answer joins ``values``, so the inputs of the run are kept before.
         held = {entry.name: values[entry.name] for entry in workflow.inputs}
         # The step that gave each value last, by the name of the value.
@@ -770,17 +752,16 @@ def declare_steps(
         return await try_answer(self, given)
 
     async def list_changed_fields(
-        cls: type[Workflow], session: AsyncSession, run: Run, shown: dict
+        cls: type[Workflow], session: AsyncSession, *, row_id: int, approves: str, shown: dict
     ) -> dict[str, str]:
-        """The label of each value of ``shown`` that the row of ``run`` no longer holds, by
-        the name of its field. ``shown`` holds values of the approval that the question of
-        ``run`` asks for, as ``get_covered_values`` gives them. A change of the file can
-        take a field out of the approval while the question is open."""
-        subject = await run.get_subject()
+        """The label of each value of ``shown`` that the row no longer holds, by the name of
+        its field. ``shown`` holds values of the approval ``approves``, which a question asks
+        for, as ``get_covered_values`` gives them. A change of the file can take a field out
+        of the approval while the question is open."""
         table = cls.subject.__table__
-        query = actions.select_rows(record, table).where(table.c.id == int(subject["id"]))
+        query = actions.select_rows(record, table).where(table.c.id == row_id)
         row = (await session.execute(query)).mappings().one()
-        covered = record.get_covered_values(approvals[run.input_request["approves"]], row)
+        covered = record.get_covered_values(approvals[approves], row)
         fields = record.fields_by_name
         return {
             name: fields[name].get_label()
@@ -801,13 +782,17 @@ def declare_steps(
             )
             attributes["dispatch"] = classmethod(run_tick)
         else:
-            # A timer starts its run once, so a failure that passes gets more attempts.
-            attributes["schedule.time"] = step(
-                lambda self, row_id, time, account_id: list_timer_starts(
+
+            async def read_time(
+                self: Workflow, row_id: int, time: datetime, account_id: str | None
+            ) -> list[dict]:
+                starts = await list_timer_starts(
                     self, workflow, row_id=row_id, time=time, account_id=account_id
-                ),
-                retries=4,
-            )
+                )
+                return await name_accounts(starts)
+
+            # A timer starts its run once, so a failure that passes gets more attempts.
+            attributes["schedule.time"] = step(read_time, retries=4)
     return attributes
 
 
@@ -897,6 +882,8 @@ def declare_step(
     answer of the agent. An output that the agent answers with a null is an output that
     the step leaves out, but a null empties a ``file`` field. Druks fills each ``value``
     output after the answer, so its template reads the answer as ``workflow.<name>``.
+    In the app server, ``step.<name>.fill`` gives the outputs before the write, so that core
+    checks what the write saves.
 
     A step with ``ask`` has the method ``step.<name>.read``. The body asks the person
     with what the method returns. With ``approves``, ``step.<name>.write`` saves the
@@ -970,7 +957,6 @@ def declare_step(
         asked_record = records.get(asked_value.type)
         asked_fields = asked_record.stored_fields if asked_record else asked_value.fields
         asked_types |= {asked_value.type, *(field.type for field in asked_fields)}
-    call_started = f"{attribute}.started"
     templates = {}
     filled_types = {}
     # An ``ask`` step prints nothing. Its answer is each text that the person changed.
@@ -1037,7 +1023,6 @@ def declare_step(
         holders = {entry.name: entry.type for entry in step_file.inputs}
     asked = {entry.partition(".")[0] for entry in holder.access}
     sign_ins = {name: slug for name, slug in holders.items() if slug in asked}
-    github_access = "write" if f"{Github.slug}.write" in holder.access else "read"
     lists = {
         field.name: field
         for field in (record.fields if record else [])
@@ -1052,45 +1037,29 @@ def declare_step(
         if field and field.type == "file":
             file_needs.append(need.split("."))
 
-    def get_held(given: dict, acting: dict | None) -> dict[str, str]:
-        """The id of the sign-in that the step acts with at each service, by its slug: those
-        of the user of ``actor``, or else those that the row or the inputs of ``given``
-        hold."""
+    def get_grants(given: dict, acting: dict | None) -> dict:
+        """What the step can use: its ``secrets`` and its ``access`` by name, and as
+        ``sign_ins`` the id of the sign-in that it acts with at each service, by the slug of
+        the service. They are those of the user of ``actor``, whose ``username`` it gives, or
+        else those that the row or the inputs of ``given`` hold."""
+        username = ""
         if actor:
-            return acting["sign_ins"].copy()
-        # A Step file and a workflow on a sign-in read no record, and their input holds
-        # the sign-in.
-        values = given["record"] or given["workflow"]
-        return {slug: values[name] for name, slug in sign_ins.items()}
+            username = acting["username"]
+            held = acting["sign_ins"]
+        else:
+            # A Step file and a workflow on a sign-in read no record, and their input holds
+            # the sign-in.
+            values = given["record"] or given["workflow"]
+            held = {slug: values[name] for name, slug in sign_ins.items()}
+        return {
+            "secrets": holder.secrets,
+            "access": holder.access,
+            "sign_ins": held,
+            "username": username,
+        }
 
-    async def get_secrets(
-        self: Workflow, given: dict, acting: dict | None, *, is_in_step: bool
-    ) -> tuple[ServiceField | SandboxSecret, ...]:
-        """What the box of the step gets, as ``get_box_secrets`` gives it, and the GitHub
-        token of the step. A workflow in a repository tells its workspace the level and
-        the sign-in of the step, and the workspace gives the token. A workflow with no
-        repository gets the token of the sign-in here. ``is_in_step`` says that a
-        checkpoint already holds this call, as the one of a script does."""
-        held = get_held(given, acting)
-        sign_in = held.pop(Github.slug, None)
-        secrets = await get_box_secrets(holder, held)
-        if self.workspace_class is PinnedWorkspace:
-            self.github_access = github_access
-            self.github_sign_in = sign_in
-        elif sign_in and is_in_step:
-            secrets += (await get_github_secret(self, sign_in),)
-        elif sign_in:
-            # GitHub can name the owner of the token. The body calls the agent, so a
-            # checkpoint keeps the answer, and a replay of a step that finished asks
-            # GitHub nothing.
-            secrets += (await getattr(self, f"{attribute}.github")(sign_in),)
-        return secrets
-
-    async def get_github_secret(self: Workflow, sign_in_id: str) -> SandboxSecret:
-        try:
-            return await Github.get_sandbox_secret(access=github_access, sign_in_id=sign_in_id)
-        except GitHubOwnerUnknownError as error:
-            raise FatalError(str(error)) from error
+    async def read_github_token(self: Workflow, sign_in_id: str, access: str) -> SandboxSecret:
+        return await get_github_token(sign_in_id, access)
 
     async def read_given(self: Workflow, values: dict) -> dict:
         given = {"record": None, "workflow": values, "now": TemplateTime.now(UTC)}
@@ -1172,12 +1141,17 @@ def declare_step(
     async def read_actor(self: Workflow, values: dict) -> dict | None:
         given = await read_given(self, values)
         if not await get_skip_reason(given):
+            username = read_value(actor, given, link_names)
+            if current_replay.get():
+                return {"username": username}
             async with step_session() as session:
                 return await find_user_sign_ins(
                     session,
                     self,
-                    workflow_step,
-                    username=read_value(actor, given, link_names),
+                    workflow_step.name,
+                    actor=actor,
+                    access=holder.access,
+                    username=username,
                 )
 
     def run_as_user(run: Callable) -> Callable:
@@ -1186,6 +1160,14 @@ def declare_step(
                 acting = await getattr(self, f"{attribute}.actor")(values)
                 if not acting:
                     return
+                if replay := current_replay.get():
+                    acting = await replay.ask_core(
+                        "sign_ins",
+                        attribute,
+                        actor=actor,
+                        access=holder.access,
+                        username=acting["username"],
+                    )
                 if "sign_ins" in acting:
                     return await run(self, values, fallbacks, acting)
                 reply = await AskReply.wait(
@@ -1233,54 +1215,11 @@ def declare_step(
                 "workflow": facts | checked.model_dump(mode="json"),
                 "now": given["now"],
             }
-        held = get_held(given, acting)
-        if held:
+        # The app server has only copies. Core checks the sign-ins when it does the operation.
+        if not current_replay.get():
             # A sign-in can change while a run waits, so each step reads it again before
             # it uses it.
-            # The app, or the workflow of a Workflow file, declares the service.
-            declarer = registry.get_app(self.app) if self.app else type(self)
-            owner = acting["username"] if actor else "this row"
-            async with step_session() as session:
-                for slug, sign_in in held.items():
-                    handle = getattr(declarer, slug)
-                    if not await handle.service.has_sign_in(session):
-                        reason = NO_SIGN_IN_CLIENT.format(title=handle.service.title)
-                        raise FatalError(
-                            f"The step '{workflow_step.name}' of the workflow '{self.kind}' "
-                            f"did not run: {reason}"
-                        )
-                    connection = await handle.get(sign_in)
-                    failure = (
-                        f"The step '{workflow_step.name}' of the workflow '{self.kind}' did "
-                        f"not run. The sign-in to {slug} of {owner}"
-                    )
-                    if not connection:
-                        raise FatalError(
-                            f"{failure} is revoked. Connect it again in Settings, then start "
-                            "the workflow again."
-                        )
-                    if actor and self.app not in connection.row.apps:
-                        raise FatalError(
-                            f"{failure} allows the app '{self.app}' no more. Allow the app "
-                            "on it in Settings, then start the workflow again."
-                        )
-                    if not actor and connection.account_id != self.account_id:
-                        raise FatalError(
-                            f"{failure} belongs to another person. Only the person who "
-                            "signed in runs a workflow with their sign-in."
-                        )
-                    client = handle.service.Authentication.get_client()
-                    missing = sorted(
-                        entry
-                        for entry in holder.access
-                        if entry.startswith(f"{slug}.")
-                        and not set(client.get_scopes([entry])) <= set(connection.scopes or [])
-                    )
-                    if missing:
-                        raise FatalError(
-                            f"{failure} does not grant {', '.join(missing)}. Connect "
-                            "it again in Settings, then start the workflow again."
-                        )
+            await check_held_sign_ins(self, workflow_step.name, get_grants(given, acting))
         return given
 
     async def fill(self: Workflow, given: dict) -> list[pydantic.BaseModel]:
@@ -1429,19 +1368,43 @@ def declare_step(
                 )
         return {"answer": {}, "written": written, "starts": starts}
 
-    def unanswered_call(self: Workflow, title: str, error: Exception | None = None) -> FatalError:
-        # A transport error can include the credential in a header.
-        cause = f": {type(error).__name__}" if error else ""
-        return FatalError(
-            f"The step '{workflow_step.name}' of the workflow '{self.kind}' called "
-            f"{workflow_step.call}, and Druks got no answer of {title} that it could read{cause}. "
-            f"{title} may have done what the step asked. Look in {title} before you start the "
-            "workflow again, because it repeats the call."
-        )
+    def get_script(given: dict, acting: dict | None) -> dict:
+        """What ``run_script_in_box`` takes to run the script of the step."""
+        return {
+            "label": workflow_step.get_label(),
+            "command": [constants.COMMANDS[holder.shell or "bash"], "-c", holder.run],
+            "values": {"record": given["record"], "workflow": given["workflow"]},
+            "files": file_needs,
+            "grants": get_grants(given, acting),
+            "prints_answer": bool(printed_types),
+        }
 
-    async def answer(
-        self: Workflow, given: dict, acting: dict | None = None
-    ) -> list[pydantic.BaseModel]:
+    async def get_call(given: dict, acting: dict | None, failure: str) -> dict:
+        """What ``call_service`` takes to do the ``call`` of the step."""
+        _, signature = find_method(workflow_step.call, failure)
+        arguments = {}
+        for name, value in workflow_step.arguments.items():
+            annotation = signature.parameters[name].annotation
+            try:
+                arguments[name] = await fill_argument(value, given, annotation=annotation)
+            except constants.TEMPLATE_ERRORS as error:
+                raise FatalError(
+                    f"{failure} did not fill its 'with': {error}. Correct 'with'."
+                ) from error
+            check_argument(workflow_step.call, signature, name, arguments[name], failure)
+        return {
+            "call": workflow_step.call,
+            "arguments": arguments,
+            "grants": get_grants(given, acting),
+            "once": workflow_step.once,
+            "stores_file": bool(file_outputs),
+        }
+
+    async def prepare(
+        self: Workflow, given: dict, acting: dict | None
+    ) -> tuple[list[pydantic.BaseModel], dict | None]:
+        """The outputs that the step fills itself, and the script or the call that gives the
+        other ones."""
         failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
         if workflow_step.fail:
             template = get_template_from_text(workflow_step.fail)
@@ -1453,171 +1416,112 @@ def declare_step(
                 ) from error
             raise FatalError(reason)
         checked_answers = await fill(self, given)
+        work = None
         if holder.run:
-            command = [constants.COMMANDS[holder.shell or "bash"], "-c", holder.run]
-            secrets = await get_secrets(self, given, acting, is_in_step=True)
-            async with self._open_box(secrets, phase=workflow_step.get_label()) as workspace:
-                staged = copy.deepcopy({"record": given["record"], "workflow": given["workflow"]})
-                # The files of one script are in a folder of their own.
-                folder = uuid7_str()
-                for path in file_needs:
-                    value = staged["record"]
-                    for part in path:
-                        # A Step file reads no record, and a link can name no row.
-                        value = (value or {}).get(part)
-                    if value:
-                        value["path"] = await File(id=value["id"], name=value["name"]).upload(
-                            workspace.host, folder
-                        )
-                completed = await workspace.exec(
-                    command, timeout=EXEC_TIMEOUT_SECONDS, stdin=to_json(staged).decode()
-                )
-                stderr = completed.stderr[-constants.STDERR_END :]
-                stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
-                if completed.returncode:
-                    raise FatalError(
-                        f"{failure} exited with the code {completed.returncode}.{stderr_end}"
-                    )
-                if printed_types:
-                    new_files = []
-                    try:
-                        printed = printed_model.model_validate_json(
-                            completed.stdout, context={"workspace_files": new_files}
-                        )
-                    except pydantic.ValidationError as error:
-                        raise FatalError(
-                            f"{failure} printed an answer that does not fit its outputs: "
-                            f"{get_reasons(error)}. Print one JSON object with the outputs of "
-                            f"the step, and write each other line to stderr.{stderr_end}"
-                        ) from error
-                    if new_files:
-                        # A script names a file from the directory that it ran in.
-                        for file in new_files:
-                            file.path = posixpath.join(workspace.working_directory, file.path)
-                        # The files are on the box, so Druks stores them before it goes.
-                        try:
-                            async with step_session() as session:
-                                await workspace.host.save_files(session, new_files, app=self.app)
-                        except SandboxDownloadError as error:
-                            raise FatalError(
-                                f"{failure} printed a file that Druks cannot store: {error}. "
-                                "Print the path of a file that the script wrote in its box."
-                                f"{stderr_end}"
-                            ) from error
-                    checked_answers.append(printed)
-        if workflow_step.call:
-            slug, _, method = workflow_step.call.partition(".")
-            service = registry.service_registry.get(slug)
-            if not service:
-                raise FatalError(
-                    f"{failure} did not run: {service_errors.ServiceDisabledError(slug)}"
-                )
-            client_type = inspect.signature(service.get_client, eval_str=True).return_annotation
-            signature = inspect.signature(getattr(client_type, method), eval_str=True)
-            arguments = {}
-            file_ids = {}
+            work = get_script(given, acting)
+        elif workflow_step.call:
+            work = await get_call(given, acting, failure)
+        return checked_answers, work
 
-            for name, value in workflow_step.arguments.items():
-                annotation = signature.parameters[name].annotation
-                try:
-                    filled = await fill_argument(value, given, annotation=annotation)
-                except constants.TEMPLATE_ERRORS as error:
-                    raise FatalError(
-                        f"{failure} did not fill its 'with': {error}. Correct 'with'."
-                    ) from error
-                arguments[name] = filled
-                if annotation is inspect.Parameter.empty:
-                    continue
-                is_file = annotation in (File, File | None)
-                expected = annotation
+    def read_printed(
+        self: Workflow, stdout: str, stderr_end: str
+    ) -> tuple[pydantic.BaseModel, list[File]]:
+        """What the script printed, and each new file that it names."""
+        new_files = []
+        try:
+            printed = printed_model.model_validate_json(
+                stdout, context={"workspace_files": new_files}
+            )
+        except pydantic.ValidationError as error:
+            raise FatalError(
+                f"The step '{workflow_step.name}' of the workflow '{self.kind}' printed an "
+                f"answer that does not fit its outputs: {get_reasons(error)}. Print one JSON "
+                "object with the outputs of the step, and write each other line to "
+                f"stderr.{stderr_end}"
+            ) from error
+        return printed, new_files
 
-                if is_file:
-                    expected = StoredFile if annotation is File else StoredFile | None
-                try:
-                    checked = pydantic.TypeAdapter(expected).validate_python(filled, strict=True)
-                except pydantic.ValidationError as error:
-                    raise FatalError(
-                        f"{failure} gave {filled!r} for '{name}'. {workflow_step.call} takes "
-                        f"{inspect.formatannotation(annotation)} for this argument. Correct 'with'."
-                    ) from error
-                if is_file and checked:
-                    file_ids[name] = checked.id
-            try:
-                async with step_session() as session:
-                    for name, file_id in file_ids.items():
-                        arguments[name] = await actions.get_file(
-                            session, registry.get_app(self.app), name, file_id
-                        )
-                    if workflow_step.access:
-                        # ``shape`` checked the sign-in in this checkpoint.
-                        connection = await Connection.get_or_none(get_held(given, acting)[slug])
-                        client = await service.get_client(connection)
-                    else:
-                        client = await service.get_client()
-            except HTTPException as error:
-                raise FatalError(f"{failure} did not run. {error.detail}") from error
-            except (
-                service_errors.ServiceNotConnectedError,
-                service_errors.OauthRefreshError,
-            ) as error:
-                raise FatalError(f"{failure} did not run: {error}") from error
-            called = f"{failure} called {workflow_step.call}"
+    def read_called(self: Workflow, service_answer: dict) -> pydantic.BaseModel:
+        """The outputs of the step in what the client gave."""
+        if file_outputs:
+            service_answer = dict.fromkeys(file_outputs, service_answer)
+        values = {}
+        for output in workflow_step.outputs:
+            if output.value:
+                continue
+            source = output.source or output.name
+            if source in service_answer:
+                values[output.name] = service_answer[source]
+            elif "." in source:
+                parent, _, key = source.partition(".")
+                nested = service_answer.get(parent)
 
-            if workflow_step.once and DBOS.workflow_id:
-                await DBOS.set_event_async(call_started, service.title)
-            try:
-                service_answer = await getattr(client, method)(**arguments)
-                if file_outputs and service_answer:
-                    file = service_answer
+                # The answer of a service is data of the service.
+                # ast-grep-ignore: rule-3
+                if isinstance(nested, dict) and key in nested:
+                    values[output.name] = nested[key]
+        try:
+            return printed_model.model_validate(values)
+        except pydantic.ValidationError as error:
+            raise FatalError(
+                f"The step '{workflow_step.name}' of the workflow '{self.kind}' called "
+                f"{workflow_step.call}, and its answer does not fit the outputs of the step: "
+                f"{get_reasons(error)}. Check the key and type of each output. "
+                "If the answer can omit a key, set 'optional' to true for that output."
+            ) from error
 
-                    async with step_session() as session:
-                        if file.id:
-                            file = await actions.get_file(
-                                session, registry.get_app(self.app), method, file.id
-                            )
-                        else:
-                            file.name = posixpath.basename(file.name)
-                            await file.save(app=self.app)
-                    service_answer = dict.fromkeys(file_outputs, file)
-            except FileError as error:
-                raise FatalError(f"{called}. {error}") from error
-            except client.error as error:
-                raise FatalError(f"{called}, and {service.title} refused it: {error}") from error
-            except Exception as error:
-                raise unanswered_call(self, service.title, error) from error
-            if signature.return_annotation in (None, NoneType):
-                return checked_answers
-            if not service_answer:
-                given_arguments = to_json(arguments, fallback=str).decode()
-                raise FatalError(
-                    f"{called} with {given_arguments}, and {service.title} "
-                    "has nothing for it, for example because a person deleted it."
-                )
-            if printed_types:
-                values = {}
-                for output in workflow_step.outputs:
-                    if output.value:
-                        continue
-                    source = output.source or output.name
-                    if source in service_answer:
-                        values[output.name] = service_answer[source]
-                    elif "." in source:
-                        parent, _, key = source.partition(".")
-                        nested = service_answer.get(parent)
+    async def answer(
+        self: Workflow, given: dict, acting: dict | None = None
+    ) -> list[pydantic.BaseModel]:
+        checked_answers, work = await prepare(self, given, acting)
+        if holder.run:
 
-                        # The answer of a service is data of the service.
-                        # ast-grep-ignore: rule-3
-                        if isinstance(nested, dict) and key in nested:
-                            values[output.name] = nested[key]
-                try:
-                    checked_answers.append(printed_model.model_validate(values))
-                except pydantic.ValidationError as error:
-                    raise FatalError(
-                        f"{called}, and its answer does not fit the outputs of the step: "
-                        f"{get_reasons(error)}. Check the key and type of each output. "
-                        "If the answer can omit a key, set 'optional' to true for that output."
-                    ) from error
+            async def read_answer(stdout: str, stderr_end: str) -> list[File]:
+                printed, new_files = read_printed(self, stdout, stderr_end)
+                checked_answers.append(printed)
+                return new_files
+
+            await run_script_in_box(self, workflow_step.name, work, read_answer)
+        elif workflow_step.call:
+            service_answer = await call_service(self, workflow_step.name, work)
+            if service_answer and printed_types:
+                checked_answers.append(read_called(self, service_answer))
         return checked_answers
+
+    async def ask_core(self: Workflow, work: dict) -> list[dict]:
+        """In the app server, let core do ``work``, the script or the call of the step. Give the
+        outputs that come from it, as ``step.<name>`` gives them in web."""
+        replay = current_replay.get()
+        if workflow_step.call:
+            service_answer = await replay.ask_core("call", attribute, **work)
+            if not (service_answer and printed_types):
+                return []
+            checked = read_called(self, service_answer)
+        else:
+
+            async def describe() -> dict:
+                question = replay.call.question
+                if not question:
+                    return work
+                # The box of the script still runs, and core stores each new file from it.
+                try:
+                    _, new_files = read_printed(self, **question.output)
+                except FatalError as error:
+                    return {"error": dump_error(error)}
+                return {"files": [file.path for file in new_files]}
+
+            ran = await replay.ask_core("run", attribute, describe)
+            if not printed_types:
+                return []
+            checked, new_files = read_printed(self, ran["stdout"], stderr_end="")
+            for file in new_files:
+                file._hydrate(SavedFile.model_validate(ran["files"][file.path]))
+        return [checked.model_dump(mode="json", exclude_unset=True)]
+
+    def restore_record(ran: dict) -> dict:
+        if ran.get("record"):
+            return ran | {"record": restore_times(ran["record"], record, records)}
+        return ran
 
     # The models of what ``answer`` gives, in its order.
     answer_models = [
@@ -1627,25 +1531,30 @@ def declare_step(
 
     async def answer_step(
         self: Workflow, values: dict, acting: dict | None, *, is_first_try: bool
-    ) -> dict | None:
-        if workflow_step.once:
-            title = await DBOS.get_event_async(self.workflow_id, call_started, timeout_seconds=0)
-
-            if title:
-                raise unanswered_call(self, title)
+    ) -> Annotated[dict, pydantic.AfterValidator(restore_record)] | None:
+        # The app server keeps the answer as JSON. The write compares the times of the record
+        # with those of the answers, so the type of the answer makes them times again.
+        if workflow_step.once and not current_replay.get():
+            await check_not_called(self, workflow_step.name, workflow_step.call)
 
         given = await read(self, values, acting, is_first_try=is_first_try)
         if given:
             if workflow_step.remove:
                 rows = await list_rows_to_remove(given)
                 return {"keys": [row[key_name] for row in rows]}
-            answers = await answer(self, given, acting)
-            return {
+            work = None
+            if current_replay.get():
+                answers, work = await prepare(self, given, acting)
+            else:
+                answers = await answer(self, given, acting)
+            ran = {
                 "record": given["record"],
                 "answers": [
                     checked.model_dump(mode="json", exclude_unset=True) for checked in answers
                 ],
             }
+            # The body then asks core for the other answers.
+            return ran | {"work": work} if work else ran
 
     async def write_answers(self: Workflow, ran: dict, values: dict, fallbacks: dict) -> dict:
         if workflow_step.remove:
@@ -1668,9 +1577,10 @@ def declare_step(
             result["by"] = approval["by"]
         return result
 
-    async def write_agent_answer(
+    async def read_agent_answer(
         self: Workflow, given: dict, agent_answer: dict, fallbacks: dict
-    ) -> dict:
+    ) -> list[pydantic.BaseModel]:
+        """The outputs that the agent gave, and those that the step fills after it."""
         # The contract of an agent has no default, so the agent answers an optional
         # output that it leaves out with a null. False, 0 and an empty list are answers.
         # A null of a file empties the field.
@@ -1683,7 +1593,30 @@ def declare_step(
         # The template of a ``value`` output reads the new answer in place of the earlier one.
         replaced = {name: value for name, value in fallbacks.items() if name in agent_answer}
         given = {**given, "workflow": given["workflow"] | replaced | answered}
-        checked = [printed_model.model_validate(answered), *await fill(self, given)]
+        return [printed_model.model_validate(answered), *await fill(self, given)]
+
+    async def fill_agent_answer(
+        self: Workflow, given: dict, agent_answer: dict, fallbacks: dict
+    ) -> list[dict]:
+        """For the app server, where core checks the outputs before the write. A checkpoint
+        keeps them, so the write saves what core checked."""
+        checked = await read_agent_answer(self, given, agent_answer, fallbacks)
+        return [each.model_dump(mode="json", exclude_unset=True) for each in checked]
+
+    async def write_agent_answer(
+        self: Workflow,
+        given: dict,
+        agent_answer: dict,
+        fallbacks: dict,
+        filled: list[dict] | None = None,
+    ) -> dict:
+        if filled:
+            models = [printed_model, *([filled_model] if templates else [])]
+            checked = [
+                model.model_validate(dumped) for model, dumped in zip(models, filled, strict=True)
+            ]
+        else:
+            checked = await read_agent_answer(self, given, agent_answer, fallbacks)
         return await write(self, checked, fallbacks=fallbacks, original=given["record"])
 
     async def write_left_out(self: Workflow, fallbacks: dict) -> dict:
@@ -1703,6 +1636,24 @@ def declare_step(
                 summary += f" by {person}"
             await self._announce("fields.written", {"summary": summary}, is_feed_only=True)
         await start_from_run(self, result["starts"])
+
+    async def check_in_core(self: Workflow, answers: list[dict]) -> None:
+        """In the app server, let core check each user and each file that ``answers`` give a
+        row. The write is a step, which cannot ask core, so the body asks before it. The
+        write refuses a value that core refused, and only when it changes the row."""
+        replay = current_replay.get()
+        if replay and record:
+            named = [
+                entry
+                for answer in answers
+                for entry in list_users_and_files(record, records, answer)
+            ]
+            if named:
+                values = [
+                    {"type": type_, "name": name, "value": value}
+                    for type_, name, value in dict.fromkeys(named)
+                ]
+                await replay.ask_core("values", attribute, values=values)
 
     async def save_answer(self: Workflow, *args) -> dict:
         result = await getattr(self, f"{attribute}.write")(*args)
@@ -1731,6 +1682,10 @@ def declare_step(
 
             if not ran:
                 return
+            if work := ran.get("work"):
+                ran["answers"] += await ask_core(self, work)
+            if not workflow_step.remove:
+                await check_in_core(self, ran["answers"])
             result = await save_answer(self, ran, values, fallbacks)
             answer |= result["answer"]
 
@@ -1755,14 +1710,26 @@ def declare_step(
         if given:
             # The body calls the agent between two steps, because a call inside a
             # ``@step`` does not wait for quota.
+            grants = get_grants(given, acting)
+            in_app_server = bool(current_replay.get())
+            # GitHub can name the owner of the token. The body calls the agent, so a
+            # checkpoint keeps the answer, and a replay of a step that finished asks
+            # GitHub nothing.
+            read_token = getattr(self, f"{attribute}.github")
             agent_answer = await get_agent(self)(
                 agent_id=self.agent_id,
                 step=workflow_step.name,
-                secrets=await get_secrets(self, given, acting, is_in_step=False),
+                secrets=() if in_app_server else await get_run_secrets(self, grants, read_token),
                 agent_services=workflow_step.services,
+                # Core makes the secrets for the app server.
+                _grants=grants if in_app_server else None,
                 **given,
             )
-            return await save_answer(self, given, agent_answer, fallbacks)
+            filled = None
+            if in_app_server:
+                filled = await getattr(self, f"{attribute}.fill")(given, agent_answer, fallbacks)
+                await check_in_core(self, filled)
+            return await save_answer(self, given, agent_answer, fallbacks, filled)
 
     async def read_call(self: Workflow, values: dict) -> list[dict] | None:
         given = await read_given(self, values)
@@ -1822,39 +1789,26 @@ def declare_step(
             ) from error
         return await write(self, [checked], fallbacks=fallbacks)
 
-    async def get_called_result(self: Workflow, started: dict) -> dict:
-        failure = f"The step '{workflow_step.name}' of the workflow '{self.kind}'"
-        called_run = f"the workflow '{workflow_file.name}'"
-        if "reason" in started:
-            raise FatalError(f"{failure} did not start {called_run}: {started['reason']}")
-        called = await DBOS.retrieve_workflow_async(started["run"], existing_workflow=False)
-        try:
-            return await called.get_result()
-        except dbos_error.DBOSUnexpectedStepError as error:
-            if not for_each or error.inputs[0] == self.workflow_id:
-                raise
-            raise FatalError(f"{failure} met a changed step in {called_run}. {error}") from error
-        except dbos_error.DBOSAwaitedWorkflowCancelledError as error:
-            raise FatalError(
-                f"{failure} did not finish, because {called_run} was stopped before it "
-                "finished. Retry this workflow to start that workflow again."
-            ) from error
-        except Exception as error:
-            # The wait raises the error of the called run, of any class.
-            raise FatalError(
-                f"{failure} did not finish, because {called_run} failed: {error}"
-            ) from error
-
     async def run_called(self: Workflow, values: dict, fallbacks: dict) -> dict | None:
+        replay = current_replay.get()
+        if for_each and replay:
+            raise FatalError(
+                f"The step '{workflow_step.name}' of the workflow '{self.kind}' has "
+                "'forEach', and the app server cannot do that yet. Remove 'forEach'."
+            )
         listed = await getattr(self, f"{attribute}.read")(values)
         # An empty list gives an empty list for each output. A skipped step gives nothing.
         # ast-grep-ignore: rule-2
         if listed is None:
             return
         if not for_each:
-            [started] = await start_listed(listed, is_called=True)
-            result = await get_called_result(self, started)
-            return await save_answer(self, result, fallbacks)
+            [start] = listed
+            if replay and "reason" not in start:
+                called_outputs = await replay.ask_core("uses", attribute, start=start)
+            else:
+                called_outputs = await run_workflow_file(self, workflow_step.name, start)
+            await check_in_core(self, [called_outputs])
+            return await save_answer(self, called_outputs, fallbacks)
 
         # One pass checks and starts each item that has no run. The first pass takes all
         # the items. A retry forks this run after the starts, and the fork repeats them
@@ -1882,7 +1836,9 @@ def declare_step(
         results = []
         for entry in entries:
             try:
-                results.append(await get_called_result(self, entry))
+                results.append(
+                    await get_called_result(self, workflow_step.name, entry, is_for_each=True)
+                )
             except FatalError as error:
                 failures.append(f"{item_name} {entry['inputs'][item_name]!r}: {error}")
         if failures:
@@ -1948,7 +1904,8 @@ def declare_step(
         run, try_answer = run_called, try_called
     elif instruction or (step_file and step_file.prompt):
         methods |= {f"{attribute}.read": read, f"{attribute}.write": write_agent_answer}
-        methods[f"{attribute}.github"] = get_github_secret
+        methods[f"{attribute}.fill"] = fill_agent_answer
+        methods[f"{attribute}.github"] = read_github_token
         run, try_answer = run_agent, try_agent
     else:
         methods |= {attribute: answer_step, f"{attribute}.write": write_answers}
@@ -1960,6 +1917,68 @@ def declare_step(
     return methods, empty_when_skipped(run), get_skip_reason, shape, try_answer
 
 
+def list_users_and_files(
+    record: spec.Record, records: dict[str, spec.Record], values: dict
+) -> list[tuple[str, str, str]]:
+    """The type, the name and the value of each ``user`` and each ``file`` field that
+    ``values``, as a step answers them, give a row of ``record``, also in the rows that it
+    lists. A user is a username, and a file is its id."""
+    named = []
+    for field in record.fields:
+        value = values.get(field.name)
+        if not value:
+            continue
+        if field.type == "user":
+            named.append(("user", field.name, value))
+        elif field.type == "file":
+            named.append(("file", field.name, value["id"]))
+        elif field.type in records and field.many:
+            for row in value:
+                named += list_users_and_files(records[field.type], records, row)
+    return named
+
+
+async def read_run_times(session: AsyncSession, run: Workflow) -> dict[str, str | None]:
+    """``started_at`` and ``since`` of ``run``, as ``declare_steps`` says. In the app server,
+    which has no table of the runs, core sends them with the call."""
+    since = None
+    if replay := current_replay.get():
+        zone = replay.call.timezone
+        started_at = replay.call.started_at
+        if run.manifest.record:
+            since = replay.call.since
+    else:
+        zone = ZoneInfo(run.account.local_timezone)
+        stored_run = await session.get(Run, run.workflow_id)
+        started_at = await stored_run.get_first_started_at()
+        if run.manifest.record:
+            since = await stored_run.get_since()
+    return {
+        "started_at": started_at.astimezone(zone).isoformat(),
+        "since": since.astimezone(zone).isoformat() if since else None,
+    }
+
+
+def restore_times(values: dict, record: spec.Record, records: dict[str, spec.Record]) -> dict:
+    """``values``, what ``read_record`` gave of a row of ``record``, after JSON made each
+    time a text: each ``time`` field is a time again, also in a linked or a listed row."""
+    restored = dict(values)
+    for field in record.fields:
+        value = values.get(field.name)
+        if value and field.type == "time":
+            restored[field.name] = (
+                [datetime.fromisoformat(time) for time in value]
+                if field.many
+                else datetime.fromisoformat(value)
+            )
+        elif field.type in records and type(value) is list:
+            listed = records[field.type]
+            restored[field.name] = [restore_times(row, listed, records) for row in value]
+        elif field.type in records and type(value) is dict:
+            restored[field.name] = restore_times(value, records[field.type], records)
+    return restored
+
+
 async def get_pin(repo: str | None) -> dict | None:
     """The repository ``repo`` and the head commit of its default branch, as GitHub
     answers them now, and whether the GitHub App covers the repository. None when there
@@ -1968,6 +1987,314 @@ async def get_pin(repo: str | None) -> dict | None:
     if repo:
         commit, covered = await read_head_commit(repo)
         return {"repo": repo, "commit": commit, "covered": covered}
+
+
+async def find_agent(kind: str, slug: str, *, source: str = "") -> str:
+    """The id of the saved agent ``slug``, which the workflow ``kind`` names, or which the
+    input or the field that ``source`` describes names. A private agent works only for its
+    owner, and a schedule or an event starts a workflow for the default account."""
+    slug_place = f"the {source}" if source else "'agent'"
+    source_note = f" in the {source}" if source else ""
+    failure = f"The workflow '{kind}' names the agent '{slug}'{source_note}, and"
+    async with step_session() as session:
+        agent = await Agent.get_for_slug(session, slug)
+    if not agent:
+        raise FatalError(
+            f"{failure} no agent has that slug. Give {slug_place} the slug of an agent, "
+            "which its page in Agents shows, then start the workflow again."
+        )
+    if agent.is_private:
+        raise FatalError(
+            f"{failure} that agent is private. A workflow runs only as an agent for "
+            "Everyone. Make the agent public, or name another agent, then start the "
+            "workflow again."
+        )
+    return agent.id
+
+
+async def record_agent(run: Workflow, input_lines: dict[str, str] | None) -> bool:
+    """Record the agent that ``run`` works as, and say whether ``run`` got a chat of its own
+    for its outputs. ``input_lines`` is what ``get_input_lines`` gives, or None for a
+    workflow with no outputs. Call it in the body of ``run``."""
+    # The page of an agent reads which workflows worked as the agent.
+    await DBOS.set_event_async(
+        AGENT_EVENT, run.agent_id, serialization_type=WorkflowSerializationFormat.PORTABLE
+    )
+    # The agent tells the outputs to the person of the run. A run that a chat
+    # started has its conversation. The caller of a called run takes its outputs.
+    # ast-grep-ignore: rule-2
+    if input_lines is None or run.conversation_id or run._is_called:
+        return False
+    run.conversation_id = await DBOS.run_step_async(
+        StepOptions(name="chat.start_workflow_conversation"),
+        start_workflow_conversation,
+        run.workflow_id,
+        run.agent_id,
+        input_lines,
+    )
+    return True
+
+
+async def check_held_sign_ins(run: Workflow, step_name: str, grants: dict) -> None:
+    """Fail the step ``step_name`` of ``run`` when it cannot use a sign-in of ``grants``, as
+    ``get_grants`` of the step gives them."""
+    if not grants["sign_ins"]:
+        return
+    # The app, or the workflow of a Workflow file, declares the service.
+    declarer = registry.get_app(run.app) if run.app else type(run)
+    username = grants["username"]
+    async with step_session() as session:
+        for slug, sign_in in grants["sign_ins"].items():
+            handle = getattr(declarer, slug)
+            if not await handle.service.has_sign_in(session):
+                reason = NO_SIGN_IN_CLIENT.format(title=handle.service.title)
+                raise FatalError(
+                    f"The step '{step_name}' of the workflow '{run.kind}' did not run: {reason}"
+                )
+            connection = await handle.get(sign_in)
+            failure = (
+                f"The step '{step_name}' of the workflow '{run.kind}' did not run. The "
+                f"sign-in to {slug} of {username or 'this row'}"
+            )
+            if not connection:
+                raise FatalError(
+                    f"{failure} is revoked. Connect it again in Settings, then start "
+                    "the workflow again."
+                )
+            if username and run.app not in connection.row.apps:
+                raise FatalError(
+                    f"{failure} allows the app '{run.app}' no more. Allow the app "
+                    "on it in Settings, then start the workflow again."
+                )
+            if not username and connection.account_id != run.account_id:
+                raise FatalError(
+                    f"{failure} belongs to another person. Only the person who "
+                    "signed in runs a workflow with their sign-in."
+                )
+            client = handle.service.Authentication.get_client()
+            missing = sorted(
+                entry
+                for entry in grants["access"]
+                if entry.startswith(f"{slug}.")
+                and not set(client.get_scopes([entry])) <= set(connection.scopes or [])
+            )
+            if missing:
+                raise FatalError(
+                    f"{failure} does not grant {', '.join(missing)}. Connect "
+                    "it again in Settings, then start the workflow again."
+                )
+
+
+async def run_script_in_box(
+    run: Workflow,
+    step_name: str,
+    script: dict,
+    read_answer: Callable[[str, str], Awaitable[list[File]]],
+) -> None:
+    """Run ``script``, as ``get_script`` of the step ``step_name`` gives it, in a box of its
+    own. ``read_answer`` takes what the script printed and the end of its stderr, and gives
+    each new file that the answer names. Druks stores these files before the box goes."""
+    failure = f"The step '{step_name}' of the workflow '{run.kind}'"
+    secrets = await get_run_secrets(run, script["grants"], get_github_token)
+    async with run._open_box(secrets, phase=script["label"]) as workspace:
+        staged = copy.deepcopy(script["values"])
+        # The files of one script are in a folder of their own.
+        folder = uuid7_str()
+        for path in script["files"]:
+            value = staged["record"]
+            for part in path:
+                # A Step file reads no record, and a link can name no row.
+                value = (value or {}).get(part)
+            if value:
+                value["path"] = await File(id=value["id"], name=value["name"]).upload(
+                    workspace.host, folder
+                )
+        completed = await workspace.exec(
+            script["command"], timeout=EXEC_TIMEOUT_SECONDS, stdin=to_json(staged).decode()
+        )
+        stderr = completed.stderr[-constants.STDERR_END :]
+        stderr_end = f" The end of its stderr:\n{stderr}" if stderr else ""
+        if completed.returncode:
+            raise FatalError(f"{failure} exited with the code {completed.returncode}.{stderr_end}")
+        if script["prints_answer"]:
+            new_files = await read_answer(completed.stdout, stderr_end)
+            if new_files:
+                # A script names a file from the directory that it ran in.
+                for file in new_files:
+                    file.path = posixpath.join(workspace.working_directory, file.path)
+                # The files are on the box, so Druks stores them before it goes.
+                try:
+                    async with step_session() as session:
+                        await workspace.host.save_files(session, new_files, app=run.app)
+                except SandboxDownloadError as error:
+                    raise FatalError(
+                        f"{failure} printed a file that Druks cannot store: {error}. "
+                        "Print the path of a file that the script wrote in its box."
+                        f"{stderr_end}"
+                    ) from error
+
+
+def find_method(call: str, failure: str) -> tuple[type[Service], inspect.Signature]:
+    """The service of ``call``, such as ``postiz.create_post``, and the signature of the
+    method of its client. The app server can ask for a call that no check read, so refuse a
+    method that the client does not name in ``calls``."""
+    slug, _, method = call.partition(".")
+    service = registry.service_registry.get(slug)
+    if not service:
+        raise FatalError(f"{failure} did not run: {service_errors.ServiceDisabledError(slug)}")
+    client_type = inspect.signature(service.get_client, eval_str=True).return_annotation
+    # A client of a library is no ServiceClient, and it names no call.
+    if method not in getattr(client_type, "calls", ()):
+        raise FatalError(f"{failure} did not run: the client of '{slug}' has no call '{method}'.")
+    return service, inspect.signature(getattr(client_type, method), eval_str=True)
+
+
+def check_argument(call: str, signature: inspect.Signature, name: str, value, failure: str) -> None:
+    """Refuse ``value`` for the argument ``name`` of ``call`` when it has another type than
+    the method takes."""
+    annotation = signature.parameters[name].annotation
+    if annotation is inspect.Parameter.empty:
+        return
+    expected = annotation
+    if is_file_argument(signature, name):
+        expected = StoredFile if annotation is File else StoredFile | None
+    try:
+        pydantic.TypeAdapter(expected).validate_python(value, strict=True)
+    except pydantic.ValidationError as error:
+        raise FatalError(
+            f"{failure} gave {value!r} for '{name}'. {call} takes "
+            f"{inspect.formatannotation(annotation)} for this argument. Correct 'with'."
+        ) from error
+
+
+def is_file_argument(signature: inspect.Signature, name: str) -> bool:
+    return signature.parameters[name].annotation in (File, File | None)
+
+
+def get_unanswered_error(
+    run: Workflow, step_name: str, call: str, title: str, error: Exception | None = None
+) -> FatalError:
+    # A transport error can include the credential in a header.
+    cause = f": {type(error).__name__}" if error else ""
+    return FatalError(
+        f"The step '{step_name}' of the workflow '{run.kind}' called "
+        f"{call}, and Druks got no answer of {title} that it could read{cause}. "
+        f"{title} may have done what the step asked. Look in {title} before you start the "
+        "workflow again, because it repeats the call."
+    )
+
+
+async def check_not_called(run: Workflow, step_name: str, call: str) -> None:
+    """Fail a step with ``once`` whose call started before, and gave no answer that Druks
+    saved."""
+    title = await DBOS.get_event_async(
+        run.workflow_id, f"step.{step_name}.started", timeout_seconds=0
+    )
+    if title:
+        raise get_unanswered_error(run, step_name, call, title)
+
+
+async def call_service(run: Workflow, step_name: str, work: dict) -> dict | None:
+    """Do ``work``, the ``call`` of the step ``step_name``, as ``get_call`` of the step gives
+    it, and return the answer of the client. A file that the client gives is stored, and the
+    answer is its facts. None for a method that gives nothing."""
+    failure = f"The step '{step_name}' of the workflow '{run.kind}'"
+    call = work["call"]
+    service, signature = find_method(call, failure)
+    slug, _, method = call.partition(".")
+    arguments = dict(work["arguments"])
+    try:
+        async with step_session() as session:
+            for name, value in arguments.items():
+                if value and is_file_argument(signature, name):
+                    arguments[name] = await actions.get_file(
+                        session, registry.get_app(run.app), name, value["id"]
+                    )
+            if slug in work["grants"]["sign_ins"]:
+                # ``check_held_sign_ins`` checked the sign-in in this checkpoint.
+                connection = await Connection.get_or_none(work["grants"]["sign_ins"][slug])
+                client = await service.get_client(connection)
+            else:
+                client = await service.get_client()
+    except HTTPException as error:
+        raise FatalError(f"{failure} did not run. {error.detail}") from error
+    except (
+        service_errors.ServiceNotConnectedError,
+        service_errors.OauthRefreshError,
+    ) as error:
+        raise FatalError(f"{failure} did not run: {error}") from error
+    called = f"{failure} called {call}"
+
+    if work["once"] and DBOS.workflow_id:
+        await DBOS.set_event_async(f"step.{step_name}.started", service.title)
+    try:
+        service_answer = await getattr(client, method)(**arguments)
+        if work["stores_file"] and service_answer:
+            file = service_answer
+
+            async with step_session() as session:
+                if file.id:
+                    file = await actions.get_file(
+                        session, registry.get_app(run.app), method, file.id
+                    )
+                else:
+                    file.name = posixpath.basename(file.name)
+                    await file.save(app=run.app)
+            service_answer = StoredFile.model_validate(file).model_dump()
+    except FileError as error:
+        raise FatalError(f"{called}. {error}") from error
+    except client.error as error:
+        raise FatalError(f"{called}, and {service.title} refused it: {error}") from error
+    except Exception as error:
+        raise get_unanswered_error(run, step_name, call, service.title, error) from error
+    if signature.return_annotation in (None, NoneType):
+        return
+    if not service_answer:
+        given_arguments = to_json(arguments, fallback=str).decode()
+        raise FatalError(
+            f"{called} with {given_arguments}, and {service.title} "
+            "has nothing for it, for example because a person deleted it."
+        )
+    return service_answer
+
+
+async def run_workflow_file(run: Workflow, step_name: str, start: dict) -> dict:
+    """Start ``start``, the Workflow file that the step ``step_name`` of ``run`` uses, and
+    wait for its outputs. Call it in the body of ``run``."""
+    [started] = await start_listed([start], is_called=True)
+    return await get_called_result(run, step_name, started)
+
+
+async def get_called_result(
+    run: Workflow, step_name: str, started: dict, *, is_for_each: bool = False
+) -> dict:
+    """The outputs of ``started``, a start that ``start_listed`` gave for the step
+    ``step_name`` of ``run``. ``is_for_each`` says that the step waits for other runs too."""
+    failure = f"The step '{step_name}' of the workflow '{run.kind}'"
+    called_run = f"the workflow '{started['workflow']}'"
+    if "reason" in started:
+        raise FatalError(f"{failure} did not start {called_run}: {started['reason']}")
+    # A wait through a handle records the called run, so that a retry goes back
+    # to the start of that run and starts it again.
+    called = await DBOS.retrieve_workflow_async(started["run"], existing_workflow=False)
+    try:
+        return await called.get_result()
+    except dbos_error.DBOSUnexpectedStepError as error:
+        # The run records a mismatch of the called run. A task records the mismatch of
+        # this run.
+        if not is_for_each or error.inputs[0] == run.workflow_id:
+            raise
+        raise FatalError(f"{failure} met a changed step in {called_run}. {error}") from error
+    except dbos_error.DBOSAwaitedWorkflowCancelledError as error:
+        raise FatalError(
+            f"{failure} did not finish, because {called_run} was stopped before it "
+            "finished. Retry this workflow to start that workflow again."
+        ) from error
+    except Exception as error:
+        # The wait raises the error of the called run, of any class.
+        raise FatalError(
+            f"{failure} did not finish, because {called_run} failed: {error}"
+        ) from error
 
 
 async def check_step(
@@ -2029,11 +2356,18 @@ async def check_step(
 
 
 async def find_user_sign_ins(
-    session: AsyncSession, run: Workflow, workflow_step: spec.WorkflowStep, *, username: str
+    session: AsyncSession,
+    run: Workflow,
+    step_name: str,
+    *,
+    actor: str,
+    access: list[str],
+    username: str,
 ) -> dict:
-    """The sign-ins that the step ``workflow_step`` of ``run`` acts with as the user
-    ``username``: for each service of its ``access``, the one sign-in of that user on
-    which the user allows the app of the run. Druks takes no other sign-in. Give the
+    """The sign-ins that the step ``step_name`` of ``run`` acts with as the user
+    ``username``, whom the value ``actor`` names: for each service of ``access``, the one
+    sign-in of that user on which the user allows the app of the run. Druks takes no other
+    sign-in. Give the
     username as the account spells it, and the id of each sign-in by the slug of its
     service as ``sign_ins``.
 
@@ -2043,16 +2377,16 @@ async def find_user_sign_ins(
     ``FatalError`` when no user has the username, when the user cannot use the app, when
     the user allows the app on more than one sign-in to a service, and when the user
     revoked the sign-in that allows the app after the run started."""
-    failure = f"The step '{workflow_step.name}' of the workflow '{run.kind}' did not run"
+    failure = f"The step '{step_name}' of the workflow '{run.kind}' did not run"
     app = registry.get_app(run.app)
     try:
-        account = await actions.get_user(session, app, workflow_step.actor, username)
+        account = await actions.get_user(session, app, actor, username)
     except HTTPException as error:
         raise FatalError(f"{failure}: {error.detail}") from error
     sign_ins = {}
     owned = await VaultSecret.list_owned_by(session, account.id)
     started_at = (await session.get(Run, run.workflow_id)).created_at
-    for slug in sorted({entry.partition(".")[0] for entry in workflow_step.access}):
+    for slug in sorted({entry.partition(".")[0] for entry in access}):
         service = getattr(app, slug).service
         if not await service.has_sign_in(session):
             reason = NO_SIGN_IN_CLIENT.format(title=service.title)
@@ -2092,7 +2426,7 @@ async def find_user_sign_ins(
                 "username": account.username,
                 "service": slug,
                 "notice": (
-                    f"The step '{workflow_step.name}' of the workflow '{run.kind}' acts as "
+                    f"The step '{step_name}' of the workflow '{run.kind}' acts as "
                     f"you, and {fix} The workflow goes on when you allow the app."
                 ),
             }
@@ -2177,19 +2511,43 @@ async def announce_request_for_changes(
     )
 
 
-async def get_box_secrets(
-    holder: spec.WorkflowStep | spec.Step, held: dict[str, str]
+async def get_run_secrets(
+    run: Workflow, grants: dict, read_token: Callable[[str, str], Awaitable[SandboxSecret]]
 ) -> tuple[ServiceField | SandboxSecret, ...]:
-    """What the box of a step gets: each name of the ``secrets`` of ``holder``, and the
-    sign-in to each service of its ``access``. A name such as ``cloudflare.api_token`` is
-    that field of the card of the service. ``slack.access_token`` is the token of the app
-    that the service installed. ``held`` gives the id of the sign-in to each service, by
-    its slug: the box gets that sign-in under the slug of the service, as chat gives a
-    sign-in, with a token for the scopes that ``access`` names. ``ServiceDisabledError``
-    when druks.toml turns the service off, and ``ServiceNotConnectedError`` when the
-    service has no installed app."""
+    """What the box of a step of ``run`` gets from ``grants``, as ``get_box_secrets`` gives
+    it, and the GitHub token of the step. A workflow in a repository tells its workspace the
+    level and the sign-in of the step, and the workspace gives the token. A workflow with no
+    repository gets the token of the sign-in from ``read_token``."""
+    held = dict(grants["sign_ins"])
+    sign_in = held.pop(Github.slug, None)
+    access = "write" if f"{Github.slug}.write" in grants["access"] else "read"
+    secrets = await get_box_secrets(grants | {"sign_ins": held})
+    if run.workspace_class is PinnedWorkspace:
+        run.github_access = access
+        run.github_sign_in = sign_in
+    elif sign_in:
+        secrets += (await read_token(sign_in, access),)
+    return secrets
+
+
+async def get_github_token(sign_in_id: str, access: str) -> SandboxSecret:
+    try:
+        return await Github.get_sandbox_secret(access=access, sign_in_id=sign_in_id)
+    except GitHubOwnerUnknownError as error:
+        raise FatalError(str(error)) from error
+
+
+async def get_box_secrets(grants: dict) -> tuple[ServiceField | SandboxSecret, ...]:
+    """What the box of a step gets from ``grants``, as ``get_grants`` of the step gives them:
+    each name of ``secrets``, and the sign-in to each service of ``access``. A name such as
+    ``cloudflare.api_token`` is that field of the card of the service.
+    ``slack.access_token`` is the token of the app that the service installed. ``sign_ins``
+    gives the id of the sign-in to each service, by its slug: the box gets that sign-in
+    under the slug of the service, as chat gives a sign-in, with a token for the scopes that
+    ``access`` names. ``ServiceDisabledError`` when druks.toml turns the service off, and
+    ``ServiceNotConnectedError`` when the service has no installed app."""
     secrets = []
-    for name in holder.secrets:
+    for name in grants["secrets"]:
         slug, _, field = name.partition(".")
         service = registry.service_registry.get(slug)
         if not service:
@@ -2204,7 +2562,7 @@ async def get_box_secrets(
                     raise service_errors.ServiceNotConnectedError(slug)
                 host = await service.get_host()
             secrets.append(SandboxSecret(name=f"{slug}_{field}", secret_id=grant.id, host=host))
-    for slug, sign_in in held.items():
+    for slug, sign_in in grants["sign_ins"].items():
         service = registry.service_registry.get(slug)
         if not service:
             raise service_errors.ServiceDisabledError(slug)
@@ -2215,7 +2573,7 @@ async def get_box_secrets(
                 name=slug,
                 secret_id=sign_in,
                 resources=service.Authentication.get_client().get_scopes(
-                    entry for entry in holder.access if entry.startswith(f"{slug}.")
+                    entry for entry in grants["access"] if entry.startswith(f"{slug}.")
                 ),
                 host=host,
             )
@@ -2369,7 +2727,7 @@ def get_reasons(error: pydantic.ValidationError) -> str:
 
 def get_listed_start(
     listener: type[Workflow],
-    row: models.StoredSubject | Connection | None,
+    row: models.StoredSubject | EventSignIn | None,
     *,
     inputs: dict,
     account_id: str | None,
@@ -2378,7 +2736,8 @@ def get_listed_start(
     sign-in, or on no row, as plain JSON: a step returns it, and ``start_listed`` starts
     it. It holds the id and the key of the row, so the start reads no row.
     ``account_id`` is the account of the run, or None for the account of the caller.
-    ``label`` is how a feed line names the start."""
+    ``owner`` is the only account that sees the row, if it has one. ``label`` is how a
+    feed line names the start."""
     name = listener.manifest.name
     return {
         "workflow": listener.kind,
@@ -2386,12 +2745,13 @@ def get_listed_start(
         "key": row.key if row else None,
         "inputs": inputs,
         "account": account_id,
+        "owner": row.owner_id if row else None,
         "label": f"{name} on row {row.id}" if row else name,
     }
 
 
 async def check_listed(
-    session: AsyncSession, listed: dict, row: models.StoredSubject | Connection | None
+    session: AsyncSession, listed: dict, row: models.StoredSubject | EventSignIn | None
 ) -> dict:
     """``listed``, a start on ``row`` from ``get_listed_start``, after
     ``actions.check_start``. A start that the check refuses holds why as ``reason``,
@@ -2409,6 +2769,7 @@ async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[d
     with the id of its run as ``run``, or with why it did not start as ``reason``: what
     it held, why Druks refused the account, or that the chain of runs is too long.
     ``is_called`` marks the starts of a ``uses`` step, which takes the outputs of each run.
+    A start of the app server holds the ``run_id`` of its run.
 
     Call it in a workflow body, or in the session of a delivery, and never in a
     ``@step``. In a body, DBOS records each start as a child of the run, so a replay
@@ -2423,7 +2784,7 @@ async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[d
         listener = registry.get_workflow(entry["workflow"])
         subject = None
         if entry["row"]:
-            subject = {"type": listener.subject.subject_type, "id": entry["row"]}
+            subject = {"type": listener._get_row_type(), "id": entry["row"]}
         try:
             run_id = await listener._start(
                 entry["inputs"],
@@ -2432,6 +2793,7 @@ async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[d
                 account_id=entry["account"],
                 actor=entry.get("actor"),
                 is_called=is_called,
+                new_run_id=entry.get("run_id"),
             )
         except (PermissionDenied, FatalError) as error:
             entries.append(entry | {"reason": str(error)})
@@ -2464,10 +2826,24 @@ async def start_from_trigger(listed: list[dict], trigger: str) -> list[dict]:
     async def announce(session: AsyncSession) -> None:
         for entry in refused:
             line = f"{entry['label']}: {entry['reason']}"
-            subject = registry.get_workflow(entry["workflow"]).subject
-            if entry["row"] and subject is not Connection:
+            workflow = registry.get_workflow(entry["workflow"])
+            if workflow._app_server_row:
+                # The row is in the apps database, and the start holds its key.
+                topic, facts = "workflow.not_started", {"summary": line}
+                subject = {"type": workflow._get_row_type(), "id": entry["row"]}
+                await Event.emit(
+                    session,
+                    type=topic,
+                    subject=subject,
+                    key=entry["key"],
+                    facts=facts,
+                    app=workflow.app,
+                    row_owner=entry["owner"],
+                )
+                await publish(topic, subject=subject, **facts)
+            elif entry["row"] and workflow.subject is not Connection:
                 # A row that is gone has no feed.
-                if row := await session.get(subject, entry["row"]):
+                if row := await session.get(workflow.subject, entry["row"]):
                     await Event.announce(session, row, "workflow.not_started", {"summary": line})
             else:
                 logger.info("%s did not start %s", trigger, line)
@@ -2613,12 +2989,65 @@ async def start_on_event(name: str, /, **published) -> None:
     start only when it commits. A watcher publishes in the body of its run. There the
     rows are one checkpoint, as ``run_recorded`` says, and DBOS records each start as a
     child of the run, so a replay saves no row and starts no run again."""
-    if any(published.get(field) is value for field, value in constants.DROPPED_EVENTS.items()):
+    if is_dropped(published):
         return
     listed = await run_recorded(
         f"{name}.rows", lambda session: take_event(session, name, published)
     )
     await start_from_trigger(listed, f"The event {name}")
+
+
+def is_dropped(published: dict) -> bool:
+    """Whether the files take no event with the values ``published``."""
+    return any(published.get(field) is value for field, value in constants.DROPPED_EVENTS.items())
+
+
+def list_file_events(owner: type[App] | type[Workflow]) -> set[str]:
+    """The events that the file of ``owner``, an app or the workflow of a Workflow file,
+    names in ``onEvent`` and in ``saves``. An app with no file names none."""
+    if not owner.manifest:
+        return set()
+    if owner.manifest.kind == "Workflow":
+        return set(owner.manifest.runs.on_event)
+    named = [workflow.runs.on_event for workflow in owner.manifest.workflows]
+    named += [record.saves.on_event for record in owner.manifest.records if record.saves]
+    return set().union(*named)
+
+
+def list_sign_in_events(owner: type[App] | type[Workflow]) -> set[str]:
+    """The events for which a watcher polls a sign-in that lists ``owner``, an app or the
+    workflow of a Workflow file: those that a record of the app saves, and those that start
+    a workflow on a sign-in."""
+    if not owner.manifest:
+        # The file of an owner in the app server is only there. For Python code, this is empty.
+        return set(owner._app_server_sign_in_events)
+    if owner.manifest.kind == "Workflow":
+        return set(owner.manifest.runs.on_event) if owner.subject is Connection else set()
+    taken = [
+        workflow.manifest.runs.on_event
+        for workflow in owner.workflows.all()
+        if workflow.manifest and workflow.subject is Connection
+    ]
+    taken += [record.saves.on_event for record in owner.manifest.records if record.saves]
+    return set().union(*taken)
+
+
+async def read_sign_in(id: str, apps: list[type[App]]) -> EventSignIn | None:
+    """The sign-in ``id`` for an event that ``apps`` can take. None when it is gone."""
+    if connection := await Connection.get_or_none(id):
+        row = connection.row
+        return EventSignIn(
+            id=connection.id,
+            key=connection.key,
+            service=connection.service.slug,
+            owner_id=connection.owner_id,
+            apps=row.apps,
+            saves_for=[
+                app.name
+                for app in apps
+                if row.is_live and app.name in row.apps and await row.account.can_use_app(app)
+            ],
+        )
 
 
 async def event_matches(entry: spec.OnEvent, given: dict) -> bool:
@@ -2657,7 +3086,14 @@ async def fill_event_values(
     return values
 
 
-async def take_event(session: AsyncSession, name: str, published: dict) -> list[dict]:
+async def take_event(
+    session: AsyncSession,
+    name: str,
+    published: dict,
+    *,
+    owner: type[App] | type[Workflow] | None = None,
+    sign_in: EventSignIn | None = None,
+) -> list[dict]:
     """Save the rows of the event ``name`` with the values ``published``, and list what
     the event starts, each start as ``start_listed`` takes it. A workflow takes the
     event when it has no ``when`` or its ``when`` gives true, and the event of a bot only
@@ -2682,7 +3118,18 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     sign-in. The run is about one item of the sign-in: its key is what ``subject`` gives,
     or else the field that the Watcher file names in ``key``, and it shows itself by the
     field that the file names in ``title``. Each run waits on its item. An event that
-    names no key starts the run on the sign-in itself, and each such run waits on it."""
+    names no key starts the run on the sign-in itself, and each such run waits on it.
+
+    With ``owner``, an app or the workflow of a Workflow file, only that one takes the event.
+    The app server gives it, with the ``sign_in`` of the event, which only core can read."""
+    if owner:
+        apps = [owner] if owner.manifest.kind == "App" else []
+        listeners = owner.workflows.all() if apps else [owner]
+    else:
+        apps = [app for app in registry.app_registry.all() if app.manifest]
+        listeners = registry.iter_workflows()
+        if published.get("sign_in"):
+            sign_in = await read_sign_in(published["sign_in"], apps)
     model = registry.event_registry[name]
     event = {field: value for field, value in published.items() if field in model.model_fields}
     given = {"event": event, "now": TemplateTime.now(UTC)}
@@ -2690,29 +3137,20 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     emits = None
     if not issubclass(model, WebhookEvent):
         emits = model.emits
-    sign_in = published.get("sign_in")
-    connection = await Connection.get_or_none(sign_in) if sign_in else None
     listed = []
-    for app in registry.app_registry.all():
-        if not app.has_app_file:
-            continue
+    for app in apps:
         # A person lets an app save the items of a live sign-in of theirs in Settings, while
         # the person can use the app.
-        if sign_in and not (
-            connection
-            and connection.row.is_live
-            and app.name in connection.row.apps
-            and await connection.row.account.can_use_app(app)
-        ):
+        if published.get("sign_in") and not (sign_in and app.name in sign_in.saves_for):
             continue
         for record in app.manifest.records:
             if record.saves and name in record.saves.on_event:
-                listed += await save_row(session, app, record, name, published, connection, given)
-    for listener in registry.iter_workflows():
+                listed += await save_row(session, app, record, name, published, sign_in, given)
+    for listener in listeners:
         manifest = listener.manifest
         if not manifest or name not in manifest.runs.on_event:
             continue
-        if sign_in and listener.subject is not Connection:
+        if published.get("sign_in") and listener.subject is not Connection:
             logger.warning(
                 "The event %s carries a sign-in. Druks skipped %s because other people "
                 "can see its runs.",
@@ -2725,13 +3163,11 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
         held = {}
         if listener.subject is Connection:
             # A person lets an app or a Workflow file run on a sign-in of theirs in Settings.
-            if not connection or (listener.app or listener.kind) not in connection.row.apps:
+            if not sign_in or (listener.app or listener.kind) not in sign_in.apps:
                 continue
-            rows = [connection]
+            rows = [sign_in]
             held = {
-                entry.name: sign_in
-                for entry in manifest.inputs
-                if entry.type == connection.service.slug
+                entry.name: sign_in.id for entry in manifest.inputs if entry.type == sign_in.service
             }
         record = listener.records[manifest.record] if manifest.record else None
         key = record and record.key_field
@@ -2778,7 +3214,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                     manifest.name,
                 )
                 continue
-            rows = [Connection(connection.service, connection.row, str(value))]
+            rows = [sign_in.get_item(str(value))]
             title = emits.title and event.get(emits.title)
             if not is_empty(title):
                 shown = {"key": str(title)}
@@ -2814,7 +3250,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
             continue
         if listener.subject is Connection:
             start = await get_event_start(session, listener, values | held, rows[0])
-            listed.append(start | {"account": connection.owner_id} | shown)
+            listed.append(start | {"account": sign_in.owner_id} | shown)
         else:
             for row in rows:
                 start = await get_event_start(session, listener, values, row)
@@ -2829,7 +3265,7 @@ async def get_event_start(
     session: AsyncSession,
     listener: type[Workflow],
     values: dict,
-    row: models.StoredSubject | Connection | None,
+    row: models.StoredSubject | EventSignIn | None,
 ) -> dict:
     """The start of ``listener``, the workflow of a file, on ``row`` for an event, as
     ``check_listed`` gives it. An input that is no field of the record takes the value
@@ -2854,7 +3290,7 @@ async def save_row(
     record: spec.Record,
     name: str,
     published: dict,
-    connection: Connection | None,
+    sign_in: EventSignIn | None,
     given: dict,
 ) -> list[dict]:
     """Save one row of ``record``, a record of the App file of ``app``, from the event
@@ -2963,10 +3399,10 @@ async def save_row(
         logger.info("The event %s saved no %s: %s", name, record.name, error.detail)
         return []
     users = [field.name for field in record.fields if field.type == "user"]
-    user = users[0] if connection and len(users) == 1 else None
+    user = users[0] if sign_in and len(users) == 1 else None
 
     if user:
-        columns[user] = connection.account_id
+        columns[user] = sign_in.owner_id
     row_id = await session.scalar(
         pg_insert(table).values(columns).on_conflict_do_nothing().returning(table.c.id)
     )
@@ -3022,6 +3458,22 @@ async def list_tick_starts(
     starts, each as ``start_listed`` takes it and with how its row shows as ``name``; the
     rows not started, each with its empty needs; and the rows that did not change, each
     with the version that its last finished run saved."""
+    subject = type(self).subject
+    listed = await check_tick_rows(await read_tick_rows(self, workflow, records))
+    row_ids = [start["row"] for start in listed["starts"]]
+    async with step_session() as session:
+        # A row removed since the first read is gone, and gets no run.
+        kept = set(await session.scalars(select(subject.id).where(subject.id.in_(row_ids))))
+    return listed | {"starts": [start for start in listed["starts"] if start["row"] in kept]}
+
+
+async def read_tick_rows(
+    self: Workflow, workflow: spec.AppWorkflow, records: dict[str, spec.Record]
+) -> dict:
+    """The part of ``list_tick_starts`` that reads the rows, which the app server runs. It
+    reads no account: a start on a row with no owner has none. ``saved`` holds the value
+    and the saved version of each row that may not have changed, and ``versioned_type`` the
+    type of their field, for ``check_tick_rows``."""
     cls = type(self)
     module = sys.modules[cls.__module__]
     table = cls.subject.__table__
@@ -3043,10 +3495,8 @@ async def list_tick_starts(
     not_started = []
     # The start of each row with no empty need, by the id of the row.
     starts = {}
-    # The value and the saved version of each row that may not have changed.
-    saved = {}
+    saved = []
     async with step_session() as session:
-        default_account = await Account.get_for_run(session, account_id=None)
         rows = (await session.scalars(select(cls.subject).order_by(cls.subject.id))).all()
         for row in rows:
             needs = await actions.list_empty_needs(
@@ -3055,31 +3505,48 @@ async def list_tick_starts(
             if needs:
                 not_started.append({"id": row.id, "key": name(row), "needs": needs})
             else:
-                account_id = row.owner_id or default_account.id
-                starts[row.id] = get_listed_start(cls, row, inputs={}, account_id=account_id) | {
-                    "name": name(row)
-                }
+                start = get_listed_start(cls, row, inputs={}, account_id=row.owner_id)
+                starts[row.id] = start | {"name": name(row)}
         if versioned_field:
             query = select(table.c.id, table.c[versioned_field.name], cls.subject.versions)
-            saved = {
-                row_id: (value, versions[cls.kind]["version"])
+            saved = [
+                {"row": row_id, "value": value, "version": versions[cls.kind]["version"]}
                 for row_id, value, versions in (await session.execute(query)).all()
                 # Another workflow on the record saves its own version beside this one.
                 if value
                 and row_id in starts
                 and (versions or {}).get(cls.kind, {}).get("value") == value
-            }
-    up_to_date = []
-    for row_id, (value, version) in saved.items():
-        if await python_types.IS_UNCHANGED[versioned_field.type](value, version):
-            up_to_date.append({"id": row_id, "key": starts.pop(row_id)["name"], "version": version})
+            ]
+    return {
+        "starts": list(starts.values()),
+        "empty_needs": not_started,
+        "saved": saved,
+        "versioned_type": versioned_field.type if versioned_field else None,
+    }
+
+
+async def check_tick_rows(read: dict) -> dict:
+    """The part of ``list_tick_starts`` that needs what only core has, for ``read``, which
+    ``read_tick_rows`` gives: the default account for a start with none, and the service
+    that says whether a row changed."""
     async with step_session() as session:
-        # A row removed since the first read is gone, and gets no run.
-        kept = await session.scalars(
-            select(cls.subject.id).where(cls.subject.id.in_(starts)).order_by(cls.subject.id)
-        )
-        listed = [starts[row_id] for row_id in kept]
-    return {"starts": listed, "empty_needs": not_started, "up_to_date": up_to_date}
+        default_account = await Account.get_for_run(session, account_id=None)
+    starts = {
+        start["row"]: start | {"account": start["account"] or default_account.id}
+        for start in read["starts"]
+    }
+    up_to_date = []
+    for saved in read["saved"]:
+        is_unchanged = python_types.IS_UNCHANGED[read["versioned_type"]]
+        if await is_unchanged(saved["value"], saved["version"]):
+            row_id = saved["row"]
+            key = starts.pop(row_id)["name"]
+            up_to_date.append({"id": row_id, "key": key, "version": saved["version"]})
+    return {
+        "starts": list(starts.values()),
+        "empty_needs": read["empty_needs"],
+        "up_to_date": up_to_date,
+    }
 
 
 async def read_head_commit(repo: str) -> tuple[str, bool]:
@@ -3147,8 +3614,9 @@ async def list_timer_starts(
     starts the run in its body.
 
     A timer with no account, which ``set_held_timers`` sets, starts as the owner of the
-    row when the row belongs to one account, else as the default account, as a tick does.
-    A row with an empty need holds that as the ``reason`` of its start."""
+    row when the row belongs to one account, else as the default account, which
+    ``name_accounts`` gives. A row with an empty need holds that as the ``reason`` of its
+    start."""
     cls = type(self)
     async with step_session() as session:
         table = cls.subject.__table__
@@ -3158,10 +3626,18 @@ async def list_timer_starts(
         # A removed row holds no time. Python compares two times by their instant.
         if held == time:
             row = await session.get(cls.subject, row_id)
-            account = await Account.get_for_run(session, account_id or row.owner_id)
-            start = get_listed_start(cls, row, inputs={}, account_id=account.id)
+            start = get_listed_start(cls, row, inputs={}, account_id=account_id or row.owner_id)
             return [await check_listed(session, start, row)]
     return []
+
+
+async def name_accounts(starts: list[dict]) -> list[dict]:
+    """``starts`` of a timer, each with the default account when it has none. The app server
+    does not know the default account, so core does this after the app server lists them."""
+    async with step_session() as session:
+        for start in starts:
+            start["account"] = (await Account.get_for_run(session, start["account"])).id
+    return starts
 
 
 @DBOS.workflow(name=constants.TIMER_WORKFLOW)
@@ -3171,6 +3647,11 @@ async def run_timer(kind: str, row_id: int, time: str, account_id: str | None) -
     says. DBOS records the start as a child of the timer, so a replay starts no run
     again. A workflow that the files no longer hold, or that no longer runs on a ``time``
     field, starts nothing, and the timer finishes."""
+    # The install imports the workflows, which import this module.
+    from druks.app_server.install import wait_until_connected  # noqa: PLC0415
+
+    if not registry.get_workflow(kind):
+        await wait_until_connected()
     workflow = registry.get_workflow(kind)
     if workflow and hasattr(workflow, "schedule.time"):
         # A timer has no run, so the step runs on a bare instance, which holds nothing.
@@ -3181,45 +3662,46 @@ async def run_timer(kind: str, row_id: int, time: str, account_id: str | None) -
 
 
 async def set_held_timers(app: type[App]) -> None:
-    """The ``on_startup`` of an App file. Set the timer of each row that holds a time
-    ahead in the ``time`` field that the ``onSchedule`` of a workflow names, as
-    ``actions.set_timers`` does for a write. A row that has its timer keeps it, with the
-    account of its write. A timer set here has no account, as the row does not record who
-    wrote the time, so ``list_timer_starts`` lists its run as the owner of the row, else as
-    the default account. So a row that held its time before the file named the field
-    gets its run, and so does each row after DBOS lost its timers."""
-    manifest = app.manifest
-    module = sys.modules[f"{app.package}.manifest"]
-    records = {record.name: record for record in manifest.records}
+    """The ``on_startup`` of an App file: set the timers that ``list_held_timers`` lists."""
+    await enqueue_held_timers(await list_held_timers(app))
+
+
+async def list_held_timers(app: type[App]) -> dict[str, list[dict]]:
+    """A timer for each row of ``app`` that holds a time ahead in the ``time`` field that
+    the ``onSchedule`` of a workflow names, by the kind of the workflow. Each one is the
+    ``row_id`` and the ``time`` that ``actions.enqueue_timer`` takes."""
     now = datetime.now(UTC)
+    timers = {}
     async with step_session() as session:
-        for workflow in manifest.workflows:
-            schedule = workflow.runs.on_schedule
-            if workflow.record and schedule and not is_cron(schedule):
-                table = getattr(module, workflow.record).__table__
-                held = (
-                    await session.execute(
-                        select(table.c.id, table.c[schedule]).where(table.c[schedule] > now)
-                    )
-                ).all()
-                for row_id, time in held:
-                    await actions.set_timers(
-                        session,
-                        module,
-                        [workflow],
-                        records[workflow.record],
-                        row_id=row_id,
-                        values={schedule: time},
-                    )
-                logger.info(
-                    "%s.%s: %d rows hold a time ahead in %s, and each has its timer. A timer "
-                    "that Druks set at its start runs as the owner of the row, else as the "
-                    "default account.",
-                    app.name,
-                    workflow.name,
-                    len(held),
-                    schedule,
-                )
+        for workflow in app.workflows.all():
+            if hasattr(workflow, "schedule.time"):
+                table = workflow.subject.__table__
+                held = table.c[workflow.manifest.runs.on_schedule]
+                rows = await session.execute(select(table.c.id, held).where(held > now))
+                timers[workflow.kind] = [
+                    {"row_id": row_id, "time": time.astimezone(UTC).isoformat()}
+                    for row_id, time in rows
+                ]
+    return timers
+
+
+async def enqueue_held_timers(timers: dict[str, list[dict]]) -> None:
+    """Set ``timers``, which ``list_held_timers`` gives, as ``actions.set_timers`` does for
+    a write. A row that has its timer keeps it, with the account of its write. A timer set
+    here has no account, as the row does not record who wrote the time, so
+    ``list_timer_starts`` lists its run as the owner of the row, else as the default
+    account. So a row that held its time before the file named the field gets its run,
+    and so does each row after DBOS lost its timers."""
+    async with step_session() as session:
+        for kind, held in timers.items():
+            for timer in held:
+                await actions.enqueue_timer(session, kind, account_id=None, **timer)
+            logger.info(
+                "%s: %d rows hold a time ahead, and each has its timer. A timer that Druks set "
+                "at its start runs as the owner of the row, else as the default account.",
+                kind,
+                len(held),
+            )
 
 
 async def write_fields(

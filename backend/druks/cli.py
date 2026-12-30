@@ -1,4 +1,9 @@
 import argparse
+import asyncio
+import json
+import logging
+import os
+import sys
 from datetime import date
 
 import druks.settings
@@ -152,7 +157,57 @@ def main() -> None:
         help="Load one installed app and check its contracts. Needs no database.",
     )
     app_parser.add_argument("app", help="The installed app's name.")
+    apps_parser = subparsers.add_parser("apps", help="Run the apps of an installation.")
+    apps_subparsers = apps_parser.add_subparsers(dest="action", required=True)
+    serve_parser = apps_subparsers.add_parser(
+        "serve",
+        help=(
+            "Serve the app server: load the apps and the manifest files that core sends, and "
+            "answer the signed requests of core. Starts no DBOS."
+        ),
+    )
+    serve_parser.add_argument("--host", required=True, help="The address to listen on.")
+    serve_parser.add_argument("--port", required=True, type=int, help="The port to listen on.")
+    serve_parser.add_argument(
+        "--release", required=True, help="The release that the app server serves."
+    )
+    install_parser = apps_subparsers.add_parser(
+        "install",
+        help=(
+            "Install the manifests folder as it is: Druks checks it, starts a new app server, "
+            "changes the tables and moves to the new app server, with no restart."
+        ),
+    )
+    install_parser.add_argument(
+        "--confirm",
+        action="store_true",
+        help="Run the changes of the tables also when Squawk finds a risk in them.",
+    )
+    install_parser.add_argument(
+        "--repository",
+        default="",
+        help="The https:// address of a Git repository with a Python package to install.",
+    )
+    install_parser.add_argument(
+        "--commit", default="", help="The full id of the commit of --repository."
+    )
+    install_parser.add_argument(
+        "--token-stdin",
+        action="store_true",
+        help="Read a token for a private --repository from standard input. Druks does not save it.",
+    )
+    install_parser.add_argument(
+        "--remove",
+        metavar="package",
+        default="",
+        help="The name of a Python package to remove, which an earlier install added.",
+    )
     args = parser.parse_args()
+    if args.command == "apps" and args.action == "install":
+        if bool(args.repository) != bool(args.commit):
+            install_parser.error("--repository and --commit go together.")
+        if args.token_stdin and not args.repository:
+            install_parser.error("--token-stdin needs --repository.")
 
     # Doctor must run before any shared setup that could itself crash
     # on a misconfigured install — its whole point is to diagnose that
@@ -208,10 +263,9 @@ def main() -> None:
 
     # An author checks a manifest file with no configured install. Only --step needs one.
     if args.command == "check" and args.artifact == "manifest":
-        import asyncio
-        import json
         from pathlib import Path
 
+        from .app_server.packages import list_folders, read_record
         from .apps import loader
         from .manifests.check import check_manifests
         from .manifests.exceptions import ManifestError
@@ -240,7 +294,14 @@ def main() -> None:
         loader.register_enabled_services(druks.settings.list_enabled_services())
         loader.discover_apps()
         try:
-            manifests = check_manifests(paths, installation=installation, lint=not args.no_lint)
+            manifests = check_manifests(
+                paths,
+                installation=installation,
+                lint=not args.no_lint,
+                package_folders=list_folders(installation.parent, read_record(installation.parent))
+                if installation
+                else (),
+            )
         except ManifestError as error:
             raise SystemExit(f"druks check manifest:\n{error}") from error
         for file in args.files:
@@ -251,7 +312,11 @@ def main() -> None:
 
         try:
             sample = json.loads(Path(args.input).read_text()) if args.input else {}
-            loader.load_installed_apps(checked=manifests)
+            # Only the app server has the code of some apps, and the step can need none of them.
+            errors = {} if settings.app_server_image else None
+            loader.load_installed_apps(checked=manifests, errors=errors)
+            for name, error in (errors or {}).items():
+                print(f"The app {name} does not load here: {error}", file=sys.stderr)
             tried = asyncio.run(
                 check_step(
                     {path: manifests[path] for path in paths}, args.step, sample, args.account
@@ -269,16 +334,86 @@ def main() -> None:
             print(json.dumps(tried["answer"], indent=2))
         return
 
-    settings = druks.settings.load_settings()
+    values = {}
+    if args.command == "apps" and (token := os.environ.get("DRUKS_APP_SERVER_TOKEN")):
+        from .app_server.startup import fetch_secrets
+
+        try:
+            values = asyncio.run(fetch_secrets(token))
+        except DruksError as error:
+            raise SystemExit(f"druks apps serve: {error}") from error
+    settings = druks.settings.load_settings(**values)
     druks.settings.configure_settings(settings)
     druks.settings.setup_logging(settings)
     druks.settings.ensure_data_dirs(settings)
+
+    if args.command == "apps" and args.action == "install":
+        import httpx
+
+        from .app_server.secrets import get_install_token
+
+        # The install changes the running web, so web runs it. The command is on the
+        # machine of web, or in its container.
+        url = f"http://127.0.0.1:{os.environ.get('DRUKS_WEB_PORT', '8001')}"
+        try:
+            answer = httpx.post(
+                f"{url}/api/app-server/install",
+                headers={"Authorization": f"Bearer {get_install_token(settings)}"},
+                json={
+                    "confirm": args.confirm,
+                    "repository": args.repository,
+                    "commit": args.commit,
+                    "token": sys.stdin.read().strip() if args.token_stdin else "",
+                    "remove": args.remove,
+                },
+                # An app server can take a minute and a half to start, and minutes to build a
+                # package.
+                timeout=600,
+            )
+        except httpx.TransportError as error:
+            raise SystemExit(
+                f"druks apps install: Druks does not answer at {url}: {error}. Start Druks, "
+                "then run the command again."
+            ) from error
+        if answer.is_success:
+            print(json.dumps(answer.json(), indent=2))
+            return
+        if answer.status_code == 422:
+            raise SystemExit(f"druks apps install: {answer.json()['detail']}")
+        raise SystemExit(
+            f"druks apps install: Druks answered {answer.status_code}. Read its log for the "
+            "error: docker compose logs web"
+        )
+
+    # The app server loads its apps when core sends the manifest files.
+    if args.command == "apps":
+        if not settings.app_server_secret:
+            raise SystemExit(
+                "druks apps serve: DRUKS_APP_SERVER_SECRET is not set. Set it to the secret "
+                "that signs the messages between core and the app server."
+            )
+        import uvicorn
+
+        from .app_server.replay import name_call
+        from .app_server.server import create_app
+
+        for handler in logging.getLogger().handlers:
+            handler.addFilter(name_call)
+        # setup_logging() configured the log, so uvicorn configures none.
+        uvicorn.run(create_app(args.release), host=args.host, port=args.port, log_config=None)
+        return
+
     from .apps.loader import load_installed_apps
 
-    load_installed_apps()
+    # The code of the other apps can be only in the app server. A developer has no app server.
+    has_app_server = bool(settings.app_server_image) and args.command != "makemigrations"
+    load_installed_apps(has_app_server=has_app_server)
 
     if args.command == "init-db":
-        run_migrations(settings.database_url.get_secret_value())
+        run_migrations(
+            settings.database_url.get_secret_value(),
+            settings.apps_database_url.get_secret_value(),
+        )
         return
 
     if args.command == "makemigrations":
@@ -286,8 +421,6 @@ def main() -> None:
         return
 
     if args.command == "usage":
-        import asyncio
-
         from .database import create_async_engine_from_url, get_session
         from .usage.reads import list_usage_days
         from .usage.schemas import UsageInstallationResponse
@@ -308,13 +441,23 @@ def main() -> None:
         return
 
     if args.command == "sandboxes":
-        import asyncio
-
         from .browser.sessions import BrowserSession
         from .chat.bridge import Bridge
         from .registry import iter_apps
         from .sandbox.templates import prepare_sandbox_templates
 
+        if has_app_server:
+            from .app_server.exceptions import AppServerDownError
+            from .app_server.install import declare_running_apps
+
+            try:
+                declare_running_apps(settings)
+            except AppServerDownError as error:
+                print(
+                    f"druks sandboxes: the app server does not answer: {error}. For the "
+                    "sandboxes of its apps, run this command again when it does.",
+                    file=sys.stderr,
+                )
         for app in iter_apps():
             app.discover()
         asyncio.run(
