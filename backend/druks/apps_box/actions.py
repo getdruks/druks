@@ -101,6 +101,11 @@ async def run_action(action: dict) -> dict:
     """Do ``action`` and delete its row. Give the ``run_id`` of a start, or the ``refusal`` as
     ``dump_error`` saves it. DBOS runs one id once, and after a restart of web it goes on after
     the last step that ended."""
+    # The install imports the apps, which import this module.
+    from .install import wait_until_connected  # noqa: PLC0415
+
+    # Without the apps of the box, web finds no workflow and no subscriber of them.
+    await wait_until_connected()
     context.current_account_id.set(action["account_id"])
     # A run that a subscriber starts belongs to the person of the delivery too.
     delivery = action["delivery"]

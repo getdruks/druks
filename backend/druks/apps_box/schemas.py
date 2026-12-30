@@ -13,6 +13,7 @@ class AnyInput(BaseModel, extra="allow"):
 
 class RunReference(BaseModel):
     kind: str
+    # Empty for a run of a file, which goes on in a box of each release.
     release: str
 
 

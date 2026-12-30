@@ -93,6 +93,7 @@ from druks.durable.constants import (
     STEP_CHANGED_WORKFLOW,
     SUBJECT_RUN_QUEUE,
     TASK_QUEUE,
+    TICK_SUFFIX,
 )
 from druks.durable.datastructures import Subject
 from druks.durable.dbos_state import workflow_status
@@ -106,6 +107,7 @@ from druks.durable.engine import (
     is_dbos_initialized,
     register_schedule,
     register_task_schedule,
+    register_tick,
     step_session,
 )
 from druks.durable.enums import AgentCallStatus, RunState, WorkflowEvent
@@ -1008,14 +1010,14 @@ class _Task:
 
         if every:
 
-            @DBOS.workflow(name=f"{self.name}.scheduled")
+            @DBOS.workflow(name=f"{self.name}{TICK_SUFFIX}")
             async def _scheduled_entry(
                 _scheduled_at: datetime, _context: dict | None = None
             ) -> None:
                 await self._run({})
 
             self._scheduled_entry = _scheduled_entry
-            register_task_schedule(f"{self.name}.scheduled", cron=every, entry=_scheduled_entry)
+            register_task_schedule(f"{self.name}{TICK_SUFFIX}", cron=every, entry=_scheduled_entry)
 
     async def enqueue(self, **input_) -> None:
         if _in_step.get():
@@ -2952,6 +2954,15 @@ def register_live_kinds(kinds: list[str]) -> None:
             _ensure_entry(kind)
 
 
+def register_live_ticks(kinds: list[str]) -> None:
+    """Register the DBOS workflow of the ticks of each of ``kinds``, as ``register_live_kinds``
+    does for the runs."""
+    for kind in kinds:
+        # DBOS knows the tick of a task already.
+        if f"{kind}{TICK_SUFFIX}" not in _get_or_create_dbos_registry().workflow_info_map:
+            register_tick(kind, partial(_fire_schedule, kind))
+
+
 def _register_entry(cls: type[Workflow]) -> None:
     # The NAME of the DBOS workflow, the kind, says which class this is. Recovery then finds
     # the class again by name. No checkpoint ever holds a class object. The workflow's output
@@ -2964,7 +2975,7 @@ def _register_entry(cls: type[Workflow]) -> None:
 
 
 async def _fire_schedule(kind: str, context: dict):
-    cls = get_workflow(kind)
+    cls = await _wait_for_workflow(kind)
     fire = _dispatch_instance if cls.dispatch else _run_scheduled_instance
     return await fire(cls, context)
 

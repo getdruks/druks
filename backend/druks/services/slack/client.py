@@ -1,6 +1,7 @@
 from collections import deque
 
 import aiohttp
+from slack_sdk.errors import SlackRequestError
 from slack_sdk.http_retry import HttpResponse
 from slack_sdk.http_retry.async_handler import AsyncRetryHandler
 from slack_sdk.web.async_client import AsyncWebClient
@@ -11,6 +12,8 @@ from druks.redis import get_client
 # Slack's app creation page. With new_app=1 and manifest_json, it shows the app of that
 # manifest, ready to create.
 SLACK_CREATE_APP_URL = "https://api.slack.com/apps"
+# The host of the bytes of each file that Slack stores.
+SLACK_FILES_URL = "https://files.slack.com/"
 # The authority of a Slack grant: the workspace that a Slack user id belongs to.
 SLACK_AUTHORITY = "https://slack.com/{team_id}"
 # With this scope, a reply carries its agent's own name and picture.
@@ -126,6 +129,9 @@ class SlackClient(AsyncWebClient):
 
     async def download(self, url: str) -> bytes:
         """A file's bytes from its private Slack URL."""
+        # The code of an app can give the URL, and the token goes only to Slack.
+        if not url.startswith(SLACK_FILES_URL):
+            raise SlackRequestError(f"The URL {url} does not lead to {SLACK_FILES_URL}")
         async with (
             aiohttp.ClientSession() as http,
             http.get(url, headers={"Authorization": f"Bearer {self.token}"}) as response,

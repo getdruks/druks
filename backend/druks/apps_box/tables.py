@@ -27,8 +27,9 @@ from sqlalchemy_encrypted_field.utils import decrypt, encrypt
 from druks.database import encryption_keys, get_app_metadata, list_migration_histories
 from druks.manifests.constants import LONGEST_NAME
 from druks.manifests.exceptions import TableChangeError
-from druks.manifests.tables import list_table_changes
+from druks.manifests.tables import get_table_owner, list_python_tables, list_table_changes
 from druks.registry import get_app, iter_apps
+from druks.settings import list_disabled_apps
 
 from . import constants, schemas
 from .copies import add_copies, read_copies
@@ -127,14 +128,16 @@ def list_migrations(
     run. ``core_revisions`` holds the revision of the tables that core has of an app.
 
     ``new`` makes the tables of an app that has none in the apps database. When core has
-    them, ``new`` ends at the revision of core, so that core can copy the rows, and
-    ``is_moved`` is true. ``changes`` then goes on to the newest revision. ``tables`` holds
-    the tables that the app has in the apps database, for the backup, and ``encrypted``
-    holds the table and the name of each encrypted column. ``refusals`` holds a line for each
-    app whose migrations cannot become SQL."""
+    them, ``new`` ends at the revision of core, so that core can copy the rows. ``changes``
+    then goes on to the newest revision. ``tables`` holds the tables that the app has in the
+    apps database, for the backup, and ``encrypted`` holds the table and the name of each
+    encrypted column. ``refusals`` holds a line for each app whose migrations cannot become
+    SQL."""
     migrations = []
     refusals = []
     in_apps = inspect(connection).get_table_names()
+    # A turned-off app keeps its tables, so its name counts too.
+    app_names = {*apps, *list_disabled_apps()}
     # Alembic opens no database for SQL, and reads only the kind of it in the address. With no
     # address it reads the settings of the environment, which the box does not have.
     for name, version_table, config in list_migration_histories("postgresql+psycopg://"):
@@ -170,20 +173,12 @@ def list_migrations(
             migrations.append(
                 {
                     "app": name,
-                    "version_table": version_table,
-                    "is_moved": bool(in_core and not revision),
                     "new": new,
                     "changes": changes,
-                    # The tables of the app 'x' and of the app 'x_more' can start with 'x_'.
                     "tables": [
                         table
                         for table in sorted(in_apps)
-                        if name
-                        == max(
-                            (app for app in apps if table.startswith(f"{app}_")),
-                            key=len,
-                            default="",
-                        )
+                        if get_table_owner(table, app_names) == name
                     ],
                     "encrypted": [
                         [table.name, column.name]
@@ -223,13 +218,20 @@ def _write_operation(connection: Connection, operation: ops.MigrateOperation) ->
     return [" ".join(part.split()) for part in script.getvalue().split(";\n") if part.strip()]
 
 
-def check_changes(changes: list[dict], apps: list[str]) -> None:
+def _is_table_of(app: str, table: str, app_names: set[str]) -> bool:
+    """Whether ``table`` has the name of a table of ``app``, and not of one of Druks or of
+    another app of ``app_names``."""
+    return get_table_owner(table, app_names) == app and table not in list_python_tables()
+
+
+def check_changes(changes: list[dict], apps: list[str], app_names: set[str]) -> None:
     """Raise ``TableChangeError`` for a change that is not on a table of one of ``apps``, the
     apps with an App file, or whose SQL is not one statement of its kind on that table. The
-    box writes the SQL, and the box runs the code of the apps."""
+    box writes the SQL, and the box runs the code of the apps. ``app_names`` holds each app
+    of the installation, also one that is turned off."""
     for change in changes:
         table = change["table"]
-        if change["app"] not in apps or not table.startswith(f"{change['app']}_"):
+        if change["app"] not in apps or not _is_table_of(change["app"], table, app_names):
             raise TableChangeError(
                 f"The apps box asks for a change of the table '{table}', which is no table of "
                 f"the App file '{change['app']}'. Druks changed no table. Read the code of "
@@ -308,7 +310,7 @@ async def examine_changes(changes: list[dict]) -> list[str]:
 
 
 async def apply_changes(
-    core: AsyncConnection, apps: AsyncConnection, changes: list[dict]
+    core: AsyncConnection, apps: AsyncConnection, changes: list[dict], app_names: set[str]
 ) -> list[str]:
     """Run ``changes``, which ``check_changes`` passed, in the transaction of ``apps`` that the
     caller holds. A failure there changes no table.
@@ -320,7 +322,8 @@ async def apply_changes(
     A new table of an App file that has no table in the apps database yet, and that the core
     database has, gets its rows from there, with the accounts, the sign-ins and the files
     that they name. This moves an App file from web to the box. The tables of core stay as
-    they are, with each column that the file no longer has.
+    they are, with each column that the file no longer has. ``app_names`` holds each app of
+    the installation, and says which app a table belongs to.
 
     Before a change that is not one of ``SAFE_KINDS``, back up the table. Return the name
     of each backup.
@@ -333,12 +336,13 @@ async def apply_changes(
     new_tables = [change for change in changes if change["kind"] == "create_table"]
     await _let_box_write(apps)
     await _run(apps, [statement for change in new_tables for statement in change["sql"]])
+    owners = {get_table_owner(table, app_names) for table in in_apps}
     moved_tables = [
         change
         for change in new_tables
         if change["table"] in in_core
         # An app with a table in the apps database moved before, and its new table is new.
-        and not any(table.startswith(f"{change['app']}_") for table in in_apps)
+        and change["app"] not in owners
     ]
     for change in moved_tables:
         await _copy_rows(core, apps, change)
@@ -375,34 +379,61 @@ async def read_core_revisions(core: AsyncConnection) -> dict[str, str]:
     }
 
 
+async def list_moved_apps(apps: AsyncConnection, core_revisions: dict[str, str]) -> set[str]:
+    """The apps of ``core_revisions`` whose tables an install moves: the apps database has no
+    version table of them. The box runs no app that is turned off, so it moves none."""
+    names = await apps.run_sync(lambda connection: inspect(connection).get_table_names())
+    moved = {app for app in core_revisions if f"alembic_version_{app}" not in names}
+    return moved - list_disabled_apps()
+
+
 async def apply_migrations(
-    core: AsyncConnection, apps: AsyncConnection, migrations: list[dict], keys: str
+    core: AsyncConnection,
+    apps: AsyncConnection,
+    migrations: list[dict],
+    keys: str,
+    moved_apps: set[str],
+    app_names: set[str],
 ) -> list[str]:
     """Run ``migrations``, which ``list_migrations`` wrote in the box, in the transaction of
     ``apps`` that the caller holds, and return the name of each backup.
 
     The author of the app wrote the SQL, and Druks trusts it: the login of the tables owns the
-    tables of every app. A table of the app that has rows in core gets them, with its
-    encrypted columns under ``keys``, the keys of the box. The tables of core stay as they
-    are."""
+    tables of every app. Each new table of an app of ``moved_apps`` gets its rows from core,
+    with its encrypted columns under ``keys``, the keys of the box. The tables of core stay
+    as they are.
+
+    The rows of core are not of the author. So raise ``TableChangeError`` when a new table of
+    such an app is one of Druks or of another app. ``app_names`` holds each app of the
+    installation, also one that is turned off."""
     await apps.execute(text("SET LOCAL lock_timeout = '5s'"))
     await _let_box_write(apps)
     login = Identifier(get_login_name(apps.engine.url.database))
     backups = []
     for migration in migrations:
+        app = migration["app"]
+        version_table = f"alembic_version_{app}"
         before = set(await _list_tables(apps))
         await _run(apps, migration["new"])
-        if migration["is_moved"]:
+        if app in moved_apps:
             made = [
                 table
                 for table in await _list_tables(apps)
-                if table not in before and table != migration["version_table"]
+                if table not in before and table != version_table
             ]
+            for table in made:
+                if not _is_table_of(app, table, app_names):
+                    raise TableChangeError(
+                        f"The migrations of the app {app} make the table '{table}', which has "
+                        "the name of a table of Druks or of another app, or does not start with "
+                        f"'{app}_'. Druks changed no table. Give the table another name in the "
+                        "app and in the core database."
+                    )
             await _move_rows(core, apps, made, migration["encrypted"], keys)
         elif migration["changes"]:
             backups += [await _back_up_table(apps, table) for table in migration["tables"]]
         await _run(apps, migration["changes"])
-        version = Identifier(migration["version_table"])
+        version = Identifier(version_table)
         revoke = SQL("REVOKE INSERT, UPDATE, DELETE ON {version} FROM {login}")
         await apps.exec_driver_sql(revoke.format(version=version, login=login).as_string())
     return backups

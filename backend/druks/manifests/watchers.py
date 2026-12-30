@@ -318,6 +318,19 @@ async def call_client(client: object, asked: dict, failure: str) -> dict:
             f"{failure} called {name}, which is no async method of its client. In the apps box, "
             "poll can only await a method of the client."
         )
+    # A library sends the credential to each address that it gets, and it can read a file of
+    # web. Druks's own methods do neither.
+    if not method.__module__.startswith("druks."):
+        raise FatalError(
+            f"{failure} called {name}, which its client has from a library. In the apps box, "
+            "poll can only await a method that Druks defines on the client."
+        )
+    # HTTPX sends a key in a header of its own to the host that a redirect names.
+    if "follow_redirects" in asked["kwargs"]:
+        raise FatalError(
+            f"{failure} called {name} with follow_redirects. In the apps box, poll cannot follow "
+            "a redirect, because it can lead to another host. Remove follow_redirects."
+        )
     try:
         result = await method(*asked["args"], **asked["kwargs"])
     except Exception as error:  # noqa: BLE001 -- poll gets each error of the client

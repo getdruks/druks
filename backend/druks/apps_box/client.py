@@ -68,9 +68,11 @@ class BoxClient:
         answer = await self._request("/_druks/packages", call, method="PUT", timeout=300)
         return answer["built"], {name: b64decode(wheel) for name, wheel in answer["wheels"].items()}
 
-    async def put_files(self, files: dict[str, str]) -> dict:
-        """Give the box its files, and return its manifest."""
-        return await self._request("/_druks/files", {"files": files}, method="PUT", timeout=120)
+    async def put_files(self, files: dict[str, str], disabled_apps: list[str]) -> dict:
+        """Give the box its files, and the apps that druks.toml turns off. Return its
+        manifest."""
+        call = {"files": files, "disabled_apps": disabled_apps}
+        return await self._request("/_druks/files", call, method="PUT", timeout=120)
 
     async def list_table_changes(self, core_revisions: dict[str, str]) -> dict:
         """What the tables of the apps of the box need, as ``tables.list_changes`` and
