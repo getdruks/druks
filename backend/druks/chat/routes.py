@@ -22,6 +22,7 @@ from druks.accounts.dependencies import (
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
+from druks.apps.exceptions import InvalidSettingsError
 from druks.apps.settings import field_kind, validate_setting_override
 from druks.durable.reads import list_active_runs_for_conversation
 from druks.durable.schemas import ActiveRunResponse
@@ -578,9 +579,8 @@ async def connect(
                 "it. The card shows no secret.",
             )
         try:
-            validate_setting_override(
-                model, (await app.settings()).model_dump(), setting.field, setting.value
-            )
+            current = (await app.settings()).model_dump()
+            validate_setting_override(app.name, model, current, setting.field, setting.value)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
     return [
@@ -925,11 +925,10 @@ async def save_task_setting(
         )
     try:
         await named_app.override_setting(field, task_setting.value)
-        problems = (await named_app.settings()).clean()
+        if problems := (await named_app.settings()).clean():
+            raise InvalidSettingsError(app, problems)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    if problems:
-        raise HTTPException(422, problems)
 
 
 @router.post("/messages/{message_id}/browser-card", operation_id="answer_browser_card")

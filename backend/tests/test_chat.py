@@ -4078,6 +4078,26 @@ async def test_an_admin_saves_a_setting_on_the_tools_card(druks_db, tmp_path, tr
     assert (await SoftwareFactory.settings()).tracker == tracker
 
 
+async def test_a_setting_that_does_not_fit_the_others_says_why(druks_db, tmp_path):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    onboarding = await Conversation.create_onboarding(druks_db, account_id=admin.id)
+    trigger_status = (await SoftwareFactory.settings()).trigger_status
+    await SettingsOverride.set_app_setting(
+        druks_db, "software_factory", "resting_status", trigger_status, is_secret=False
+    )
+    card = await show_tools_card(druks_db, onboarding, [GITHUB_SERVICE], [TRACKER_SETTING])
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        refused = await client.put(
+            f"/api/chat/onboarding/tools/{card.id}/settings",
+            json={"app": "software_factory", "field": "tracker"},
+            headers={IDENTITY_HEADER: admin.username},
+        )
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "resting_status: Must differ from the trigger status."
+
+
 async def test_only_an_admin_in_their_own_session_saves_a_setting(druks_db, tmp_path):
     await Account.get_or_create(druks_db, "admin@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")

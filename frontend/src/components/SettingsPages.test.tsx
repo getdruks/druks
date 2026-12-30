@@ -660,8 +660,37 @@ describe('SettingsPages app fields', () => {
     const appIdError = await screen.findByText('The review App ID is invalid.')
     expect(pairError.closest('.set-field')?.textContent).toContain('Review App private key')
     expect(appIdError.closest('.set-field')?.textContent).toContain('Review App ID')
-    expect(screen.getByRole('alert').textContent).toBe('Check the highlighted fields.')
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Check Review App ID, Review App private key under Options.',
+    )
     expect(window.location.pathname).toBe('/apps/review/settings')
+  })
+
+  it('marks a refused workflow setting at its field and names it from another tab', async () => {
+    const settings = structuredClone(appSettings)
+    settings.apps[0]!.workflows = [{
+      kind: 'software_factory.build',
+      fields: [{
+        name: 'max_implementation_revisions', label: 'Max implementation revisions', help: '', type: 'int',
+        value: 5, default: 5, choices: null, choiceDetails: {}, section: '', visibleWhenField: '',
+        visibleWhenValues: [], secretSet: null, multiline: false, overridden: false, managed: false,
+      }],
+    }]
+    const reason = 'Input should be less than or equal to 20'
+    stubFetch(true, { 'software_factory.build': { max_implementation_revisions: reason } }, settings)
+    renderSettings('/apps/software_factory/settings/instructions')
+
+    fireEvent.change(await screen.findByRole('combobox', { name: /^effort for / }), {
+      target: { value: 'low' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Check Max implementation revisions under Options.',
+    )
+    fireEvent.click(screen.getByRole('link', { name: 'Options' }))
+    const error = await screen.findByText(reason)
+    expect(error.closest('.set-field')?.textContent).toContain('Max implementation revisions')
   })
 
   it('reveals the chosen section immediately and prunes edits hidden before save', async () => {

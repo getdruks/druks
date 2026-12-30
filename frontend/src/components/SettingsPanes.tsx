@@ -22,6 +22,7 @@ import {
   type InstructionSetting,
   type AppSettingChoices,
   type AppSettings,
+  type AppSettingsProblems,
   type Billing,
   type NotificationChannel,
   type Pat,
@@ -2126,7 +2127,7 @@ export function AppPane({
   liveChoices,
   section,
   edits,
-  fieldErrors,
+  problems,
   harnessByName,
   defaults,
   catalog,
@@ -2145,7 +2146,7 @@ export function AppPane({
   liveChoices: AppSettingChoices
   section: string
   edits: UpdateAppsSettingsRequest
-  fieldErrors: Record<string, string>
+  problems: AppSettingsProblems
   harnessByName: Record<string, Harness>
   defaults: Defaults | null
   catalog: Catalog
@@ -2196,12 +2197,10 @@ export function AppPane({
     '',
     ...new Set(visibleOptions.map(({ field }) => field.section).filter((label) => label !== '')),
   ]
-  const visibleAppFields = new Set(
-    visibleOptions.filter(({ scope }) => scope === 'app').map(({ field }) => field.name),
-  )
+  const optionError = (option: (typeof optionFields)[number]) =>
+    problems[option.kind]?.[option.field.name]
   const hiddenFieldErrors = optionFields.filter(
-    ({ scope, field }) =>
-      scope === 'app' && fieldErrors[field.name] && !visibleAppFields.has(field.name),
+    (option) => optionError(option) && !visibleOptions.includes(option),
   )
   const setOption = (option: (typeof optionFields)[number], value: unknown) =>
     option.scope === 'workflow'
@@ -2234,8 +2233,7 @@ export function AppPane({
                     <div className="set-app-toggles">
                       {boolFields.map((option) => {
                         const on = Boolean(optionValue(option))
-                        const fieldError =
-                          option.scope === 'app' ? fieldErrors[option.field.name] : undefined
+                        const fieldError = optionError(option)
                         return (
                           <div
                             key={option.scope + '.' + option.kind + '.' + option.field.name}
@@ -2265,8 +2263,7 @@ export function AppPane({
                       {otherFields.map((option) => {
                         const override = optionEdit(option)
                         const currentValue = optionValue(option)
-                        const fieldError =
-                          option.scope === 'app' ? fieldErrors[option.field.name] : undefined
+                        const fieldError = optionError(option)
                         const secret = option.field.type === 'secret'
                         return (
                           <SettingField
@@ -2294,9 +2291,9 @@ export function AppPane({
                 </Fragment>
               )
             })}
-          {hiddenFieldErrors.map(({ field }) => (
-            <div key={field.name} className="set-field-error">
-              {field.label}: {fieldErrors[field.name]}
+          {hiddenFieldErrors.map((option) => (
+            <div key={option.kind + '.' + option.field.name} className="set-field-error">
+              {option.field.label}: {optionError(option)}
             </div>
           ))}
         </div>

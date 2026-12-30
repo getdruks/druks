@@ -5,7 +5,7 @@ from typing import Any, Literal, get_args, get_origin
 from pydantic import BaseModel, SecretStr, ValidationError
 from pydantic.fields import FieldInfo
 
-from .exceptions import SettingsDeclarationError
+from .exceptions import InvalidSettingsError, SettingsDeclarationError
 
 
 @dataclass(frozen=True)
@@ -190,29 +190,35 @@ def coerce_setting_value(model: type[BaseModel], field: str, value: Any) -> Any:
 
 
 def validate_setting_override(
-    model: type[BaseModel], current: dict[str, Any], field: str, value: Any
+    owner: str, model: type[BaseModel], current: dict[str, Any], field: str, value: Any
 ) -> None:
     # Validate the whole model with the new value, so cross-field validators see real state.
-    # The error message is redacted, so a rejected secret never reaches the 422 body.
+    # The reasons are redacted, so a rejected secret never reaches the 422 body.
     try:
         model.model_validate({**current, field: value})
     except ValidationError as error:
-        raise ValueError(redacted_validation_message(model, error)) from error
+        problems = get_redacted_problems(model, error, model_level_field=field)
+        raise InvalidSettingsError(owner, problems) from error
 
 
-def redacted_validation_message(model: type[BaseModel], error: ValidationError) -> str:
-    # A Pydantic error echoes the submitted value, so rebuild the message from safe keys.
+def get_redacted_problems(
+    model: type[BaseModel], error: ValidationError, *, model_level_field: str = "(value)"
+) -> dict[str, str]:
+    """The reason for each field that ``error`` names. A model-level error names no field, so
+    its reason goes under ``model_level_field``."""
+    # A Pydantic error echoes the submitted value, so rebuild each reason from safe keys.
     # A custom validator can put a raw value in ``msg``, so a secret field error and a
-    # model-level error get a generic line.
-    parts = []
+    # model-level error get a generic reason.
+    reasons: dict[str, list[str]] = {}
     for detail in error.errors():
         location = tuple(detail["loc"])
-        label = ".".join(str(part) for part in location) or "(value)"
         if _touches_secret(model, location):
-            parts.append(f"{label}: invalid value")
+            reason = "This value is not valid"
         else:
-            parts.append(f"{label}: {detail['msg']}")
-    return "; ".join(parts)
+            reason = detail["msg"].removeprefix("Value error, ")
+        field = location[0] if location else model_level_field
+        reasons.setdefault(field, []).append(reason)
+    return {field: "; ".join(field_reasons) for field, field_reasons in reasons.items()}
 
 
 def _touches_secret(model: type[BaseModel], location: tuple[Any, ...]) -> bool:

@@ -1641,6 +1641,7 @@ export interface AppsSettingsResponse {
   channels: string[]
 }
 
+// The reason for each refused field, under the name of its app or the kind of its workflow.
 export type AppSettingsProblems = Record<string, Record<string, string>>
 
 export interface UpdateAppsSettingsRequest {

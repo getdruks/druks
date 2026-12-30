@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
 from druks.apps.base import NAME_RE
-from druks.apps.settings import field_kind, field_multiline
+from druks.apps.settings import field_kind, field_multiline, get_redacted_problems
 from druks.db import db_session
 from druks.durable.datastructures import Subject
 from druks.durable.schemas import SubjectSummary
@@ -882,8 +882,14 @@ class Service:
         try:
             settings = cls.settings_model.model_validate(pasted)
         except ValidationError as error:
-            missing = ", ".join(labels[item["loc"][0]] for item in error.errors())
-            raise ServiceConnectError(f"Enter {missing}.") from error
+            problems = get_redacted_problems(cls.settings_model, error)
+            reasons = []
+            if missing := [labels[name] for name in problems if name not in pasted]:
+                reasons.append(f"Enter {', '.join(missing)}.")
+            reasons += [
+                f"{labels[name]}: {reason}" for name, reason in problems.items() if name in pasted
+            ]
+            raise ServiceConnectError(" ".join(reasons)) from error
         proven_facts = await cls.verify(settings)
         # The store ends the grants of another client first, so a key with a new client keeps
         # the reason client_replaced. A grant that is still live was made with this client.

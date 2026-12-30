@@ -44,7 +44,7 @@ async def test_a_secret_file_sets_the_setting_until_it_is_removed(tmp_path: Path
     assert "sk-from-file" not in repr(settings)
     assert (field["managed"], field["secretSet"], field["value"]) == (True, True, None)
     assert changed.status_code == 422
-    assert "apps.field_notes.sync_token" in changed.json()["detail"]
+    assert "apps.field_notes.sync_token" in changed.json()["detail"]["field_notes"]["sync_token"]
     assert "sk-pasted" not in changed.text
     assert configured.get_secret_value() == "sk-from-file"
 

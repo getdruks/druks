@@ -27,7 +27,8 @@ class Gitlab(Service):
             title="Webhook signing token",
             description=(
                 "The signing token of the GitLab webhook that sends events to "
-                "/_external/gitlab/events/ of Druks. Leave it empty when GitLab sends none."
+                "/_external/gitlab/events/ of Druks. It starts with whsec_. It is not the secret "
+                "token of the webhook. Leave it empty when GitLab sends none."
             ),
         )
 

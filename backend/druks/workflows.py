@@ -1975,6 +1975,7 @@ class Workflow:
         elif value is not None:
             value = coerce_setting_value(cls.Settings, field=field, value=value)
             validate_setting_override(
+                cls.kind,
                 cls.Settings,
                 current=(await cls.settings()).model_dump(),
                 field=field,

@@ -740,6 +740,35 @@ def test_apps_reject_out_of_range_workflow_setting(tmp_path: Path):
             },
         )
     assert response.status_code == 422
+    assert response.json()["detail"] == {
+        "software_factory.build": {
+            "max_implementation_revisions": "Input should be less than or equal to 20"
+        }
+    }
+
+
+def test_apps_reject_out_of_range_app_setting_under_its_field(tmp_path: Path):
+    with settings_client(tmp_path) as client:
+        response = client.patch(
+            "/api/settings/apps", json={"appSettings": {"field_notes": {"board_size": 999}}}
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == {
+        "field_notes": {"board_size": "Input should be less than or equal to 500"}
+    }
+
+
+def test_apps_reject_a_secret_with_a_reason_that_quotes_no_value(tmp_path: Path):
+    # The proof app's validator quotes the token that it refuses.
+    with settings_client(tmp_path) as client:
+        response = client.patch(
+            "/api/settings/apps", json={"appSettings": {"field_notes": {"sync_token": "leaky"}}}
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == {"field_notes": {"sync_token": "This value is not valid"}}
+    assert "leaky" not in response.text
 
 
 def test_app_settings_read_the_overrides_in_one_query(tmp_path: Path, monkeypatch):
