@@ -398,7 +398,10 @@ async def validate_in_app_answer(
     if control == "continue" and (covered := ask.get("covered_values")):
         edited = reply.get("edits", {})
         shown = {name: value for name, value in covered.items() if name not in edited}
-        if changed_fields := await run.workflow.list_changed_fields(session, run, shown):
+        subject = await run.get_subject()
+        if changed_fields := await run.workflow.list_changed_fields(
+            session, row_id=int(subject["id"]), approves=ask["approves"], shown=shown
+        ):
             reply["changed_fields"] = changed_fields
     return reply
 

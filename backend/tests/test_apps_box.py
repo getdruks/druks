@@ -1600,6 +1600,7 @@ records:
       - {name: title, type: text, key: true}
       - {name: note, type: text}
       - {name: size, type: number}
+      - {name: approval, type: approval, of: [note]}
 workflows:
   - name: measure
     record: Errand
@@ -1609,6 +1610,10 @@ workflows:
         outputs:
           - {name: note, value: "{{ record.note }}!"}
           - {name: size}
+  - name: confirm
+    record: Errand
+    steps:
+      - {name: confirm, ask: [note], approves: approval}
   - name: chart
     steps:
       - {name: draw, run: draw, outputs: [{name: chart, type: file}]}

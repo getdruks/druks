@@ -149,6 +149,15 @@ class StartsRequest(RunReference):
     timer: Timer | None
 
 
+class ApprovalRequest(RunReference):
+    """What core sends when a person approves: the row, the approval field ``approves``, and
+    the values of it that the question showed."""
+
+    row_id: int
+    approves: str
+    shown: dict[str, JsonValue]
+
+
 class SettingsRequest(BaseModel):
     """One question of core about the settings of an app or of a workflow: whether they take
     ``value`` for ``field``, or for an app the ``problems`` that ``clean()`` finds or the live
