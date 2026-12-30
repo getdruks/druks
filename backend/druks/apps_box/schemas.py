@@ -76,6 +76,13 @@ class FileCopy(BaseModel, from_attributes=True):
     deleted_at: AwareDatetime | None
 
 
+class AgentCopy(BaseModel, from_attributes=True):
+    """What the apps box gets of a public ``Agent``."""
+
+    name: str
+    slug: str
+
+
 class Copies(BaseModel):
     """The rows of core that a request names. The box saves them before it does the request."""
 
@@ -84,6 +91,9 @@ class Copies(BaseModel):
     files: list[FileCopy] = []
     # For a page: when someone deleted each deleted file of the app, by the id of the file.
     deleted_files: dict[str, AwareDatetime] = {}
+    # The public agents, for an app with a field of the type ``agent``. The box does not save
+    # them, because an agent can turn private before the next request.
+    agents: list[AgentCopy] = []
 
 
 class Question(BaseModel):
@@ -177,6 +187,7 @@ class SettingsRequest(BaseModel):
     # What a ``RouteRequest`` says of the caller. The answer reads and starts nothing.
     id: ClassVar[str] = ""
     account_id: ClassVar[None] = None
+    copies: ClassVar[Copies] = Copies()
     refuses_starts: ClassVar[bool] = True
     needs: ClassVar[None] = None
 
@@ -316,6 +327,15 @@ class SummariesRequest(RouteRequest):
 
     subject_type: str
     subject_id: str | None
+
+
+class RowsRequest(AppReference):
+    """What core sends for the rows that items of the Inbox are about: the type and the id of
+    each one."""
+
+    account_id: str
+    copies: Copies
+    rows: list[tuple[str, str]]
 
 
 class CountsRequest(AppReference):

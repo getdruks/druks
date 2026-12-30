@@ -83,7 +83,9 @@ from druks.manifests.actions import enqueue_timer
 from druks.manifests.constants import MAX_HOPS, TIMER_WORKFLOW
 from druks.manifests.loader import declare_watcher
 from druks.manifests.models import WatcherPosition
+from druks.manifests.schemas import WorkflowRun
 from druks.manifests.workflow_map import list_event_targets
+from druks.manifests.workflow_pages import list_current_steps
 from druks.mcp.server import create_mcp_app
 from druks.notifications.exceptions import InvalidChoiceError
 from druks.notifications.models import Notification
@@ -125,13 +127,14 @@ from druks.workflows import (
 from druks.workspaces import RepoWorkspace
 from fastapi import FastAPI, HTTPException
 from httpx import Response
-from sqlalchemy import NullPool, create_engine, delete, select, text
+from sqlalchemy import NullPool, create_engine, delete, select, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 from test_apps_box import (  # noqa: F401 — the fixtures of the box
     FILES,
     READ_ORDERS,
     SECRET,
+    SURVEY,
     WATCH,
     apps_engine,
     box,
@@ -143,6 +146,7 @@ from test_apps_box import (  # noqa: F401 — the fixtures of the box
     post,
     receiver,
     serve,
+    stop,
     write_probe,
 )
 from uuid_utils.compat import uuid7
@@ -240,10 +244,12 @@ async def engine(box, apps_engine, tmp_path_factory, web):
             del sys.modules[name]
 
 
-async def start(engine, kind: str, subject: dict | None = None, **input_) -> str:
+async def start(
+    engine, kind: str, subject: dict | None = None, account_id: str | None = None, **input_
+) -> str:
     async with session_scope(engine):
         return await get_workflow(kind)._start(
-            input_, subject=subject, subject_key="key", account_id=None
+            input_, subject=subject, subject_key="key", account_id=account_id
         )
 
 
@@ -1018,13 +1024,19 @@ async def list_calls(engine, run_id: str) -> list[AgentCall]:
         return await AgentCall.list_for_run(session, run_id)
 
 
-async def answer_the_ask(engine, run: Run, control: str, answers: dict) -> None:
+async def answer_the_ask(engine, run: Run, control: str, answers: dict, note: str = "") -> None:
     """Answer as another person: the run is about a row that everyone sees."""
     async with session_scope(engine) as session:
         person = await Account.get_or_create(session, "other@example.com")
         run = await session.get(Run, run.id)
         reply = await validate_in_app_answer(
-            session, run, account_id=person.id, control=control, answers=answers, edits={}, note=""
+            session,
+            run,
+            account_id=person.id,
+            control=control,
+            answers=answers,
+            edits={},
+            note=note,
         )
         await run.resume(**reply)
 
@@ -1697,6 +1709,235 @@ async def test_a_run_whose_saved_agent_is_missing_fails_before_a_sandbox(engine,
     assert not hosts.log
 
 
+async def list_shown_steps(client, run_id: str) -> list[dict]:
+    answer = await client.get(f"/api/runs/{run_id}")
+    assert answer.status_code == 200, answer.text
+    return answer.json()["steps"]
+
+
+async def test_the_page_of_a_run_shows_the_steps_of_its_file(engine, client, hosts, stop, set_box):
+    async def list_states(run_id: str) -> list[str]:
+        return [step["state"] for step in await list_shown_steps(client, run_id)]
+
+    hosts.run_agent, is_working = hang_once(answering({"text": "Two"}))
+    run_id = await start(engine, "tours.plan", stop.subject)
+    async with asyncio.timeout(30):
+        await is_working.wait()
+    not_reached = ["not_reached"] * 3
+    assert await list_states(run_id) == ["finished", "running", *not_reached]
+    async with session_scope(engine) as session:
+        await (await session.get(Run, run_id)).cancel()
+    assert await list_states(run_id) == ["finished", "cancelled", *not_reached]
+
+    hosts.run_agent = answering({"text": "One"})
+    run = await wait_for(
+        engine, await start(engine, "tours.plan", stop.subject), RunState.PARKED, RunState.FAILED
+    )
+    at_review = ["finished", "finished", "skipped", "waiting", "not_reached"]
+    assert await list_states(run.id) == at_review, run.failure
+    [first_call] = await list_calls(engine, run.id)
+
+    # The run does the steps from ``draft`` again.
+    hosts.run_agent, is_working = hang_once(answering({"text": "Two"}))
+    await answer_the_ask(engine, run, "request_changes", {}, note="Shorter.")
+    async with asyncio.timeout(30):
+        await is_working.wait()
+    assert await list_states(run.id) == ["finished", "running", *not_reached]
+    await restart()
+    run = await wait_for(engine, run.id, RunState.PARKED, RunState.FAILED)
+
+    set_box(get_free_port())
+    pick, draft, absent, review, publish = await list_shown_steps(client, run.id)
+    assert (pick["name"], pick["gave"]) == ("pick", {"text": "picked"})
+    assert (draft["state"], draft["gave"]) == ("finished", {"text": "Two"})
+    assert draft["agentCalls"] and first_call.id not in draft["agentCalls"]
+    assert (absent["state"], absent["gave"]) == ("skipped", {})
+    assert [review["state"], publish["state"]] == ["waiting", "not_reached"]
+
+
+@pytest.fixture
+async def guides(engine):
+    """Two public agents and a private one."""
+    async with get_session(engine) as session:
+        owner_id = await session.scalar(select(Account.id).where(Account.is_default))
+        agents = [
+            Agent(
+                name=name,
+                slug=f"guide-{name.lower()}",
+                description="Shows people around.",
+                instructions="Be kind.",
+                skills=[],
+                services=[],
+                harness="claude",
+                model="anthropic/claude-opus-4-7",
+                owner_id=owner_id,
+                is_private=name == "Cy",
+            )
+            for name in ("Ada", "Bo", "Cy")
+        ]
+        session.add_all(agents)
+        await session.commit()
+    yield
+    async with session_scope(engine) as session:
+        await session.execute(delete(Agent).where(Agent.id.in_([agent.id for agent in agents])))
+
+
+ADD_GROUP = "/api/tours/actions/records/group/add"
+
+
+def refuse_agent(field: str, slug: str) -> str:
+    return (
+        f"'{field}' names '{slug}', which is not the slug of a public agent. Choose a public agent."
+    )
+
+
+def read_groups(apps_engine, title: str) -> list[tuple]:
+    with apps_engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT guide, helpers FROM tours_group WHERE title = :title"), {"title": title}
+        )
+        return [tuple(row) for row in rows]
+
+
+async def test_a_person_gives_a_row_only_public_agents(engine, client, box, apps_engine, guides):
+    given = {"title": "Given", "guide": "guide-ada", "helpers": ["guide-ada", "guide-bo"]}
+    added = await client.post(ADD_GROUP, json=given)
+    assert added.status_code == 201, added.text
+    # The run writes its inputs to the row, also after an edit.
+    await wait_for(engine, added.json()["started"][0]["run"], RunState.FINISHED)
+    edit = f"/api/tours/actions/records/group/{added.json()['id']}/edit"
+    edited = await client.patch(edit, json={"guide": "guide-bo"})
+    assert edited.status_code == 200, edited.text
+
+    private = await client.post(ADD_GROUP, json={"title": "Private", "helpers": ["guide-cy"]})
+    wrong = await client.patch(edit, json={"guide": "guide-dee"})
+
+    assert (private.status_code, private.json()["detail"]) == (
+        422,
+        refuse_agent("helpers", "guide-cy"),
+    )
+    assert (wrong.status_code, wrong.json()["detail"]) == (422, refuse_agent("guide", "guide-dee"))
+    assert read_groups(apps_engine, "Private") == []
+    assert read_groups(apps_engine, "Given") == [("guide-bo", ["guide-ada", "guide-bo"])]
+
+    paths = [
+        "/api/tours/pages/group/add",
+        f"/api/tours/pages/group/{added.json()['id']}?edit=true",
+    ]
+    web = await read_in_web(box, apps_engine, paths, "op@example.com")
+    for path, (status, body) in zip(paths, web["answers"], strict=True):
+        answer = await client.get(path)
+        assert (answer.status_code, answer.json()) == (status, body), path
+        assert "guide-bo" in answer.text and "guide-cy" not in answer.text
+
+
+async def add_group(apps_engine, title: str) -> dict:
+    with apps_engine.begin() as connection:
+        id = connection.scalar(
+            text(
+                "INSERT INTO tours_group (title, helpers, created_at, updated_at) "
+                "VALUES (:title, '[]', now(), now()) RETURNING id"
+            ),
+            {"title": title},
+        )
+    return {"type": "group", "id": str(id)}
+
+
+async def test_a_step_saves_only_agents_that_are_public_at_that_time(
+    engine, apps_engine, hosts, guides
+):
+    picked = printing({"guide": "guide-ada"}).return_value
+    filled = printing({"shifts": [{"title": "Morning", "guide": "guide-ada"}]}).return_value
+    hosts.script = AsyncMock(side_effect=[picked, filled])
+    staffed = await run_to_end(engine, "tours.staff", await add_group(apps_engine, "Staffed"))
+    assert staffed.state == RunState.FINISHED, staffed.failure
+
+    async def answer(*args, **kwargs):
+        if hosts.script.await_count == 1:
+            return picked
+        async with session_scope(engine) as session:
+            await session.execute(
+                update(Agent).where(Agent.slug == "guide-ada").values(is_private=True)
+            )
+        return filled
+
+    hosts.script = AsyncMock(side_effect=answer)
+    changed = await run_to_end(engine, "tours.staff", await add_group(apps_engine, "Changed"))
+
+    assert changed.state == RunState.FAILED
+    assert refuse_agent("guide", "guide-ada") in changed.failure
+    assert read_groups(apps_engine, "Changed") == [("guide-ada", [])]
+    with apps_engine.connect() as connection:
+        shifts = connection.execute(text("SELECT title, guide FROM tours_shift")).all()
+    assert [tuple(shift) for shift in shifts] == [("Morning", "guide-ada")]
+
+
+async def test_an_event_saves_a_row_only_with_a_public_agent(engine, apps_engine, guides):
+    review = {
+        "repo": "acme/tours",
+        "pr_number": 1,
+        "action": "approved",
+        "reviewer": "ada",
+        "author_is_bot": False,
+        "author_can_write": True,
+        "is_latest_commit": True,
+    }
+    for slug in ("guide-ada", "guide-cy"):
+        async with session_scope(engine):
+            await publish("github.pr_review_submitted", body=f"By {slug}", branch=slug, **review)
+    await wait_for_jobs()
+
+    with apps_engine.connect() as connection:
+        requests = connection.execute(text("SELECT title, guide FROM tours_request")).all()
+    assert [tuple(row) for row in requests] == [("By guide-ada", "guide-ada")]
+
+
+async def test_a_step_whose_call_gives_nothing_and_whose_write_fails_shows_as_failed(
+    engine, client, guest, postiz, monkeypatch
+):
+    async def create_post(self, post: dict) -> None: ...
+
+    postiz_client = import_module("druks.services.postiz.client").PostizClient
+    monkeypatch.setattr(postiz_client, "create_post", create_post)
+
+    run = await run_to_end(engine, "guests.hire", guest.guest)
+
+    [hire] = await list_shown_steps(client, run.id)
+    assert BO_IS_REFUSED in run.failure
+    assert (hire["state"], hire["error"], hire["gave"]) == ("failed", run.failure, {})
+
+
+async def test_the_step_of_a_called_workflow_shows_its_run(engine, client, guest):
+    await guest.allow("bo@example.com")
+
+    run = await run_to_end(engine, "guests.borrow", guest.guest)
+
+    assert run.state == RunState.FINISHED, run.failure
+    [called] = await list_runs(engine, "find-a-host")
+    [borrow] = await list_shown_steps(client, run.id)
+    assert [started["run"] for started in borrow["runs"]] == [called.id]
+    assert (borrow["state"], borrow["gave"]) == ("finished", {"host": "bo@example.com"})
+
+
+async def test_the_page_of_a_workflow_shows_the_step_that_a_run_is_at(
+    engine, hosts, surveyor, monkeypatch
+):
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit", AsyncMock(return_value=PINNED)
+    )
+    hosts.script = printing({})
+    hosts.run_agent, is_working = hang_once(answering({"summary": "Small."}))
+    run_id = await start(engine, "survey-a-repo", repo="acme/site")
+    async with asyncio.timeout(30):
+        await is_working.wait()
+    run = WorkflowRun.model_validate(await wait_for(engine, run_id, RunState.RUNNING))
+    manifest = spec.Workflow.model_validate(yaml.safe_load(SURVEY))
+
+    assert await list_current_steps(manifest, [run]) == {run_id: "survey"}
+    async with session_scope(engine) as session:
+        await (await session.get(Run, run_id)).cancel()
+
+
 async def test_a_retry_starts_a_workflow_file_again_that_failed(engine, hosts):
     hosts.script = printing({}, code=1)
     run = await run_to_end(engine, "ask-for-a-test", person="op@example.com")
@@ -2144,6 +2385,33 @@ async def test_a_tick_starts_a_run_for_each_row_that_has_its_needs_and_a_new_com
     assert first["up_to_date"] == []
     assert [entry["id"] for entry in second["started"]] == [two]
     assert second["up_to_date"] == [{"id": one, "key": "acme/one", "version": "a1"}]
+
+
+async def test_a_retry_reads_the_repository_that_a_person_corrected(
+    engine, sites, apps_engine, monkeypatch
+):
+    reads = []
+
+    async def get_public_head_commit(repo):
+        reads.append(repo)
+        if repo == "acme/wrong":
+            raise RepositoryNotFoundError(repo, app="")
+        return PINNED
+
+    monkeypatch.setattr(
+        "druks.services.github.client.get_public_head_commit", get_public_head_commit
+    )
+    site_id = sites("acme/wrong")
+    run = await run_to_end(engine, INSPECT, {"type": "site", "id": site_id})
+    assert run.state == RunState.FAILED
+    assert "acme/wrong" in run.failure
+
+    with apps_engine.begin() as connection:
+        connection.execute(text("UPDATE diary_site SET repo = 'acme/right'"))
+    retried = await retry(engine, run)
+
+    assert retried.state == RunState.FINISHED, retried.failure
+    assert reads[-1] == "acme/right"
 
 
 async def test_a_tick_starts_a_row_with_an_owner_as_its_owner(engine, sites, monkeypatch):
@@ -3102,10 +3370,165 @@ async def test_a_page_that_reads_the_runs_says_that_the_box_has_none(client, cou
     assert answer.status_code == 500
     assert "The apps box has no runs, so get_status()" in answer.text
 
-    answer = await client.get(
-        f"/api/probe/pages/counters/{counter.subject['id']}/state?activity=true"
+
+async def test_the_activity_of_a_row_and_of_a_sign_in_is_that_of_web(
+    engine, client, box, apps_engine, hosts, stop, ana, account_id
+):
+    rows = await add_rows(apps_engine, account_id)
+    counter = {"type": "counter", "id": str(rows.counter_id)}
+    for kind, subject in [
+        ("probe.recover", counter),
+        ("probe.raise", counter),
+        ("probe.read_diary", {"type": "diary", "id": str(rows.diary_id)}),
+        ("probe.read_sign_in", {"type": Connection.subject_type, "id": ana.sign_in}),
+    ]:
+        await run_to_end(engine, kind, subject)
+    hosts.run_agent = answering({"text": "One"})
+    asking = await start(engine, "tours.plan", stop.subject)
+    run = await wait_for(engine, asking, RunState.PARKED, RunState.FAILED)
+    await answer_the_ask(engine, run, "continue", {})
+    await wait_for(engine, run.id, RunState.FINISHED, RunState.FAILED)
+    hosts.run_agent = AsyncMock(side_effect=HarnessTimeoutError("No answer."))
+    failed = await run_to_end(engine, "tours.plan", stop.subject)
+    state = f"/api/probe/pages/counters/{rows.counter_id}/state?activity=true"
+    paths = [
+        f"/api/tours/pages/stop/{stop.subject['id']}",
+        f"/api/tours/pages/stop/{stop.subject['id']}/activity",
+        f"/api/tours/pages/route/{stop.route_id}",
+        state,
+        f"{state}&sign_in={ana.sign_in}",
+        f"{state}&sign_in=unknown",
+    ]
+
+    seen = []
+    for username in ("op@example.com", "ana@example.com"):
+        expected = (await read_in_web(box, apps_engine, paths, username))["answers"]
+        for path, (status, body) in zip(paths, expected, strict=True):
+            answer = await client.get(path, headers={IDENTITY_HEADER: username})
+            assert (answer.status_code, answer.json()) == (status, body), (username, path)
+        seen.append([json.dumps(body) for _, body in expected])
+
+    (row_page, activity, _, counters, sign_in, unknown), (*_, for_ana, own_sign_in, _) = seen
+    assert "What happened" in row_page and failed.failure in row_page
+    assert "other@example.com approved the place to stop." in activity
+    assert "Read the diary." in counters and "Read the diary." not in for_ana
+    assert "Read the mail." in own_sign_in
+    assert "Read the mail." not in sign_in and '"lines": []' in unknown
+
+
+@pytest.fixture
+async def inbox_rows(engine, client, apps_engine, hosts, stop, ana, account_id):
+    """An open question and an answered one on a row in a list, and the failures of two rows
+    with an owner and of a row that a person then deleted."""
+    for answer in ("continue", None):
+        hosts.run_agent = answering({"text": "One"})
+        run_id = await start(engine, "tours.plan", stop.subject)
+        run = await wait_for(engine, run_id, RunState.PARKED, RunState.FAILED)
+        assert run.state == RunState.PARKED, run.failure
+        if answer:
+            await answer_the_ask(engine, run, answer, {})
+            await wait_for(engine, run_id, RunState.FINISHED, RunState.FAILED)
+    added = await client.post(
+        "/api/guests/actions/records/mailbox/add",
+        json={"mailbox": "ana@example.com"},
+        headers={IDENTITY_HEADER: "ana@example.com"},
     )
-    assert "the apps box cannot show SubjectActivity yet" in answer.text
+    assert added.status_code == 201, added.text
+    mailbox = {"type": "mailbox", "id": str(added.json()["id"])}
+    async with get_session(engine) as session:
+        owner = await Account.get_for_username(session, "ana@example.com")
+    diary = {"type": "diary", "id": str((await add_rows(apps_engine, account_id)).diary_id)}
+    for kind, subject, input_ in [
+        # The account sees its own run, and not the row of the other person.
+        ("guests.lock", mailbox, {"account_id": account_id}),
+        ("guests.lock", mailbox, {"account_id": owner.id}),
+        ("probe.read_diary", diary, {"is_locked": True}),
+        ("tours.close", {"type": "route", "id": str(stop.route_id)}, {}),
+    ]:
+        failed = await run_to_end(engine, kind, subject, **input_)
+        assert failed.state == RunState.FAILED
+    with apps_engine.begin() as connection:
+        lost = connection.scalar(
+            text(
+                "INSERT INTO tours_route (title, created_at, updated_at) "
+                "VALUES ('Lost', now(), now()) RETURNING id"
+            )
+        )
+    await run_to_end(engine, "tours.close", {"type": "route", "id": str(lost)})
+    with apps_engine.begin() as connection:
+        connection.execute(text("DELETE FROM tours_route WHERE id = :id"), {"id": lost})
+    yield SimpleNamespace(mailbox=mailbox, diary=diary, lost=str(lost))
+    with apps_engine.begin() as connection:
+        connection.execute(text("DELETE FROM guests_mailbox WHERE id = :id"), mailbox)
+
+
+INBOX_PATHS = ["/api/inbox/needs-you", "/api/inbox/updates", "/api/inbox/done?limit=100"]
+
+
+async def test_the_items_of_the_inbox_about_rows_are_those_of_web(
+    client, box, apps_engine, inbox_rows, stop, monkeypatch, request
+):
+    asked = []
+    read_rows = BoxClient.read_rows
+
+    async def count_calls(self, request):
+        asked.append(request["app"])
+        return await read_rows(self, request)
+
+    monkeypatch.setattr(BoxClient, "read_rows", count_calls)
+
+    seen = {}
+    for username in ("op@example.com", "ana@example.com"):
+        expected = (await read_in_web(box, apps_engine, INBOX_PATHS, username))["answers"]
+        for path, (_, body) in zip(INBOX_PATHS, expected, strict=True):
+            asked.clear()
+            answer = await client.get(path, headers={IDENTITY_HEADER: username})
+            assert answer.status_code == 200, answer.text
+            found, body = (
+                [
+                    item
+                    for item in (each["items"] if "done" in path else each)
+                    if item.get("app") in APPS
+                ]
+                for each in (answer.json(), body)
+            )
+            assert found == body, (username, path)
+            assert len(asked) == len(set(asked))
+            seen[username, path] = {
+                (item["subjectType"], item["subjectId"]): item for item in found
+            }
+
+    questions, updates, done = [seen["op@example.com", path] for path in INBOX_PATHS]
+    title = request.node.name
+    row = ("stop", str(stop.subject["id"]))
+    question = questions[row]
+    assert question["title"] == title
+    assert question["subjectLabel"] == "Place to stop"
+    assert [link["label"] for link in question["parents"]] == ["Routes", f"{title} route"]
+    # An answer keeps the name that its row had.
+    assert done[row]["title"] == "key"
+    assert ("diary", inbox_rows.diary["id"]) in updates
+    assert ("mailbox", inbox_rows.mailbox["id"]) not in updates
+    assert ("route", inbox_rows.lost) not in updates
+    own_updates = seen["ana@example.com", "/api/inbox/updates"]
+    assert own_updates["mailbox", inbox_rows.mailbox["id"]]["title"] == "ana@example.com"
+
+
+async def test_the_inbox_answers_when_the_box_does_not(client, inbox_rows, set_box, caplog):
+    set_box(get_free_port())
+
+    questions, updates, _ = [await client.get(path) for path in INBOX_PATHS]
+
+    assert questions.status_code == updates.status_code == 200
+    shown = {
+        (item["subjectType"], item["subjectId"]): item
+        for item in updates.json()
+        if item.get("app") in APPS
+    }
+    # Nobody can say that the row is deleted, so its failure stays.
+    assert shown["route", inbox_rows.lost]["title"] == "key"
+    assert ("diary", inbox_rows.diary["id"]) not in shown
+    assert "The Inbox shows less of the rows of the app tours." in caplog.text
 
 
 async def test_only_the_owner_of_a_row_sees_the_line_of_a_route(

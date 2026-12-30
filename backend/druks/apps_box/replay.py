@@ -35,7 +35,12 @@ class Replay(BoxCall):
     gives the answer raises ``CancelledError``, so that the body does not go on past it."""
 
     def __init__(self, run_id: str, call: StepCall) -> None:
-        super().__init__(run_id, account_id=call.account_id, overrides=call.first_overrides)
+        super().__init__(
+            run_id,
+            account_id=call.account_id,
+            overrides=call.first_overrides,
+            agents=call.copies.agents,
+        )
         self.call = call
         self.history = call.history
         self.position = 0
