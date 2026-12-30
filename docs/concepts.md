@@ -222,6 +222,11 @@ within a few seconds. Druks stops the process of a running agent in its
 sandbox. The agent call ends as failed, with the cost that its harness can read
 at the stop.
 
+A cancel of a workflow also cancels each workflow that it called with a `uses`
+step on a Workflow file and waits for, when that workflow has not ended, and
+each workflow that this one called in the same way. Each of them is cancelled
+as above. See [Install an App file](manifest-files.md#install-an-app-file).
+
 ## Instructions, harnesses, workspaces, and sandboxes
 
 These terms describe different ownership layers:

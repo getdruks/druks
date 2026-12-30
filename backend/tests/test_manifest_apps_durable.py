@@ -51,7 +51,7 @@ from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.models import Conversation
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, FatalError, Run, RunState, get_run_phase
-from druks.durable.constants import FILE_CHANGED_FAILURE
+from druks.durable.constants import CALLER_FILE_CHANGED_FAILURE, FILE_CHANGED_FAILURE
 from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import (
     configure_engine,
@@ -782,6 +782,28 @@ workflows:
           reviewer: "{{ record.reviewers }}"
       - {name: report, run: report}
       - {name: approve, needs: [confirm], ask: [name], requestChanges: review}
+  - name: confirm_team
+    record: Squad
+    steps:
+      - {name: check, uses: check-a-team}
+"""
+CHECK_TEAM_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: check-a-team
+inputs:
+  - {name: name, type: text}
+steps:
+  - {name: confirm, uses: confirm-a-team}
+"""
+CONFIRM_TEAM_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: confirm-a-team
+inputs:
+  - {name: name, type: text}
+steps:
+  - {name: confirm, ask: [name]}
 """
 REVIEW_TEAM_FILE = """
 apiVersion: druks/v1
@@ -1672,6 +1694,8 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "follow-teams.yaml").write_text(FINISH_APP_FILE)
     (data_dir / "manifests" / "rate-a-team.yaml").write_text(RATE_WORKFLOW_FILE)
     (data_dir / "manifests" / "review-a-team.yaml").write_text(REVIEW_TEAM_FILE)
+    (data_dir / "manifests" / "check-a-team.yaml").write_text(CHECK_TEAM_FILE)
+    (data_dir / "manifests" / "confirm-a-team.yaml").write_text(CONFIRM_TEAM_FILE)
     (data_dir / "manifests" / "scan-all-teams.yaml").write_text(SCAN_WORKFLOW_FILE)
     (data_dir / "manifests" / "file-scan-report.yaml").write_text(FILE_REPORT_WORKFLOW_FILE)
     (data_dir / "manifests" / "hear-pushes.yaml").write_text(EVENT_APP_FILE)
@@ -1858,6 +1882,30 @@ async def runtime(tmp_path_factory):
                 peer = await session.get(workflow.subject, peer_id)
             return await workflow.start({"title": "Hop", "stars": 3}, subject=peer)
 
+    class Hold(Workflow):
+        """Works on a Peer until a test sets ``released``. A Peer has one run of it at a
+        time, so a second start on the Peer gets the run that goes on."""
+
+        app = ""
+        kind = "hold-a-peer"
+        subject = workflow.subject
+        released = asyncio.Event()
+
+        async def run_multistep(self) -> None:
+            await Hold.released.wait()
+
+    class Caller(Workflow):
+        """Starts each start of ``independent`` and waits for none. Then it starts each
+        start of ``called`` as a ``uses`` step does, and waits for each."""
+
+        app = ""
+        kind = "call-listed"
+
+        async def run_multistep(self, called: list[dict], independent: list[dict]) -> None:
+            await steps.start_listed(independent)
+            for started in await steps.start_listed(called, is_called=True):
+                await (await DBOS.retrieve_workflow_async(started["run"])).get_result()
+
     schema_engine = create_engine(URL)
     init_db(schema_engine)
     with Session(schema_engine) as session:
@@ -1889,6 +1937,8 @@ async def runtime(tmp_path_factory):
             engine=engine,
             workflow=workflow,
             relay=Relay,
+            hold=Hold,
+            caller=Caller,
             media=media,
         )
     finally:
@@ -4786,7 +4836,7 @@ async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry
 
 
 async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_it_again(
-    runtime, box
+    runtime, box, monkeypatch
 ):
     judged = []
 
@@ -4813,14 +4863,148 @@ async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_i
         "The step 'rate' of the workflow 'follow_teams.rate_team' did not finish, because "
         "the workflow 'rate-a-team' failed: "
     )
+    started_on = rate._fingerprint
+    for workflow in (rate, get_workflow("rate-a-team")):
+        monkeypatch.setattr(workflow, "_fingerprint", "changed")
     async with session_scope(runtime.engine) as session:
         retry_id = await (await session.get(Run, run_id)).retry()
     retry = await wait_for_the_end(runtime.engine, retry_id)
     [again] = await list_new_runs(runtime, "rate-a-team", rated | {called.id})
     assert (retry.state, again.state) == (RunState.FINISHED, RunState.FINISHED)
+    # The retry of the caller keeps steps of the old file. The called run keeps none.
+    marks = [
+        (await DBOS.get_workflow_status_async(each)).attributes["fingerprint"]
+        for each in (retry_id, again.id)
+    ]
+    assert marks == [started_on, "changed"]
     # The start names no account. Its called runs and its retry copy its mark.
     run_ids = (run_id, called.id, retry_id, again.id)
     assert [await is_unattended(each) for each in run_ids] == [True] * 4
+
+
+async def wait_for_the_calls(run_id, kind, count=1):
+    """The id of each run of the workflow ``kind`` that the run ``run_id`` started, in the
+    order of the starts, once it started ``count`` of them."""
+    async with asyncio.timeout(15):
+        while True:
+            recorded = await DBOS.list_workflow_steps_async(run_id)
+            called = [
+                step["child_workflow_id"] for step in recorded if step["function_name"] == kind
+            ]
+            if len(called) == count:
+                return called
+            await asyncio.sleep(0.1)
+
+
+async def stop_run(run_id, reason="Not now."):
+    """Stop the run ``run_id`` as an admin does, with ``reason``."""
+    api = FastAPI()
+    api.include_router(runs_api.router)
+    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+    async with asgi_client(api) as client:
+        stopped = await client.post(f"/api/runs/{run_id}/cancel", json={"reason": reason})
+    assert stopped.json()["result"] == "cancelled"
+
+
+async def call_to_confirm(runtime, name):
+    """Start ``confirm_team`` on a new Squad. Give the ids of its run, of the run that it
+    called and of the run that this one called, once the last one waits for its answer."""
+    confirm = get_workflow("follow_teams.confirm_team")
+    team = await add_row(runtime.engine, confirm.subject, name=name)
+    run_id = await confirm.start(subject=team)
+    [checking] = await wait_for_the_calls(run_id, "check-a-team")
+    [confirming] = await wait_for_the_calls(checking, "confirm-a-team")
+    await wait_for_the_ask(runtime.engine, confirming)
+    return run_id, checking, confirming
+
+
+async def test_a_stop_of_a_caller_stops_each_run_below_it_and_a_retry_calls_them_again(
+    runtime, box
+):
+    run_ids = await call_to_confirm(runtime, "stopped")
+
+    await stop_run(run_ids[0], "Not now.")
+
+    runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
+    assert [(run.state, run.failure) for run in runs] == [(RunState.CANCELLED, "Not now.")] * 3
+    # The question of the lowest run ended with it.
+    assert (runs[2].input_gate, runs[2].input_request) == (None, None)
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, run_ids[0])).retry()
+    [checking] = await wait_for_the_calls(retry_id, "check-a-team")
+    [confirming] = await wait_for_the_calls(checking, "confirm-a-team")
+    assert not {checking, confirming} & set(run_ids)
+    await wait_for_the_ask(runtime.engine, confirming)
+    await answer_the_ask(runtime.engine, confirming, "continue", {})
+    for run_id in (confirming, checking, retry_id):
+        assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+
+
+async def test_a_run_of_a_changed_file_stops_its_called_runs_with_a_reason_of_their_own(
+    runtime, box, monkeypatch
+):
+    run_ids = await call_to_confirm(runtime, "caller-changed")
+
+    # Only the file of the first workflow changed before Druks started again. Startup
+    # cancels its run in DBOS before the launch, and then with ``Run.cancel``.
+    monkeypatch.setattr(get_workflow("follow_teams.confirm_team"), "_fingerprint", "changed")
+    async with session_scope(runtime.engine) as session:
+        [run] = [run for run in await Run.list_changed(session) if run.id in run_ids]
+        await get_dbos_client().cancel_workflow_async(run.id)
+        await run.cancel(failure=FILE_CHANGED_FAILURE)
+
+    runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
+    assert [(run.state, run.failure) for run in runs] == [
+        (RunState.CANCELLED, FILE_CHANGED_FAILURE),
+        (RunState.CANCELLED, CALLER_FILE_CHANGED_FAILURE),
+        (RunState.CANCELLED, CALLER_FILE_CHANGED_FAILURE),
+    ]
+
+
+async def test_a_stop_of_a_caller_leaves_a_run_that_it_started_with_no_wait(runtime, box):
+    answering_scripts(box)
+    review = get_workflow("review-a-reply")
+    listed = steps.get_listed_start(review, None, inputs={"reply": "Hello"}, account_id=None)
+    run_id = await runtime.caller.start(subject=None, called=[listed], independent=[listed])
+    independent_id, called_id = await wait_for_the_calls(run_id, review.kind, count=2)
+    for started_id in (independent_id, called_id):
+        await wait_for_the_ask(runtime.engine, started_id)
+
+    await stop_run(run_id)
+
+    assert (await wait_for_the_end(runtime.engine, called_id)).state == RunState.CANCELLED
+    await answer_the_ask(runtime.engine, independent_id, "continue", {})
+    assert (await wait_for_the_end(runtime.engine, independent_id)).state == RunState.FINISHED
+
+
+@pytest.mark.parametrize("first", ["person", "caller"])
+async def test_a_stop_of_a_caller_leaves_the_run_of_a_row_that_another_start_shares(
+    runtime, box, monkeypatch, first
+):
+    hold, review = runtime.hold, get_workflow("review-a-reply")
+    monkeypatch.setattr(hold, "released", asyncio.Event())
+    peer = await add_row(runtime.engine, hold.subject, repo=f"getdruks/shared-by-{first}")
+    called = [
+        {"workflow": hold.kind, "row": peer.id, "key": peer.key, "inputs": {}, "account": None},
+        steps.get_listed_start(review, None, inputs={"reply": "Hello"}, account_id=None),
+    ]
+    # The start of the caller gets the run that the person started, or the start of the
+    # person gets the run that the caller started.
+    if first == "person":
+        person_start = await hold.start(subject=peer)
+    run_id = await runtime.caller.start(subject=None, called=called, independent=[])
+    [shared_id] = await wait_for_the_calls(run_id, hold.kind)
+    [called_id] = await wait_for_the_calls(run_id, review.kind)
+    if first == "caller":
+        person_start = await hold.start(subject=peer)
+    assert person_start == shared_id
+    await wait_for_the_ask(runtime.engine, called_id)
+
+    await stop_run(run_id)
+
+    assert (await wait_for_the_end(runtime.engine, called_id)).state == RunState.CANCELLED
+    hold.released.set()
+    assert (await wait_for_the_end(runtime.engine, shared_id)).state == RunState.FINISHED
 
 
 async def start_reviews(runtime, name, reviewers, **inputs):
@@ -4963,6 +5147,65 @@ async def test_for_each_retries_both_failed_runs_and_keeps_the_finished_one(runt
     assert await retry_reviews(runtime, box, run_id) == ["behavior", "design"]
     [report] = list_stdins(box, "report")
     assert report["workflow"]["findings"] == ["retried", "kept", "retried"]
+
+
+async def test_a_stop_during_for_each_stops_the_runs_that_work(runtime, box):
+    working = []
+
+    async def script(command, **kwargs):
+        reviewer = json.loads(kwargs["stdin"])["workflow"]["reviewer"]
+        if reviewer == "security":
+            return printing({"findings": "kept"})
+        working.append(reviewer)
+        await asyncio.Event().wait()
+
+    box.script = AsyncMock(side_effect=script)
+    _, run_id = await start_reviews(runtime, "stopped-reviews", ["design", "security", "behavior"])
+    reviews = await wait_for_the_calls(run_id, "review-a-team", count=3)
+    await wait_for_the_end(runtime.engine, reviews[1])
+    async with asyncio.timeout(10):
+        while len(working) < 2:
+            await asyncio.sleep(0.05)
+    # The first review still works, so the run has not ended one wait.
+    recorded = await DBOS.list_workflow_steps_async(run_id)
+    assert "DBOS.getResult" not in [step["function_name"] for step in recorded]
+
+    await stop_run(run_id)
+
+    runs = [await wait_for_the_end(runtime.engine, each) for each in (run_id, *reviews)]
+    assert [run.state for run in runs] == [
+        RunState.CANCELLED,
+        RunState.CANCELLED,
+        RunState.FINISHED,
+        RunState.CANCELLED,
+    ]
+
+
+async def test_a_stop_of_a_retry_stops_the_runs_that_took_the_place_of_the_failed_runs(
+    runtime, box
+):
+    async def script(command, **kwargs):
+        await asyncio.Event().wait()
+
+    box.script = AsyncMock(
+        return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="offline")
+    )
+    _, run_id = await start_reviews(runtime, "stopped-retry", ["design", "security"])
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FAILED
+    reviews = await wait_for_the_calls(run_id, "review-a-team", count=2)
+    box.script = AsyncMock(side_effect=script)
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, run_id)).retry()
+    replacements = await wait_for_the_calls(retry_id, "review-a-team", count=2)
+    assert not set(replacements) & set(reviews)
+
+    # No worker has to take a run from the queue before the stop finds it.
+    await stop_run(retry_id, "Stop again.")
+
+    stopped = [await wait_for_the_end(runtime.engine, each) for each in replacements]
+    assert [(run.state, run.failure) for run in stopped] == [
+        (RunState.CANCELLED, "Stop again.")
+    ] * 2
 
 
 async def test_a_request_for_changes_starts_each_review_again_with_the_current_list(runtime, box):

@@ -1197,8 +1197,18 @@ its runs and its schedules.
 
 When the called workflow fails, or a person stops it, the step fails its
 workflow, and the failure names the called workflow and its run. A retry
-starts the called workflow again. A stop of the caller does not stop the run
-that it started.
+starts the called workflow again.
+
+A stop of the caller also stops the called workflow, when it has not ended, and
+each workflow that this one called in the same way. Each of them stops as a
+workflow that a person stops: its question closes, its agent call ends, and it
+records the reason of the stop. A called workflow that finished keeps its
+result. The stop goes down only. A stop of the called workflow alone leaves
+its caller to fail, as above. The stop also leaves each workflow that the
+caller started with no wait for its result, such as a workflow that
+`onWorkflowFinished` or a change of a row starts. Druks offers no **Retry** for
+a stopped workflow. Start the caller again, and its step starts the called
+workflow again.
 
 A `uses` step on a Workflow file takes `forEach`. It names one input of the
 Workflow file, and gives a template that gives a list. The step starts the
@@ -1254,6 +1264,9 @@ workflow, and the next step does not run. The failure names the step, the
 Workflow file, and each item whose workflow did not finish, with its reason.
 **Retry** of the calling workflow starts again only the called workflows that
 did not finish. It keeps the result of each one that finished.
+
+A stop of the calling workflow stops each called workflow that has not ended,
+as without `forEach`. A called workflow that finished keeps its result.
 
 When the `requestChanges` of an `ask` step runs the step again, the step reads
 the list as the list is then. It starts one workflow for each item, also for an

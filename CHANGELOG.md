@@ -96,6 +96,11 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Changed
 
+- **A stop of a workflow also stops the workflows that it called.** A `uses`
+  step on a Workflow file starts a workflow and waits for it. A stop of the
+  caller now stops that workflow when it has not ended, and each workflow that
+  it called in the same way. Each one closes its question and ends its agent
+  call. A workflow that the caller started with no wait for its result goes on.
 - Druks opens on the Inbox, in place of Home and the Dashboard. The tab Needs
   you lists each question for you, and you answer a question on its card.
 - Needs you also lists the notices of Druks about a login: a login that expires, a
