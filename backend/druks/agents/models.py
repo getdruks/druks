@@ -332,7 +332,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         await cls.get_skills(session, manifest.skills)
         await cls.get_services(session, manifest.services)
         for channel in manifest.channels.values():
-            AgentChannel.check_guest_apps(channel.guest_apps)
+            AgentChannel.check_guest_apps(channel.apps)
 
     @classmethod
     async def list_file_problems(cls, session: AsyncSession) -> dict[str, list[str]]:
@@ -422,7 +422,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                         channel = AgentChannel(source=source)
                         agent.channels.append(channel)
                     channel.instructions = declaration.instructions
-                    channel.guest_apps = declaration.guest_apps
+                    channel.guest_apps = declaration.apps
                 agent.file_name = file_name
                 agent.file_hash = file_hash
                 parent_slugs_by_agent[agent] = manifest.parent
@@ -546,9 +546,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 services=self.services,
                 parent=parent_slug,
                 channels={
-                    name: spec.Channel(
-                        instructions=channel.instructions, guestApps=channel.guest_apps
-                    )
+                    name: spec.Channel(instructions=channel.instructions, apps=channel.guest_apps)
                     for name, source in constants.FILE_CHANNEL_SOURCES.items()
                     if (channel := self.get_channel(source))
                 },
