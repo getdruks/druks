@@ -42,6 +42,7 @@ from druks.api.dependencies import SessionDep
 from druks.apps import App
 from druks.apps_box.calls import current_route_call
 from druks.apps_box.replay import get_box_call, get_core_refusal
+from druks.apps_box.schemas import AgentCopy
 from druks.chat.bots.dependencies import get_bot_user
 from druks.chat.dependencies import current_conversation
 from druks.chat.models import Conversation
@@ -1481,6 +1482,14 @@ async def check_granted_accounts(declarations: abc.Iterable[spec.Entry], values:
     return checked
 
 
+async def list_public_agents(session: AsyncSession) -> abc.Sequence[Agent | AgentCopy]:
+    """The agents that a field of the type ``agent`` can hold. Core sends them to the apps box
+    with each call."""
+    if call := get_box_call():
+        return call.agents
+    return await Agent.list_public(session)
+
+
 async def check_agents(session: AsyncSession, record: spec.Record, row: dict) -> None:
     """Refuse ``row``, the values that a save gives a row of ``record``, when a field of
     the type ``agent`` holds a slug that is not the slug of a public agent."""
@@ -1494,13 +1503,7 @@ async def check_agents(session: AsyncSession, record: spec.Record, row: dict) ->
             # ast-grep-ignore: rule-2
             field_by_slug |= {slug: field.name for slug in slugs if slug is not None}
     if field_by_slug:
-        if get_box_call():
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                f"The apps box cannot check the agents in {sorted(field_by_slug.values())} yet. "
-                "Leave them out.",
-            )
-        public_slugs = {agent.slug for agent in await Agent.list_public(session)}
+        public_slugs = {agent.slug for agent in await list_public_agents(session)}
         for slug, name in field_by_slug.items():
             if slug not in public_slugs:
                 raise HTTPException(

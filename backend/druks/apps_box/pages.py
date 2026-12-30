@@ -5,12 +5,13 @@ import asyncio
 import base64
 import json
 import logging
+from collections import defaultdict
 from collections.abc import Awaitable, Sequence
 from functools import partial
 from typing import TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import select
+from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid_utils.compat import uuid7
 
@@ -26,9 +27,11 @@ from druks.durable.enums import RunState
 from druks.durable.exceptions import FatalError
 from druks.durable.models import Run
 from druks.durable.schemas import SubjectSummary
+from druks.events.reads import get_activity_for_subjects, list_activity
 from druks.files.models import FileRecord
 from druks.manifests import pages as file_pages
-from druks.ui.blocks import Follows
+from druks.services import Connection
+from druks.ui.blocks import Follows, SubjectActivity
 from druks.ui.page import PageRoute
 from druks.user_settings.models import SettingsOverride
 
@@ -82,9 +85,8 @@ async def _has_subject(
     return bool(await _get_summary(app, subject_type, session, subject_id, account))
 
 
-def make_page_router(form_types: list[str], app: type[App]) -> APIRouter:
-    """One route for all pages of ``app``. The box finds the page and checks its arguments.
-    ``form_types`` are the types of the values that its forms ask for."""
+def make_page_router(app: type[App]) -> APIRouter:
+    """One route for all pages of ``app``. The box finds the page and checks its arguments."""
     router = APIRouter(prefix="/pages", tags=[f"{app.name}:pages"])
 
     async def read_page(
@@ -93,7 +95,7 @@ def make_page_router(form_types: list[str], app: type[App]) -> APIRouter:
         account: Account = Depends(current_account),
         conversation: Conversation | None = Depends(current_conversation),
     ) -> Response:
-        copies = await read_copies(session, accounts=[account.id])
+        copies = await read_copies(session, accounts=[account.id], app=app)
         copies["deleted_files"] = await FileRecord.get_deletion_times(session, app.name)
         call = box_routes.describe_request(
             app.box,
@@ -105,21 +107,18 @@ def make_page_router(form_types: list[str], app: type[App]) -> APIRouter:
             overrides=await SettingsOverride.get_app_overrides(session, app.name),
         )
         if app.has_app_file:
-            needs = await _read_needs(session, app, form_types, account)
+            needs = await _read_needs(session, app, account)
             call["needs"] = needs.model_dump(mode="json")
         # The box can take long.
         await session.commit()
         answer = await read_box(app, app.box.read_page(call))
         await box_routes.check_confirmation(session, conversation, answer)
-        if subjects := {
-            mark: tuple(subject) for mark, subject in answer["marked_subjects"].items()
-        }:
-            found = await app.get_statuses_for_subjects(session, list(subjects.values()), account)
-            statuses = {
-                mark: found[subject].model_dump(mode="json", by_alias=True)
-                for mark, subject in subjects.items()
-            }
-            page = _put_statuses(json.loads(base64.b64decode(answer["body"])), statuses)
+        values = {
+            **await _read_statuses(session, app, answer["marked_subjects"], account),
+            **await _read_activity(session, app, answer["marked_activity"], account),
+        }
+        if values:
+            page = _fill_marks(json.loads(base64.b64decode(answer["body"])), values)
             answer["body"] = base64.b64encode(json.dumps(page).encode())
         return await box_routes.finish(answer)
 
@@ -128,10 +127,9 @@ def make_page_router(form_types: list[str], app: type[App]) -> APIRouter:
     return router
 
 
-async def _read_needs(
-    session: AsyncSession, app: type[App], form_types: list[str], account: Account
-) -> PageNeeds:
+async def _read_needs(session: AsyncSession, app: type[App], account: Account) -> PageNeeds:
     """What a page of the App file of ``app`` reads in the tables of core."""
+    form_types = app._box_form_types
     services = [
         service for service in registry.service_registry.all() if service.slug in form_types
     ]
@@ -169,15 +167,49 @@ async def _list_row_statuses(
     ]
 
 
-def _put_statuses(value: object, statuses: dict[str, dict]) -> object:
-    """``value``, a part of the JSON of a page, with each status in the place of its mark."""
+async def _read_statuses(
+    session: AsyncSession, app: type[App], marked: dict[str, list[str]], account: Account
+) -> dict[str, dict]:
+    """The status of each subject of ``marked``, by its mark."""
+    statuses = {}
+    if subjects := {mark: tuple(subject) for mark, subject in marked.items()}:
+        found = await app.get_statuses_for_subjects(session, list(subjects.values()), account)
+        for mark, subject in subjects.items():
+            statuses[mark] = found[subject].model_dump(mode="json", by_alias=True)
+    return statuses
+
+
+async def _read_activity(
+    session: AsyncSession, app: type[App], marked: dict[str, dict], account: Account
+) -> dict[str, list[dict]]:
+    """The lines of each ``SubjectActivity`` of ``marked``, by its mark."""
+    lines = {}
+    for mark, shown in marked.items():
+        identity = subject_type, subject_id = tuple(shown["subject"])
+        limits = {identity: shown["limit"]}
+        if subject_type == Connection.subject_type:
+            activity = await get_activity_for_subjects(session, app, limits, account)
+        else:
+            related_keys = {(type_, id): key for type_, id, key in shown["related"]}
+            entries = await list_activity(session, app, identity, related_keys, shown["limit"])
+            activity = {identity: entries}
+        block = SubjectActivity(
+            {"subject_type": subject_type, "subject_id": subject_id}, limit=shown["limit"]
+        )
+        lines[mark] = block.model_dump(mode="json", context={"activity": activity})["lines"]
+    return lines
+
+
+def _fill_marks(value: object, values: dict[str, object]) -> object:
+    """``value``, a part of the JSON of a page, with each of ``values`` in the place of its
+    mark."""
     match value:
         case dict():
-            return {name: _put_statuses(each, statuses) for name, each in value.items()}
+            return {name: _fill_marks(each, values) for name, each in value.items()}
         case list():
-            return [_put_statuses(each, statuses) for each in value]
+            return [_fill_marks(each, values) for each in value]
         case str():
-            return statuses.get(value, value)
+            return values.get(value, value)
     return value
 
 
@@ -282,3 +314,43 @@ async def count_pages(
     asked = [app for app in apps if waiting.get(app.name)]
     counts = await asyncio.gather(*(count(app) for app in asked))
     return {app.name: pages for app, pages in zip(asked, counts, strict=True)}
+
+
+async def read_rows(
+    session: AsyncSession, runs: Sequence[Row], account: Account
+) -> dict[str, dict[tuple[str, str], dict]]:
+    """What the boxes say about the row of each of ``runs``, by the name of the app and the
+    type and the id of the row: whether it ``is_deleted``, whether ``account`` sees it, and
+    then its ``title`` and its ``parents``. An app whose box does not answer has no rows."""
+
+    async def read(app: type[App]) -> dict[tuple[str, str], dict]:
+        request = {
+            "app": app.name,
+            "release": app.box.release,
+            "account_id": account.id,
+            "copies": copies,
+            "rows": asked[app],
+        }
+        try:
+            return dict(zip(asked[app], await app.box.read_rows(request), strict=True))
+        except (BoxDownError, FatalError) as error:
+            logger.warning("The Inbox shows less of the rows of the app %s. %s", app.name, error)
+            return {}
+
+    asked = defaultdict(list)
+    for run in runs:
+        workflow = registry.get_workflow(run.kind)
+        app = registry.get_app(workflow.app) if workflow.app else None
+        if run.subject_id and app and app.box:
+            identity = (run.subject_type, run.subject_id)
+            # The run holds what the Inbox shows of a row of a Python app that everyone sees.
+            is_unknown = app.has_app_file or (workflow._box_row and workflow._has_owned_rows())
+            if is_unknown and identity not in asked[app]:
+                asked[app].append(identity)
+    answers = []
+    if asked:
+        copies = await read_copies(session, accounts=[account.id])
+        # A box can take seconds to answer.
+        await session.commit()
+        answers = await asyncio.gather(*(read(app) for app in asked))
+    return {app.name: rows for app, rows in zip(asked, answers, strict=True)}

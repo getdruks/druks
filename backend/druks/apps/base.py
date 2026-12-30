@@ -171,6 +171,8 @@ class App:
     # The fields of its settings, whose class is only in the box, as ``SettingsFieldResponse``
     # has them.
     _box_settings: ClassVar[Sequence[dict]] = ()
+    # The types of the values that the forms of its App file ask for.
+    _box_form_types: ClassVar[Sequence[str]] = ()
     # The app's declared ``Settings`` inner class, if it has one. It holds the values
     # that the operator sets for the app itself, not for one of its workflows. It
     # has the same role as the ``Settings`` of a workflow.
@@ -786,7 +788,7 @@ class App:
         from druks.apps_box.calls import current_route_call
         from druks.apps_box.exceptions import NotInAppsBoxError
         from druks.db import db_session
-        from druks.ui import Action, EmptyState, Link, Page, SubjectActivity
+        from druks.ui import Action, EmptyState, Link, Page
 
         controls = []
         if back and back is not declaration:
@@ -816,15 +818,13 @@ class App:
                     action.check_operation(cls.name, operations)
             except ValueError as error:
                 raise PageContractError(cls.name, declaration.name, str(error)) from error
-            if route_call := current_route_call.get():
-                if next(page.iter_parts(SubjectActivity), None):
-                    raise PageReadError(
-                        cls.name, declaration.name, "the apps box cannot show SubjectActivity yet"
-                    )
-                context = {"statuses": route_call.mark_statuses(page.subjects())}
+            session = db_session()
+            account = await Account.get_current(session)
+            if current_route_call.get():
+                from druks.apps_box.requests import mark_page
+
+                context = await mark_page(cls, page, account)
             else:
-                session = db_session()
-                account = await Account.get_current(session)
                 context = await cls._get_serialization_context(session, page, account)
             return JSONResponse(page.model_dump(mode="json", by_alias=True, context=context))
 

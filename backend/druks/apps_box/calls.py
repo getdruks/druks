@@ -22,10 +22,19 @@ class BoxCall:
     # What an action keeps of the event that a subscriber takes.
     event: dict | None = None
 
-    def __init__(self, id: str, *, account_id: str | None, overrides: dict) -> None:
+    def __init__(
+        self,
+        id: str,
+        *,
+        account_id: str | None,
+        overrides: dict,
+        agents: list[schemas.AgentCopy],
+    ) -> None:
         self.id = id
         self.account_id = account_id
         self.overrides = overrides
+        # The public agents, for an app with a field of the type ``agent``.
+        self.agents = agents
 
     def get_app(self) -> str | None:
         """The name of the app that core called. None for a Workflow file."""
@@ -72,12 +81,20 @@ class RouteCall(BoxCall):
     def __init__(
         self, request: schemas.RouteRequest | schemas.EventRequest | schemas.SettingsRequest
     ) -> None:
-        super().__init__(request.id, account_id=request.account_id, overrides=request.overrides)
+        super().__init__(
+            request.id,
+            account_id=request.account_id,
+            overrides=request.overrides,
+            agents=request.copies.agents,
+        )
         self.request = request
         # The workflow whose start the person of the chat must confirm first.
         self.unconfirmed_start = ""
         # The subjects of the page whose statuses core puts in the answer, by their mark.
         self.marked_subjects: dict[str, tuple[str, str]] = {}
+        # The same for the lines of each ``SubjectActivity``: its subject, its limit, and the
+        # related subjects that the caller sees, each with its key.
+        self.marked_activity: dict[str, dict] = {}
 
     def __str__(self) -> str:
         return f"{self.request.method} {self.request.path}"
@@ -106,6 +123,19 @@ class RouteCall(BoxCall):
             f"status:{self.id}:{index}": subject for index, subject in enumerate(subjects)
         }
         return {subject: RootModel[str](mark) for mark, subject in self.marked_subjects.items()}
+
+    def mark_activity(
+        self, subject: tuple[str, str], limit: int, related_keys: dict[tuple[str, str], str]
+    ) -> str:
+        """A mark for the lines of a ``SubjectActivity``. Core has the events, and puts the
+        lines in the place of the mark."""
+        mark = f"activity:{self.id}:{len(self.marked_activity)}"
+        self.marked_activity[mark] = {
+            "subject": subject,
+            "limit": limit,
+            "related": [(*related, key) for related, key in related_keys.items()],
+        }
+        return mark
 
 
 class WebhookCall(RouteCall):

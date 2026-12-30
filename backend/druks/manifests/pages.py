@@ -36,10 +36,8 @@ from sqlalchemy.types import TypeEngine
 
 from druks import models, registry, ui
 from druks.accounts.models import Account
-from druks.agents.models import Agent
 from druks.apps import App
 from druks.apps_box.calls import get_page_needs
-from druks.apps_box.exceptions import NotInAppsBoxError
 from druks.apps_box.schemas import OpenQuestion
 from druks.db import db_session
 from druks.durable.enums import STOPPED_STATES, RunState
@@ -321,22 +319,36 @@ def list_identities(runs: Sequence[Row]) -> dict[type[App], list[tuple[str, str]
     return identities
 
 
-async def list_deleted_rows(runs: Sequence[Row]) -> set[tuple[str, str, str]]:
+async def list_deleted_rows(
+    runs: Sequence[Row], box_rows: dict[str, dict[tuple[str, str], dict]]
+) -> set[tuple[str, str, str]]:
     """The app, the subject type and the id of each row of ``runs`` that does not exist. A
-    row that exists and that the caller cannot see is not one of them."""
-    deleted = set()
+    row that exists and that the caller cannot see is not one of them. ``box_rows`` is what
+    ``apps_box.pages.read_rows`` gives for ``runs``."""
+    deleted = {
+        (app, *identity)
+        for app, rows in box_rows.items()
+        for identity, row in rows.items()
+        if row["is_deleted"]
+    }
     for app, identities in list_identities(runs).items():
-        for model in get_records_by_model(app):
-            ids = {
-                int(row_id)
-                for subject_type, row_id in identities
-                if subject_type == model.subject_type
-            }
-            if ids:
-                kept = await db_session().scalars(select(model.id).where(model.id.in_(ids)))
-                deleted |= {
-                    (app.name, model.subject_type, str(row_id)) for row_id in ids.difference(kept)
-                }
+        deleted |= {(app.name, *row) for row in await list_deleted_identities(app, identities)}
+    return deleted
+
+
+async def list_deleted_identities(
+    app: type[App], identities: Sequence[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The subject type and the id of each row of ``identities`` that does not exist, for the
+    records of the App file whose rows have pages."""
+    deleted = set()
+    for model in get_records_by_model(app):
+        ids = {
+            int(row_id) for subject_type, row_id in identities if subject_type == model.subject_type
+        }
+        if ids:
+            kept = await db_session().scalars(select(model.id).where(model.id.in_(ids)))
+            deleted |= {(model.subject_type, str(row_id)) for row_id in ids.difference(kept)}
     return deleted
 
 
@@ -826,9 +838,7 @@ async def get_form_field(
             return ui.MultiSelectField(**shared, options=options, value=default or [])
         return ui.SelectField(**shared, options=options, value=default or "")
     if declaration.type == "agent":
-        if get_page_needs():
-            raise NotInAppsBoxError("The apps box cannot list the agents of a form yet.")
-        agents = await Agent.list_public(db_session())
+        agents = await actions.list_public_agents(db_session())
         if declaration.choices:
             agents = [agent for agent in agents if agent.slug in declaration.choices]
         options = [ui.Option(agent.name, value=agent.slug) for agent in agents]
@@ -1943,11 +1953,14 @@ async def list_parent_links(app: type[App], row: models.StoredSubject) -> list[u
     return []
 
 
-async def list_subject_fields(runs: Sequence[Row], account: Account) -> list[dict]:
+async def list_subject_fields(
+    runs: Sequence[Row], account: Account, box_rows: dict[str, dict[tuple[str, str], dict]]
+) -> list[dict]:
     """What an item of the Inbox shows of the row of each of ``runs``: its title, its
     identity and the links to its parents. A row of an App file can change or disappear, or
     be one that ``account`` cannot see. Such a row gives no title and no identity, so the
-    item opens the run."""
+    item opens the run. ``box_rows`` is what ``apps_box.pages.read_rows`` gives for ``runs``
+    or for more of them."""
     rows = {
         app.name: await get_rows_by_identity(app, identities, account)
         for app, identities in list_identities(runs).items()
@@ -1959,8 +1972,12 @@ async def list_subject_fields(runs: Sequence[Row], account: Account) -> list[dic
         identity = (run.subject_type, run.subject_id)
         workflow = registry.get_workflow(run.kind)
         app = workflow.app
-        if run.subject_id and app not in rows:
-            # Core cannot tell whether the caller sees an owned row of the apps box.
+        if box_row := box_rows.get(app, {}).get(identity):
+            if box_row["is_visible"]:
+                title = box_row["title"] or run.subject_key
+                subject |= {**shown, "title": title, "parents": box_row["parents"]}
+        elif run.subject_id and app not in rows:
+            # The box did not say whether the caller sees an owned row.
             if not (workflow._box_row and workflow._has_owned_rows()):
                 subject |= {**shown, "title": run.subject_key}
         elif run.subject_id and identity in rows[app]:
@@ -2188,8 +2205,7 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
             RunState.SCHEDULED,
             RunState.RUNNING,
         )
-        # Only core has the lines of the block.
-        if is_working_or_stopped and manifest.has_activity(record) and not get_page_needs():
+        if is_working_or_stopped and manifest.has_activity(record):
             main.insert(
                 0, ui.Card(title="What happened", blocks=[ui.SubjectActivity(row, limit=3)])
             )

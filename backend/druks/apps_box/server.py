@@ -208,6 +208,12 @@ def create_app(release_name: str) -> SignatureMiddleware:
         await save_copies(request.copies)
         return {"counts": await requests.count_pages(request)}
 
+    @app.post("/_druks/rows")
+    async def post_rows(request: schemas.RowsRequest) -> dict:
+        release.check_app(request.app, request.release)
+        await save_copies(request.copies)
+        return {"rows": await requests.read_rows(request)}
+
     @app.post("/_druks/timers")
     async def post_timers(owner: schemas.AppReference) -> dict:
         """The timers of the rows of an app that hold a time ahead."""

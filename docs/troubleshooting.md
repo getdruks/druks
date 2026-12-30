@@ -483,6 +483,8 @@ it on the host of the install, in the folder of `druks.toml`, or set
 ## The apps box
 
 These apply to an installation with [the apps box](deployment.md#the-apps-box).
+Some features work only without it. See
+[What the apps box does not run](deployment.md#what-the-apps-box-does-not-run).
 
 ### "Druks is starting its apps. Try again in a moment."
 
@@ -505,7 +507,8 @@ The command prints the reason, and the apps run as before:
   file. `druks check manifest` shows the same lines.
 - **"The app … does not load in the apps box"** names an app whose code or files
   the box cannot load, with the error. An app with a `@task` is one such case:
-  the box runs no task. Use a `Workflow`.
+  the box runs no task. Use a `Workflow`. See the
+  [other cases](deployment.md#what-the-apps-box-does-not-run).
 - **"The App file … changes the type of the field …"**, and each other line
   about a table, is the refusal of
   [the tables of an App file](manifest-files.md#install-an-app-file).

@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 
+from dbos import DBOS
 from druks.accounts.dependencies import current_account
 from druks.api.dependencies import commit_before_response
 from druks.api.errors import add_error_handlers
@@ -18,7 +19,7 @@ from druks.user_settings.routes import router as settings_router
 from druks.webhooks import router as webhooks_router
 from fastapi import Depends, FastAPI
 
-APPS = ("bulletin", "dials", "diary", "errands", "guests", "inbox", "probe")
+APPS = ("bulletin", "dials", "diary", "errands", "guests", "inbox", "probe", "tours")
 
 
 def make_api() -> FastAPI:
@@ -36,7 +37,7 @@ async def main(files: dict, rows_url: str, paths: list[str], headers: dict) -> d
     from druks.apps.loader import mount
     from druks.apps_box.loader import load_files
     from druks.database import configure_session, create_engine_from_url
-    from druks.durable.engine import configure_engine
+    from druks.durable.engine import configure_engine, get_dbos_client
     from druks.manifests.actions import get_workflow_routes
     from druks.mcp.server import create_mcp_app
     from druks.models import Base
@@ -72,6 +73,8 @@ async def main(files: dict, rows_url: str, paths: list[str], headers: dict) -> d
     engine = create_async_engine(url, poolclass=NullPool)
     configure_engine(engine)
     configure_session(engine)
+    # DBOS would run the workflows of the test here. Its client only reads them.
+    DBOS.list_workflows_async = get_dbos_client().list_workflows_async
     api = make_api()
     for name in APPS:
         app = get_app(name)

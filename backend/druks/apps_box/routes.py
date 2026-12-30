@@ -101,7 +101,7 @@ def _make_endpoint(box: BoxClient, route: dict, app: type[App] | None):
         body, names = await _check_values(
             session, app, route["checked_values"], await request.body()
         )
-        copies = await read_copies(session, accounts=[account.id], **names)
+        copies = await read_copies(session, accounts=[account.id], app=app, **names)
         overrides = await SettingsOverride.get_app_overrides(session, app and app.name)
         # The box and the actions can take long, and an action must find a new account.
         await session.commit()

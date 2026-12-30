@@ -23,7 +23,7 @@ GIVE_UP_SECONDS = 10 * 60
 MAX_WAIT_SECONDS = 30
 # A read of rows is short, so a box that gives no answer in this time does not work.
 READ_SECONDS = 30
-# The dashboard of all apps waits for the counts of each one.
+# The dashboard waits for the counts of each app, and the Inbox for the rows of each one.
 COUNT_SECONDS = 5
 # A step can take hours, and a box that goes away with no word closes no connection. The
 # system then asks after a minute, and ends the connection after three asks with no reply.
@@ -234,6 +234,10 @@ class BoxClient:
     async def count_pages(self, request: dict) -> dict[str, int]:
         """The number beside each page, for ``request``, a ``CountsRequest``."""
         return (await self._request("/_druks/counts", request, timeout=COUNT_SECONDS))["counts"]
+
+    async def read_rows(self, request: dict) -> list[dict]:
+        """What an item of the Inbox shows of each row of ``request``, a ``RowsRequest``."""
+        return (await self._request("/_druks/rows", request, timeout=COUNT_SECONDS))["rows"]
 
     async def _request(
         self, path: str, call: dict | None, *, timeout: float | None = None, method: str = "POST"
