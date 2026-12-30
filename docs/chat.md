@@ -290,6 +290,11 @@ The agent reads a channel's instructions after its own, only in conversations
 of that source.
 Web chat, **Try it**, workflows, and schedules use no channel instructions.
 
+A channel can wait for its address. On **Channels**, the row says **Needs a
+number** or **Needs a Slack channel**. The channel keeps its instructions and
+guest apps. It answers nobody until an admin selects a number or a Slack
+channel and saves the change.
+
 When you create an agent on the page, Druks makes its slug from its name. `Release manager`
 gets `release-manager`. The file of a workflow names the agent by its slug, as
 [A workflow that a saved agent does](manifest-files.md#a-workflow-that-a-saved-agent-does)
@@ -2088,8 +2093,7 @@ has no sign-ins. A voice model speaks on the call.
 An admin can [link a Twilio number](services/twilio.md#link-a-number) directly
 to an agent for **Everyone**. The agent needs no app or Bot. Druks links the
 number when you save. If you change the number, Druks frees the old one.
-Druks also frees the number when you remove the channel, make the agent
-private, or delete it.
+Druks also frees the number when you remove the channel or delete the agent.
 
 An app with a public Bot can have its own phone numbers. A phone number has
 no admin. No chat turn runs on a call. If a Bot starts a run that asks a

@@ -1198,7 +1198,7 @@ export interface AgentChannelInput {
 
 export interface AgentChannel extends AgentChannelInput {
   id: string
-  name: string
+  name: string | null
   guestApps: string[]
 }
 

@@ -41,15 +41,15 @@ class AgentChannelRequest(BaseModel):
         if self.source == ConversationSource.SLACK:
             if self.guest_apps:
                 raise ValueError("Slack answers the team. Remove the guest apps.")
-            if not self.room_id or self.connection_id or self.sid:
-                raise ValueError("A Slack channel needs only a `roomId`. Select a Slack channel.")
+            if self.connection_id or self.sid:
+                raise ValueError("Slack uses a channel. Use only a `roomId`.")
         elif self.source == ConversationSource.CALL:
-            if self.room_id or bool(self.connection_id) == bool(self.sid):
+            if self.room_id or (self.connection_id and self.sid):
                 raise ValueError(
-                    "A phone number needs a `connectionId` or a `sid`. Give exactly one."
+                    "A phone channel takes at most one number. Use a `connectionId` or a `sid`."
                 )
-        elif not self.connection_id or self.room_id or self.sid:
-            raise ValueError("A WhatsApp number needs only a `connectionId`. Select a number.")
+        elif self.room_id or self.sid:
+            raise ValueError("WhatsApp uses a linked number. Use only a `connectionId`.")
         return self
 
 
@@ -111,7 +111,7 @@ class AgentResponse(Schema):
 
 
 class AgentListChannelResponse(AgentChannelResponse):
-    name: str
+    name: str | None
 
 
 class AgentBillingResponse(Schema):

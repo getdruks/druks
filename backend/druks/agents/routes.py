@@ -162,9 +162,10 @@ async def list_agent_details(
         for channel in row["channels"]:
             if room_id := channel["room_id"]:
                 channel["name"] = f"#{rooms.get(room_id) or room_id}"
-            else:
-                connection_id = channel["connection_id"]
+            elif connection_id := channel["connection_id"]:
                 channel["name"] = numbers[connection_id] or connection_id
+            else:
+                channel["name"] = None
         room = agent.get_channel(ConversationSource.SLACK)
         rows.append(
             {
@@ -247,7 +248,7 @@ async def check_channels(
             is_new = not saved or (saved.room_id, saved.connection_id) != address
             if is_new and channel.room_id:
                 await check_channel(channel.room_id)
-            elif is_new and channel.source == ConversationSource.WHATSAPP:
+            elif is_new and channel.source == ConversationSource.WHATSAPP and channel.connection_id:
                 await check_number(session, channel.connection_id)
 
 

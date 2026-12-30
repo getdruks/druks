@@ -227,7 +227,9 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     queryKey: ['unlinkedNumbers'], queryFn: api.unlinkedNumbers, enabled: canEditChannels, retry: false,
   })
   const isTwilioDisconnected = phoneNumbers.error instanceof ApiError && phoneNumbers.error.status === 409
-  const numbersQueries = [appsQuery, agentsQuery, ...sessionsQueries, ...(isTwilioDisconnected ? [] : [phoneNumbers])]
+  const whatsappQueries = [appsQuery, agentsQuery, ...sessionsQueries]
+  const phoneQueries = isTwilioDisconnected ? [] : [phoneNumbers]
+  const numbersQueries = [...whatsappQueries, ...phoneQueries]
   const numbers = agentsQuery.isSuccess ? sessionsQueries.flatMap((query) => query.data ?? []) : []
   const phone = agent?.channels.find((entry) => entry.source === 'call')
   const addresses = {
@@ -241,7 +243,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
       return [{ id, name: number, label: name ? `${number} · ${name}` : number, holder: holder?.name }]
     }),
     call: [
-      ...(phone ? [{ id: phone.connectionId!, name: phone.name, label: phone.name, holder: null }] : []),
+      ...(phone?.connectionId ? [{ id: phone.connectionId, name: phone.name, label: phone.name, holder: null }] : []),
       ...(phoneNumbers.isSuccess ? phoneNumbers.data : []).map(({ sid, number }) => ({ id: sid, name: number, label: number, holder: null })),
     ],
   }
@@ -256,6 +258,9 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const originalAddressId = editing && channelAddress(editing)
   const channelChoices = channel ? addresses[channel.source] : []
   const selectedAddress = channelChoices.find((choice) => choice.id === addressId)
+  const addressQueries = isSlack ? [roomsQuery] : isPhone ? phoneQueries : whatsappQueries
+  const failedAddressQuery = addressQueries.find((query) => query.isError)
+  const hasAddressChoice = Boolean(addressId) || channelChoices.some((choice) => !choice.holder)
   const billingQuery = useQuery({
     queryKey: ['agentBilling', draft.harness, draft.model, draft.isPrivate, draft.ownerId],
     queryFn: () => api.agentBilling({ harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate, ownerId: draft.ownerId }), enabled: Boolean(draft.harness && draft.model), retry: false,
@@ -647,6 +652,9 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
                 {CHANNEL_SOURCES.map(({ source, name, icon: Icon, answers }) => {
                   const entry = draft.channels.find((item) => item.source === source)
                   if (!entry) return null
+                  const hasAddress = Boolean(channelAddress(entry))
+                  const address = source === 'slack' ? 'a Slack channel' : 'a number'
+                  const action = hasAddress ? 'Edit' : `Select ${address}`
                   const titles = (entry.guestApps ?? []).map((name) =>
                     guestApps.data?.find((app) => app.name === name)?.title ?? appLabel(name))
                   const apps = new Intl.ListFormat('en-GB').format(titles)
@@ -654,11 +662,18 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
                     <li key={source}>
                       <Icon size={18} aria-hidden="true" />
                       <div>
-                        <p><strong>{name}</strong> {channelName(entry)}</p>
-                        <p>{answers}{source !== 'slack' && ` A guest can use ${apps || 'no app'}.`}{source === 'whatsapp' && BOT_TOOLS_NOTE}</p>
+                        <p><strong>{name}</strong> {hasAddress ? channelName(entry) : `Needs ${address}`}</p>
+                        {hasAddress
+                          ? <p>{answers}{source !== 'slack' && ` A guest can use ${apps || 'no app'}.`}{source === 'whatsapp' && BOT_TOOLS_NOTE}</p>
+                          : apps && <p>A guest can use {apps} after an admin saves a number.</p>}
                         <p>{entry.instructions ? `“${entry.instructions}”` : 'No instructions for this channel.'}</p>
                       </div>
-                      {isAdmin && <Button variant="quiet" size="compact" aria-label={`Edit ${name}`} disabled={busy} onClick={() => setChannel(entry)}>Edit</Button>}
+                      {isAdmin && (
+                        <Button variant="quiet" size="compact" disabled={busy} onClick={() => setChannel(entry)}
+                          aria-label={hasAddress ? `Edit ${name}` : source === 'slack' ? action : `${action} for ${name}`}>
+                          {action}
+                        </Button>
+                      )}
                     </li>
                   )
                 })}
@@ -728,10 +743,19 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
                 <option key={id} value={id} disabled={Boolean(holder)}>{label}{holder && ` · ${holder} answers there`}</option>
               ))}
             </Select>
-            <span className="druks-field-help">{isSlack
+            {!hasAddressChoice && failedAddressQuery && (
+              <span role="alert">Could not load {isSlack ? 'Slack channels' : 'numbers'}. <Button size="compact" onClick={() => void failedAddressQuery.refetch()}>Try again</Button></span>
+            )}
+            {!hasAddressChoice && addressQueries.every((query) => query.isSuccess) && (
+              <span className="druks-field-help" role="status">{isSlack
+                ? 'No channel is free. Invite the bot to a Slack channel.'
+                : isPhone ? 'No number is free. Connect Twilio with a free phone number.'
+                : 'No number is free. Link a WhatsApp number to a public Bot.'}</span>
+            )}
+            {hasAddressChoice && <span className="druks-field-help">{isSlack
               ? 'In this channel, a message to @Druks that names no other agent goes to this agent.'
               : isPhone ? `On this number, ${draft.name || 'this agent'} works as the number's own account: no sign-ins, and a guest sees only their own rows.`
-              : "Each person who writes to this public Bot's number talks to this agent."}</span>
+              : "Each person who writes to this public Bot's number talks to this agent."}</span>}
           </div>
           <div className="druks-field-group agents-field">
             <label htmlFor="agent-channel-instructions">Instructions for this channel <span className="agents-optional">· optional</span></label>
