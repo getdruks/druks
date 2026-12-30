@@ -31,9 +31,9 @@ const FIELD_LABELS: Record<keyof AgentDraft, string> = {
 const DRAFT_FIELDS = Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]
 
 const CHANNEL_SOURCES = [
-  { source: 'slack', name: 'Slack', icon: Hash, edit: 'Edit the Slack channel', answers: 'Answers your team. It works as the person who asks, with their apps and sign-ins.' },
-  { source: 'whatsapp', name: 'WhatsApp', icon: MessageCircle, edit: 'Edit the WhatsApp number', answers: 'Answers anyone who writes to this number.' },
-  { source: 'call', name: 'Phone', icon: Phone, edit: 'Edit the phone number', answers: 'Answers anyone who calls this number.' },
+  { source: 'slack', name: 'Slack', icon: Hash, address: 'a Slack channel', noneFree: 'No channel is free. Invite the bot to a Slack channel.', edit: 'Edit the Slack channel', answers: 'Answers your team. It works as the person who asks, with their apps and sign-ins.' },
+  { source: 'whatsapp', name: 'WhatsApp', icon: MessageCircle, address: 'a number', noneFree: 'No number is free. Link a WhatsApp number to a public Bot.', edit: 'Edit the WhatsApp number', answers: 'Answers anyone who writes to this number.' },
+  { source: 'call', name: 'Phone', icon: Phone, address: 'a number', noneFree: 'No number is free. Connect Twilio with a free phone number.', edit: 'Edit the phone number', answers: 'Answers anyone who calls this number.' },
 ] as const
 // A WhatsApp number belongs to a public Bot, and a guest keeps the tools of that Bot.
 const BOT_TOOLS_NOTE = ' The Bot of this number keeps its own tools.'
@@ -227,9 +227,12 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     queryKey: ['unlinkedNumbers'], queryFn: api.unlinkedNumbers, enabled: canEditChannels, retry: false,
   })
   const isTwilioDisconnected = phoneNumbers.error instanceof ApiError && phoneNumbers.error.status === 409
-  const whatsappQueries = [appsQuery, agentsQuery, ...sessionsQueries]
-  const phoneQueries = isTwilioDisconnected ? [] : [phoneNumbers]
-  const numbersQueries = [...whatsappQueries, ...phoneQueries]
+  const addressQueries = {
+    slack: [roomsQuery],
+    whatsapp: [appsQuery, agentsQuery, ...sessionsQueries],
+    call: isTwilioDisconnected ? [] : [phoneNumbers],
+  }
+  const numbersQueries = [...addressQueries.whatsapp, ...addressQueries.call]
   const numbers = agentsQuery.isSuccess ? sessionsQueries.flatMap((query) => query.data ?? []) : []
   const phone = agent?.channels.find((entry) => entry.source === 'call')
   const addresses = {
@@ -258,8 +261,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const originalAddressId = editing && channelAddress(editing)
   const channelChoices = channel ? addresses[channel.source] : []
   const selectedAddress = channelChoices.find((choice) => choice.id === addressId)
-  const addressQueries = isSlack ? [roomsQuery] : isPhone ? phoneQueries : whatsappQueries
-  const failedAddressQuery = addressQueries.find((query) => query.isError)
+  const channelQueries = channel ? addressQueries[channel.source] : []
+  const failedAddressQuery = channelQueries.find((query) => query.isError)
   const hasAddressChoice = Boolean(addressId) || channelChoices.some((choice) => !choice.holder)
   const billingQuery = useQuery({
     queryKey: ['agentBilling', draft.harness, draft.model, draft.isPrivate, draft.ownerId],
@@ -649,11 +652,10 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
               <p className="agents-note">Only {owner} can use this agent, so it has no channels. To add one, choose Everyone on the Agent tab.</p>
             ) : draft.channels.length ? (
               <ul className="agents-channels">
-                {CHANNEL_SOURCES.map(({ source, name, icon: Icon, answers }) => {
+                {CHANNEL_SOURCES.map(({ source, name, icon: Icon, address, answers }) => {
                   const entry = draft.channels.find((item) => item.source === source)
                   if (!entry) return null
                   const hasAddress = Boolean(channelAddress(entry))
-                  const address = source === 'slack' ? 'a Slack channel' : 'a number'
                   const action = hasAddress ? 'Edit' : `Select ${address}`
                   const titles = (entry.guestApps ?? []).map((name) =>
                     guestApps.data?.find((app) => app.name === name)?.title ?? appLabel(name))
@@ -746,11 +748,8 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
             {!hasAddressChoice && failedAddressQuery && (
               <span role="alert">Could not load {isSlack ? 'Slack channels' : 'numbers'}. <Button size="compact" onClick={() => void failedAddressQuery.refetch()}>Try again</Button></span>
             )}
-            {!hasAddressChoice && addressQueries.every((query) => query.isSuccess) && (
-              <span className="druks-field-help" role="status">{isSlack
-                ? 'No channel is free. Invite the bot to a Slack channel.'
-                : isPhone ? 'No number is free. Connect Twilio with a free phone number.'
-                : 'No number is free. Link a WhatsApp number to a public Bot.'}</span>
+            {!hasAddressChoice && channelQueries.every((query) => query.isSuccess) && (
+              <span className="druks-field-help" role="status">{CHANNEL_SOURCES.find(({ source }) => source === channel.source)!.noneFree}</span>
             )}
             {hasAddressChoice && <span className="druks-field-help">{isSlack
               ? 'In this channel, a message to @Druks that names no other agent goes to this agent.'
