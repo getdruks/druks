@@ -103,7 +103,7 @@ label: Reviewer
 description: Reviews changes.
 skills: [unknown]
 channels:
-  phone: {guestApps: [unknown]}
+  phone: {apps: [unknown]}
 parent: lead
 ---
 
@@ -131,7 +131,7 @@ Review the change.
         ("{call: {}}", "channels.call.[key]: Input should be 'phone', 'whatsapp' or 'slack'"),
         ("{phone: }", "channels.phone: Input should be a valid dictionary"),
         ("{phone: {number: '123'}}", "channels.phone.number: The format has no key 'number'"),
-        ("{slack: {guestApps: [desk]}}", "Slack answers the team. Remove the guest apps."),
+        ("{slack: {apps: [desk]}}", "Slack answers the team. Remove apps."),
     ],
 )
 def test_an_agent_file_refuses_a_wrong_channel(channels, reason):
@@ -151,7 +151,7 @@ async def test_a_new_agent_gets_its_channels_without_addresses(
             "channels:",
             "  phone:",
             "    instructions: Ask one question at a time.",
-            "    guestApps: [desk_bookings, desk_bookings]",
+            "    apps: [desk_bookings, desk_bookings]",
             "  whatsapp: {}",
             "  slack: {instructions: Answer in the thread.}",
         )
@@ -190,7 +190,7 @@ async def test_a_file_changes_the_instructions_and_guest_apps_but_keeps_the_numb
             "release-manager",
             "Release manager",
             "channels:",
-            "  whatsapp: {instructions: Ask for a date., guestApps: [visits]}",
+            "  whatsapp: {instructions: Ask for a date., apps: [visits]}",
         )
     )
 
@@ -232,7 +232,7 @@ async def test_an_unavailable_guest_app_refuses_the_whole_file(
             "Shipper",
             "channels:",
             "  slack: {}",
-            "  phone: {guestApps: [missing]}",
+            "  phone: {apps: [missing]}",
         )
     )
 
@@ -305,7 +305,7 @@ async def test_a_save_writes_the_new_channels_without_addresses(
     keys = yaml.safe_load((manifests / "release.md").read_text().partition("\n---\n")[0])
     assert keys["channels"] == {
         "slack": {"instructions": "Answer in the thread."},
-        "whatsapp": {"guestApps": ["desk_visits"]},
+        "whatsapp": {"apps": ["desk_visits"]},
         "phone": {},
     }
 
@@ -323,7 +323,7 @@ async def test_a_save_keeps_an_unavailable_guest_app_in_the_file(
 
     assert response.is_success
     keys = yaml.safe_load((manifests / "release.md").read_text().partition("\n---\n")[0])
-    assert keys["channels"] == {"whatsapp": {"guestApps": ["missing"]}}
+    assert keys["channels"] == {"whatsapp": {"apps": ["missing"]}}
 
 
 async def test_files_load_before_the_first_account_and_sign_in_does_not_reload_them(

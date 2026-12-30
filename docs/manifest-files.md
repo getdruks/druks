@@ -3117,15 +3117,15 @@ file for an agent you make on the page.
 channels:
   phone:
     instructions: Ask one question at a time.
-    guestApps: [bookings]
+    apps: [bookings]
   whatsapp:
-    guestApps: [bookings]
+    apps: [bookings]
   slack:
     instructions: Answer in the thread.
 ```
 
 Give each channel once. All three take `instructions`. Only `phone` and
-`whatsapp` take `guestApps`, a list of [apps a guest can use](chat.md#apps-a-guest-can-use).
+`whatsapp` take `apps`, a list of [apps a guest can use](chat.md#apps-a-guest-can-use).
 Slack answers the team. Both keys are optional. Use `phone: {}` for a phone
 channel with no instructions or guest apps.
 

@@ -1531,7 +1531,7 @@ class Manifest(Part):
 
 class Channel(Part):
     instructions: str = ""
-    guest_apps: Annotated[list[str], AfterValidator(keep_each_once)] = []
+    apps: Annotated[list[str], AfterValidator(keep_each_once)] = []
 
 
 class Agent(Manifest):
@@ -1550,11 +1550,9 @@ class Agent(Manifest):
 
     @field_validator("channels")
     @classmethod
-    def refuse_guest_apps_on_slack(cls, channels: dict[str, Channel]) -> dict[str, Channel]:
-        if "slack" in channels and channels["slack"].guest_apps:
-            raise PydanticCustomError(
-                "slack_guest_apps", "Slack answers the team. Remove the guest apps."
-            )
+    def refuse_apps_on_slack(cls, channels: dict[str, Channel]) -> dict[str, Channel]:
+        if "slack" in channels and channels["slack"].apps:
+            raise PydanticCustomError("slack_apps", "Slack answers the team. Remove apps.")
         return channels
 
     @field_validator("parent")
