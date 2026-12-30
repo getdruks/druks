@@ -164,6 +164,11 @@ single value, the preview uses that time. The page shows the exact text
 without Markdown formatting. When you edit the text, the preview changes
 as you type.
 
+When you add a row, Druks shows a live preview for each selected account
+if the form has the account and text fields of a post that a step publishes.
+If the row lists the rows that the step publishes, Druks matches the account
+by service and the other fields by name.
+
 ## Instagram
 
 `instagram` covers the Instagram professional accounts that are linked to the

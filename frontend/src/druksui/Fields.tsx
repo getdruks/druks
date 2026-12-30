@@ -1,21 +1,23 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useContext, useId, useRef, useState, type ReactNode } from 'react'
 
 import type { Block, Cell, Fact, Field, FileSummary, Option, RowsField } from '../api/types'
 import { Select } from '../components/Control'
 import { Markdown } from '../components/Markdown'
 import { zonedInput, zonedToUtc } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
+import { usePickedFile } from '../lib/usePickedFile'
 import { Datum, ExactTime } from './DataBlocks'
 import { isTyped } from './fieldValues'
 import { FoldedText } from './FoldedText'
 import { LinkControl } from './LinkControl'
 import { MarkdownEditor } from './MarkdownEditor'
-import { isOutbound } from './pages'
+import { isOutbound, PagesContext } from './pages'
+import { PostTabs } from './PostTabs'
 import { FileLink, Files, fileSize, Image, Video } from './RunBlocks'
 
 type FieldLayout = Extract<Block, { block: 'form' }>['layout'] | 'add'
 
-/** An add page shows one card in field order. A row gives each long text and each
+/** An add form shows one card in field order. A row gives each long text and each
  * upload its own card. The other fields share a card. Facts always show as text. */
 export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   layout: 'inplace'
@@ -35,7 +37,8 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   const form = useId()
   const { fields, layout, title } = props
   const isInPlace = layout === 'inplace'
-  const isAdd = layout === 'add'
+  const isAdd = props.layout === 'add'
+  const { postFields } = useContext(PagesContext)
   const controls: ReactNode[] = []
   const sharedEntries: ReactNode[] = []
   let sharedIndex = -1
@@ -124,6 +127,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
           resets={resets[field.name]}
           isTitle={layout === 'prose' && index === 0}
           layout={layout}
+          isCover={isAdd && postFields?.some(({ cover }) => cover === field.name)}
         />
         {field.helpText && (
           <div className="dui-field-help dim" id={help}>
@@ -140,10 +144,13 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   }
   if (isAdd) {
     return (
-      <section className="dui-card dui-form-add" aria-labelledby={title ? form : undefined}>
-        {title && <h3 className="dui-card-title" id={form}>{title}</h3>}
-        {controls}
-      </section>
+      <>
+        <section className="dui-card dui-form-add" aria-labelledby={title ? form : undefined}>
+          {title && <h3 className="dui-card-title" id={form}>{title}</h3>}
+          {controls}
+        </section>
+        {postFields && <PostTabs posts={postFields} fields={fields} values={props.values} />}
+      </>
     )
   }
   if (sharedEntries.length) {
@@ -239,11 +246,7 @@ function HeldFile({ file }: { file: FileSummary }) {
 
 function PickedImage({ file }: { file: File }) {
   const image = useRef<HTMLImageElement>(null)
-  useEffect(() => {
-    const url = URL.createObjectURL(file)
-    image.current!.src = url
-    return () => URL.revokeObjectURL(url)
-  }, [file])
+  usePickedFile(image, 'src', file)
   return <img ref={image} alt={file.name} />
 }
 
@@ -258,6 +261,7 @@ function Input({
   resets,
   isTitle,
   layout,
+  isCover,
 }: {
   field: Field
   id: string
@@ -269,6 +273,7 @@ function Input({
   resets?: string
   isTitle: boolean
   layout?: FieldLayout
+  isCover?: boolean
 }) {
   const picker = useRef<HTMLInputElement>(null)
   const timeZone = useTimezone()
@@ -510,7 +515,7 @@ function Input({
                 <span className="dim">{fileSize(file.size)}</span>
               </div>
             </>
-          ) : <span className="dim">No file</span>}
+          ) : <span className="dim">{isCover ? 'Only for a video' : 'No file'}</span>}
           <label className="druks-action-link">
             <input
               {...shared}

@@ -48,6 +48,23 @@
 .dui-fact-value .dui-rows-table td:last-child { width: auto; white-space: normal; }
 .dui-form-shared > .dui-fact-list { margin: 0; }
 
+.dui-form-inplace:has(> .dui-post-tabs) {
+  align-items: start;
+  gap: 20px;
+}
+.dui-form-inplace > .dui-post-tabs {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dui-post-tabs .druks-tab { min-width: 0; }
+@media (min-width: 1101px) {
+  .dui-form-inplace:has(> .dui-post-tabs) { grid-template-columns: minmax(0, 1fr) 400px; }
+  .dui-post-tabs { position: sticky; top: 16px; }
+}
+.dui-form-inplace > :is(.dui-form-add, .dui-post-tabs) {
+  padding: 22px;
+  border-radius: var(--druks-radius-surface);
+}
 .dui-form-inplace > .dui-form-add {
   --dui-control-height: var(--druks-size-control-height);
   container-type: inline-size;
@@ -55,15 +72,13 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
   gap: 18px 16px;
-  padding: 22px;
-  border-radius: var(--druks-radius-surface);
 }
 .dui-form-add > * { grid-column: 1 / -1; min-width: 0; margin: 0; }
 @container (min-width: 616px) {
   .dui-form-add > [data-short] { grid-column: auto; }
 }
 @media (max-width: 720px) {
-  .dui-form-inplace > .dui-form-add { padding: 16px; }
+  .dui-form-inplace > :is(.dui-form-add, .dui-post-tabs) { padding: 16px; }
 }
 .dui-form-add .dui-field-label {
   margin-bottom: 6px;

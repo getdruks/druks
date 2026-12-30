@@ -17,6 +17,7 @@ export const PagesContext = createContext<{
   extraActionsElement?: HTMLDivElement | null
   editHref?: string
   cancelHref?: string
+  postFields?: PageSnapshot['postFields']
   question?: {
     position?: number
     total?: number

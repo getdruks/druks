@@ -2138,9 +2138,11 @@ If the record has an add form, the list header has a button such as
 **Add peer**. Druks opens a dialog on the list for short inputs, including
 groups of checkboxes. Druks opens a separate page if the form asks for a file,
 Markdown, a list with one value per line, rows or a sign-in.
+An add form with a [post preview](services/meta.md#preview-a-post-before-approval)
+always opens on a separate page.
 
 On a separate page, Druks shows the fields in body order in
-[one full-width card](druks-ui.md#form). Short fields can share a line.
+[one card](druks-ui.md#form). Short fields can share a line.
 **Cancel** closes the form without saving. After **Add peer**, the list
 shows a message and the new row. If Druks refuses the add, the form keeps
 your inputs.
