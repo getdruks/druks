@@ -1,5 +1,7 @@
 import asyncio
 import json
+from functools import partial
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -7,7 +9,17 @@ import pytest
 from calls.call import Call, get_model
 from fastapi import WebSocket
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    InputAudioRawFrame,
+    LLMContextFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+)
 from pipecat.pipeline.worker import PipelineWorker
+from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.mcp_service import MCPClient
 from pipecat.workers.runner import WorkerRunner
 
@@ -105,3 +117,108 @@ def test_the_voice_name_picks_the_voice(card, openai_voice, google_voice):
 
     assert openai.settings.session_properties.audio.output.voice == openai_voice
     assert google.settings.voice == google_voice
+
+
+class Model(FrameProcessor):
+    """A voice model that greets the caller, and ends the call at the first sound it hears."""
+
+    def __init__(self, call):
+        super().__init__()
+        self.call = call
+        self.heard = []
+
+    async def say(self, text):
+        await self.push_frame(LLMFullResponseStartFrame())
+        await self.push_frame(LLMTextFrame(text))
+        await self.push_frame(LLMFullResponseEndFrame())
+
+    async def answer_tool(self, result):
+        # The model answers a tool in a turn of its own, after the tool.
+        asyncio.get_running_loop().call_later(
+            0.05, lambda: asyncio.ensure_future(self.say("Goodbye."))
+        )
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, LLMContextFrame):
+            await self.say("Hello.")
+        elif isinstance(frame, InputAudioRawFrame):
+            self.heard.append(frame.audio)
+            await self.call.end_call(SimpleNamespace(result_callback=self.answer_tool, llm=self))
+        else:
+            await self.push_frame(frame, direction)
+
+
+class Phone(FrameProcessor):
+    """Both ends of the phone line."""
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)
+
+
+def test_the_greeting_is_not_cut_off_and_the_call_ends_after_the_goodbye(monkeypatch):
+    pickup = {
+        "prompt": "Help with tickets.",
+        "facts": {},
+        "mcp": {"url": "http://druks.test/mcp", "bearer": "a-bearer", "conversation": "a-call"},
+        "voice": {
+            "model": "openai/gpt-realtime-mini",
+            "api_key": "a-key",
+            "transcription_model": "gpt-4o-mini-transcribe",
+        },
+        "limits": {"max_call_seconds": 60, "no_speech_seconds": 60},
+    }
+    events = []
+
+    def receive_event(request):
+        events.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    mcp = AsyncMock()
+    mcp.tools.return_value = ToolsSchema(standard_tools=[])
+    monkeypatch.setattr(MCPClient, "__aenter__", AsyncMock(return_value=mcp))
+    monkeypatch.setattr(MCPClient, "__aexit__", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        "calls.call.parse_telephony_websocket",
+        AsyncMock(return_value=("twilio", {"stream_id": "a-stream"})),
+    )
+
+    async def run_call():
+        async with httpx.AsyncClient(
+            base_url="http://druks.test", transport=httpx.MockTransport(receive_event)
+        ) as druks:
+            call = Call(druks=druks, token="a-token")
+            model, caller, speaker, handlers = Model(call), Phone(), Phone(), {}
+            transport = SimpleNamespace(
+                input=lambda: caller,
+                output=lambda: speaker,
+                event_handler=lambda name: partial(handlers.__setitem__, name),
+            )
+            _, *caller_settings = get_model(pickup=pickup, tools=ToolsSchema(standard_tools=[]))
+            monkeypatch.setattr("calls.call.FastAPIWebsocketTransport", lambda **_: transport)
+            monkeypatch.setattr("calls.call.get_model", lambda **_: (model, *caller_settings))
+
+            async def make_sound(audio):
+                await caller.push_frame(
+                    InputAudioRawFrame(audio=audio, sample_rate=24000, num_channels=1)
+                )
+                await asyncio.sleep(0.05)
+
+            running = asyncio.create_task(call.run(websocket=None, pickup=pickup))
+            await asyncio.sleep(0.2)
+            await handlers["on_client_connected"](transport, None)
+            await speaker.broadcast_frame(BotStartedSpeakingFrame)
+            await asyncio.sleep(0.05)
+            await make_sound(b"echo")
+            await speaker.broadcast_frame(BotStoppedSpeakingFrame)
+            await asyncio.sleep(0.05)
+            await make_sound(b"bye.")
+            await asyncio.wait_for(running, timeout=5)
+            return model.heard
+
+    heard = asyncio.run(run_call())
+
+    assert heard == [b"bye."]
+    lines = [event["text"] for event in events if event["action"] == "line"]
+    assert lines == ["Hello.", "Goodbye."]

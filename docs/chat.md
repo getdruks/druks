@@ -2123,7 +2123,8 @@ to the number's account and does not appear in the Inbox.
    new conversation for the caller.
 2. Druks tells Twilio to stream the call's audio to the calls server.
 3. The voice model answers. It first says that it is an automated assistant
-   and that Druks transcribes the call.
+   and that Druks transcribes the call. It hears the caller only after these
+   first words.
 
 Druks rejects a call if no agent or app answers the number or if the Voice
 card is disconnected.
