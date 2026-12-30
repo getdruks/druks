@@ -486,6 +486,7 @@ async def test_a_second_login_has_its_own_warning_and_reconnect(
 
     settings = make_settings(tmp_path, providers={"anthropic": {"sign_in": "setup_token"}})
     monkeypatch.setattr("druks.harnesses.providers.get_settings", lambda: settings)
+    monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     response = client.post(
         "/api/providers/anthropic/sign-in/token", json={"token": "sk-ant-oat01-pasted"}
     )

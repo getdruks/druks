@@ -166,6 +166,8 @@ async def check_service_access() -> None:
 async def refresh_catalogs() -> None:
     for provider in get_providers():
         await provider.refresh_catalog(db_session())
+        # The fetch of the next provider must not hold the locks on these lists.
+        await db_session().commit()
     await refresh_added_catalogs(db_session())
 
 

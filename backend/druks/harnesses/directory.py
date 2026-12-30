@@ -298,7 +298,7 @@ async def refresh_added_catalogs(session: AsyncSession) -> None:
 async def add_configured_model(session: AsyncSession, provider_id: str, model_id: str) -> None:
     """Put the model that druks.toml names in the provider's list. A list that lacks it is
     read again from Models.dev."""
-    catalog = await session.get(ProviderCatalog, provider_id)
+    catalog = await ProviderCatalog.lookup(session, provider_id)
     models = catalog.models if catalog else []
     if model_id not in {model["id"] for model in models}:
         try:

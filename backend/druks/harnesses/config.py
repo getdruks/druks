@@ -92,7 +92,7 @@ async def check_config(
                 f"{harness_name} does not run {provider.label} models."
             )
     else:
-        catalog = await session.get(ProviderCatalog, provider_id)
+        catalog = await ProviderCatalog.lookup(session, provider_id)
         if not catalog:
             raise exceptions.AgentConfigError(
                 f"model {model!r} names no provider; add one in Settings → Providers."
@@ -155,14 +155,16 @@ async def has_credential(
 async def get_agent_execution(
     session: AsyncSession,
     agent_name: str,
+    account_id: str | None,
     *,
     settings: InstallationSettings,
     subscription_provider: str | None = None,
 ) -> tuple[str, str, str]:
     """The harness, model and billing of an instruction's or a Bot's row in the settings.
-    ``subscription_provider``, a provider id, runs the row on a person's subscription at
-    that provider: on the provider's harness, with the row's model when the row runs on
-    that harness, else with the harness's default model."""
+    ``subscription_provider``, a provider id, runs the row on the subscription of
+    ``account_id`` at that provider: on the provider's harness, with the row's model when
+    the row runs on that harness, else with the harness's default model on that
+    subscription."""
     harness = await SettingsOverride.agent_harness(session, agent_name, settings=settings)
     model = await SettingsOverride.agent_model(session, agent_name, settings=settings)
     billing = await SettingsOverride.agent_billing(session, agent_name, settings=settings)
@@ -170,7 +172,13 @@ async def get_agent_execution(
         subscription_harness = get_provider_harness(subscription_provider)
         if subscription_harness.name == harness.value:
             return harness.value, model.value, "subscription"
-        default_model = await subscription_harness.get_default_model(session)
+        subscription = await VaultSecret.lookup(
+            session,
+            SecretKind.SUBSCRIPTION,
+            Audience.provider(subscription_provider),
+            account_id,
+        )
+        default_model = await subscription_harness.get_default_model(session, subscription)
         return subscription_harness.name, default_model, "subscription"
     return harness.value, model.value, billing.value
 
@@ -191,7 +199,11 @@ async def get_config(
         raise KeyError(f"no instruction or bot is registered as {agent_name!r}")
     settings = await InstallationSettings.get_or_create(session)
     harness, model, billing = await get_agent_execution(
-        session, agent_name, settings=settings, subscription_provider=subscription_provider
+        session,
+        agent_name,
+        account_id,
+        settings=settings,
+        subscription_provider=subscription_provider,
     )
     effort = await SettingsOverride.agent_effort(session, agent_name, settings=settings)
     timeout = await SettingsOverride.agent_timeout(

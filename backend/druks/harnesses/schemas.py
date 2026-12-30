@@ -6,6 +6,8 @@ from pydantic import AliasPath, BeforeValidator, ConfigDict, Field
 from druks.accounts.schemas import AccountResponse
 from druks.schemas import Schema
 
+from .datastructures import Billing
+
 SortedNames = Annotated[list[str], BeforeValidator(sorted)]
 
 
@@ -67,6 +69,8 @@ class ProviderCatalogResponse(Schema):
 
     provider: str
     label: str
+    # ``api_key`` for the shared list, ``subscription`` for the list of a login.
+    billing: Billing
     models: list[CatalogModel]
     fetched_at: datetime
 

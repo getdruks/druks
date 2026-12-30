@@ -6,7 +6,7 @@ import { Link, useLocation, useSearch } from 'wouter'
 import { api, ApiError } from '../api/client'
 import { appLabel } from '../apps/registry'
 import { chatApi } from '../chat/api'
-import type { Account, Agent, AgentBilling, AgentChannelInput, AgentDraft, AgentListEntry, AgentService, AgentUsage, SkillCollection } from '../api/types'
+import type { Account, Agent, AgentBilling, AgentChannelInput, AgentDraft, AgentListEntry, AgentService, AgentUsage, Billing, Harness, SkillCollection } from '../api/types'
 import { AgentDeleteDialog } from '../components/AgentDeleteDialog'
 import { AgentPreview } from '../components/AgentPreview'
 import { Dialog } from '../components/ConnectionControls'
@@ -96,7 +96,7 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
       accounts={accountsQuery.data!}
       collections={skillsQuery.data!}
       services={servicesQuery.data!}
-      harnesses={harnesses.filter((harness) => harness.hasChat).map((harness) => harness.name)}
+      harnesses={harnesses.filter((harness) => harness.hasChat)}
       catalog={catalog}
       initialModel={isDefaultRunnable ? { harness: defaultHarness, model: defaultModel } : undefined}
       jobFromLink={!id && !sourceId ? new URLSearchParams(search).get('description') ?? '' : ''}
@@ -111,7 +111,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   accounts: Account[]
   collections: SkillCollection[]
   services: AgentService[]
-  harnesses: string[]
+  harnesses: Harness[]
   catalog: Catalog
   initialModel?: { harness: string; model: string }
   jobFromLink: string
@@ -268,10 +268,15 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     queryKey: ['agentBilling', draft.harness, draft.model, draft.isPrivate, draft.ownerId],
     queryFn: () => api.agentBilling({ harness: draft.harness, model: draft.model, isPrivate: draft.isPrivate, ownerId: draft.ownerId }), enabled: Boolean(draft.harness && draft.model), retry: false,
   })
-  const modelChoices = harnesses.flatMap((harness) => catalog.modelsOf(harness, 'api_key').map((model) => ({
-    ...model, harness, harnessLabel: harnessLabel(harness),
-    harnessDescription: harness === 'opencode' ? 'Any provider, on an API key' : `${model.providerLabel} models`,
-  })))
+  // A private agent runs on its owner's plan, and a public one on the key or, with no key, on the unattended account's plan.
+  const billings: Billing[] = draft.isPrivate ? ['subscription', 'api_key'] : ['api_key', 'subscription']
+  const modelChoices = harnesses.flatMap(({ name, billingOptions }) => {
+    const models = billings.filter((billing) => billingOptions.includes(billing)).map((billing) => catalog.modelsOf(name, billing)).find((list) => list.length) ?? []
+    return models.map((model) => ({
+      ...model, harness: name, harnessLabel: harnessLabel(name),
+      harnessDescription: name === 'opencode' ? 'Any provider, on an API key' : `${model.providerLabel} models`,
+    }))
+  })
   const billingChoices = [...new Map(modelChoices.map((choice) => [`${choice.harness}/${choice.provider}`, choice])).values()]
   const billingQueries = useQueries({ queries: billingChoices.map((choice) => ({
     queryKey: ['agentModelBilling', choice.harness, choice.provider, draft.isPrivate, draft.ownerId],

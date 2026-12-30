@@ -863,7 +863,10 @@ export function ProvidersPane({
     .filter((entry) => !configuredIds.has(entry.provider))
     .map((entry) => ({
       ...entry,
-      models: catalogs.find((catalog) => catalog.provider === entry.provider)?.models ?? [],
+      models:
+        catalogs.find(
+          (catalog) => catalog.provider === entry.provider && catalog.billing === 'api_key',
+        )?.models ?? [],
       nameMatches: [entry.label, entry.provider].some((text) =>
         text.toLocaleLowerCase().includes(query),
       ),
@@ -992,7 +995,7 @@ export function ProvidersPane({
           const apiKey = keys.find((row) => row.provider === provider.id) ?? null
           const usage = usageQuery.data?.providers.find((row) => row.id === provider.id)
           const weekly = usage?.weeks.find((week) => week.model === null)
-          const catalog = catalogs.find((entry) => entry.provider === provider.id)
+          const lists = catalogs.filter((entry) => entry.provider === provider.id)
           const isDirectoryProvider = !registeredProviders.some(
             (entry) => entry.id === provider.id,
           )
@@ -1108,22 +1111,22 @@ export function ProvidersPane({
                   }
                   isAdmin={isAdmin}
                 />
-                <p className="provider-catalog">
-                  {catalog ? (
-                    <>
-                      {catalog.models.length} {catalog.models.length === 1 ? 'model' : 'models'} ·
+                <div className="provider-catalog">
+                  {lists.map((list) => (
+                    <p key={list.billing}>
+                      {lists.length > 1 && (list.billing === 'subscription' ? 'Your plan: ' : 'API key: ')}
+                      {list.models.length} {list.models.length === 1 ? 'model' : 'models'} ·
                       Catalog fetched{' '}
                       <time
-                        dateTime={catalog.fetchedAt}
-                        title={new Date(catalog.fetchedAt).toLocaleString()}
+                        dateTime={list.fetchedAt}
+                        title={new Date(list.fetchedAt).toLocaleString()}
                       >
-                        {relTimeFromIso(catalog.fetchedAt)}
+                        {relTimeFromIso(list.fetchedAt)}
                       </time>
-                    </>
-                  ) : (
-                    'Model catalog unavailable'
-                  )}
-                </p>
+                    </p>
+                  ))}
+                  {lists.length === 0 && <p>Model catalog unavailable</p>}
+                </div>
               </div>
             </article>
           )

@@ -22,15 +22,22 @@ from druks.chat.models import Conversation
 from druks.chat.service import deliver
 from druks.chat.workflows import wait_for_sign_in
 from druks.harnesses import providers as pbase
-from druks.harnesses.connections import set_shared_defaults
+from druks.harnesses.connections import connect_subscription, connect_token, set_shared_defaults
+from druks.harnesses.constants import LOGIN, SETUP_TOKEN
+from druks.harnesses.datastructures import CompletedConnect
 from druks.harnesses.exceptions import ConnectError
 from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
-from druks.testing import asgi_client
+from druks.testing import asgi_client, make_settings
 from druks.user_settings.models import InstallationSettings, SettingsOverride
+
+_LOGINS = {
+    "anthropic": {"claudeAiOauth": {"accessToken": "x"}},
+    "openai": {"tokens": {"access_token": "x"}},
+}
 
 
 def _jwt(claims: dict) -> str:
@@ -307,6 +314,7 @@ async def test_an_installation_on_setup_tokens_takes_a_pasted_token_in_the_card(
 ):
     start_workflow = AsyncMock()
     monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     app = header_app(tmp_path, providers={"anthropic": {"sign_in": "setup_token"}})
     async with asgi_client(app) as client:
         # A member's connect leaves the shared defaults as they are.
@@ -519,6 +527,51 @@ async def test_a_key_that_passes_its_check_joins_the_installation_for_an_admin(
     assert (key.audience_name, key.secrets["value"]) == ("anthropic", "sk-ant-1")
 
 
+@pytest.mark.parametrize(
+    ("sign_in", "credential_type", "other_type"),
+    [("oauth", LOGIN, SETUP_TOKEN), ("setup_token", SETUP_TOKEN, LOGIN)],
+)
+async def test_a_connect_refreshes_only_the_model_list_of_its_type_of_login(
+    tmp_path, monkeypatch, druks_db, sign_in, credential_type, other_type
+):
+    settings = make_settings(tmp_path, providers={"anthropic": {"sign_in": sign_in}})
+    monkeypatch.setattr(pbase, "get_settings", lambda: settings)
+    monkeypatch.setattr(pbase.Provider, "poll_usage", AsyncMock())
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    me = await Account.get_or_create(druks_db, "me@example.com")
+    await VaultSecret.paste(druks_db, Audience.provider("anthropic"), "sk-ant", pasted_by=admin)
+    key_list = [{"id": "anthropic/claude-opus-4-7", "label": "Opus"}]
+    await ProviderCatalog.create(druks_db, "anthropic", key_list, label="Anthropic")
+    other_list = [{"id": "anthropic/claude-sonnet-4-6", "label": "Sonnet"}]
+    await ProviderCatalog.create(
+        druks_db, "anthropic", other_list, label="Anthropic", credential_type=other_type
+    )
+    calls = _mock_get(monkeypatch, _resp(200, {"data": [{"id": "claude-fable-5"}]}))
+
+    if sign_in == "oauth":
+        expires_at = datetime.now(UTC) + timedelta(hours=2)
+        block = {"accessToken": "plan-token", "expiresAt": int(expires_at.timestamp() * 1000)}
+        completed = CompletedConnect(
+            payload={"claudeAiOauth": block},
+            provider_email="me@example.com",
+            expires_at=expires_at,
+            refresh_token_expires_at=None,
+            account_id=me.id,
+        )
+        await connect_subscription(druks_db, AnthropicProvider, me, completed)
+        token = "plan-token"
+    else:
+        token = "sk-ant-oat01-plan"
+        await connect_token(druks_db, AnthropicProvider, me, token)
+
+    assert [call["headers"]["Authorization"] for call in calls] == [f"Bearer {token}"]
+    assert (await ProviderCatalog.lookup(druks_db, "anthropic")).models == key_list
+    assert (await ProviderCatalog.lookup(druks_db, "anthropic", other_type)).models == other_list
+    assert (await ProviderCatalog.lookup(druks_db, "anthropic", credential_type)).models == [
+        {"id": "anthropic/claude-fable-5", "label": "claude-fable-5"}
+    ]
+
+
 async def _connect(
     session, email: str, provider: str, billing: str = "subscription"
 ) -> VaultSecret:
@@ -534,7 +587,7 @@ async def _connect(
         SecretKind.SUBSCRIPTION,
         Audience.provider(provider),
         account_id=account.id,
-        secrets={},
+        secrets=_LOGINS[provider],
         identity={"email": email},
     )
 
@@ -562,15 +615,25 @@ async def test_an_admins_first_model_runs_the_shared_defaults(
     assert await _get_defaults(druks_db) == defaults
 
 
-async def test_an_admins_first_model_runs_a_model_that_the_catalog_lists(druks_db):
-    catalog = [{"id": "openai/gpt-6.1-sol", "label": "GPT-6.1-Sol"}]
-    await ProviderCatalog.create(druks_db, "openai", catalog, label="OpenAI")
-    credential = await _connect(druks_db, "admin@example.com", "openai")
+@pytest.mark.parametrize(
+    ("billing", "model"),
+    [("subscription", "openai/gpt-6.1-sol"), ("api_key", "openai/gpt-5.4")],
+)
+async def test_an_admins_first_model_runs_a_model_of_the_list_of_its_credential(
+    druks_db, billing, model
+):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
+    key_list = [{"id": "openai/gpt-5.4", "label": "gpt-5.4"}]
+    await ProviderCatalog.create(druks_db, "openai", key_list, label="OpenAI")
+    plan_list = [{"id": "openai/gpt-6.1-sol", "label": "GPT-6.1-Sol"}]
+    await ProviderCatalog.create(
+        druks_db, "openai", plan_list, label="OpenAI", credential_type=LOGIN
+    )
+    credential = await _connect(druks_db, "admin@example.com", "openai", billing)
 
     await set_shared_defaults(druks_db, admin, credential)
 
-    assert await _get_defaults(druks_db) == ("codex", "openai/gpt-6.1-sol", "subscription")
+    assert await _get_defaults(druks_db) == ("codex", model, billing)
 
 
 async def test_a_members_model_leaves_the_shared_defaults(druks_db):

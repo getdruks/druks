@@ -82,12 +82,22 @@ const providerCatalogs = [
   {
     provider: 'anthropic',
     label: 'Anthropic',
+    billing: 'api_key',
+    models: [{ id: 'anthropic/claude-opus-4-7', label: 'Claude Opus 4.7' }],
+    fetchedAt: '2026-09-05T08:00:00Z',
+  },
+  // The connected subscription's own plan list.
+  {
+    provider: 'anthropic',
+    label: 'Anthropic',
+    billing: 'subscription',
     models: [{ id: 'anthropic/claude-opus-4-7', label: 'Claude Opus 4.7' }],
     fetchedAt: '2026-09-05T08:00:00Z',
   },
   {
     provider: 'groq',
     label: 'Groq',
+    billing: 'api_key',
     models: [{ id: 'groq/llama-4', label: 'Llama 4' }],
     fetchedAt: '2026-09-05T08:00:00Z',
   },
@@ -1753,6 +1763,7 @@ describe('settings resource read failures', () => {
               {
                 provider: 'cerebras',
                 label: 'Cerebras',
+                billing: 'api_key',
                 fetchedAt: '2026-09-05T09:00:00Z',
                 models: [{ id: 'cerebras/gpt-oss-120b', label: 'GPT OSS 120B' }],
               },

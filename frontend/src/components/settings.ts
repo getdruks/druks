@@ -68,6 +68,8 @@ export function buildCatalog(
       : harness.hasDirectoryProviders
   const connected = new Set(subscriptions.filter((row) => row.connected).map((row) => row.provider))
   const keyed = new Set(keys.map((row) => row.provider))
+  const hasPlan = (provider: string) =>
+    catalogs.some((catalog) => catalog.provider === provider && catalog.billing === 'subscription')
   const choicesFor = (catalog: ProviderCatalog, billing: Billing): CatalogChoice[] => {
     const enabled =
       billing === 'api_key' ? keyed.has(catalog.provider) : connected.has(catalog.provider)
@@ -96,6 +98,11 @@ export function buildCatalog(
       return catalogs
         .filter((catalog) => runs(harness, catalog.provider))
         .filter((catalog) => providersById.get(catalog.provider)?.billingOptions.includes(billing))
+        .filter(
+          (catalog) =>
+            catalog.billing === billing ||
+            (billing === 'subscription' && !hasPlan(catalog.provider)),
+        )
         .flatMap((catalog) => choicesFor(catalog, billing))
     },
   }

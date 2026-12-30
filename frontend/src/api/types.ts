@@ -1086,10 +1086,11 @@ export interface Provider {
   signIn: string
 }
 
-/** The model list of one provider. `label` names the provider. */
+/** The model list of one provider. `label` names the provider. `api_key` is the shared list, read over the key. `subscription` is the list of the person's own plan, or of the unattended account's plan when the provider has no list for the person. */
 export interface ProviderCatalog {
   provider: string
   label: string
+  billing: Billing
   models: CatalogModel[]
   fetchedAt: string
 }

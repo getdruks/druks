@@ -8,8 +8,11 @@ from druks.accounts.models import Account
 from druks.chat.app import Chat
 from druks.chat.contracts import AgentDraftOutput
 from druks.chat.workflows import DraftAgent
+from druks.harnesses.constants import LOGIN, SETUP_TOKEN
 from druks.harnesses.exceptions import HarnessInvalidOutputError
 from druks.harnesses.models import ProviderCatalog
+from druks.secrets.datastructures import Audience
+from druks.secrets.models import VaultSecret
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import SkillCollection
 
@@ -108,6 +111,49 @@ async def test_draft_keeps_enabled_skills_known_services_and_runnable_choices(
     assert draft == expected
     assert [skill["name"] for skill in model.await_args.kwargs["skills"]] == ["review"]
     assert all(choice["model"] != "openai/gpt-5.5" for choice in model.await_args.kwargs["choices"])
+
+
+async def test_draft_offers_no_model_of_another_type_of_login(draft_run, druks_db):
+    workflow, model = draft_run
+    plan_only = {"id": "anthropic/claude-plan-only", "label": "Plan only"}
+    await ProviderCatalog.create(
+        druks_db, "anthropic", [plan_only], label="Anthropic", credential_type=SETUP_TOKEN
+    )
+    model.return_value = AgentDraftOutput(**DRAFT, is_private=False)
+
+    await inspect.unwrap(DraftAgent.run)(
+        workflow, prompt="Review code", harness="claude", model=DRAFT["model"], is_private=True
+    )
+
+    offered = {choice["model"] for choice in model.await_args.kwargs["choices"]}
+    assert DRAFT["model"] in offered
+    assert plan_only["id"] not in offered
+
+
+async def test_draft_offers_a_plans_models_as_private_and_the_keys_as_public(draft_run, druks_db):
+    workflow, model = draft_run
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    await VaultSecret.paste(druks_db, Audience.provider("anthropic"), "sk-ant", pasted_by=admin)
+    plan_only = {"id": "anthropic/claude-plan-only", "label": "Plan only"}
+    await ProviderCatalog.create(
+        druks_db, "anthropic", [plan_only], label="Anthropic", credential_type=LOGIN
+    )
+    model.return_value = AgentDraftOutput(**DRAFT, is_private=False)
+
+    await inspect.unwrap(DraftAgent.run)(
+        workflow, prompt="Review code", harness="claude", model=DRAFT["model"], is_private=True
+    )
+
+    offered = {
+        (choice["model"], choice["is_private"])
+        for choice in model.await_args.kwargs["choices"]
+        if choice["harness"] == "claude"
+    }
+    assert offered == {
+        (plan_only["id"], True),
+        (DRAFT["model"], False),
+        ("anthropic/claude-sonnet-4-6", False),
+    }
 
 
 async def test_editor_waits_for_the_run(tmp_path, druks_db, monkeypatch):

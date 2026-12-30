@@ -4,12 +4,13 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import druks.redis
 import httpx
 import pytest
-from conftest import connect_provider
+from conftest import connect_provider, make_jwt
 from drukbox_sdk import SandboxAPI
 from drukbox_sdk.exceptions import SandboxUnavailableError
 from druks.accounts.models import Account
@@ -20,6 +21,7 @@ from druks.durable.dbos_state import workflow_status
 from druks.harnesses import providers as pbase
 from druks.harnesses.datastructures import ParsedUsage
 from druks.harnesses.exceptions import HarnessNotConnectedError, OAuthTokenError
+from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.models import Base
 from druks.notifications.models import Notification
@@ -401,6 +403,27 @@ async def test_codex_stale_refreshes_and_preserves(monkeypatch, druks_db):
     assert data["tokens"]["account_id"] == "acc-9"  # preserved
     assert data["auth_mode"] == "chatgpt"  # preserved
     assert "last_refresh" in data
+
+
+async def test_a_refresh_that_shows_another_chatgpt_plan_reads_the_models_of_that_plan(
+    monkeypatch, druks_db
+):
+    free, plus = (
+        make_jwt({"https://api.openai.com/auth": {"chatgpt_plan_type": plan}})
+        for plan in ("free", "plus")
+    )
+    stale = _jwt(int((_NOW + timedelta(hours=1)).timestamp()))
+    connection = await _seed_codex(access=stale, id_token=free)
+    fresh = _jwt(int((_NOW + timedelta(days=10)).timestamp()))
+    _mock_post(monkeypatch, _resp(200, {"access_token": fresh, "id_token": plus}))
+    models = ({"id": "openai/gpt-6.2-sol", "label": "GPT-6.2-Sol"},)
+    monkeypatch.setattr(OpenAiProvider, "fetch_catalog", AsyncMock(return_value=models))
+    monkeypatch.setattr(OpenAiProvider, "fetch_prices", AsyncMock(return_value={}))
+
+    await OpenAiProvider.rotate_token(druks_db, connection.id, now=_NOW)
+
+    assert (await ProviderCatalog.lookup(druks_db, "openai", "plus")).models == list(models)
+    assert not await ProviderCatalog.lookup(druks_db, "openai", "free")
 
 
 async def test_codex_keeps_refresh_when_omitted(monkeypatch, druks_db):
