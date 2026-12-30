@@ -2,7 +2,7 @@
 
 import math
 from datetime import datetime
-from typing import Annotated, Literal, get_origin
+from typing import Annotated, Literal
 
 import pydantic
 
@@ -33,11 +33,6 @@ def create_model(
             for position, (author_name, (python_type, default)) in enumerate(values.items())
         },
     )
-
-
-def get_plain_type(annotation):
-    """The type of an argument, without what a client adds to it with ``Annotated``."""
-    return annotation.__origin__ if get_origin(annotation) is Annotated else annotation
 
 
 def value_type(

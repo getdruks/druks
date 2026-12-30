@@ -122,19 +122,25 @@ class MetaAccountsClient(MetaClient, SocialMediaClient):
         of a Page the ID <page ID>_<post ID>."""
         return f"{cls.network}:{post_id.rpartition('_')[2]}"
 
-    def check_post_media(self, file: File | None, cover: File | None) -> None:
+    @classmethod
+    def check_arguments(cls, call: str, arguments: dict) -> None:
+        if call == "publish_post":
+            cls.check_post_media(arguments.get("file"), arguments.get("cover"))
+
+    @classmethod
+    def check_post_media(cls, file: File | None, cover: File | None) -> None:
         """Refuse a file or a cover that the network does not take, before a request."""
-        pictures = ", ".join(self.picture_types)
-        if file and file.content_type not in (*self.picture_types, *VIDEO_TYPES):
+        pictures = ", ".join(cls.picture_types)
+        if file and file.content_type not in (*cls.picture_types, *VIDEO_TYPES):
             raise MetaError(
-                f"The file has type '{file.content_type}'. Give {self.name} a picture "
+                f"The file has type '{file.content_type}'. Give {cls.name} a picture "
                 f"({pictures}) or a video (MP4 or MOV)."
             )
         if cover and (not file or file.content_type not in VIDEO_TYPES):
             raise MetaError("Only a video takes a cover. Give a video or omit the cover.")
-        if cover and cover.content_type not in self.picture_types:
+        if cover and cover.content_type not in cls.picture_types:
             raise MetaError(
-                f"The cover has type '{cover.content_type}'. Give {self.name} a picture "
+                f"The cover has type '{cover.content_type}'. Give {cls.name} a picture "
                 f"({pictures})."
             )
 

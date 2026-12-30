@@ -53,24 +53,14 @@ class RecordPage(ui.Page):
     is_refreshed_with_dock: bool = pydantic.Field(False, exclude_if=lambda value: not value)
 
 
-class AccountCall(Schema):
-    """A call, ``<service>.<call>``, that a step makes for the account in the field
-    ``account``. ``fields`` gives the field that fills each other argument, and ``time``
-    the one time that an approval of the row covers. ``file_types`` gives the content types
-    that the call takes, by the field of the file."""
-
-    call: str
-    account: str
-    fields: dict[str, str]
-    time: str | None = None
-    file_types: dict[str, tuple[str, ...]] = pydantic.Field(exclude=True)
-
-
 class AddPage(ui.Page):
-    """The add page of a record. ``account_calls`` lets the shell draw what the values of
-    the form become."""
+    """The add page of a record. With ``account_calls``, the shell draws what each call
+    for an account sends for the values of the form, such as the post on each account. It
+    holds ``operation``, the operation that gives what the calls send, ``arguments``, what
+    the operation takes beside the values, and ``calls``, each call as
+    ``<service>.<call>``."""
 
-    account_calls: list[AccountCall] = pydantic.Field(exclude_if=lambda calls: not calls)
+    account_calls: dict | None = pydantic.Field(None, exclude_if=lambda calls: not calls)
 
 
 class ManifestInput(pydantic.BaseModel):

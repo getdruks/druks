@@ -1,19 +1,8 @@
 import { useRef, type ReactNode } from 'react'
 
-import type { FileSummary } from '../api/types'
-import { usePickedFile } from '../lib/usePickedFile'
+import { usePickedFile } from '../../lib/usePickedFile'
+import type { PostFile, PostProps } from '../posts'
 import './PostPreview.css'
-
-/** A file that Druks holds, or one that the person picked and did not send yet. */
-export type PostFile = Pick<FileSummary, 'url' | 'contentType' | 'name'> | File
-
-export interface PostProps {
-  account: string
-  time: string | null
-  text: string
-  file: PostFile | null
-  cover: PostFile | null
-}
 
 /** The frame of a post: who posts it, and a note on what the network can draw another way. */
 export function PostPreview({ network, account, audience, note, children }: {

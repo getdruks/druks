@@ -5212,7 +5212,7 @@ async def test_an_edit_reports_only_a_repeated_key_as_a_duplicate(
     post = await add_row(druks_db, records.Article, {"code": "first", "name": "Launch video"})
     # The table refuses the edit, and no other row has the key of this one.
     refusal = IntegrityError("UPDATE", {}, ForeignKeyViolation())
-    monkeypatch.setattr(actions, "update_columns", AsyncMock(side_effect=refusal))
+    monkeypatch.setattr(actions, "update_row", AsyncMock(side_effect=refusal))
 
     async with asgi_client(mount_app_files()) as client:
         with pytest.raises(IntegrityError):

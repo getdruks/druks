@@ -1320,7 +1320,8 @@ Only an `ask` step takes `approves`. It names an
 that the approval covers in `ask`. Druks groups consecutive plain values
 in a list of facts with the field labels. For a single `time`, the page
 shows the day and the hour in your time zone. A question about a post can
-show a [preview of the post](services/meta.md#preview-a-post-before-approval).
+show a [preview of the post](services/meta.md#preview-a-post-before-approval)
+on each account.
 The question reads Approve in place of Continue, and Reject in place of Stop.
 
 The person who answers can change a text of the question before Approve. Such
@@ -2890,8 +2891,6 @@ argument.
   `file: "{{ record.creative.asset }}"` through one link, or
   `file: "{{ workflow.asset }}"` for an input. The client gets the name and
   content type of the file. It can read the content in parts with `file.stream()`.
-  A client can name the content types that it takes, as in
-  `file: Annotated[File, "image/jpeg", "video/mp4"]`.
 
 A template inside an object or a list in `with` always gives text. To put a
 list in an object, write the whole object as one expression, for example
@@ -2903,11 +2902,19 @@ value does not fit, the step fails before the call. The failure names the
 argument, its value and the type that the call takes. The
 [check of one step](#try-one-step) does the same with the sample.
 
-A step can call a service for an account that the row holds, in a field with
-the type of the service. When each value in `with` reads one field, as in
-`{{ record.asset }}`, Druks refuses a file of a type that the client does not
-name before the step runs: in the add and the edit form, and before an `ask`
-step with `approves` asks about the values.
+A step calls a service for an account when one value in `with` only reads a
+field with the type of the service, as in `account: "{{ record.page }}"`.
+Druks then fills the other values in `with` before the step runs, and asks
+the client whether it can send them. A client can refuse a file of a type
+that the service does not take, for example. Druks does this when you add the
+row, when an edit changes the account or a file, and before an `ask` step
+with `approves` asks about the row. The add and the edit show the refusal of
+the client, and the row stays as it was. The `ask` step fails with the refusal.
+
+The same applies to a step on a row that the record lists, if the listed row
+has a link to the record. An example is a post that lists one row for each
+account. Before a workflow makes these rows, Druks fills the values once for
+each account that the record itself holds in a field of the same service.
 
 When the call gives an object, each output without a `value` takes the key
 with its own name. Use `from` to take another key. This example saves

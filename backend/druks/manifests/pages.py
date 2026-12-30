@@ -1741,9 +1741,14 @@ def discover(app: type[App]) -> list[ModuleType]:
 
         return read_list
 
-    def declare_list(record: spec.Record) -> PageRoute:
-        name = models.snake_name(record.name)
-        title = f"Add {record.get_label().lower()}"
+    def make_add_page(record: spec.Record, title: str, calls: list[dict]) -> PageFunction:
+        preview = None
+        if calls:
+            preview = {
+                "operation": actions.get_record_operation("preview_add", record),
+                "arguments": {},
+                "calls": [call["call"] for call in calls],
+            }
 
         async def read_add() -> ui.Page:
             link = get_list_link(app, record)
@@ -1752,19 +1757,27 @@ def discover(app: type[App]) -> list[ModuleType]:
                 parents=[link],
                 controls=[ui.Link("Cancel", page=link.page)],
                 blocks=await get_add_blocks(app, record, arguments={}, is_add_page=True),
-                account_calls=calls,
+                account_calls=preview,
             )
 
+        return read_add
+
+    def declare_list(record: spec.Record) -> PageRoute:
+        name = models.snake_name(record.name)
+        title = f"Add {record.get_label().lower()}"
         listing = declare_page(
             f"/{name}", f"list:{name}", record.get_list_label(), make_list_page(record)
         )
         if record.name in manifest.subjects and not record.saves:
             entries = actions.list_add_entries(record, manifest, records)
-            calls = account_calls.list_form_calls(record, manifest, records, entries)
+            calls = account_calls.list_account_calls(record, manifest.workflows, records)
+            # The post on each account needs the room of a page beside the form.
             if entries and not calls and all(entry.has_short_input for entry in entries):
                 add_dialogs[record.name] = entries
             elif not holds_rows_in_a_row(entries):
-                declare_page(f"/{name}/add", f"add:{name}", title, read_add)
+                declare_page(
+                    f"/{name}/add", f"add:{name}", title, make_add_page(record, title, calls)
+                )
         return listing
 
     def name_row_page(name: str, read: PageFunction) -> PageFunction:

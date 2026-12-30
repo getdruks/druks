@@ -4,8 +4,8 @@ import { api } from '../api/client'
 import type { ArtifactContent, Block, GateAnswer, InputRequest } from '../api/types'
 import { Blocks } from '../druksui/Blocks'
 import { HasExactTimesContext, PagesContext } from '../druksui/pages'
-import type { PostFile } from '../druksui/PostPreview'
-import { POSTS } from '../druksui/posts'
+import { Post, PostTabs } from '../druksui/PostTabs'
+import { usePosts } from '../druksui/posts'
 import { Markdown } from './Markdown'
 import './RunControls.css'
 
@@ -118,9 +118,14 @@ export function InAppReview({
   const [isRequestingChanges, setIsRequestingChanges] = useState(false)
   const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const post = ask.account_calls?.find(({ call, fields }) => POSTS[call] && fields.text)
-  const drawing = post && POSTS[post.call]
-  const context = post?.context ?? ask.context
+  // A request for changes shows the texts as the row holds them.
+  const { posts, current: openPost, open } = usePosts(
+    ask.account_calls,
+    isRequestingChanges ? {} : Object.fromEntries(drafts),
+  )
+  // The question waits for the posts, so its texts do not show twice for a moment.
+  const isDrawn = Boolean(ask.account_calls) && posts?.length !== 0
+  const context = isDrawn ? ask.account_calls?.context : ask.context
   let critique = ''
   let blocks: Block[] = []
   if (typeof context === 'string') critique = context.trim()
@@ -156,8 +161,9 @@ export function InAppReview({
 
   const questions = ask.questions ?? []
   const editableTexts = ask.editable_texts ?? []
-  const postText = post && editableTexts.find(({ name }) => name === post.fields.text)
-  const postDraft = postText && !isRequestingChanges ? drafts.get(postText.name) : undefined
+  // The open post shows these texts, and each other post shows the rest of the drawn ones.
+  const openNames = Object.values(openPost?.fields ?? {}).flat()
+  const drawnNames = (posts ?? []).flatMap(({ fields }) => Object.values(fields).flat())
   const hasEmptyDraft = [...drafts.values()].some((text) => !text.trim())
   const isAskStep = gate === 'ask'
   const isLastShown = !isAskStep || shownIndex >= questions.length - 1
@@ -195,7 +201,8 @@ export function InAppReview({
     return (
       <textarea
         className="review-note"
-        rows={name === post?.fields.text ? 10 : 4}
+        key={name}
+        rows={openNames.includes(name) ? 10 : 4}
         maxLength={max_length}
         aria-labelledby={`${formId}-text-${name}`}
         value={drafts.get(name)}
@@ -214,11 +221,11 @@ export function InAppReview({
   )
   const details = (
     <>
-      {!post && content ? <div className="review-artifact">{content}</div> : content}
+      {!isDrawn && content ? <div className="review-artifact">{content}</div> : content}
       {editableTexts.map((field) => {
         const { name, label, type, value } = field
-        const isPost = field === postText
-        if (isPost && isRequestingChanges) return null
+        const isPost = openNames.includes(name)
+        if (isPost ? isRequestingChanges : drawnNames.includes(name)) return null
         const isEditing = !isRequestingChanges && drafts.has(name)
         const labelId = `${formId}-text-${name}`
         const text = type === 'markdown' ? <Markdown source={value} /> : <p>{value}</p>
@@ -270,19 +277,15 @@ export function InAppReview({
           <Markdown source={critique} />
         </div>
       )}
-      {post && drawing ? (
-        <div className="review-post">
-          <drawing.Post
-            account={post.account}
-            time={post.time}
-            text={postDraft ?? (post.values.text as string | null) ?? ''}
-            file={(post.values.file as PostFile | null) ?? null}
-            cover={(post.values.cover as PostFile | null) ?? null}
-          />
+      {posts && openPost && (
+        <PostTabs posts={posts} current={openPost} onOpen={open} className="review-post">
+          <Post post={openPost} />
           <div className="review-post-details">{details}</div>
-          {postText && postDraft !== undefined && textBox(postText)}
-        </div>
-      ) : details}
+          {!isRequestingChanges &&
+            editableTexts.filter(({ name }) => openNames.includes(name) && drafts.has(name)).map(textBox)}
+        </PostTabs>
+      )}
+      {posts && !openPost && details}
       {artifact && (
         <div className="review-artifact">
           <div className="review-artifact-title">{artifact.title}</div>

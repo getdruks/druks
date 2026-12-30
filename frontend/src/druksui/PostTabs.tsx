@@ -1,75 +1,92 @@
-import { useId, useState } from 'react'
+import { useId, type ReactNode } from 'react'
 
-import type { AccountCall, Fact, Field } from '../api/types'
-import type { PostFile } from './PostPreview'
-import { POSTS } from './posts'
+import type { AccountCall, AccountCalls } from '../api/types'
+import { keyOf, POSTS, usePosts, type PostFile } from './posts'
 
-/** The post on each account that the person picked in the add form, as the form is now. */
-export function PostTabs({ posts, fields, values }: {
+/** One tab for each post, named for its network and its account, and the panel of the
+ * open post, ``current``, which holds ``children``. */
+export function PostTabs({ posts, current, onOpen, className, children }: {
   posts: AccountCall[]
-  fields: (Field | Fact)[]
-  values: Record<string, unknown>
+  current: AccountCall
+  onOpen: (post: AccountCall) => void
+  className?: string
+  children: ReactNode
 }) {
   const id = useId()
-  const accounts = fields.flatMap((field) => {
-    if (!('field' in field) || (field.field !== 'select' && field.field !== 'multi_select')) return []
-    const post = posts.find((entry) => entry.account === field.name)
-    if (!post) return []
-    const selected = values[field.name]
-    const { network, Post } = POSTS[post.call]!
-    return field.options
-      .filter(({ value }) => Array.isArray(selected) ? selected.includes(value) : selected === value)
-      .map(({ value, label }) => ({ key: `${post.account}:${value}`, label, network, Post, post }))
-  })
-  const [openKey, setOpenKey] = useState(accounts[0]?.key)
-  const current = accounts.find(({ key }) => key === openKey) ?? accounts[0]
-  if (openKey !== current?.key) setOpenKey(current?.key)
+  return (
+    <>
+      <div className="druks-tabs" role="tablist" aria-label="Accounts">
+        {posts.map((post, index) => (
+          <button
+            key={keyOf(post)}
+            id={`${id}-${index}`}
+            type="button"
+            className="druks-tab"
+            role="tab"
+            aria-selected={post === current}
+            aria-controls={`${id}-panel`}
+            tabIndex={post === current ? 0 : -1}
+            onClick={() => onOpen(post)}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+              event.preventDefault()
+              const step = event.key === 'ArrowLeft' ? -1 : 1
+              const next = (index + step + posts.length) % posts.length
+              onOpen(posts[next]!)
+              document.getElementById(`${id}-${next}`)!.focus()
+            }}
+          >
+            {POSTS[post.call]!.network} · {post.account}
+          </button>
+        ))}
+      </div>
+      <div
+        role="tabpanel"
+        id={`${id}-panel`}
+        className={className}
+        aria-labelledby={`${id}-${posts.indexOf(current)}`}
+      >
+        {children}
+      </div>
+    </>
+  )
+}
 
-  function valueOf<T>(name: string | null | undefined) {
-    return (name ? values[name] : null) as T | null
+/** ``post`` as its network draws it. ``values`` holds the files that the person picked
+ * in a form, which Druks does not hold yet. */
+export function Post({ post, values = {} }: { post: AccountCall; values?: Record<string, unknown> }) {
+  const { Post: Drawing } = POSTS[post.call]!
+
+  function fileOf(argument: string) {
+    const [field] = post.fields[argument] ?? []
+    return ((post.values[argument] ?? (field && values[field])) || null) as PostFile | null
   }
 
+  return (
+    <Drawing
+      key={keyOf(post)}
+      account={post.account}
+      // A network shows no empty line at the end of a text.
+      text={((post.values.text as string | null) ?? '').trimEnd()}
+      file={fileOf('file')}
+      cover={fileOf('cover')}
+    />
+  )
+}
+
+/** The post on each account that the person picked in the add form, as the form is now. */
+export function PostCard({ source, values }: { source: AccountCalls; values: Record<string, unknown> }) {
+  const id = useId()
+  const isDrawn = source.calls?.some((call) => POSTS[call])
+  const { posts = [], current, open } = usePosts(isDrawn ? source : undefined, values)
+  if (!isDrawn) return null
   return (
     <aside className="dui-card dui-post-tabs" aria-labelledby={id}>
       <h2 className="dui-card-title" id={id}>Preview</h2>
       {current ? (
-        <>
-          <div className="druks-tabs" role="tablist" aria-label="Accounts">
-            {accounts.map(({ key, label, network }, index) => (
-              <button
-                key={key}
-                id={`${id}-${key}`}
-                type="button"
-                className="druks-tab"
-                role="tab"
-                aria-selected={key === openKey}
-                aria-controls={`${id}-panel`}
-                tabIndex={key === openKey ? 0 : -1}
-                onClick={() => setOpenKey(key)}
-                onKeyDown={(event) => {
-                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-                  event.preventDefault()
-                  const step = event.key === 'ArrowLeft' ? -1 : 1
-                  const next = accounts[(index + step + accounts.length) % accounts.length]!
-                  setOpenKey(next.key)
-                  document.getElementById(`${id}-${next.key}`)!.focus()
-                }}
-              >
-                {network} · {label}
-              </button>
-            ))}
-          </div>
-          <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${openKey}`}>
-            <current.Post
-              key={current.key}
-              account={current.label}
-              text={valueOf<string>(current.post.fields.text) ?? ''}
-              time={valueOf<string>(current.post.time)}
-              file={valueOf<PostFile>(current.post.fields.file)}
-              cover={valueOf<PostFile>(current.post.fields.cover)}
-            />
-          </div>
-        </>
+        <PostTabs posts={posts} current={current} onOpen={open}>
+          <Post post={current} values={values} />
+        </PostTabs>
       ) : <p className="dim">Pick an account to see the post.</p>}
     </aside>
   )

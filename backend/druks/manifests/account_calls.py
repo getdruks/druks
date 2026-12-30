@@ -1,173 +1,171 @@
+"""The calls that the steps of an App file make for an account, and what each call sends."""
+
 import inspect
-from collections.abc import Sequence
+from datetime import UTC
 
 import jinja2
-import pydantic
-from pydantic_core import to_jsonable_python
+from jinja2 import nodes
 
 from druks import registry, ui
 from druks.files import File
+from druks.prompts.resolver import TemplateTime
+from druks.services.client import ServiceClient
 
-from . import python_types, schemas, spec
-from .contracts import StoredFile
-from .datastructures import BodyEntry
-
-# A step sends the final newline of a value too.
-TEMPLATES = jinja2.Environment(keep_trailing_newline=True)
+from . import constants, spec, steps
+from .check import list_templates
 
 
 def list_account_calls(
-    record: spec.Record, workflows: list[spec.AppWorkflow]
-) -> list[schemas.AccountCall]:
-    """The calls that a step makes for an account that a row of ``record`` holds. A step
-    gives one only when each value of its ``with`` is one plain read of a field. The fields
-    then hold exactly what the call sends."""
-    fields = record.fields_by_name
-    covered = {name for field in record.fields for name in field.covers}
-    times = [name for name in covered if fields[name].type == "time" and not fields[name].many]
-    time = times[0] if len(times) == 1 else None
-    steps = [
-        step
-        for workflow in workflows
-        if workflow.record == record.name
-        for step in workflow.steps
-        if step.call
-    ]
+    record: spec.Record, workflows: list[spec.AppWorkflow], records: dict[str, spec.Record]
+) -> list[dict]:
+    """The calls that a step makes for an account, on a row of ``record`` or on a row that
+    it lists and that links to it, such as the row of each account of a post. A call is
+    for an account when one value of its ``with`` only reads a field that holds an account
+    of the service.
+
+    Each call gives ``call``, ``account``, the field of its row that holds the account,
+    and ``arguments``, its other ``with`` values. ``fields`` gives the fields of
+    ``record`` that each argument reads, and ``accounts`` the fields of ``record`` that
+    hold the accounts of the service. A call on a listed row also gives ``list``, the
+    field of ``record`` that lists the row, and ``link``, the field of the row that links
+    to ``record``."""
     calls = []
-    for step in steps:
-        slug = step.call.partition(".")[0]
-        reads = {name: get_read_field(value, fields) for name, value in step.arguments.items()}
-        accounts = [name for name, field in reads.items() if field and fields[field].type == slug]
-        if accounts and all(reads.values()):
-            file_types = get_file_types(step.call)
-            account = reads.pop(accounts[0])
+    for workflow in workflows:
+        called = records.get(workflow.record)
+        listing = called and record.find_list_of(called)
+        link = None
+        if listing:
+            link = next(
+                (
+                    field.name
+                    for field in called.fields
+                    if field.type == record.name and not field.many
+                ),
+                None,
+            )
+        if called is not record and not link:
+            continue
+        for step in workflow.steps:
+            if not step.call:
+                continue
+            slug = step.call.partition(".")[0]
+            account_fields = {
+                name: field
+                for name, value in step.arguments.items()
+                if (field := called.fields_by_name.get(get_read_field(value)))
+                and field.type == slug
+            }
+            if not account_fields:
+                continue
+            argument, account = next(iter(account_fields.items()))
+            arguments = {name: value for name, value in step.arguments.items() if name != argument}
+            accounts = [account]
+            if link:
+                accounts = [field for field in record.fields if field.type == slug]
             calls.append(
-                schemas.AccountCall(
-                    call=step.call,
-                    account=account,
-                    fields=reads,
-                    time=time,
-                    file_types={
-                        field: file_types[name]
-                        for name, field in reads.items()
-                        if name in file_types
+                {
+                    "call": step.call,
+                    "account": account.name,
+                    "arguments": arguments,
+                    "fields": {
+                        name: [
+                            field
+                            for field in list_read_fields(value, link)
+                            if field in record.fields_by_name
+                        ]
+                        for name, value in arguments.items()
                     },
-                )
+                    "accounts": accounts,
+                    "list": listing.name if link else None,
+                    "link": link,
+                }
             )
     return calls
 
 
-def list_form_calls(
-    record: spec.Record,
-    manifest: spec.App,
-    records: dict[str, spec.Record],
-    entries: Sequence[BodyEntry | spec.Field],
-) -> list[schemas.AccountCall]:
-    """The calls for each account field of ``record`` in ``entries``. A step calls for the
-    row itself, or for the rows that it lists, such as one for each account. A listed row
-    takes its account from the field of the same service, and its other values from the
-    fields of the same name and type. An add gives its inputs, and an edit all fields,
-    because the row already holds the ones that the edit leaves out."""
-    fields = record.fields_by_name
-    inputs = [fields[entry.name] for entry in entries if entry.name in fields]
-    calls = {}
-    for name in [record.name, *manifest.list_listed_subjects(record)]:
-        called = records[name]
-        called_fields = called.fields_by_name
-        shared = {
-            field.name
-            for field in inputs
-            if field.name in called_fields
-            and (field.type, field.many)
-            == (called_fields[field.name].type, called_fields[field.name].many)
-        }
-        for call in list_account_calls(called, manifest.workflows):
-            given = {
-                "fields": {name: field for name, field in call.fields.items() if field in shared},
-                "time": call.time if call.time in shared else None,
-                "file_types": {
-                    field: types for field, types in call.file_types.items() if field in shared
-                },
-            }
-            service = called_fields[call.account].type
-            accounts = [field.name for field in inputs if field.type == service]
-            if called is record:
-                accounts = [account for account in accounts if account == call.account]
-            for account in accounts:
-                calls.setdefault(
-                    (account, call.call), call.model_copy(update={**given, "account": account})
-                )
-    return [call for field in inputs for call in calls.values() if call.account == field.name]
-
-
-def get_file_types(call: str) -> dict[str, tuple[str, ...]]:
-    """The content types that each file argument of ``call`` takes, or nothing when it takes
-    each type. A client gives them on the argument, as in ``Annotated[File, "image/jpeg"]``."""
-    slug, _, method = call.partition(".")
-    service = registry.service_registry.get(slug)
-    if not service:
-        return {}
-    client = inspect.signature(service.get_client, eval_str=True).return_annotation
-    parameters = inspect.signature(getattr(client, method), eval_str=True).parameters
-    return {
-        name: getattr(parameter.annotation, "__metadata__", ())
-        for name, parameter in parameters.items()
-        if python_types.get_plain_type(parameter.annotation) in (File, File | None)
-    }
-
-
-def get_read_field(value: pydantic.JsonValue, fields: dict[str, spec.Field]) -> str | None:
+def get_read_field(value) -> str | None:
     """The field that ``value`` reads as ``{{ record.<field> }}``, when it is only that read."""
     if type(value) is str:
-        root, path = spec.split_read(TEMPLATES.parse(value))
-        if root == "record" and len(path) == 1 and path[0] in fields:
+        root, path = spec.split_read(jinja2.Environment().parse(value))
+        if root == "record" and len(path) == 1:
             return path[0]
 
 
-def get_refused_files(call: schemas.AccountCall, values: dict) -> dict[str, str]:
-    """Why ``call`` does not take a file of ``values``, by the name of its field."""
-    slug = call.call.partition(".")[0]
-    refused = {}
-    for field, content_types in call.file_types.items():
-        file = values.get(field)
-        if file and content_types:
-            content_type = StoredFile.model_validate(file).content_type
-            if content_type not in content_types:
-                service = registry.service_registry.get(slug)
-                refused[field] = (
-                    f"The file has type '{content_type}'. {service.title} takes "
-                    f"{', '.join(content_types)}."
-                )
-    return refused
+def list_read_fields(value, link: str | None) -> list[str]:
+    """The fields that ``value``, a value of ``with``, reads as ``record.<field>``. With
+    ``link``, the fields that it reads from the row of that link, as
+    ``record.<link>.<field>``."""
+    through = [link] if link else []
+    fields = []
+    for _, text in list_templates(value, ""):
+        for read in jinja2.Environment().parse(text).find_all((nodes.Getattr, nodes.Getitem)):
+            root, path = spec.split_read(read)
+            if root == "record" and path[:-1] == through:
+                fields.append(path[-1])
+    return list(dict.fromkeys(fields))
 
 
-def list_shown_calls(calls: list[schemas.AccountCall], shown: dict) -> list[schemas.AccountCall]:
-    """The calls that a question about the values ``shown`` asks about: the row has the
-    account of each one, and the question names each field that the call sends."""
-    return [
-        call
-        for call in calls
-        if shown.get(call.account) and set(call.fields.values()) <= shown.keys()
-    ]
+def get_client_type(call: str) -> type[ServiceClient]:
+    """The client that makes ``call``, ``<service>.<call>``."""
+    service = registry.service_registry.get(call.partition(".")[0])
+    return inspect.signature(service.get_client, eval_str=True).return_annotation
 
 
-def get_shown_call(
-    call: schemas.AccountCall, account_name: str, shown: dict, context: list
-) -> dict:
-    """What the shell needs to draw ``call``: the values that it sends, by argument.
-    ``context`` is the part of the question that the call does not send."""
-    values = {name: shown[field] for name, field in call.fields.items()}
-    for name, field in call.fields.items():
-        if field in call.file_types and values[name]:
-            values[name] = ui.FileSummary.model_validate(values[name])
-    return to_jsonable_python(
-        {
-            "call": call.call,
-            "account": account_name,
-            "time": shown.get(call.time),
-            "fields": call.fields,
-            "values": values,
-            "context": context,
-        },
-        by_alias=True,
-    )
+async def fill_account_calls(calls: list[dict], values: dict) -> list[dict]:
+    """What each call of ``calls`` sends for the row with ``values``, its fields as
+    ``steps.read_record`` gives them. Each one gives ``call``, ``account``, the ID of its
+    account, ``arguments``, the value of each other argument, and ``fields`` as
+    ``list_account_calls`` gives it. A file is a ``ui.FileSummary``. An argument that its
+    template cannot fill is empty, because a form can hold half of the values.
+
+    A call on a listed row sends once for each row of the list that has an account. A row
+    that lists none yet sends once for each account that the row itself holds, because a
+    workflow makes one row for each account after the add."""
+    now = TemplateTime.now(UTC)
+    filled = []
+    for call in calls:
+        method = getattr(get_client_type(call["call"]), call["call"].partition(".")[2])
+        parameters = inspect.signature(method, eval_str=True).parameters
+        rows = [values]
+        if call["list"]:
+            listed = values.get(call["list"])
+            if not listed:
+                listed = []
+                for field in call["accounts"]:
+                    held = values.get(field.name)
+                    ids = (held or []) if field.many else [held]
+                    listed += [{call["account"]: account} for account in ids]
+            rows = [row | {call["link"]: values} for row in listed]
+        for row in rows:
+            if not row.get(call["account"]):
+                continue
+            given = {"record": row, "workflow": {}, "now": now}
+            arguments = {}
+            for name, value in call["arguments"].items():
+                annotation = parameters[name].annotation
+                try:
+                    argument = await steps.fill_argument(value, given, annotation=annotation)
+                except constants.TEMPLATE_ERRORS:
+                    argument = None
+                if not steps.has_value(argument):
+                    argument = None
+                elif annotation in (File, File | None):
+                    argument = ui.FileSummary.model_validate(argument)
+                arguments[name] = argument
+            filled.append(
+                {
+                    "call": call["call"],
+                    "account": row[call["account"]],
+                    "arguments": arguments,
+                    "fields": call["fields"],
+                }
+            )
+    return filled
+
+
+async def check_account_calls(calls: list[dict], values: dict) -> None:
+    """Refuse what a call of ``calls`` cannot send for the row with ``values``. The client
+    of the call refuses it in ``check_arguments``, with the error of its service."""
+    for sent in await fill_account_calls(calls, values):
+        client = get_client_type(sent["call"])
+        client.check_arguments(sent["call"].partition(".")[2], sent["arguments"])

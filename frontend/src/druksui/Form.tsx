@@ -9,7 +9,7 @@ import { ApiError, api } from '../api/client'
 import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
 import type {
-  Action, Block, Field, FileSummary, Menu as PageMenu, Operation, PageSnapshot,
+  Action, Block, Field, FileSummary, Menu as PageMenu, PageSnapshot,
 } from '../api/types'
 import { Menu } from '../components/Menu'
 import { MessageBar } from '../components/MessageBar'
@@ -17,6 +17,7 @@ import { LinkControl } from './LinkControl'
 import { Fields } from './Fields'
 import { isTyped, listInputs, startingValue } from './fieldValues'
 import {
+  address,
   hrefForLink,
   isOutbound,
   isServerHref,
@@ -733,29 +734,6 @@ export function useAction(fields: Field[] = [], {
     back: () => setAsked(null),
     asked,
   }
-}
-
-// The operation's path parameters come out of the payload; everything left is
-// the JSON body. A path the payload cannot fill is named rather than sent.
-function address(
-  target: Operation,
-  payload: Payload,
-): { path: string; body: Payload; missing: string[] } {
-  const body = { ...payload }
-  const missing: string[] = []
-  const path = target.path.replace(
-    /\{([a-zA-Z_][a-zA-Z0-9_]*)(:path)?\}/g,
-    (_whole, name: string) => {
-      const value = body[name]
-      delete body[name]
-      if (value === undefined || value === null || value === '') {
-        missing.push(name)
-        return ''
-      }
-      return encodeURIComponent(String(value))
-    },
-  )
-  return { path, body, missing }
 }
 
 // Pydantic embeds the submitted input in many of its messages, so the server's

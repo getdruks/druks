@@ -1603,15 +1603,6 @@ workflows:
           text: "{{ record.caption }}"
           file: "{{ record.file }}"
           cover: "{{ record.cover }}"
-  - name: publish_with_tags
-    record: Placement
-    steps:
-      - name: publish
-        call: instagram.publish_post
-        with:
-          account: "{{ record.account }}"
-          text: "{{ record.body }} #news"
-          file: "{{ record.cover }}"
   - name: review_post
     record: Placement
     steps:
@@ -8363,20 +8354,12 @@ async def test_an_approval_shows_the_post_for_the_account_of_the_row(
     await wait_for_the_end(runtime.engine, run_id)
 
     facts, *body, movie, picture = ask["context"]
-    assert ask["account_calls"] == [
-        {
-            "call": f"{service}.publish_post",
-            "account": "studio",
-            "time": "2027-01-05T09:00:00Z",
-            "fields": {"text": text_field, "file": "file", "cover": "cover"},
-            "values": {
-                "text": text,
-                "file": ui.FileSummary.model_validate(video).model_dump(by_alias=True),
-                "cover": ui.FileSummary.model_validate(cover).model_dump(by_alias=True),
-            },
-            "context": [facts],
-        }
-    ]
+    # The posts show the text and the files, so their context keeps only the other values.
+    assert ask["account_calls"] == {
+        "operation": "preview_copy",
+        "arguments": {"row_id": row.id},
+        "context": [facts],
+    }
     assert movie["url"] == video.url
     assert picture["url"] == cover.url
     if text_field == "caption":
@@ -8410,7 +8393,7 @@ async def test_an_approval_fails_before_it_asks_when_one_network_refuses_the_fil
     assert run.state == RunState.FAILED
     assert run.failure == (
         "The step 'approve' cannot ask for approval. The file has type 'image/png'. "
-        "Instagram takes image/jpeg, video/mp4, video/quicktime."
+        "Give Instagram a picture (image/jpeg) or a video (MP4 or MOV)."
     )
     assert not await list_asked(runtime.engine, run.id, 0)
 
@@ -8428,7 +8411,6 @@ async def test_an_approval_shows_the_name_of_an_account_from_its_checkpoint(runt
     _, ask = await wait_for_the_ask(runtime.engine, run_id)
 
     assert ui.Stack.from_context(ask["context"]).to_markdown() == "- **Account**: studio"
-    assert "account_calls" not in ask
     # A replay reads the names from the checkpoint, so they stay when the install changes.
     steps = await get_dbos_client().list_workflow_steps_async(run_id)
     outputs = {step["function_name"]: step["output"] for step in steps}

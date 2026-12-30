@@ -12,8 +12,7 @@ import { FoldedText } from './FoldedText'
 import { LinkControl } from './LinkControl'
 import { MarkdownEditor } from './MarkdownEditor'
 import { isOutbound, PagesContext } from './pages'
-import { POSTS } from './posts'
-import { PostTabs } from './PostTabs'
+import { PostCard } from './PostTabs'
 import { FileLink, Files, fileSize, Image, Video } from './RunBlocks'
 
 type FieldLayout = Extract<Block, { block: 'form' }>['layout'] | 'add'
@@ -40,7 +39,6 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   const isInPlace = layout === 'inplace'
   const isAdd = props.layout === 'add'
   const { accountCalls } = useContext(PagesContext)
-  const posts = accountCalls?.filter(({ call, fields }) => POSTS[call] && fields.text) ?? []
   const controls: ReactNode[] = []
   const sharedEntries: ReactNode[] = []
   let sharedIndex = -1
@@ -129,7 +127,6 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
           resets={resets[field.name]}
           isTitle={layout === 'prose' && index === 0}
           layout={layout}
-          isCover={isAdd && posts.some((post) => post.fields.cover === field.name)}
         />
         {field.helpText && (
           <div className="dui-field-help dim" id={help}>
@@ -151,7 +148,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
           {title && <h3 className="dui-card-title" id={form}>{title}</h3>}
           {controls}
         </section>
-        {posts.length > 0 && <PostTabs posts={posts} fields={fields} values={props.values} />}
+        {accountCalls && <PostCard source={accountCalls} values={props.values} />}
       </>
     )
   }
@@ -263,7 +260,6 @@ function Input({
   resets,
   isTitle,
   layout,
-  isCover,
 }: {
   field: Field
   id: string
@@ -275,7 +271,6 @@ function Input({
   resets?: string
   isTitle: boolean
   layout?: FieldLayout
-  isCover?: boolean
 }) {
   const picker = useRef<HTMLInputElement>(null)
   const timeZone = useTimezone()
@@ -517,7 +512,7 @@ function Input({
                 <span className="dim">{fileSize(file.size)}</span>
               </div>
             </>
-          ) : <span className="dim">{isCover ? 'Only for a video' : 'No file'}</span>}
+          ) : <span className="dim">No file</span>}
           <label className="druks-action-link">
             <input
               {...shared}

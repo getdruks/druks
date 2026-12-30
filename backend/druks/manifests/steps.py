@@ -75,7 +75,7 @@ from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import autocommit_session, bound_session, step_session
 from druks.events.models import Event
-from druks.exceptions import PermissionDenied
+from druks.exceptions import DruksError, PermissionDenied
 from druks.files import File
 from druks.files.exceptions import FileError
 from druks.files.models import FileRecord
@@ -99,13 +99,7 @@ from druks.webhooks import WebhookEvent
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 
-from . import actions, constants, pages, python_types, schemas, spec
-from .account_calls import (
-    get_refused_files,
-    get_shown_call,
-    list_account_calls,
-    list_shown_calls,
-)
+from . import account_calls, actions, constants, pages, python_types, schemas, spec
 from .check import get_field_reads, is_cron
 from .contracts import ManifestOutput, StoredFile
 from .datastructures import NoBox
@@ -290,7 +284,7 @@ def declare_steps(
     ]
     column_names = {field.name for field in columns}
     approvals = {field.name: field for field in columns if field.type == "approval"}
-    calls = list_account_calls(record, workflows) if approvals else []
+    calls = account_calls.list_account_calls(record, workflows, records) if approvals else []
     field_inputs = [entry for entry in workflow.inputs if entry.name in column_names]
     link_keys = {
         field.name: records[field.type].key_field.name for field in columns if field.type in records
@@ -602,7 +596,9 @@ def declare_steps(
                 result = None
                 given = await getattr(self, f"step.{workflow_step.name}.read")(values)
                 if given:
-                    shown = get_shown_values(workflow_step, given, set(link_keys))
+                    shown = {
+                        name: read_value(name, given, set(link_keys)) for name in workflow_step.ask
+                    }
                     other_values, editable_fields = asked[workflow_step.name]
                     # A run that parked before a checkpoint kept the names has none, and
                     # shows the IDs.
@@ -643,19 +639,21 @@ def declare_steps(
                         request["covered_values"] = record.get_covered_values(
                             approvals[workflow_step.approves], shown
                         )
-                        shown_calls = []
-                        for call in list_shown_calls(calls, shown):
-                            names = accounts.get(record_holders[call.account], {})
-                            sent = call.fields.values()
+                        # A run that parked before a checkpoint kept the ID has none.
+                        if row_id := given.get("row_id"):
+                            sent = {
+                                name
+                                for call in calls
+                                for names in call["fields"].values()
+                                for name in names
+                            }
                             details = [each for each in other_values if each[0] not in sent]
                             _, context = get_asked(details, shown, records, accounts)
-                            # A run that parked before a checkpoint kept the names has no name.
-                            if account_name := names.get(str(shown[call.account])):
-                                shown_calls.append(
-                                    get_shown_call(call, account_name, shown, context)
-                                )
-                        if shown_calls:
-                            request["account_calls"] = shown_calls
+                            request["account_calls"] = {
+                                "operation": actions.get_record_operation("preview", record),
+                                "arguments": {"row_id": row_id},
+                                "context": to_jsonable_python(context, by_alias=True),
+                            }
                     gate = AskReply
                     if workflow_step.request_changes:
                         gate = druks.workflows.AskReplyWithNote
@@ -845,7 +843,7 @@ def declare_step(
     record: spec.Record | None,
     columns: list[spec.Field],
     asked_values: list[tuple[str, spec.Entry]],
-    calls: list[schemas.AccountCall],
+    calls: list[dict],
     editable_fields: dict[str, spec.Field],
     link_keys: dict[str, str],
     records: dict[str, spec.Record],
@@ -929,7 +927,8 @@ def declare_step(
 
     A step with ``ask`` has the method ``step.<name>.read``. The body asks the person
     with what the method returns. With ``approves``, the read fails the run when a call
-    that the question shows does not take its file. ``step.<name>.write`` saves the
+    for an account of the row cannot send what the row holds, as
+    ``account_calls.check_account_calls`` says. ``step.<name>.write`` saves the
     approval of those values after Approve, with each text that the person changed.
 
     A step with ``uses`` runs ``step_file``, its Step file, as a step with the ``run`` or
@@ -1166,14 +1165,16 @@ def declare_step(
                     slug: await services[slug].list_granted_accounts()
                     for slug in sorted(asked_types & set(services))
                 }
-        if given and workflow_step.approves:
-            shown = get_shown_values(workflow_step, given, link_names)
-            for call in list_shown_calls(calls, shown):
-                if refused := get_refused_files(call, shown):
-                    raise FatalError(
-                        f"The step '{workflow_step.name}' cannot ask for approval. "
-                        f"{' '.join(refused.values())}"
-                    )
+                if workflow_step.approves and calls:
+                    # The shell reads what each call sends for this row.
+                    given["row_id"] = (await self.subject).id
+        if given and workflow_step.approves and calls:
+            try:
+                await account_calls.check_account_calls(calls, given["record"])
+            except DruksError as error:
+                raise FatalError(
+                    f"The step '{workflow_step.name}' cannot ask for approval. {error}"
+                ) from error
         return given
 
     async def is_true(key: str, text: str, given: dict) -> bool:
@@ -1566,18 +1567,17 @@ def declare_step(
                 arguments[name] = filled
                 if annotation is inspect.Parameter.empty:
                     continue
-                plain_type = python_types.get_plain_type(annotation)
-                is_file = plain_type in (File, File | None)
+                is_file = annotation in (File, File | None)
                 expected = annotation
 
                 if is_file:
-                    expected = StoredFile if plain_type is File else StoredFile | None
+                    expected = StoredFile if annotation is File else StoredFile | None
                 try:
                     checked = pydantic.TypeAdapter(expected).validate_python(filled, strict=True)
                 except pydantic.ValidationError as error:
                     raise FatalError(
                         f"{failure} gave {filled!r} for '{name}'. {workflow_step.call} takes "
-                        f"{inspect.formatannotation(plain_type)} for this argument. Correct 'with'."
+                        f"{inspect.formatannotation(annotation)} for this argument. Correct 'with'."
                     ) from error
                 if is_file and checked:
                     file_ids[name] = checked.id
@@ -2318,10 +2318,6 @@ def read_value(name: str, given: dict, link_names: set[str]):
     for part in path:
         value = value.get(part) if type(value) is dict else None
     return value
-
-
-def get_shown_values(workflow_step: spec.WorkflowStep, given: dict, link_names: set[str]) -> dict:
-    return {name: read_value(name, given, link_names) for name in workflow_step.ask}
 
 
 def get_asked(
@@ -3282,14 +3278,11 @@ async def write_fields(
     failure: str,
 ) -> dict[tuple[str, int], set[str]]:
     """Write ``fields`` to the row of ``record`` with the id ``row_id``, and give the rows
-    that the write changed, as ``actions.update_columns`` does. A value that the row refuses
+    that the write changed, as ``actions.update_row`` does. A value that the row refuses
     fails the run, and the reason starts with ``failure``."""
     try:
-        columns = await actions.get_row_columns(
-            session, module, record, records, values=fields, guest=None
-        )
-        return await actions.update_columns(
-            session, module, workflows, record, records, row_id=row_id, columns=columns
+        return await actions.update_row(
+            session, module, workflows, record, records, row_id=row_id, values=fields, guest=None
         )
     except HTTPException as error:
         raise FatalError(f"{failure} wrote no field: {error.detail}") from error

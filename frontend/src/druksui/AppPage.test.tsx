@@ -32,7 +32,10 @@ const ROSTER = [
     hasFrontend: false,
     hasAppFile: false,
     navigation: [['/field_notes', 'notes']],
-    operations: [{ id: 'write_note', method: 'POST', path: '/api/field_notes/notes' }],
+    operations: [
+      { id: 'write_note', method: 'POST', path: '/api/field_notes/notes' },
+      { id: 'preview_note', method: 'POST', path: '/api/field_notes/notes/preview' },
+    ],
     pages: [
       {
         name: 'notes',
@@ -198,30 +201,26 @@ describe('the header of a page with an in-place form', () => {
 
 describe('the post preview on an add page', () => {
   const field = { helpText: '', isRequired: false }
-  const call = { fields: { text: 'body', file: 'clip', cover: 'poster' }, time: 'planned_at' }
+  const fields = { text: ['body'], file: ['clip'], cover: ['poster'] }
+  const facebook = {
+    call: 'facebook_pages.publish_post', account: 'Druks', fields,
+    values: { text: 'One price\n\n', file: null, cover: null },
+  }
+  const instagram = { ...facebook, call: 'instagram.publish_post', account: 'druks.ai' }
   const page = {
     ...NOTES,
     title: 'Add post',
-    accountCalls: [
-      { ...call, call: 'facebook_pages.publish_post', account: 'pages' },
-      { ...call, call: 'facebook_pages.send_private_reply', account: 'pages' },
-      { ...call, call: 'instagram.publish_post', account: 'profiles' },
-    ],
+    accountCalls: {
+      operation: 'preview_note',
+      arguments: {},
+      calls: ['facebook_pages.publish_post', 'facebook_pages.send_private_reply', 'instagram.publish_post'],
+    },
     blocks: [{
       block: 'form', title: '', description: '', submit: 'button', layout: 'inplace', extraActions: [],
       fields: [
         { ...field, field: 'text_area', label: 'Text', name: 'body', value: '', placeholder: '', rows: 4 },
         { ...field, field: 'upload', label: 'File', name: 'clip', accept: '' },
         { ...field, field: 'upload', label: 'Cover', name: 'poster', accept: '' },
-        {
-          ...field, field: 'multi_select', label: 'Facebook Pages', name: 'pages', value: [],
-          options: [{ value: '1', label: 'Druks' }],
-        },
-        {
-          ...field, field: 'multi_select', label: 'Instagram', name: 'profiles', value: [],
-          options: [{ value: '1', label: 'druks.ai' }, { value: '2', label: 'getdruks' }],
-        },
-        { ...field, field: 'date_time', label: 'Planned at', name: 'planned_at', value: null },
       ],
       action: {
         block: 'action', label: 'Add post', operation: 'write_note', arguments: {}, fields: [],
@@ -231,73 +230,75 @@ describe('the post preview on an add page', () => {
     }],
   } satisfies PageSnapshot
 
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    callOperation.mockReset()
+  })
 
-  it('asks for an account until the person picks one', async () => {
+  it('asks for an account until Druks gives a post', async () => {
+    callOperation.mockResolvedValue([])
     renderAt('/field_notes/notes/new', 'new_note', page)
     await screen.findByText('Pick an account to see the post.')
     expect(screen.queryByRole('tablist')).toBeNull()
   })
 
-  it('uses the selected Page when the post goes to one account', async () => {
+  it('shows no preview when the shell draws none of the calls', async () => {
     renderAt('/field_notes/notes/new', 'new_note', {
       ...page,
-      accountCalls: [{ call: 'facebook_pages.publish_post', account: 'page', fields: { text: 'message' }, time: null }],
-      blocks: [{
-        ...page.blocks[0]!,
-        fields: [
-          { ...field, field: 'text', label: 'Text', name: 'message', value: 'Hello', placeholder: '' },
-          {
-            ...field, field: 'select', label: 'Page', name: 'page', value: '1',
-            options: [{ value: '1', label: 'North' }, { value: '2', label: 'South' }],
-          },
-        ],
-      }],
+      accountCalls: { ...page.accountCalls, calls: ['facebook_pages.send_private_reply'] },
     })
-    fireEvent.change(await screen.findByRole('combobox'), { target: { value: '2' } })
-    expect(screen.getByRole('tab').textContent).toBe('Facebook · South')
-    expect(within(screen.getByRole('article')).getByText('Hello')).toBeTruthy()
+    await screen.findByLabelText('Text')
+    expect(screen.queryByText('Preview')).toBeNull()
+    expect(callOperation).not.toHaveBeenCalled()
   })
 
-  it('keeps the open account until the person removes it, then opens the first in form order', async () => {
+  it('sends the values of the form and draws the post that Druks fills for each account', async () => {
+    callOperation.mockResolvedValue([facebook, instagram])
     renderAt('/field_notes/notes/new', 'new_note', page)
-    const last = await screen.findByRole('checkbox', { name: 'getdruks' })
-    fireEvent.click(last)
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Druks' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'druks.ai' }))
-    expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Instagram · getdruks')
-    fireEvent.click(last)
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+    fireEvent.change(await screen.findByLabelText('Text'), { target: { value: 'One price' } })
+    fireEvent.change(screen.getByLabelText('File'), {
+      target: { files: [new File(['photo'], 'photo.jpg', { type: 'image/jpeg' })] },
+    })
+
+    await waitFor(() => expect(callOperation).toHaveBeenLastCalledWith(
+      'POST', '/api/field_notes/notes/preview', expect.objectContaining({ body: 'One price' }),
+    ))
+    expect(callOperation.mock.lastCall?.[2]).not.toHaveProperty('clip')
+    expect((await screen.findAllByRole('tab')).map((tab) => tab.textContent)).toEqual([
       'Facebook · Druks', 'Instagram · druks.ai',
     ])
-    fireEvent.click(last)
+    expect(within(screen.getByRole('article')).getByText('One price')).toBeTruthy()
+  })
+
+  it('keeps the open account while Druks gives its post, then opens the first', async () => {
+    callOperation.mockResolvedValue([facebook, instagram])
+    renderAt('/field_notes/notes/new', 'new_note', page)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Instagram · druks.ai' }))
+    fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'One price' } })
+    await waitFor(() => expect(callOperation).toHaveBeenLastCalledWith(
+      'POST', '/api/field_notes/notes/preview', expect.objectContaining({ body: 'One price' }),
+    ))
+    expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Instagram · druks.ai')
+
+    callOperation.mockResolvedValue([facebook])
+    fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'Two prices' } })
+    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(1))
     expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Facebook · Druks')
   })
 
   it('moves focus and changes the network with the arrow keys', async () => {
+    callOperation.mockResolvedValue([facebook, instagram])
     renderAt('/field_notes/notes/new', 'new_note', page)
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Druks' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'druks.ai' }))
-    const facebook = screen.getByRole('tab', { name: 'Facebook · Druks' })
-    const instagram = screen.getByRole('tab', { name: 'Instagram · druks.ai' })
-    facebook.focus()
-    fireEvent.keyDown(facebook, { key: 'ArrowRight' })
-    expect(document.activeElement).toBe(instagram)
+    const facebookTab = await screen.findByRole('tab', { name: 'Facebook · Druks' })
+    const instagramTab = screen.getByRole('tab', { name: 'Instagram · druks.ai' })
+    facebookTab.focus()
+    fireEvent.keyDown(facebookTab, { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(instagramTab)
     expect(screen.getByRole('tabpanel', { name: 'Instagram · druks.ai' })).toBeTruthy()
     expect(screen.getByRole('article', { name: 'Preview of the Instagram post' })).toBeTruthy()
-    fireEvent.keyDown(instagram, { key: 'ArrowLeft' })
-    expect(document.activeElement).toBe(facebook)
-    expect(screen.getByRole('tab', { selected: true })).toBe(facebook)
-  })
-
-  it('shows the text and the planned time as the person types', async () => {
-    renderAt('/field_notes/notes/new', 'new_note', page)
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Druks' }))
-    fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'One price' } })
-    fireEvent.change(screen.getByLabelText('Planned at'), { target: { value: '2027-01-05T09:00' } })
-    const preview = within(screen.getByRole('article'))
-    expect(preview.getByText('One price')).toBeTruthy()
-    expect(preview.getByText('5 January at 09:00')).toBeTruthy()
+    fireEvent.keyDown(instagramTab, { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(facebookTab)
+    expect(screen.getByRole('tab', { selected: true })).toBe(facebookTab)
   })
 
   it('shows the picked picture before upload and uses the cover only for a video', async () => {
@@ -305,15 +306,13 @@ describe('the post preview on an add page', () => {
       static createObjectURL = vi.fn((file: File) => `blob:${file.name}`)
       static revokeObjectURL = vi.fn()
     })
+    callOperation.mockResolvedValue([facebook])
     const { unmount } = renderAt('/field_notes/notes/new', 'new_note', page)
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Druks' }))
-    expect(screen.getByText('Only for a video')).toBeTruthy()
-    expect(screen.getByText('No file')).toBeTruthy()
+    const preview = within(await screen.findByRole('article'))
     const cover = new File(['cover'], 'cover.jpg', { type: 'image/jpeg' })
     const picture = new File(['photo'], 'photo.jpg', { type: 'image/jpeg' })
     const video = new File(['clip'], 'clip.mp4', { type: 'video/mp4' })
     fireEvent.change(screen.getByLabelText('Cover'), { target: { files: [cover] } })
-    const preview = within(screen.getByRole('article'))
     expect(preview.queryByRole('img')).toBeNull()
     fireEvent.change(screen.getByLabelText('File'), { target: { files: [picture] } })
     expect(preview.getByRole('img').getAttribute('src')).toBe('blob:photo.jpg')
