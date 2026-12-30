@@ -2653,7 +2653,7 @@ async def test_the_add_form_of_a_record_whose_key_is_a_sign_in_lists_the_sign_in
     assert [option["value"] for option in other["options"]] == ["bo@example.com"]
     assert (none["options"], none["helpText"]) == (
         [],
-        "You have no sign-in to Gmail yet. Connect one below.",
+        "You have no sign-in to Gmail yet. Connect one on this page.",
     )
     assert read_links(pages[2]) == [
         ("Connect a Gmail sign-in", "/api/oauth/gmail/connect?next=/mail_form")
@@ -6117,7 +6117,7 @@ async def test_the_list_opens_the_package_page_at_the_add_path(
     assert page["title"] == "Draft a plan"
 
 
-WORKFLOW_CARDS = """
+HOME_WORKFLOWS = """
   - name: stock_shelves
     label: Stock now
     runs:
@@ -6153,12 +6153,6 @@ WORKFLOW_CARDS = """
 """
 
 
-def read_workflow_cards(page):
-    """Each card of the section "Workflows" of ``page``, by its title."""
-    section = next(block for block in page["blocks"] if block.get("name") == "workflows")
-    return {block["title"]: block for block in section["blocks"] if block["block"] == "card"}
-
-
 async def test_one_list_keeps_overview_for_a_workflow_that_starts_without_a_record(
     manifests, declared_services, druks_db
 ):
@@ -6170,8 +6164,63 @@ async def test_one_list_keeps_overview_for_a_workflow_that_starts_without_a_reco
         home = (await client.get("/api/one_shelf/pages")).json()
 
     assert [(page.route, page.label) for page in pages] == [("/", "Overview"), ("/shelf", "Shelfs")]
-    [form] = read_workflow_cards(home)["Count shelves"]["blocks"]
-    assert form["action"]["operation"] == "start_count_shelves"
+    [start] = home["controls"]
+    assert start["operation"] == "start_count_shelves"
+
+
+async def test_overview_lists_the_five_newest_runs_of_the_workflows_that_start_without_a_record(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "stock_runs", SHELVES + HOME_WORKFLOWS)
+    bo = await Account.get_or_create(druks_db, "bo@example.com")
+    stock = "stock_runs.stock_shelves"
+    await seed_run(druks_db, kind=stock)
+    runs = [
+        await seed_run(druks_db, kind=stock, state="finished"),
+        await seed_run(druks_db, kind=stock, state="failed"),
+        await seed_run(druks_db, kind=stock, state="cancelled"),
+        await seed_question(druks_db, "stock_runs.nest_shelves", None, bo),
+        await seed_run(druks_db, kind=stock),
+    ]
+    book = await add_row(druks_db, records.Book, {"title": "one"})
+    row = await druks_db.get(records.Book, book)
+    await seed_run(druks_db, kind="stock_runs.read_book", subject=row)
+
+    async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
+        page = (await client.get("/api/stock_runs/pages")).json()
+
+    recent = next(block for block in page["blocks"] if block.get("name") == "recent")
+    [table] = recent["blocks"]
+    assert recent["title"] == "Recent"
+    cells = [row["cells"] for row in table["rows"]]
+    assert [(name["text"], state["label"]) for name, state, *_ in cells] == [
+        ("Stock now", "Working"),
+        ("Nest shelves", "Waits for an answer"),
+        ("Stock now", "Cancelled"),
+        ("Stock now", "Failed"),
+        ("Stock now", "Finished"),
+    ]
+    assert [row[-1] for row in read_cells(table)] == [
+        ("Open", f"/runs/{run.id}") for run in reversed(runs)
+    ]
+
+
+async def test_overview_puts_more_than_two_starts_in_a_menu(manifests, declared_services, druks_db):
+    third = """
+  - name: sweep_floor
+    runs: {onDemand: true}
+    steps:
+      - {name: sweep, run: "true"}
+"""
+    await load_records(manifests, druks_db, "stock_menu", SHELVES + HOME_WORKFLOWS + third)
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/stock_menu/pages")).json()
+
+    [menu] = page["controls"]
+    assert (menu["block"], menu["label"]) == ("menu", "Start")
+    labels = [start["label"] for start in menu["controls"]]
+    assert labels == ["Count shelves", "Stock now", "Sweep floor"]
 
 
 COPY_REVIEW = (
@@ -6226,7 +6275,7 @@ async def test_the_dock_refreshes_overview_and_only_the_page_of_a_row_that_shows
 async def test_overview_shows_each_question_without_a_record_that_the_dock_counts(
     manifests, declared_services, druks_db
 ):
-    await load_records(manifests, druks_db, "stock_review", "workflows:" + WORKFLOW_CARDS)
+    await load_records(manifests, druks_db, "stock_review", "workflows:" + HOME_WORKFLOWS)
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     bo = await Account.get_or_create(druks_db, "bo@example.com")
     first = await seed_question(druks_db, "stock_review.stock_shelves", None, ana)
@@ -6400,7 +6449,7 @@ async def test_overview_shows_no_line_under_the_title_when_work_stops_without_a_
 
 async def add_failed_mailbox(manifests, session, name):
     """Ana's workflow failed on Bo's mailbox. Only Bo can see the row."""
-    records = await load_records(manifests, session, name, MAILBOXES + WORKFLOW_CARDS)
+    records = await load_records(manifests, session, name, MAILBOXES + HOME_WORKFLOWS)
     ana = await Account.get_or_create(session, "ana@example.com")
     bo = await Account.get_or_create(session, "bo@example.com")
     sign_in = await sign_in_to_gmail(session, bo, "bo@example.com")
@@ -6750,11 +6799,11 @@ async def test_a_list_puts_the_callers_questions_then_failures_before_the_cutoff
     assert [row[0][0] for row in bo_rows[:4]] == ["third", "fifth", "fourth", "post-99"]
 
 
-async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_demand(
+async def test_the_home_page_starts_each_workflow_with_no_record_that_runs_on_demand(
     manifests, declared_services, druks_db
 ):
     await load_records(
-        manifests, druks_db, "home_starts", "navigation: [Shelf, Book]\n" + SHELVES + WORKFLOW_CARDS
+        manifests, druks_db, "home_starts", "navigation: [Shelf, Book]\n" + SHELVES + HOME_WORKFLOWS
     )
     run = await seed_run(druks_db, kind="home_starts.stock_shelves")
 
@@ -6762,20 +6811,15 @@ async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_dem
         page = (await client.get("/api/home_starts/pages")).json()
 
     assert page["title"] == "Overview"
-    overview, workflows = page["blocks"]
-    assert overview["blocks"] == [{"block": "text", "text": "Nothing waits for you."}]
-    assert workflows["name"] == "workflows"
-    cards = read_workflow_cards(page)
-    assert list(cards) == ["Count shelves", "Stock now", "Nest shelves"]
-    # The page of the run and Chat name the workflow as its card does.
+    attention, _, note = page["blocks"]
+    assert attention["blocks"] == [{"block": "text", "text": "Nothing waits for you."}]
+    count, stock = page["controls"]
+    assert (count["label"], count["tone"]) == ("Count shelves", "primary")
+    assert (stock["label"], stock["tone"]) == ("Stock now", "default")
+    assert (stock["operation"], stock["arguments"]) == ("start_stock_shelves", {})
+    # The page of the run and Chat name the workflow as its button does.
     assert run.label == "Stock now"
-    [form] = cards["Stock now"]["blocks"]
-    assert form["action"] == {
-        **form["action"],
-        "label": "Stock now",
-        "operation": "start_stock_shelves",
-    }
-    floor, crates, _ = form["fields"]
+    floor, crates, _ = stock["fields"]
     assert (floor["field"], floor["value"], floor["isRequired"]) == ("text", "ground", True)
     assert (crates["field"], crates["isMany"], crates["maxRows"], crates["value"]) == (
         "rows",
@@ -6783,18 +6827,16 @@ async def test_the_home_page_lists_each_workflow_with_no_record_that_runs_on_dem
         3,
         [{"size": 2, "note": None}],
     )
-    [nested] = cards["Nest shelves"]["blocks"]
-    assert nested == {
-        **nested,
+    assert note == {
         "block": "text",
-        "text": "Start it from Chat: a form cannot hold its inputs.",
+        "text": "Start Nest shelves from Chat: a form cannot hold its inputs.",
     }
 
 
 async def test_a_start_from_the_rows_of_a_form_gives_the_workflow_its_rows(
     manifests, declared_services, druks_db, monkeypatch
 ):
-    await load_records(manifests, druks_db, "rows_start", SHELVES + WORKFLOW_CARDS)
+    await load_records(manifests, druks_db, "rows_start", SHELVES + HOME_WORKFLOWS)
     started = []
 
     async def start(inputs, subject=None):
@@ -6975,6 +7017,8 @@ async def test_the_newest_run_of_a_workflow_is_the_newest_that_the_caller_may_se
 
     for_ana = await Run.list_latest_for_workflows(druks_db, ["mail_latest.sort_mail"], ana, limit=1)
     for_bo = await Run.list_latest_for_workflows(druks_db, ["mail_latest.sort_mail"], bo, limit=1)
+    [recent] = await Run.list_recent(druks_db, ["mail_latest.sort_mail"], bo, limit=1)
 
     assert [run.id for run in for_ana["mail_latest.sort_mail"]] == [owned.id]
     assert [run.id for run in for_bo["mail_latest.sort_mail"]] == [shared.id]
+    assert recent.id == shared.id

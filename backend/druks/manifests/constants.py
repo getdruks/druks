@@ -2,6 +2,9 @@ import re
 
 from jinja2 import TemplateError
 
+from druks.durable.enums import RunState
+from druks.ui.constants import FAILED, WORKING
+
 # A save and a remove each check the folder and then change it, so one runs at a time.
 FOLDER_LOCK = "manifests"
 # A length or a count that Postgres and Python both hold.
@@ -84,3 +87,15 @@ LINE_LENGTH = 80
 # A value that is one web address, which can be the address of a Markdown link as it is.
 # Markdown takes an escape in a bare address as part of the address.
 WEB_ADDRESS = re.compile(r"https?://[^\s<>()\\]+")
+# How many runs the list "Recent" of Overview shows.
+RECENT_RUNS = 5
+# The word and the tone of a run in that list, by its state.
+RECENT_STATES = {
+    RunState.SCHEDULED: (WORKING, "active"),
+    RunState.RUNNING: (WORKING, "active"),
+    RunState.PARKED: ("Waits for an answer", "warning"),
+    RunState.FINISHED: ("Finished", "neutral"),
+    RunState.FAILED: (FAILED, "danger"),
+    RunState.ORPHANED: (FAILED, "danger"),
+    RunState.CANCELLED: ("Cancelled", "neutral"),
+}

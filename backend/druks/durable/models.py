@@ -623,6 +623,20 @@ class Run(Base):
         return runs
 
     @classmethod
+    async def list_recent(
+        cls, session: AsyncSession, workflows: Sequence[str], account: Account | None, limit: int
+    ) -> list["Run"]:
+        """The ``limit`` newest runs of all ``workflows`` together that ``account`` may see,
+        newest first."""
+        statement = (
+            select(cls)
+            .where(cls.kind.in_(workflows), cls.is_visible_to(account))
+            .order_by(cls.created_at.desc(), cls.id.desc())
+            .limit(limit)
+        )
+        return list(await session.scalars(statement))
+
+    @classmethod
     async def list_latest_started_by(
         cls, session: AsyncSession, workflows: Sequence[str], account: Account
     ) -> dict[str, "Run"]:

@@ -245,9 +245,24 @@ async def get_workflow(
     [row] = await list_rows(session, account, [file])
     start = None
     operations = []
+    sign_in_services = registry.service_registry.list_sign_in_services()
     if is_loaded and manifest.runs.on_demand:
-        [card] = await pages.get_workflow_cards(module=None, workflows=[manifest], records={})
-        start = ui.Page("Start it", blocks=card.blocks)
+        # A Workflow file has no app, so it has no module and no records.
+        entries = actions.list_start_entries(manifest, records={})
+        if pages.holds_rows_in_a_row(entries):
+            block = ui.Text("Start it from Chat: a form cannot hold its inputs.")
+        else:
+            fields = [
+                await pages.get_form_field(
+                    module=None, entry=entry, records={}, services=sign_in_services
+                )
+                for entry in entries
+            ]
+            action = ui.Action(
+                label=manifest.get_start_label(), operation=actions.get_start_operation(manifest)
+            )
+            block = ui.Form(fields=fields, action=action)
+        start = ui.Page("Start it", blocks=[block])
         operations = [
             Operation(
                 id=actions.get_start_operation(manifest),
@@ -255,7 +270,6 @@ async def get_workflow(
                 path=f"/api/workflows/{name}/start",
             )
         ]
-    sign_in_services = registry.service_registry.list_sign_in_services()
     own_runs = await Run.list_latest_started_by(session, [name], account)
     last_inputs = None
     if manifest.inputs and (last_run := own_runs.get(name)):

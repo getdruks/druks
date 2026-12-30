@@ -1893,7 +1893,7 @@ page. For a record list, if the person who opens the app sees exactly one
 row, Druks opens that row instead. The list name in the path always opens
 the list.
 
-Above **Workflows**, **Needs you** lists the rows with a question for the
+On Overview, **Needs you** lists the rows with a question for the
 person who opens the app. It also lists each question for that person
 that has no row page. The longest wait comes first. The table shows the
 workflow label and the age of the question. **Review** opens the row.
@@ -2177,13 +2177,19 @@ no form, because a form cannot hold rows inside a row, and a form that leaves
 out a value would make an add that fails. A record with `saves` has no add, so
 its list has no form either.
 
-On Overview, a part "Workflows" holds each workflow of the file with no
-`record` that runs `onDemand`, in the order of the file. Each shows a form
-that starts it, with one field for each input, as the add form has. Each field
-starts with the `default` of its input. Its button is the `label` of the
-workflow, or "Start" and its name. A link lets you connect each sign-in
-that the form asks for. When the inputs hold rows inside a row, the part says
-"Start it from Chat: a form cannot hold its inputs." in place of the form.
+The header of Overview has a button for each workflow of the file with no
+`record` that runs `onDemand`, in the order of the file. For one workflow, the
+button shows its `label`, or "Start" and its name. For two, each button shows
+the `label` or the name in words. For more, **Start** opens a menu. A workflow
+with no inputs starts at once. For a workflow with inputs, a window opens with
+one field for each input, as the add form has. Each field starts with the
+`default` of its input. A link on the page lets you connect each sign-in that a
+window asks for. A workflow whose inputs hold rows inside a row has no button,
+and Overview says to start it from Chat.
+
+**Recent** lists the five newest starts of these workflows that the person can
+see. It shows the state and the time of each start. **Open** shows what the
+workflow did, also after it ended.
 
 When the `python` package of the file declares a page at `/`, that page is the
 home page instead. A page of the package at the path of a list, such as

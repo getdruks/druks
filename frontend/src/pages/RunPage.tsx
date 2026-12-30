@@ -36,14 +36,14 @@ export function RunPage({ id }: { id: string }) {
 
   if (query.error instanceof ApiError && query.error.status === 404)
     return (
-      <Page>
+      <Page inset>
         <p role="alert">This run does not exist or is no longer available.</p>
       </Page>
     )
   const gate = queryGate(query, { loadingMsg: 'loading run', errorMsg: `could not load run ${id}` })
-  if (gate || subjectPath) return <Page>{gate}</Page>
+  if (gate || subjectPath) return <Page inset>{gate}</Page>
   return (
-    <Page scroll="internal" className="ins page-subject">
+    <Page inset className="ins page-subject">
       <RunBlock
         run={data!.run}
         newest

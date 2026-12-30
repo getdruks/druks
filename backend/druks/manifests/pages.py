@@ -53,7 +53,8 @@ async def get_overview_page(app: type[App]) -> ui.Page:
     """Overview, the home page of an app with more than one entry in its column, or with
     a workflow that a person starts without a row. It shows questions for the caller, the
     rows whose work failed, the rows that come next in each list with a calendar, and
-    those workflows. The numbers of the app stand above them."""
+    the newest runs of those workflows. Its header has the buttons that start them. The
+    numbers of the app stand above it all."""
     manifest = app.manifest
     account = await Account.get_current(db_session())
     questions, failures = await get_overview_rows(app, account)
@@ -78,19 +79,53 @@ async def get_overview_page(app: type[App]) -> ui.Page:
     sections = [ui.Section(name="attention", blocks=blocks or [ui.Text("Nothing waits for you.")])]
     sections.extend(await list_calendar_sections(app, account))
 
-    workflows = manifest.overview_workflows
-    if workflows:
+    controls = []
+    if workflows := manifest.overview_workflows:
         module = sys.modules[f"{app.package}.manifest"]
         records = {record.name: record for record in manifest.records}
-        cards = await get_workflow_cards(module, workflows, records)
-        form_starts = list_form_starts(workflows, records)
-        start_entries = [entry for _, entries in form_starts for entry in entries]
         services = registry.service_registry.list_sign_in_services()
-        links = list_sign_in_links(app, start_entries, services)
-        sections.append(ui.Section(name="workflows", title="Workflows", blocks=[*cards, *links]))
+        form_starts = list_form_starts(workflows, records)
+        controls = await list_start_actions(module, form_starts, records, services)
+        if len(controls) > 2:
+            controls = [ui.Menu("Start", controls)]
+
+        # Activity lists only the work on a row, so these runs show here.
+        kinds = [f"{app.name}.{workflow.name}" for workflow in workflows]
+        rows = []
+        for run in await Run.list_recent(db_session(), kinds, account, constants.RECENT_RUNS):
+            word, tone = constants.RECENT_STATES[run.state]
+            link = ui.Link(url=f"/runs/{run.id}")
+            rows.append(
+                ui.TableRow(
+                    [
+                        ui.TextValue(run.label, link=link),
+                        ui.StatusValue(word, tone=tone),
+                        ui.TimeValue(run.created_at),
+                        ui.TextValue("Open", link=link),
+                    ]
+                )
+            )
+        if rows:
+            columns = [
+                ui.TableColumn(""),
+                ui.TableColumn("State"),
+                ui.TableColumn("Started"),
+                ui.TableColumn("", align="end"),
+            ]
+            table = ui.Table(columns=columns, rows=rows)
+            sections.append(ui.Section(name="recent", title="Recent", blocks=[table]))
+
+        for workflow in workflows:
+            if holds_rows_in_a_row(actions.list_start_entries(workflow, records)):
+                label = workflow.get_label()
+                sections.append(ui.Text(f"Start {label} from Chat: a form cannot hold its inputs."))
+        start_entries = [entry for _, entries in form_starts for entry in entries]
+        sections.extend(list_sign_in_links(app, start_entries, services))
     if metrics := await get_app_metrics(app, account):
         sections.insert(0, metrics)
-    return schemas.RefreshedPage("Overview", description=app.description, blocks=sections)
+    return schemas.RefreshedPage(
+        "Overview", description=app.description, controls=controls, blocks=sections
+    )
 
 
 async def get_app_metrics(app: type[App], account: Account | None) -> ui.Metrics | None:
@@ -606,38 +641,6 @@ def find_owner_link(
         return links[-1]
 
 
-async def get_workflow_cards(
-    module, workflows: Sequence[spec.AppWorkflow | spec.Workflow], records: dict
-) -> list[ui.Card]:
-    """A card for each of ``workflows``, a workflow with no record that runs
-    ``onDemand``. A card has the ``description`` of a Workflow file and a form that
-    starts it, with a field for each input, as ``get_form_field`` says. Its button is
-    the ``label`` of the workflow. A form cannot give rows inside a row, so the card
-    of a workflow whose start takes them says so.
-    ``module`` holds the tables of the records of an App file."""
-    services = registry.service_registry.list_sign_in_services()
-    cards = []
-    for workflow in workflows:
-        blocks = []
-        entries = actions.list_start_entries(workflow, records)
-        if holds_rows_in_a_row(entries):
-            blocks.append(ui.Text("Start it from Chat: a form cannot hold its inputs."))
-        else:
-            fields = [await get_form_field(module, entry, records, services) for entry in entries]
-            blocks.append(
-                ui.Form(
-                    fields=fields,
-                    action=ui.Action(
-                        label=workflow.get_start_label(),
-                        operation=actions.get_start_operation(workflow),
-                    ),
-                )
-            )
-        title = workflow.get_label()
-        cards.append(ui.Card(title=title, description=workflow.description or "", blocks=blocks))
-    return cards
-
-
 async def get_add_blocks(
     app: type[App],
     record: spec.Record,
@@ -854,7 +857,7 @@ async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField
     if not options:
         shared = {
             **shared,
-            "help_text": f"You have no sign-in to {service.title} yet. Connect one below.",
+            "help_text": f"You have no sign-in to {service.title} yet. Connect one on this page.",
         }
     return ui.SelectField(**shared, options=options, value=value)
 
@@ -1981,7 +1984,7 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
     arguments = {"row_id": str(row.id)}
     services = registry.service_registry.list_sign_in_services()
     form_starts = list_form_starts(manifest.list_start_workflows(record), records)
-    starts = await list_start_actions(module, record, form_starts, records, services, row)
+    starts = await list_start_actions(module, form_starts, records, services, row)
     start_entries = [entry for _, start_inputs in form_starts for entry in start_inputs]
     links = list_sign_in_links(app, [*start_entries, *entries], services)
     controls = []
@@ -2162,20 +2165,23 @@ async def list_edit_fields(
 
 async def list_start_actions(
     module,
-    record: spec.Record,
     form_starts: list[tuple[spec.AppWorkflow, list[BodyEntry]]],
     records: dict,
     services: dict,
-    row,
+    row=None,
 ) -> list[ui.Action]:
     """One action for each workflow of ``form_starts``, which ``list_form_starts``
-    gives for ``record``, to start it on ``row``.
+    gives, to start it on ``row``. A workflow with no record starts on no row.
     Each action shows the label of the workflow or its name in words. Only a
     single workflow with no label gets "Start" before its name.
     Each input has a field, as ``get_form_field`` says. An input named like a
     field takes the value of the row when the form leaves it empty. ``services`` gives
     each sign-in service by its slug."""
-    field_names = {field.name for field in record.fields}
+    field_names = set()
+    arguments = {}
+    if row:
+        field_names = {field.name for field in row.record.fields}
+        arguments = {"row_id": str(row.id)}
     starts = []
     for workflow, entries in form_starts:
         fields = []
@@ -2187,13 +2193,17 @@ async def list_start_actions(
         label = workflow.get_label()
         if len(form_starts) == 1:
             label = workflow.get_start_label()
+        # The first start is the main button of the header.
+        tone = "default"
+        if not starts:
+            tone = "primary"
         starts.append(
             ui.Action(
                 label=label,
                 operation=actions.get_start_operation(workflow),
-                arguments={"row_id": str(row.id)},
+                arguments=arguments,
                 fields=fields,
-                tone="primary",
+                tone=tone,
             )
         )
     return starts
