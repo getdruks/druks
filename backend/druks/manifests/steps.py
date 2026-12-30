@@ -88,6 +88,7 @@ from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import exceptions as service_errors
 from druks.services.base import Connection, ServiceField
+from druks.services.constants import NO_SIGN_IN_CLIENT
 from druks.services.github import Github
 from druks.services.github.exceptions import (
     GitHubOwnerUnknownError,
@@ -1243,7 +1244,7 @@ def declare_step(
                 for slug, sign_in in held.items():
                     handle = getattr(declarer, slug)
                     if not await handle.service.has_sign_in(session):
-                        reason = constants.NO_SIGN_IN_CLIENT.format(title=handle.service.title)
+                        reason = NO_SIGN_IN_CLIENT.format(title=handle.service.title)
                         raise FatalError(
                             f"The step '{workflow_step.name}' of the workflow '{self.kind}' "
                             f"did not run: {reason}"
@@ -2054,7 +2055,7 @@ async def find_user_sign_ins(
     for slug in sorted({entry.partition(".")[0] for entry in workflow_step.access}):
         service = getattr(app, slug).service
         if not await service.has_sign_in(session):
-            reason = constants.NO_SIGN_IN_CLIENT.format(title=service.title)
+            reason = NO_SIGN_IN_CLIENT.format(title=service.title)
             raise FatalError(f"{failure}: {reason}")
         connections = [
             Connection(service, row) for row in owned if row.audience == Audience.service(slug)

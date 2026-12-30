@@ -335,7 +335,13 @@ async def connect_mcp_server(
     access = await McpServer.get_access(session, name, current_account_id.get())
     if not access or not access.is_oauth:
         raise HTTPException(status_code=404, detail=f"MCP server {name!r} is not an OAuth server.")
-    if await oauth.list_connections(session, name) and access.identity_mode != identity_mode:
+    # A server that signs people in at its service uses no sign-in of its own, so an old one
+    # at the server does not say whose account agents use.
+    if (
+        not access.uses_service_sign_in
+        and access.identity_mode != identity_mode
+        and await oauth.list_connections(session, name)
+    ):
         raise HTTPException(
             status_code=409,
             detail=f"MCP server {name!r} already uses {access.identity_mode!r} identity.",

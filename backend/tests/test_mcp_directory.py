@@ -123,6 +123,25 @@ async def test_a_service_login_keeps_the_sign_in_at_the_service(tmp_path, druks_
         assert "/api/oauth/linear/connect" in connect.json()["authorizationUrl"]
 
 
+async def test_an_old_sign_in_at_the_server_does_not_block_the_one_at_its_service(
+    tmp_path, druks_db
+):
+    server = await McpServer.create(
+        druks_db, name="linear", url="https://mcp.linear.app/mcp", is_oauth=True
+    )
+    server.identity_mode = IdentityMode.SHARED
+    await VaultSecret.connect(
+        druks_db, Audience.mcp("linear"), account_id=None, refresh_token="rt", scopes=[]
+    )
+
+    with _client(tmp_path) as client:
+        connect = client.post(
+            "/api/mcp-servers/linear/connect", json={"identity_mode": IdentityMode.PER_USER}
+        )
+
+    assert "/api/oauth/linear/connect" in connect.json()["authorizationUrl"]
+
+
 async def test_member_connect_keeps_a_disabled_server_disabled(tmp_path, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")

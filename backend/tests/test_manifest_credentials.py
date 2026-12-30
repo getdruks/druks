@@ -24,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 NO_KEY = "The ledger holds no API key."
-NO_SIGN_IN = "Its connection holds no sign-in client."
+NO_SIGN_IN = "Its connection holds no sign-in client. An admin adds one in Settings → Connections."
 WATCHER = """
 apiVersion: druks/v1
 kind: Watcher
