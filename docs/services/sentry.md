@@ -56,7 +56,8 @@ with **Read** on **Organization** and **Read** on **Issue & Event**.
 3. Select **Sentry**, then **A new issue appears**.
 4. Add a step. For example, ask an agent to read the stack trace of the issue
    and open a ticket.
-5. Save the workflow and restart Druks.
+5. Save the workflow. Without [the apps box](/deployment#the-apps-box), restart
+   Druks.
 
 For each field of `sentry.issue_created` that a step reads, the editor adds an
 optional input.

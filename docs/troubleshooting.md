@@ -92,6 +92,10 @@ lacks the apps of the box. See [The apps box](#the-apps-box).
 
 ### The tables of an App file do not match the file
 
+This section is for an installation with no
+[apps box](deployment.md#the-apps-box). With an apps box, `druks apps install`
+changes the tables.
+
 `web` compares the tables of each enabled App file with the file when it
 starts, and changes no table. When they differ, `web` does not start:
 
@@ -336,7 +340,8 @@ the DBOS system state disappeared or why Druks uses the wrong database.
 
 When Druks starts, it cancels each live run of an App, Workflow or Watcher file
 whose workflow changed or went away since the run started. It cancels the run
-before DBOS can recover it. The failure of the run is "The file of the workflow
+before DBOS can recover it. With [the apps box](deployment.md#the-apps-box), an
+install cancels these runs too. The failure of the run is "The file of the workflow
 changed while it worked". Druks posts the cancel to the chat that started
 the run and updates the status message of the run. Start the workflow again.
 
@@ -459,7 +464,8 @@ See [The sign-in in a box](manifest-files.md#the-sign-in-in-a-box) and
 The Schedules page omits all watchers. Open **Studio → Watchers** as an admin.
 If the watcher says **Paused**, select its row and then **Resume**.
 If it says **Nothing takes its event**, name the event in the `saves` of a
-record or the `onEvent` of a workflow, or subscribe in Python. Restart Druks.
+record or the `onEvent` of a workflow, or subscribe in Python. Then restart Druks,
+or run `druks apps install` with [the apps box](deployment.md#the-apps-box).
 See [A Watcher file](manifest-files.md#a-watcher-file).
 
 ### A watcher polls nobody
