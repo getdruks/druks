@@ -1,9 +1,9 @@
 import type { RunState, RunSummary, SubjectStatus } from '../api/types'
 
-export const isActiveRun = (run: RunSummary) =>
+export const isActiveRun = (run: Pick<RunSummary | SubjectStatus, 'state'>) =>
   run.state === 'running' || run.state === 'parked' || run.state === 'scheduled'
 
-export function workState(status?: SubjectStatus) {
+export function workState(status?: Pick<SubjectStatus, 'state' | 'gate'>) {
   const state = status?.state
   if (!state || state === 'finished') return state
   if (status.gate) return 'waiting'

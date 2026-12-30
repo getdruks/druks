@@ -13,7 +13,9 @@ import { pageQueryKey } from './pages'
 
 vi.mock('../api/client', async (original) => ({
   ...(await original<typeof import('../api/client')>()),
-  api: { listApps: vi.fn(), readPage: vi.fn(), getGate: vi.fn(), answerGate: vi.fn(), artifact: vi.fn() },
+  api: {
+    listApps: vi.fn(), readPage: vi.fn(), getGate: vi.fn(), answerGate: vi.fn(), artifact: vi.fn(), getRun: vi.fn(),
+  },
 }))
 vi.mock('../api/sse', () => ({ useSSE: vi.fn() }))
 
@@ -133,6 +135,9 @@ it('does not report an answered decision as unavailable when its region rereads'
   expect(await screen.findByText('No decision is waiting.')).toBeTruthy()
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.getByRole('status').textContent).toBe('Answer sent for Delivery confirmation.')
+  // The page has no row, so the run that stays in the address is not a selection.
+  expect(new URLSearchParams(window.location.search).has('parkedAt')).toBe(false)
+  expect(api.getRun).not.toHaveBeenCalled()
 })
 
 it('does not report a decision as unavailable when its region rereads before the reply to the answer', async () => {
@@ -247,6 +252,14 @@ function openRow(
     const page = rowPage(path === '/post/1' ? 'post' : 'reply', listed)
     return { ...page, blocks: [...page.blocks, editForm] }
   })
+  vi.mocked(api.getRun).mockImplementation(async (id) => ({
+    subject: { type: id, id: '1' },
+    run: {
+      id, app: 'posts', kind: 'posts.review', label: 'Review', retryFrom: null, state: 'parked', gate: 'ask',
+      createdAt: parkedAt, updatedAt: parkedAt, accountUsername: 'op', agentCalls: [],
+    },
+    documents: [], texts: {}, steps: [],
+  }))
   // The workflow takes an accepted answer, so the next read finds its gate closed.
   const answered = new Set<string>()
   vi.mocked(api.answerGate).mockImplementation(async (id, answer) => {
@@ -519,6 +532,7 @@ it.each([
 it('stays and shows the new question when Druks refuses the old round of a link with 409', async () => {
   openRow('post', `?${new URLSearchParams({ run: 'post', parkedAt })}`)
   const button = await screen.findByRole('button', { name: 'Continue' })
+  expect(screen.getByRole('heading', { name: 'Review' }).nextElementSibling?.textContent).toBe('Waits for an answer')
   vi.mocked(api.answerGate).mockRejectedValue(new ApiError('Stale question', 409, null))
   vi.mocked(api.getGate).mockResolvedValue({
     ...gate, run: 'post', parkedAt: '2026-09-07T00:00:00Z',

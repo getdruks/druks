@@ -43,3 +43,17 @@ The path above the title opens the list or, without a list, the owner row. A chi
 - **Start** lists `onDemand` workflows. A workflow without inputs starts immediately. Field inputs left empty use the row value. Nested row inputs have no form.
 - **Edit** adds `?edit=1`. **Save** sends only changes. **Cancel** discards them. See [Work with records](/use/apps).
 - **Remove** is available for records with workflows. Confirmation cancels active work and removes the row. Look in the header during editing, or on Overview for a read-only row.
+- **cancel run** shows under the title while a workflow works on the row or waits for an answer. It asks for a reason, which can stay empty. **confirm cancel** stops the workflow. The state becomes **Failed** and the failure card gives the reason.
+
+## Open a run
+
+`/runs/<id>` for a run on a row opens Overview with that run in a card above the other content. The card names the workflow and the run state. An ended run also shows how long ago it ended.
+
+| Run | Card |
+| --- | --- |
+| In progress or waiting for an answer | **cancel run**. The header hides its own **cancel run**, so the button stops this run. |
+| Failed | The reason and the workflow label followed by **again**. Both stay while another workflow waits for an answer on the row. After a start, the address names the new run. If the workflow already started again, Druks says so and starts nothing. |
+| Cancelled | The given reason, or “Someone cancelled this workflow.” No button. |
+| Finished | Steps with their values, text answers and documents. A run that gave nothing shows only its workflow, state and end time. |
+
+When the selected run sets the row state, the question or failure card already shows it, and the run card does not repeat it. For a run of another row or app, or one you cannot see, Overview says “This run is unavailable.” and shows the row as usual.

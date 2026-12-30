@@ -13,21 +13,29 @@ import { Link as RouteLink, useLocation } from 'wouter'
 
 import { appHome, appLabel } from '../apps/registry'
 import { api, ApiError } from '../api/client'
-import type { Block, Field, Follows, PageEntry, PageSnapshot } from '../api/types'
+import type { Block, Field, Follows, PageEntry, PageSnapshot, RunDetail } from '../api/types'
 import { EmptyState } from '../components/EmptyState'
 import { Page } from '../components/Page'
+import { RelTime } from '../components/RelTime'
+import { CancelRun } from '../components/RunControls'
 import { inboxWaitingQuery, refreshInbox } from '../lib/inbox'
+import { useFormatters } from '../lib/preferences'
 import { type ActionMessage, ActionMessageContext } from '../lib/shell'
+import { isActiveRun, workState } from '../lib/states'
 import { useRawLocation } from '../lib/useRawLocation'
+import { LOOKS } from '../lib/workflows'
+import { RunResults } from '../pages/RunPage'
 import { AppSurface } from './AppSurface'
 import { Blocks } from './Blocks'
 import { Controls, SubjectStatus, WorkflowLine } from './DataBlocks'
 import { Fields } from './Fields'
 import { formsNeedFreshValues, listForms } from './fieldValues'
+import { StopReason } from './GateControls'
 import { LinkControl } from './LinkControl'
 import {
   followedSubjects,
   gateRuns,
+  gateStatuses,
   hrefForLink,
   hrefUnder,
   isDetail,
@@ -207,6 +215,14 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const path = location.slice(`/${app}`.length)
   const filters = pageFilterSearch(search)
   const snapshot = usePageSnapshot(app, path, filters)
+  const currentSubject = snapshot.data?.status?.subject
+  const selection = useQuery({
+    queryKey: ['run', run],
+    queryFn: () => api.getRun(run!),
+    enabled: !!run && !!currentSubject,
+    retry: false,
+    refetchInterval: ({ state }) => (state.data && isActiveRun(state.data.run) ? 2_000 : false),
+  })
 
   const isEditing = query.get('edit') === '1'
   const wasEditing = useRef(isEditing)
@@ -293,11 +309,33 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   let kind: 'row' | 'overview' | undefined
   if (current?.subjectType) kind = 'row'
   else if (page === 'app:overview') kind = 'overview'
+  const { questionLinks = [], status } = snapshot.data
+  const statusRun = status?.status
+  let selectedDetail: RunDetail | undefined
+  let isSelectionUnavailable = false
+  let hasSelectionFailed = false
+  if (run && currentSubject) {
+    const { data, error } = selection
+    if (
+      data?.run.app === app &&
+      data.subject?.type === currentSubject.subjectType && data.subject.id === currentSubject.subjectId
+    ) {
+      selectedDetail = data
+    } else if (data || isNotFound(error)) {
+      isSelectionUnavailable = true
+    } else {
+      // A read that got no answer says nothing about the run.
+      hasSelectionFailed = !!error
+    }
+  }
+  // An address with a run leaves Cancel to the selection.
+  const cancellableRun = !run && statusRun && isActiveRun(statusRun) ? statusRun.run : null
   const heading = (
     <>
       <PageChrome
         {...chrome}
         snapshot={snapshot.data}
+        cancellableRun={cancellableRun}
         setFormActionsElement={setFormActionsElement}
         setExtraActionsElement={setExtraActionsElement}
       />
@@ -305,8 +343,6 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       {pageFilters?.length ? <PageFilters fields={pageFilters} /> : null}
     </>
   )
-  const { questionLinks = [], status } = snapshot.data
-  const currentSubject = status?.subject
   const questionIndex = questionLinks.findIndex(({ subject }) =>
     subject?.subjectType === currentSubject?.subjectType && subject?.subjectId === currentSubject?.subjectId,
   )
@@ -387,6 +423,26 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           {target && !gateRuns(snapshot.data.blocks).includes(target.run) && (
             <p role="alert">This input request is unavailable. Return to the Inbox to open the current request.</p>
           )}
+          {/* A decision link reports its own missing request. */}
+          {isSelectionUnavailable && !target && <p role="alert">This run is unavailable.</p>}
+          {hasSelectionFailed && !target && (
+            <p role="alert">
+              Druks could not read this run.{' '}
+              <button type="button" className="druks-button druks-button--compact" onClick={() => void selection.refetch()}>
+                Try again
+              </button>
+            </p>
+          )}
+          {selectedDetail && (
+            <SelectedRun
+              key={selectedDetail.run.id}
+              detail={selectedDetail}
+              canRetry={statusRun?.run === run ? statusRun.canRetry : true}
+              hasFailureCard={gateStatuses(blocks).some(
+                (shown) => shown.run === run && workState(shown) === 'stopped',
+              )}
+            />
+          )}
           <Blocks blocks={hasMetricsAboveFilters ? blocks.slice(1) : blocks} />
           {snapshot.data.follows?.subjectId && <TimelineLink subject={snapshot.data.follows} />}
         </Page>
@@ -420,6 +476,33 @@ function TimelineLink({ subject }: { subject: Follows }) {
   )
 }
 
+function SelectedRun({ detail, canRetry, hasFailureCard }: {
+  detail: RunDetail
+  /** Whether the person can start the run again, when it failed. */
+  canRetry: boolean
+  hasFailureCard: boolean
+}) {
+  const { absTime } = useFormatters()
+  const { id, label, state, failure = null, updatedAt } = detail.run
+  // The gate of a run is current only while the run is parked.
+  const isStopped = workState({ state, gate: null }) === 'stopped'
+  return (
+    <section className="dui-selected-run">
+      <header>
+        <h2>{label}</h2>
+        <span>{LOOKS[state][2]}</span>
+        {isActiveRun(detail.run) ? <CancelRun runId={id} /> : (
+          <time dateTime={updatedAt} title={absTime(updatedAt)}>
+            ended <RelTime iso={updatedAt} isInWords />
+          </time>
+        )}
+      </header>
+      {isStopped && !hasFailureCard && <StopReason status={{ run: id, label, state, failure, canRetry }} />}
+      {state === 'finished' && <RunResults detail={detail} />}
+    </section>
+  )
+}
+
 // The frame a page wears whether or not its body has arrived: where it sits,
 // what it is called, and the tabs beside it.
 function PageChrome({
@@ -430,6 +513,7 @@ function PageChrome({
   root,
   tabs,
   snapshot,
+  cancellableRun,
   setFormActionsElement,
   setExtraActionsElement,
 }: {
@@ -440,6 +524,8 @@ function PageChrome({
   root?: PageEntry
   tabs: PageEntry[]
   snapshot?: PageSnapshot
+  /** The active run of the row, when the header offers to cancel it. */
+  cancellableRun?: string | null
   setFormActionsElement?: (element: HTMLDivElement | null) => void
   setExtraActionsElement?: (element: HTMLDivElement | null) => void
 }) {
@@ -468,6 +554,7 @@ function PageChrome({
             </p>
           )}
           <WorkflowLine status={status?.status} />
+          {cancellableRun && <CancelRun key={cancellableRun} runId={cancellableRun} />}
         </div>
         <div className="dui-page-actions">
           {editHref && <RouteLink href={editHref} className="dui-action druks-button druks-button--compact">Edit</RouteLink>}

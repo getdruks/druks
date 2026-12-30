@@ -1,5 +1,6 @@
 .dui-question.dui-decision,
-.dui-workflow-failure {
+.dui-workflow-failure,
+.dui-selected-run {
   padding: 20px 22px;
   border: 1px solid var(--druks-color-status-warning);
   border-radius: var(--dui-radius-large);
@@ -8,11 +9,13 @@
 }
 
 .dui-workflow-failure { border-color: var(--druks-color-status-danger); }
+.dui-selected-run { border-color: var(--druks-color-border-default); }
 
 .dui-question.dui-decision { max-width: none; }
 
 .dui-question > header,
-.dui-workflow-failure header {
+.dui-workflow-failure header,
+.dui-selected-run > header {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -22,15 +25,22 @@
 }
 
 .dui-question > header h2,
-.dui-workflow-failure h2 { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 600; }
+.dui-workflow-failure h2,
+.dui-selected-run > header h2 { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 600; }
 .dui-question > header nav,
 .dui-question > time,
-.dui-workflow-failure time { font-size: var(--druks-typography-meta-size); color: var(--druks-color-text-tertiary); }
+.dui-workflow-failure time,
+.dui-selected-run > header > :is(h2 + span, time) { font-size: var(--druks-typography-meta-size); color: var(--druks-color-text-tertiary); }
 .dui-question > header nav { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .dui-question > time { display: block; margin-top: 12px; text-align: right; }
 /* The box of Request changes has its own title in the place of the title of the question. */
 .dui-question:has(.review-changes) > header { float: right; margin: 0; }
 .dui-question:has(.review-changes) > header h2,
 .dui-question:has(.review-changes) > time { display: none; }
-.dui-workflow-failure p { margin: 0; font-size: 14px; line-height: 1.55; }
-.dui-workflow-failure button { margin-top: 16px; }
+.dui-workflow-failure p,
+.dui-selected-run > p { margin: 0; font-size: 14px; line-height: 1.55; }
+.dui-workflow-failure button,
+.dui-selected-run > button { margin-top: 16px; }
+.dui-selected-run > header { justify-content: flex-start; }
+.dui-selected-run > header:last-child,
+.dui-selected-run > :last-child.review-artifact { margin-bottom: 0; }

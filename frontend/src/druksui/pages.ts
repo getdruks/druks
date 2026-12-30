@@ -2,7 +2,7 @@ import { createContext } from 'react'
 import { api } from '../api/client'
 import { getAppUI, type SubjectTarget } from '../apps/registry'
 
-import type { Block, Follows, Link, Operation, PageEntry, PageSnapshot } from '../api/types'
+import type { Block, Follows, Link, Operation, PageEntry, PageSnapshot, SubjectStatus } from '../api/types'
 
 // Which app's pages a block tree belongs to. A Link carries a page name. Only
 // this table turns that name into a URL. The renderer reads the table here. No
@@ -291,14 +291,17 @@ function replaceRegions(blocks: Block[], replacements: Map<string, Region>): Blo
   return blocks
 }
 
-/** Runs with a decision control in this page, including nested cards and regions. */
-export function gateRuns(blocks: Block[]): string[] {
+/** The statuses that the gate controls of this page show, including nested cards and regions. */
+export function gateStatuses(blocks: Block[]): SubjectStatus[] {
   return blocks.flatMap((block) => {
-    if (block.block === 'gate_controls') {
-      return block.status.gate && block.status.run ? [block.status.run] : []
-    }
-    if (block.block === 'cards') return gateRuns(block.cards)
+    if (block.block === 'gate_controls') return [block.status]
+    if (block.block === 'cards') return gateStatuses(block.cards)
     const nested = childBlocks(block)
-    return nested ? gateRuns(nested) : []
+    return nested ? gateStatuses(nested) : []
   })
+}
+
+/** Runs with a decision control in this page. */
+export function gateRuns(blocks: Block[]): string[] {
+  return gateStatuses(blocks).flatMap((status) => (status.gate && status.run ? [status.run] : []))
 }

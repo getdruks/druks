@@ -10,6 +10,8 @@ ui.GateControls(peer)
 
 The block stays empty until a question, failure or cancellation needs attention. In an App file, the [row page](/build/yaml/rows) shows the question.
 
+The card is for the run that sets the [state](#where-the-work-stands). A link to another run of the same row shows [that run in its own card](/build/yaml/rows#open-a-run).
+
 ## Answer a question
 
 The card shows the options, recommendation, context and artifact. Without options, it shows a text box. A [gate](/build/python/gates) must declare `note` for the note box to appear. In YAML `ask`, **Request changes** opens it.
