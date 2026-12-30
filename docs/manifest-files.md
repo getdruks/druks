@@ -3080,11 +3080,12 @@ hyphens. Druks ignores other Markdown files in the folder.
 | `skills` | A list of enabled skills. Omit it for no skills. |
 | `services` | Services with a host and a sign-in, and enabled MCP servers. Omit it for none. |
 | `parent` | The slug of another agent to show this agent under. Omit it for no parent. |
+| `channels` | A map of [channels](#channels-in-an-agent-file). Omit it to keep all channels as they are. |
 
 Run `druks check manifest release-manager.md` to check the shape. Give each
 Agent file by path. `--installation` adds only YAML files. The check refuses
 extra keys, a parent that is the agent itself, and two given files with the
-same slug. It does not look up agents, skills or services, and an Agent file
+same slug. It does not look up agents, skills, services or guest apps. An Agent file
 turns on no service.
 
 Druks loads Agent files at startup, even before the first account exists.
@@ -3092,16 +3093,18 @@ Restart Druks after you add or change a file on the server. A new agent is
 for **Everyone** and has no owner. It uses the installation's default
 harness and model. Only admins can change it until an admin assigns an owner.
 
-If a public agent has the slug, Druks changes only its name, description,
-instructions, skills, services and parent. It keeps its id, owner, harness,
-model, channel, number, picture, chats, schedules and costs. Druks sets the
-parents after it loads all the agents. If it cannot find a parent, it saves
-the agent without one. The [Agents page](chat.md#save-or-delete-an-agent)
+If a public agent has the slug, Druks sets its name, description,
+instructions, skills, services and parent. It also sets the instructions
+and guest apps of each channel the file names. It keeps the agent's id,
+owner, harness, model, channel addresses, picture, chats, schedules and costs.
+Druks sets the parents after it loads all the agents. If it cannot find a
+parent, it saves the agent without one. The [Agents page](chat.md#save-or-delete-an-agent)
 decides when to show it under its parent.
 
 Druks refuses a file with the wrong shape, the slug of a private agent, a
 `label` that another agent has, a disabled skill or a service that the agent
-cannot use. If two files give the same slug, Druks refuses both. A new agent
+cannot use. Druks also refuses a file that names an app a guest cannot use.
+If two files give the same slug, Druks refuses both. A new agent
 also needs a default harness and model that can run Chat. Druks still starts.
 Each refused agent keeps its last settings and its file. So does an agent
 whose file Druks can no longer read as an Agent file. An admin sees the
@@ -3113,13 +3116,42 @@ file and the change takes effect at once. Druks writes the keys again, so a
 comment in the keys does not stay. A `parent` that no agent has stays in the
 file. Moving a lesson to the instructions also writes the file. If someone
 changed or removed the file on the server, restart Druks before you save
-again. If **Inbox → Updates** lists the file, correct the file first.
+again. If Druks refused the file, correct it first.
 
 **Delete** on the page removes the file and marks the agent as deleted.
 Druks keeps its last text. If you remove only the file on the server or
 change its `name`, the original agent stays on the page after the next start.
 You can then edit it like an agent you made on the page. Druks creates no
 file for an agent you make on the page.
+
+#### Channels in an Agent file
+
+```yaml
+channels:
+  phone:
+    instructions: Ask one question at a time.
+    guestApps: [bookings]
+  whatsapp:
+    guestApps: [bookings]
+  slack:
+    instructions: Answer in the thread.
+```
+
+Give each channel once. All three take `instructions`. Only `phone` and
+`whatsapp` take `guestApps`, a list of [apps a guest can use](chat.md#apps-a-guest-can-use).
+Slack answers the team. Both keys are optional. Use `phone: {}` for a phone
+channel with no instructions or guest apps.
+
+At startup, Druks adds any missing channels that the file names. It keeps
+each address and leaves other channels unchanged. To remove a channel,
+use the **Channels** tab as an admin.
+
+Never put an address in the file. An admin selects a number or a Slack channel
+on the same tab. Until then, **Inbox → Updates** lists the file.
+
+When you save the agent on the page, Druks writes all its channels to the
+file with their instructions and guest apps. It writes no addresses. If the
+agent has no channels, Druks omits `channels`.
 
 ### A workflow that a saved agent does
 

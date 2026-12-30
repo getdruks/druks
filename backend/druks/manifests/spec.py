@@ -1529,6 +1529,11 @@ class Manifest(Part):
     api_version: Literal["druks/v1"]
 
 
+class Channel(Part):
+    instructions: str = ""
+    guest_apps: Annotated[list[str], AfterValidator(keep_each_once)] = []
+
+
 class Agent(Manifest):
     """The keys of an Agent file, and the text below them as ``instructions``. As in the
     other kinds, ``name`` is the slug and ``label`` is the name that people read."""
@@ -1540,7 +1545,17 @@ class Agent(Manifest):
     skills: Annotated[list[str], AfterValidator(keep_each_once)] = []
     services: Annotated[list[str], AfterValidator(keep_each_once)] = []
     parent: AgentSlug | None = None
+    channels: dict[Literal["phone", "whatsapp", "slack"], Channel] = {}
     instructions: str
+
+    @field_validator("channels")
+    @classmethod
+    def refuse_guest_apps_on_slack(cls, channels: dict[str, Channel]) -> dict[str, Channel]:
+        if "slack" in channels and channels["slack"].guest_apps:
+            raise PydanticCustomError(
+                "slack_guest_apps", "Slack answers the team. Remove the guest apps."
+            )
+        return channels
 
     @field_validator("parent")
     @classmethod

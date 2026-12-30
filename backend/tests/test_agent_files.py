@@ -2,12 +2,14 @@ import hashlib
 import sys
 
 import pytest
+import yaml
 from conftest import IDENTITY_HEADER, header_app
 from druks import cli
 from druks.accounts.models import Account
 from druks.agents.models import Agent, AgentChannel
 from druks.apps import loader
-from druks.manifests import folder, spec
+from druks.manifests import check, folder, spec
+from druks.manifests.exceptions import ManifestError
 from druks.mcp.enums import IdentityMode
 from druks.mcp.models import McpServer
 from druks.registry import get_workflow
@@ -16,6 +18,8 @@ from druks.skills.models import SkillCollection
 from druks.testing import asgi_client
 from druks.user_settings.models import InstallationSettings
 from test_agents import AGENT
+from test_manifest_apps import GUEST_SHELVES, load_records
+from test_whatsapp import bot_account, link
 
 ADMIN = "admin@example.com"
 
@@ -98,6 +102,8 @@ name: reviewer
 label: Reviewer
 description: Reviews changes.
 skills: [unknown]
+channels:
+  phone: {guestApps: [unknown]}
 parent: lead
 ---
 
@@ -117,6 +123,207 @@ Review the change.
     path.write_text(text.replace("parent: lead", "parent: reviewer"))
     with pytest.raises(SystemExit, match="own parent"):
         cli.main()
+
+
+@pytest.mark.parametrize(
+    ("channels", "reason"),
+    [
+        ("{call: {}}", "channels.call.[key]: Input should be 'phone', 'whatsapp' or 'slack'"),
+        ("{phone: }", "channels.phone: Input should be a valid dictionary"),
+        ("{phone: {number: '123'}}", "channels.phone.number: The format has no key 'number'"),
+        ("{slack: {guestApps: [desk]}}", "Slack answers the team. Remove the guest apps."),
+    ],
+)
+def test_an_agent_file_refuses_a_wrong_channel(channels, reason):
+    with pytest.raises(ManifestError) as error:
+        check.parse_agent(agent_file("front-desk", "Front desk", f"channels: {channels}"))
+    assert reason in str(error.value)
+
+
+async def test_a_new_agent_gets_its_channels_without_addresses(
+    manifests, declared_services, druks_db
+):
+    await load_records(manifests, druks_db, "desk_bookings", GUEST_SHELVES)
+    (manifests / "desk.md").write_text(
+        agent_file(
+            "front-desk",
+            "Front desk",
+            "channels:",
+            "  phone:",
+            "    instructions: Ask one question at a time.",
+            "    guestApps: [desk_bookings, desk_bookings]",
+            "  whatsapp: {}",
+            "  slack: {instructions: Answer in the thread.}",
+        )
+    )
+
+    await Agent.load_files(druks_db)
+
+    agent = await Agent.get_for_slug(druks_db, "front-desk")
+    assert {
+        channel.source: (
+            channel.instructions,
+            channel.guest_apps,
+            channel.room_id,
+            channel.connection_id,
+        )
+        for channel in agent.channels
+    } == {
+        "call": ("Ask one question at a time.", ["desk_bookings"], None, None),
+        "whatsapp": ("", [], None, None),
+        "slack": ("Answer in the thread.", [], None, None),
+    }
+
+
+async def test_a_file_changes_the_instructions_and_guest_apps_but_keeps_the_number(
+    manifests, declared_services, druks_db, file_agent
+):
+    await load_records(manifests, druks_db, "visits", GUEST_SHELVES)
+    number = await link(druks_db, await bot_account(druks_db))
+    agent = await druks_db.get(Agent, file_agent["id"])
+    agent.channels.append(
+        AgentChannel(source="whatsapp", connection_id=number.id, instructions="Ask for a name.")
+    )
+    await druks_db.flush()
+    (manifests / "release.md").write_text(
+        agent_file(
+            "release-manager",
+            "Release manager",
+            "channels:",
+            "  whatsapp: {instructions: Ask for a date., guestApps: [visits]}",
+        )
+    )
+
+    await Agent.load_files(druks_db)
+
+    [channel] = agent.channels
+    assert (channel.instructions, channel.guest_apps, channel.connection_id) == (
+        "Ask for a date.",
+        ["visits"],
+        number.id,
+    )
+
+
+async def test_a_start_keeps_the_channel_that_the_file_omits(manifests, druks_db, file_agent):
+    agent = await druks_db.get(Agent, file_agent["id"])
+    slack = AgentChannel(source="slack", room_id="C1", instructions="Answer in the thread.")
+    agent.channels.append(slack)
+    await druks_db.flush()
+    (manifests / "release.md").write_text(
+        agent_file("release-manager", "Release manager", "channels: {phone: {}}")
+    )
+
+    await Agent.load_files(druks_db)
+
+    assert agent.get_channel("call")
+    assert agent.get_channel("slack") is slack
+    assert (slack.room_id, slack.instructions) == ("C1", "Answer in the thread.")
+
+
+async def test_an_unavailable_guest_app_refuses_the_whole_file(
+    manifests, druks_db, client, file_agent
+):
+    agent = await druks_db.get(Agent, file_agent["id"])
+    agent.channels.append(AgentChannel(source="slack", room_id="C1", instructions="Ask first."))
+    await druks_db.flush()
+    (manifests / "release.md").write_text(
+        agent_file(
+            "release-manager",
+            "Shipper",
+            "channels:",
+            "  slack: {}",
+            "  phone: {guestApps: [missing]}",
+        )
+    )
+
+    await Agent.load_files(druks_db)
+
+    [slack] = agent.channels
+    assert (agent.name, slack.instructions) == ("Release manager", "Ask first.")
+    assert await list_problems(client) == {
+        "release.md": "Guests cannot use 'missing'. Choose an app with a guest field."
+    }
+
+
+async def test_updates_lists_each_channel_that_waits_even_when_the_file_omits_it(
+    druks_db, client, file_agent
+):
+    agent = await druks_db.get(Agent, file_agent["id"])
+    agent.channels.extend(
+        [AgentChannel(source="call"), AgentChannel(source="whatsapp"), AgentChannel(source="slack")]
+    )
+    await druks_db.flush()
+
+    [update] = (await client.get("/api/inbox/updates")).json()
+
+    assert update["file"] == "release.md"
+    assert update["problems"] == [
+        f"The channel {need}. An admin selects it on the Channels tab of the agent."
+        for need in (
+            "'phone' needs a number",
+            "'whatsapp' needs a number",
+            "'slack' needs a Slack channel",
+        )
+    ]
+
+
+async def test_updates_lists_a_missing_parent_before_a_missing_number(manifests, druks_db, client):
+    await Account.get_or_create(druks_db, ADMIN)
+    (manifests / "desk.md").write_text(
+        agent_file("front-desk", "Front desk", "parent: lead", "channels: {phone: {}}")
+    )
+    await Agent.load_files(druks_db)
+
+    [update] = (await client.get("/api/inbox/updates")).json()
+
+    assert update["problems"] == [
+        "No agent has the slug 'lead'. Correct parent, or remove it.",
+        "The channel 'phone' needs a number. An admin selects it on the Channels tab of the agent.",
+    ]
+
+
+async def test_a_save_writes_the_new_channels_without_addresses(
+    manifests, declared_services, druks_db, client, file_agent
+):
+    await load_records(manifests, druks_db, "desk_visits", GUEST_SHELVES)
+    number = await link(druks_db, await bot_account(druks_db))
+    agent = await druks_db.get(Agent, file_agent["id"])
+    agent.channels.append(AgentChannel(source="slack", room_id="C1"))
+    agent.channels.append(AgentChannel(source="whatsapp", connection_id=number.id))
+    await druks_db.flush()
+    channels = [
+        {"source": "slack", "roomId": "C1", "instructions": "Answer in the thread."},
+        {"source": "whatsapp", "connectionId": number.id, "guestApps": ["desk_visits"]},
+        {"source": "call"},
+    ]
+
+    response = await client.put(
+        f"/api/agents/{agent.id}", json={**file_agent, "channels": channels}
+    )
+
+    assert response.is_success
+    keys = yaml.safe_load((manifests / "release.md").read_text().partition("\n---\n")[0])
+    assert keys["channels"] == {
+        "slack": {"instructions": "Answer in the thread."},
+        "whatsapp": {"guestApps": ["desk_visits"]},
+        "phone": {},
+    }
+
+
+async def test_a_save_keeps_an_unavailable_guest_app_in_the_file(
+    manifests, druks_db, client, file_agent
+):
+    agent = await druks_db.get(Agent, file_agent["id"])
+    agent.channels.append(AgentChannel(source="whatsapp", guest_apps=["missing"]))
+    await druks_db.flush()
+    url = f"/api/agents/{agent.id}"
+    saved = (await client.get(url)).json()
+
+    response = await client.put(url, json={**saved, "description": "Ships."})
+
+    assert response.is_success
+    keys = yaml.safe_load((manifests / "release.md").read_text().partition("\n---\n")[0])
+    assert keys["channels"] == {"whatsapp": {"guestApps": ["missing"]}}
 
 
 async def test_files_load_before_the_first_account_and_sign_in_does_not_reload_them(

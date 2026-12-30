@@ -14,7 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
-from druks.agents.constants import AGENT_EVENT, PICTURE_CONTENT_TYPES, PRIVATE_AGENT_MESSAGE
+from druks.agents import constants
 from druks.agents.enums import AgentKind
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.models import Conversation, Message
@@ -73,6 +73,15 @@ class AgentChannel(Model, Uuid7Pk):
     def list_guest_apps() -> list[type["App"]]:
         """The apps that a channel can name: each has a record with a guest field."""
         return [app for app in app_registry.all() if app.has_app_file and app.guest_operations]
+
+    @classmethod
+    def check_guest_apps(cls, names: list[str]) -> None:
+        available = {app.name for app in cls.list_guest_apps()}
+        for name in names:
+            if name not in available:
+                raise ValidationError(
+                    f"Guests cannot use {name!r}. Choose an app with a guest field."
+                )
 
     @property
     def installed_guest_apps(self) -> list[type["App"]]:
@@ -322,11 +331,14 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             await cls.check_harness(session, settings.default_harness, settings.default_model)
         await cls.get_skills(session, manifest.skills)
         await cls.get_services(session, manifest.services)
+        for channel in manifest.channels.values():
+            AgentChannel.check_guest_apps(channel.guest_apps)
 
     @classmethod
     async def list_file_problems(cls, session: AsyncSession) -> dict[str, list[str]]:
-        """The problems of each Agent file that Druks refuses, that Druks has not loaded, or
-        whose parent no agent has, by file name."""
+        """The problems of each Agent file that Druks refuses, that Druks has not loaded,
+        whose parent no agent has, or whose agent has a channel with no address, by file
+        name."""
         rows = await session.execute(
             select(cls.file_name, cls.file_hash).where(cls.is_active, cls.file_name.is_not(None))
         )
@@ -345,10 +357,22 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 problems[file_name] = [
                     "Druks has not loaded this file. It loads the file at its next start."
                 ]
-            elif manifest.parent and not await cls.get_for_slug(session, manifest.parent):
-                problems[file_name] = [
+                continue
+            needs = []
+            if manifest.parent and not await cls.get_for_slug(session, manifest.parent):
+                needs.append(
                     f"No agent has the slug {manifest.parent!r}. Correct parent, or remove it."
-                ]
+                )
+            for name, source in constants.FILE_CHANNEL_SOURCES.items():
+                channel = agent.get_channel(source)
+                if channel and not (channel.room_id or channel.connection_id):
+                    address = "Slack channel" if source == ConversationSource.SLACK else "number"
+                    needs.append(
+                        f"The channel {name!r} needs a {address}. An admin selects it on the "
+                        "Channels tab of the agent."
+                    )
+            if needs:
+                problems[file_name] = needs
         return problems
 
     @classmethod
@@ -391,6 +415,14 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                         model=settings.default_model,
                         is_private=False,
                     )
+                for name, declaration in manifest.channels.items():
+                    source = constants.FILE_CHANNEL_SOURCES[name]
+                    channel = agent.get_channel(source)
+                    if not channel:
+                        channel = AgentChannel(source=source)
+                        agent.channels.append(channel)
+                    channel.instructions = declaration.instructions
+                    channel.guest_apps = declaration.guest_apps
                 agent.file_name = file_name
                 agent.file_hash = file_hash
                 parent_slugs_by_agent[agent] = manifest.parent
@@ -461,7 +493,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             is_private=is_private,
             channels=[],
         )
-        # The agent of a file has no owner, and none of these.
+        # The agent of a file has no owner. load_files gives it its parent and its channels.
         if owner:
             await agent.set_parent(session, editor=owner, parent_id=parent_id)
             await agent.set_picture(session, editor=owner, picture=picture)
@@ -513,6 +545,13 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 skills=self.skills,
                 services=self.services,
                 parent=parent_slug,
+                channels={
+                    name: spec.Channel(
+                        instructions=channel.instructions, guestApps=channel.guest_apps
+                    )
+                    for name, source in constants.FILE_CHANNEL_SOURCES.items()
+                    if (channel := self.get_channel(source))
+                },
                 instructions=self.instructions,
             )
             self.file_hash = await asyncio.to_thread(
@@ -681,7 +720,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         draft.is_private = is_private
         if not draft.is_visible_to(editor):
             owner = await session.get(Account, owner_id)
-            raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
+            raise PermissionDenied(constants.PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
         if not start_over:
             await cls.check_harness(session, harness, model)
             draft.skills = await cls.get_skills(session, skills)
@@ -780,13 +819,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         if is_changed and not editor.is_admin:
             raise PermissionDenied("Only an admin can change an agent's channels.")
         for source, values in requested.items():
-            if names := values.get("guest_apps"):
-                available = {app.name for app in AgentChannel.list_guest_apps()}
-                for name in names:
-                    if name not in available:
-                        raise ValidationError(
-                            f"Guests cannot use {name!r}. Choose an app with a guest field."
-                        )
+            AgentChannel.check_guest_apps(values.get("guest_apps", []))
             if self.is_private:
                 if source == ConversationSource.SLACK:
                     raise ValidationError("Only an agent for Everyone can have a Slack channel.")
@@ -844,7 +877,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             # The picture gets a public address. It must be a file that the editor uploaded.
             if not record or record.deleted_at or record.uploaded_by != editor.id:
                 raise ValidationError(f"File {picture!r} is not a file you uploaded.")
-            if record.content_type not in PICTURE_CONTENT_TYPES:
+            if record.content_type not in constants.PICTURE_CONTENT_TYPES:
                 raise ValidationError(
                     f"{record.name} is not a png, jpg or gif image. Choose one of these types."
                 )
@@ -963,7 +996,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 readers[workflow.kind] = workflow
             elif manifest and manifest.agent in ids_by_slug:
                 workflows_by_agent[ids_by_slug[manifest.agent]].append(workflow)
-        agent_id = event_expression(Run.id, AGENT_EVENT)
+        agent_id = event_expression(Run.id, constants.AGENT_EVENT)
         records = await session.execute(
             select(Run.kind, agent_id)
             .where(Run.kind.in_(readers), agent_id.in_(workflows_by_agent))
@@ -983,7 +1016,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     ) -> Select:
         """The id of the agent, then ``columns``, of each run since ``since`` of one of
         ``workflows`` that recorded one of ``agents`` as its agent."""
-        agent_id = event_expression(Run.id, AGENT_EVENT)
+        agent_id = event_expression(Run.id, constants.AGENT_EVENT)
         return (
             select(agent_id.label("workflow_agent_id"), *columns)
             .select_from(Run)

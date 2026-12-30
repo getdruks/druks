@@ -290,10 +290,12 @@ The agent reads a channel's instructions after its own, only in conversations
 of that source.
 Web chat, **Try it**, workflows, and schedules use no channel instructions.
 
-A channel can wait for its address. On **Channels**, the row says **Needs a
-number** or **Needs a Slack channel**. The channel keeps its instructions and
-guest apps. It answers nobody until an admin selects a number or a Slack
-channel and saves the change.
+An [Agent file](manifest-files.md#channels-in-an-agent-file) can give the
+agent a channel with instructions and guest apps. The address belongs to
+the installation. While a channel waits for its address, **Inbox → Updates**
+lists the file. On **Channels**, the row says **Needs a number** or **Needs
+a Slack channel**. The channel answers nobody until an admin selects a
+number or a Slack channel and saves the change.
 
 When you create an agent on the page, Druks makes its slug from its name. `Release manager`
 gets `release-manager`. The file of a workflow names the agent by its slug, as
