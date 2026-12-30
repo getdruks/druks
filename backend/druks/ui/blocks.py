@@ -419,12 +419,13 @@ class Form(PageBlock):
     text and on change for a select, with no button. A ``Fact`` in ``fields`` is a value
     that nobody edits: the form shows it in its place and does not send it.
 
-    With ``layout="inplace"``, the form is the page of its values. While nobody edits,
-    the shell shows each value as text, and offers Edit in the page header. Edit puts an
-    input in the place of each value, and the buttons of the form in the header. Each
-    long text and each upload has a card of its own, and the other fields share one
-    card, with ``title`` as its title. A form whose action has a ``link`` opens with its
-    inputs at once."""
+    With ``layout="inplace"``, the shell puts the buttons in the page header.
+    If the action has a ``link``, the form adds a row. The shell shows all fields
+    in order in one card with ``title`` as its title.
+
+    With no ``link``, the shell shows the values and offers Edit. Edit puts each
+    input in the place of its value. Each long text and each upload has its own
+    card. The other fields share a card with ``title`` as its title."""
 
     block: Literal["form"] = "form"
     title: str = ""

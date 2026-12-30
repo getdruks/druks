@@ -185,7 +185,8 @@ export function FileLink({ file }: { file: FileSummary }) {
   return <LinkControl link={{ block: 'link', url: file.url, label: file.name, arguments: {}, page: '', subject: null }} />
 }
 
-function fileSize(bytes: number): string {
+// eslint-disable-next-line react-refresh/only-export-components -- Uploads and file lists show the same units.
+export function fileSize(bytes: number): string {
   const units = ['B', 'kB', 'MB', 'GB']
   let size = bytes
   let unit = 0

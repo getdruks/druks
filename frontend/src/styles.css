@@ -1787,7 +1787,8 @@ a.dui-status:hover { text-decoration: underline; }
 .dui-input:hover { border-color: var(--druks-color-text-tertiary); }
 .dui-input::placeholder { color: var(--druks-color-text-tertiary); opacity: 1; }
 .dui-input[aria-invalid='true'] { border-color: var(--druks-color-status-danger); }
-.dui-checkbox { width: 18px; height: 18px; accent-color: var(--dui-primary); }
+.dui-checkbox { width: 18px; height: 18px; }
+.dui-checkbox, .dui-choice input { accent-color: var(--dui-primary); }
 .dui-upload { padding: 6px 8px; }
 .dui-upload-files { display: grid; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
 .dui-upload-files li { display: flex; align-items: center; gap: 12px; }

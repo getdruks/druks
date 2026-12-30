@@ -43,8 +43,7 @@ function actionButtonClass(tone: Action['tone'], isInHeader = false) {
 
 type FormBlock = Omit<Extract<Block, { block: 'form' }>, 'block'>
 
-/** Inputs and the action that sends them. An in-place form shows its values as text
- * until the person edits, and each edit starts from the values of the page. */
+/** An in-place edit starts with the values of the page. An add form opens with inputs. */
 export function Form(form: FormBlock) {
   const { editHref } = useContext(PagesContext)
   if (form.layout === 'inplace' && editHref) {
@@ -73,7 +72,6 @@ function FormInputs({ title, description, fields, action, extraActions, submit, 
   })
   const hasUnsentEdit = useRef(false)
   const changedNames = useRef(new Set<string>())
-  // The title of an in-place form is the title of the card that its short fields share.
   const heading = (
     <>
       {title && !isInPlace && <h3 className="dui-block-title">{title}</h3>}
@@ -169,7 +167,7 @@ function FormInputs({ title, description, fields, action, extraActions, submit, 
           if (isLive && immediate.has(name)) commit({ ...fieldState.values, [name]: value })
         }}
         onBlur={isLive ? commitUnsentEdit : undefined}
-        layout={layout}
+        layout={isInPlace && action.link ? 'add' : layout}
       />
       {extrasElement && !isLive && !run.asked && extraButtons.length > 0 &&
         createPortal(<div className="dui-form-submit">{extraButtons}</div>, extrasElement)}

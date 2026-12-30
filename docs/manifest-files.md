@@ -2133,9 +2133,11 @@ underscore into a space and capitalizes the first letter, so `compared_at` is
 `ask` step titles its columns the same way.
 
 If the record has an add form, the list header has a button such as
-**Add peer**. The form opens on its own page. **Cancel** opens the
-list without saving. **Add peer** opens the list with a message and the new
-row. If Druks refuses the add, the form keeps your inputs.
+**Add peer**. The form opens on its own page. Druks shows the fields in
+body order in [one full-width card](druks-ui.md#form). Short fields can
+share a line. **Cancel** opens the list without saving. **Add peer** opens
+the list with a message and the new row. If Druks refuses the add, the form
+keeps your inputs.
 
 If the add takes a link to the row that lists the record, the form also
 goes on the page of that row. The form sends the add action of
@@ -2158,7 +2160,7 @@ field of its type:
 | `agent` | A select that shows the name of each public agent and sends its slug. With `many`, a list that takes more than one. |
 | `user` | A select of the usernames of the users who can use the app. |
 | `guest` | No input in the add or edit form. Druks fills the field. |
-| `file` | An upload of one file of at most 25 MB. In an edit, it shows the file that the row holds. |
+| `file` | [One file](druks-ui.md#uploadfield) of at most 25 MB. The field shows its name, size and a small picture for an image. You can replace or remove the file. |
 | A record | A select that shows the title of each row and sends its key. |
 | `many` with a plain type or `choices` | A text box with one value on each line. |
 | A service that people sign in to | A select of your own sign-ins to the service. |

@@ -47,7 +47,67 @@
 .dui-form-inplace .dui-text { line-height: 1.6; white-space: pre-wrap; }
 .dui-fact-value .dui-rows-table td:last-child { width: auto; white-space: normal; }
 .dui-form-shared > .dui-fact-list { margin: 0; }
-.dui-upload-held { display: flex; align-items: center; gap: 12px; }
+
+.dui-form-inplace > .dui-form-add {
+  --dui-control-height: var(--druks-size-control-height);
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 18px 16px;
+  padding: 22px;
+  border-radius: var(--druks-radius-surface);
+}
+.dui-form-add > * { grid-column: 1 / -1; min-width: 0; margin: 0; }
+@container (min-width: 616px) {
+  .dui-form-add > [data-short] { grid-column: auto; }
+}
+@media (max-width: 720px) {
+  .dui-form-inplace > .dui-form-add { padding: 16px; }
+}
+.dui-form-add .dui-field-label {
+  margin-bottom: 6px;
+  font-size: var(--druks-typography-control-size);
+  line-height: 18px;
+  color: var(--druks-color-text-primary);
+}
+.dui-form-add .dui-field-label .dim { font-weight: 400; }
+.dui-form-add .dui-input { padding-inline: var(--druks-spacing-control-inline); }
+.dui-form-add .dui-choices { flex-direction: column; gap: 2px; }
+.dui-form-add .dui-choice input {
+  margin: 0;
+  width: var(--druks-size-icon-medium);
+  height: var(--druks-size-icon-medium);
+}
+
+.dui-upload-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 64px;
+  padding: 8px 12px;
+  border: 1px solid var(--druks-color-border-default);
+  border-radius: var(--dui-radius-surface);
+  font-size: var(--druks-typography-meta-size);
+}
+.dui-upload-row img { width: 72px; height: 40px; object-fit: cover; border-radius: var(--dui-radius-control); }
+.dui-upload-details {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--druks-typography-control-size);
+  font-weight: 500;
+}
+.dui-upload-details .dui-link { display: inline; font: inherit; }
+.dui-upload-details .dim { display: block; font-size: var(--druks-typography-meta-size); font-weight: 400; }
+/* The hidden input is absolute, so it stays in its label when the form scrolls. */
+.dui-upload-row label { position: relative; margin-left: auto; cursor: pointer; }
+.dui-upload-row label:focus-within {
+  outline: var(--druks-size-focus-outline-width) solid var(--druks-color-accent);
+  outline-offset: var(--druks-spacing-focus-outline-offset);
+}
+.dui-upload-row:has(input[aria-invalid="true"]) { border-color: var(--druks-color-status-danger); }
 
 /* The card that the short fields of an in-place form share stands at the side of the
    other cards of the form, as the Details of a row. In a section that holds other
