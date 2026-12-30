@@ -51,9 +51,7 @@ async def test_a_failed_delivery_ends_the_pending_messages_and_replies_on_a_live
 
     monkeypatch.setattr(service, "step_session", session_scope)
     monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
-    monkeypatch.setattr(
-        service, "get_running_sandbox", AsyncMock(side_effect=ChatBridgeError("down"))
-    )
+    monkeypatch.setattr(service, "get_turn_sandbox", AsyncMock(side_effect=ChatBridgeError("down")))
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=held))
 
     await inspect.unwrap(service.deliver)(conversation.id)

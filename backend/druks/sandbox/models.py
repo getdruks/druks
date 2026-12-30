@@ -293,10 +293,12 @@ class SandboxIdentity(Base, Uuid7Pk):
         scoped_to: str,
         secret_refs: list[SecretRef] | None = None,
         secrets_hash: str | None = None,
+        host_id: str | None = None,
     ) -> "SandboxIdentity | None":
-        """Find a live box for this account, run, and scope.
+        """Find the newest live box for this account, run, and scope.
 
-        Omit secret_refs and secrets_hash to accept the box's current secrets.
+        Omit secret_refs and secrets_hash to accept the box's current secrets, and
+        host_id to accept any box.
         """
         rows = await session.scalars(
             select(cls)
@@ -319,9 +321,29 @@ class SandboxIdentity(Base, Uuid7Pk):
                 and (not row.run or row.run.is_active)
                 and (wanted_keys is None or {ref.key for ref in row.secret_refs} == wanted_keys)
                 and (secrets_hash is None or row.secrets_hash == secrets_hash)
+                and (not host_id or row.host_id == host_id)
             ),
             None,
         )
+
+    @classmethod
+    async def list_for_chats(
+        cls, session: AsyncSession, *, account_id: str, scoped_to: str
+    ) -> list["SandboxIdentity"]:
+        """The live chat boxes of the account in this scope, newest first. A chat box has no
+        run. An older box lives on while turns still run in it. A box that still waits for
+        its host has no ``host_id``."""
+        rows = await session.scalars(
+            select(cls)
+            .where(
+                cls.account_id == account_id,
+                cls.run_id.is_(None),
+                cls.scoped_to == scoped_to,
+                cls.revoked_at.is_(None),
+            )
+            .order_by(cls.id.desc())
+        )
+        return [row for row in rows if row.is_live]
 
     @classmethod
     async def authenticate(

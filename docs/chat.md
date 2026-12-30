@@ -1083,7 +1083,7 @@ An operator's agent also reaches every MCP server that is on in **Settings → M
 with the same credentials as a workflow agent. Chat leaves out a server that
 cannot authenticate for you, such as an OAuth server that you did not connect. The
 agent of a public number reaches only the Druks server. When you enable, disable, or
-connect a server, the next turn replaces the sandbox.
+connect a server, the next turn gets a new sandbox.
 
 An operator's sandbox also holds their own sign-in at each service that names a
 host. The command line acts as that person. With a GitHub sign-in, git and
@@ -1181,10 +1181,11 @@ the MCP address and edge requirements.
 Each account has one leased sandbox for its conversations with the Bot. It also has
 one for each agent that it talks to, and one for each draft that it tests. Start over
 reuses the draft's sandbox. These sandboxes are separate. When a sandbox's
-credentials change, the next turn replaces that sandbox. A turn
-still running in the old sandbox ends as `interrupted`. A detached
-bridge runs in the sandbox and starts one ACP adapter per conversation. Druks
-opens an SSH channel only when it communicates with the bridge.
+credentials change, the next turn gets a new sandbox. The old sandbox finishes
+the turns that still run in it. Druks releases it when the last one ends, or at
+once when none runs. A detached bridge runs in the sandbox and starts one ACP
+adapter per conversation. Druks opens an SSH channel only when it communicates
+with the bridge.
 
 Postgres stores conversations and messages. A reply links to the message it
 answers. It keeps the tool calls that it made, the harness that wrote it, and its
@@ -1195,9 +1196,9 @@ tool calls. Druks stores nothing else for the card. Your messages have seven dur
 states: `pending`, `deferred`, `delivered`, `replied`, `interrupted`,
 `cancelled`, and `failed`. A `delivered` message is the one the agent is
 answering. A `deferred` message is an internal message that waits for the
-agent's next turn and starts none. Redis stores the delivery locks, the read
-positions, the live events, the question and the blocks of the running turn, and
-the count of a reply's pieces that its channel took.
+agent's next turn and starts none. Redis stores the delivery locks, the sandbox
+of each running turn, the read positions, the live events, the question and the
+blocks of the running turn, and the count of a reply's pieces that its channel took.
 The bridge determines whether a turn runs.
 
 Delivery and Stop each use a conditional Postgres update from `pending`.

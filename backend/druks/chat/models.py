@@ -566,6 +566,11 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             (cls.agent_id.is_(None), "chat"), else_=func.concat("agent:", cls.agent_id)
         )
 
+    def get_turn_sandboxes_key(self) -> str:
+        """The Redis hash that names the box of each running turn of the account in this
+        scope: the host id by the conversation's id."""
+        return f"chat:{self.account_id}:{self.scoped_to}:turn-sandboxes"
+
     @classmethod
     def in_current_scope(cls) -> sqlalchemy.ColumnElement[bool]:
         """The conversations that the request can act in. A request with the key of a box

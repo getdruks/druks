@@ -322,27 +322,51 @@ def _get_bot(conversation: Conversation) -> Bot | None:
     return get_app(app).bot
 
 
-async def release_sandbox(session: AsyncSession, account_id: str, *, scoped_to: str) -> None:
-    """Release the account's sandbox in this scope, when it has one."""
+async def release_sandboxes(session: AsyncSession, account_id: str, *, scoped_to: str) -> None:
+    """Release each of the account's sandboxes in this scope."""
     async with lock(f"chat:account:{account_id}"):
-        identity = await SandboxIdentity.lookup(
-            session, account_id=account_id, run_id=None, scoped_to=scoped_to
-        )
-        if identity:
+        for identity in await SandboxIdentity.list_for_chats(
+            session, account_id=account_id, scoped_to=scoped_to
+        ):
+            if identity.host_id:
+                await sandbox_client.release(host_id=identity.host_id)
+
+
+async def release_old_sandboxes(session: AsyncSession, conversation: Conversation) -> None:
+    """Release the sandboxes of the account in this scope that run no turn, except the newest
+    one, which serves the next turns. Call it after the conversation's turn ends.
+
+    It takes no account lock: at the host limit, ``get_sandbox`` holds that lock while it
+    waits for the slot that this release frees."""
+    message = await conversation.get_unanswered_message(session)
+    if message and message.state == MessageState.DELIVERED:
+        # The turn still runs, and a retry of the delivery follows it.
+        return
+    redis = get_client()
+    sandboxes_key = conversation.get_turn_sandboxes_key()
+    await redis.hdel(sandboxes_key, conversation.id)
+    identities = await SandboxIdentity.list_for_chats(
+        session, account_id=conversation.account_id, scoped_to=conversation.scoped_to
+    )
+    # Read after the list: a turn takes a sandbox only while that sandbox is the newest.
+    busy_host_ids = await redis.hvals(sandboxes_key)
+    for identity in identities[1:]:
+        if identity.host_id and identity.host_id.encode() not in busy_host_ids:
             await sandbox_client.release(host_id=identity.host_id)
 
 
 async def get_sandbox(
     session: AsyncSession,
-    account_id: str,
+    conversation: Conversation,
     *,
-    scoped_to: str,
     config: AgentConfig,
     allowed_tools: AllowedTools,
     secret_refs: list[SecretRef],
 ) -> tuple[Host, SandboxIdentity]:
-    """The account's sandbox in this scope for a new turn: a live sandbox that holds
-    the agent's current secrets, or a new one."""
+    """The account's sandbox in the conversation's scope for a new turn: the newest one when
+    it holds the agent's current secrets, or a new one."""
+    account_id = conversation.account_id
+    scoped_to = conversation.scoped_to
     server = get_druks_mcp_server(allowed_tools=())
     token = await get_druks_account_token(
         session, account_id, allowed_tools, name=constants.CHAT_KEY_NAME, scoped_to=scoped_to
@@ -358,6 +382,9 @@ async def get_sandbox(
     ]
     await session.commit()
     async with lock(f"chat:account:{account_id}"):
+        newest_identity = await SandboxIdentity.lookup(
+            session, account_id=account_id, run_id=None, scoped_to=scoped_to
+        )
         identity = await SandboxIdentity.lookup(
             session,
             account_id=account_id,
@@ -366,45 +393,55 @@ async def get_sandbox(
             secret_refs=refs,
             secrets_hash=config.secrets_hash,
         )
-        if identity:
+        host = None
+        # The agent's session in an older sandbox misses the turns that ran in a newer one.
+        if identity and identity == newest_identity:
             with suppress(ChatSandboxGone):
-                return await attach_sandbox(session, identity), identity
-        # One sandbox per account and scope: a sandbox with other secrets gives way to
-        # the new one.
-        if previous_identity := await SandboxIdentity.lookup(
-            session, account_id=account_id, run_id=None, scoped_to=scoped_to
-        ):
-            await sandbox_client.release(host_id=previous_identity.host_id)
-        template = await get_template_id(Bridge.sandbox)
-        identity, entries = await SandboxIdentity.create(
-            session,
-            account_id=account_id,
-            run_id=None,
-            scoped_to=scoped_to,
-            secret_refs=refs,
-            secrets_hash=config.secrets_hash,
-        )
-        host = await sandbox_client.provision(
-            machine=Bridge.sandbox.get_machine(),
-            idempotency_key=f"chat:{account_id}:{identity.id}",
-            secrets={**config.secrets, **entries},
-            template=template,
-            identity=identity,
-            env=config.env or None,
-        )
-        await Bridge(host).start()
+                host = await attach_sandbox(session, identity)
+        if not host:
+            template = await get_template_id(Bridge.sandbox)
+            identity, entries = await SandboxIdentity.create(
+                session,
+                account_id=account_id,
+                run_id=None,
+                scoped_to=scoped_to,
+                secret_refs=refs,
+                secrets_hash=config.secrets_hash,
+            )
+            # An idle sandbox can hold the slot that the new one needs.
+            await release_old_sandboxes(session, conversation)
+            host = await sandbox_client.provision(
+                machine=Bridge.sandbox.get_machine(),
+                idempotency_key=f"chat:{account_id}:{identity.id}",
+                secrets={**config.secrets, **entries},
+                template=template,
+                identity=identity,
+                env=config.env or None,
+            )
+            await Bridge(host).start()
+        redis = get_client()
+        sandboxes_key = conversation.get_turn_sandboxes_key()
+        await redis.hset(sandboxes_key, conversation.id, host.id)
+        await redis.expire(sandboxes_key, SANDBOX_HOST_LEASE_SECONDS)
         return host, identity
 
 
-async def get_running_sandbox(session: AsyncSession, account_id: str, *, scoped_to: str) -> Host:
-    """The account's live sandbox in this scope, whatever its secrets: the sandbox a sent
-    turn runs in."""
+async def get_turn_sandbox(session: AsyncSession, conversation: Conversation) -> Host:
+    """The live sandbox that the conversation's sent turn runs in. When Redis does not name
+    it, that is the newest sandbox of the account in the scope."""
+    sandboxes_key = conversation.get_turn_sandboxes_key()
+    recorded_host_id = await get_client().hget(sandboxes_key, conversation.id)
+    host_id = recorded_host_id.decode() if recorded_host_id else None
     identity = await SandboxIdentity.lookup(
-        session, account_id=account_id, run_id=None, scoped_to=scoped_to
+        session,
+        account_id=conversation.account_id,
+        run_id=None,
+        scoped_to=conversation.scoped_to,
+        host_id=host_id,
     )
     if identity:
         return await attach_sandbox(session, identity)
-    raise ChatSandboxGone("The account has no live Chat sandbox.")
+    raise ChatSandboxGone("The sandbox of the conversation's turn is gone.")
 
 
 async def attach_sandbox(session: AsyncSession, identity: SandboxIdentity) -> Host:
@@ -892,8 +929,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 )
             host, identity = await get_sandbox(
                 session,
-                conversation.account_id,
-                scoped_to=conversation.scoped_to,
+                conversation,
                 config=config,
                 allowed_tools=tools,
                 secret_refs=secret_refs,
@@ -927,11 +963,10 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                 if naming:
                     naming.cancel()
                 await host.aclose()
+                await release_old_sandboxes(session, conversation)
             continue
         try:
-            host = await get_running_sandbox(
-                session, conversation.account_id, scoped_to=conversation.scoped_to
-            )
+            host = await get_turn_sandbox(session, conversation)
         except ChatSandboxGone:
             await _interrupt_turn(session, conversation)
             # The worker died while it followed the turn, so the channel still shows that
@@ -943,6 +978,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
             await follow_turn(session, conversation, message, Bridge(host))
         finally:
             await host.aclose()
+            await release_old_sandboxes(session, conversation)
 
 
 async def send_turn(
@@ -1132,9 +1168,7 @@ async def upload_file(
 ) -> str:
     """Put a thread file in the conversation's folder in the agent's sandbox, beside the
     files its messages carry. The path the agent opens."""
-    host = await get_running_sandbox(
-        session, conversation.account_id, scoped_to=conversation.scoped_to
-    )
+    host = await get_turn_sandbox(session, conversation)
     try:
         conversation_root = f"{get_work_root(host.ssh_username)}/chat/{conversation.id}"
         # The poster names the file. Only the base name joins the sandbox path.
@@ -1953,9 +1987,7 @@ async def cancel_turn(session: AsyncSession, conversation: Conversation, message
         await session.refresh(message)
         await session.commit()
         if message.state == MessageState.DELIVERED:
-            host = await get_running_sandbox(
-                session, conversation.account_id, scoped_to=conversation.scoped_to
-            )
+            host = await get_turn_sandbox(session, conversation)
             try:
                 await Bridge(host).request(
                     "cancel", conversationId=conversation.id, messageId=message.id

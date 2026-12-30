@@ -88,6 +88,7 @@ from druks.harnesses.opencode import OpenCodeHarness
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.lessons.enums import LessonState
 from druks.lessons.models import Lesson
+from druks.locks import lock
 from druks.mcp.enums import Credential, Toolkit
 from druks.mcp.exceptions import ToolCallRefused
 from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
@@ -101,6 +102,7 @@ from druks.prompts import render_prompt
 from druks.redis import get_client
 from druks.registry import channel_registry, service_registry
 from druks.sandbox import datastructures
+from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.exceptions import IdentityDenied
 from druks.sandbox.host import Host
 from druks.sandbox.models import SandboxIdentity, SecretRef
@@ -204,7 +206,7 @@ async def sandbox(druks_db, conversation, monkeypatch):
     host.download = AsyncMock()
     host.exec = AsyncMock(return_value=SimpleNamespace(returncode=0, stdout="Gate check\n"))
     monkeypatch.setattr(service, "get_sandbox", AsyncMock(return_value=(host, identity)))
-    monkeypatch.setattr(service, "get_running_sandbox", AsyncMock(return_value=host))
+    monkeypatch.setattr(service, "get_turn_sandbox", AsyncMock(return_value=host))
     # The box is not real. It has no git to configure.
     monkeypatch.setattr(service_registry.get("github"), "prepare_sandbox", AsyncMock())
     config = SimpleNamespace(
@@ -400,8 +402,7 @@ async def test_the_chat_box_runs_on_the_default_machine(
 
     await service.get_sandbox(
         druks_db,
-        conversation.account_id,
-        scoped_to="chat",
+        conversation,
         config=SimpleNamespace(secret_refs=[], secrets={}, secrets_hash="key-one", env={}),
         allowed_tools=Toolkit.ALL,
         secret_refs=[],
@@ -412,49 +413,85 @@ async def test_the_chat_box_runs_on_the_default_machine(
     assert sandboxes == [Bridge.sandbox]
 
 
-async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
-    druks_db, conversation, monkeypatch
-):
-    hosts = {}
+@pytest.fixture
+def sandbox_client(druks_db, monkeypatch):
+    """Drukbox as the chat service sees it: each provision makes a numbered box, a box
+    attaches by its host id, and a release revokes the box's identity."""
+    host_ids = []
 
     async def provision(**values):
-        host = SimpleNamespace(id=f"sandbox-{len(hosts) + 1}", aclose=AsyncMock())
-        hosts[host.id] = host
-        await values["identity"].bind(host.id)
-        return host
+        host_ids.append(f"sandbox-{len(host_ids) + 1}")
+        await values["identity"].bind(host_ids[-1])
+        return SimpleNamespace(id=host_ids[-1], aclose=AsyncMock())
 
     @asynccontextmanager
     async def attach(*, host_id):
-        yield hosts[host_id]
+        yield SimpleNamespace(id=host_id, aclose=AsyncMock())
 
-    release = AsyncMock()
-    monkeypatch.setattr(
-        service,
-        "sandbox_client",
-        SimpleNamespace(provision=provision, attach=attach, release=release),
+    async def release(*, host_id):
+        identity = await druks_db.scalar(
+            select(SandboxIdentity).where(SandboxIdentity.host_id == host_id)
+        )
+        await identity.revoke()
+
+    client = SimpleNamespace(
+        provision=provision, attach=attach, release=AsyncMock(side_effect=release)
     )
+    monkeypatch.setattr(service, "sandbox_client", client)
     monkeypatch.setattr(service, "get_template_id", AsyncMock(return_value="chat-template"))
     monkeypatch.setattr(Bridge, "start", AsyncMock())
+    return client
+
+
+@pytest.fixture
+async def boxes(druks_db, conversation, sandbox_client):
+    """Two live boxes of the account in the Bot's scope, oldest first. The newer one
+    serves the scope's new turns."""
+    identities = []
+    for host_id in ("sandbox-1", "sandbox-2"):
+        identity, _ = await SandboxIdentity.create(
+            druks_db,
+            account_id=conversation.account_id,
+            run_id=None,
+            scoped_to="chat",
+            secret_refs=[],
+            secrets_hash="",
+        )
+        await identity.bind(host_id)
+        identities.append(identity)
+    return identities
+
+
+async def test_conversations_share_the_account_sandbox_and_new_secrets_replace_an_idle_one(
+    druks_db, conversation, sandbox_client
+):
+    redis = get_client()
     second = await Conversation.create(
         druks_db, account_id=conversation.account_id, body="another conversation"
     )
     config = SimpleNamespace(secret_refs=[], secrets={}, secrets_hash="key-one", env={})
     first_host, _identity = await service.get_sandbox(
         druks_db,
-        conversation.account_id,
-        scoped_to="chat",
+        conversation,
         config=config,
         allowed_tools=Toolkit.ALL,
         secret_refs=[],
     )
     second_host, _identity = await service.get_sandbox(
         druks_db,
-        second.account_id,
-        scoped_to="chat",
+        second,
         config=config,
         allowed_tools=Toolkit.ALL,
         secret_refs=[],
     )
+    # The first chat's turn provisions the box, and the second chat's turn attaches it.
+    sandboxes_key = conversation.get_turn_sandboxes_key()
+    assert await redis.hgetall(sandboxes_key) == {
+        conversation.id.encode(): b"sandbox-1",
+        second.id.encode(): b"sandbox-1",
+    }
+    assert 0 < await redis.ttl(sandboxes_key) <= SANDBOX_HOST_LEASE_SECONDS
+    await service.release_old_sandboxes(druks_db, conversation)
     login = await get_druks_account_token(druks_db, conversation.account_id, (), name="login")
     moved = SimpleNamespace(
         secret_refs=[SecretRef(name="claude_token", secret_id=login.id)],
@@ -464,8 +501,7 @@ async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
     )
     moved_host, _identity = await service.get_sandbox(
         druks_db,
-        second.account_id,
-        scoped_to="chat",
+        second,
         config=moved,
         allowed_tools=Toolkit.ALL,
         secret_refs=[],
@@ -473,8 +509,7 @@ async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
     # Druks binds a pasted key's entries when it creates the box. Another key needs a new box.
     rekeyed_host, _identity = await service.get_sandbox(
         druks_db,
-        second.account_id,
-        scoped_to="chat",
+        second,
         config=SimpleNamespace(
             secret_refs=moved.secret_refs, secrets={}, secrets_hash="key-two", env={}
         ),
@@ -485,7 +520,192 @@ async def test_conversations_share_the_account_sandbox_until_its_secrets_change(
     assert first_host.id == second_host.id
     assert moved_host.id != first_host.id
     assert rekeyed_host.id != moved_host.id
-    assert release.await_args_list == [call(host_id=first_host.id), call(host_id=moved_host.id)]
+    # No other turn runs, so each box with old secrets goes at once.
+    assert sandbox_client.release.await_args_list == [
+        call(host_id=first_host.id),
+        call(host_id=moved_host.id),
+    ]
+
+
+async def test_new_secrets_leave_the_box_of_another_chats_turn_running(
+    druks_db, conversation, sandbox_client
+):
+    config = SimpleNamespace(secret_refs=[], secrets={}, secrets_hash="key-one", env={})
+    first_host, _identity = await service.get_sandbox(
+        druks_db,
+        conversation,
+        config=config,
+        allowed_tools=Toolkit.ALL,
+        secret_refs=[],
+    )
+    second = await Conversation.create(
+        druks_db, account_id=conversation.account_id, body="another conversation"
+    )
+    new_host, _identity = await service.get_sandbox(
+        druks_db,
+        second,
+        config=SimpleNamespace(secret_refs=[], secrets={}, secrets_hash="key-two", env={}),
+        allowed_tools=Toolkit.ALL,
+        secret_refs=[],
+    )
+
+    assert new_host.id != first_host.id
+    sandbox_client.release.assert_not_awaited()
+
+
+async def test_an_older_box_takes_no_new_turn_when_its_secrets_come_back(
+    druks_db, conversation, sandbox_client
+):
+    other_conversation = await Conversation.create(
+        druks_db, account_id=conversation.account_id, body="another conversation"
+    )
+    host_ids = []
+    for turn_conversation, secrets_hash in (
+        (other_conversation, "key-one"),
+        (conversation, "key-two"),
+        (conversation, "key-one"),
+    ):
+        host, _identity = await service.get_sandbox(
+            druks_db,
+            turn_conversation,
+            config=SimpleNamespace(secret_refs=[], secrets={}, secrets_hash=secrets_hash, env={}),
+            allowed_tools=Toolkit.ALL,
+            secret_refs=[],
+        )
+        host_ids.append(host.id)
+
+    assert host_ids == ["sandbox-1", "sandbox-2", "sandbox-3"]
+    sandbox_client.release.assert_awaited_once_with(host_id="sandbox-2")
+
+
+async def test_a_turn_that_ends_frees_its_slot_for_the_box_that_waits_for_one(
+    druks_db, conversation, sandbox_client, monkeypatch
+):
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    for host_id in ("sandbox-1", None):
+        identity, _ = await SandboxIdentity.create(
+            druks_db,
+            account_id=conversation.account_id,
+            run_id=None,
+            scoped_to="chat",
+            secret_refs=[],
+            secrets_hash="",
+        )
+        if host_id:
+            await identity.bind(host_id)
+    sandboxes_key = conversation.get_turn_sandboxes_key()
+    await get_client().hset(sandboxes_key, conversation.id, "sandbox-1")
+
+    async def follow_turn(session, conversation, message, bridge):
+        message.state = MessageState.REPLIED
+        await session.commit()
+
+    monkeypatch.setattr(service, "follow_turn", follow_turn)
+
+    # The delivery of the other chat holds the lock while its box waits for a slot.
+    async with lock(f"chat:account:{conversation.account_id}"), asyncio.timeout(5):
+        await service.deliver_pending(druks_db, conversation)
+
+    sandbox_client.release.assert_awaited_once_with(host_id="sandbox-1")
+
+
+@pytest.mark.parametrize(
+    "recorded_host_id, host_id", [("sandbox-1", "sandbox-1"), ("", "sandbox-2")]
+)
+async def test_a_sent_turn_follows_the_box_that_its_delivery_chose(
+    druks_db, conversation, boxes, recorded_host_id, host_id
+):
+    if recorded_host_id:
+        sandboxes_key = conversation.get_turn_sandboxes_key()
+        await get_client().hset(sandboxes_key, conversation.id, recorded_host_id)
+
+    host = await service.get_turn_sandbox(druks_db, conversation)
+
+    assert host.id == host_id
+
+
+async def test_a_sent_turn_whose_box_is_gone_reaches_no_other_box(druks_db, conversation, boxes):
+    older, _newer = boxes
+    sandboxes_key = conversation.get_turn_sandboxes_key()
+    await get_client().hset(sandboxes_key, conversation.id, older.host_id)
+    await older.revoke()
+
+    with pytest.raises(ChatSandboxGone):
+        await service.get_turn_sandbox(druks_db, conversation)
+
+
+@pytest.mark.parametrize("is_other_turn_running", [False, True])
+async def test_the_end_of_the_last_turn_in_an_older_box_releases_it(
+    druks_db, conversation, boxes, sandbox_client, monkeypatch, is_other_turn_running
+):
+    older, _newer = boxes
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+    sandboxes_key = conversation.get_turn_sandboxes_key()
+    await get_client().hset(sandboxes_key, conversation.id, older.host_id)
+    if is_other_turn_running:
+        await get_client().hset(sandboxes_key, "another-conversation", older.host_id)
+    host_ids = []
+
+    async def follow_turn(session, conversation, message, bridge):
+        host_ids.append(bridge.host.id)
+        message.state = MessageState.REPLIED
+        await session.commit()
+
+    monkeypatch.setattr(service, "follow_turn", follow_turn)
+
+    await service.deliver_pending(druks_db, conversation)
+
+    assert host_ids == [older.host_id]
+    expected_releases = [] if is_other_turn_running else [call(host_id=older.host_id)]
+    assert sandbox_client.release.await_args_list == expected_releases
+
+
+@pytest.mark.parametrize("is_turn_ended", [True, False])
+async def test_a_failed_delivery_releases_the_older_box_only_when_its_turn_ended(
+    druks_db, conversation, sandbox, monkeypatch, is_turn_ended
+):
+    _host, identity = sandbox
+    newer, _ = await SandboxIdentity.create(
+        druks_db,
+        account_id=conversation.account_id,
+        run_id=None,
+        scoped_to="chat",
+        secret_refs=[],
+        secrets_hash="",
+    )
+    await newer.bind("newer-sandbox")
+    service.sandbox_client.release = AsyncMock()
+
+    async def request(self, method, **values):
+        return {"status": "idle", "sessionId": "one"}
+
+    async def follow_turn(session, conversation, message, bridge, naming):
+        if is_turn_ended:
+            await conversation.end_turn(session, MessageState.INTERRUPTED)
+            await session.commit()
+        raise ChatBridgeError("The bridge did not answer.")
+
+    monkeypatch.setattr(Bridge, "request", request)
+    monkeypatch.setattr(service, "follow_turn", follow_turn)
+
+    with pytest.raises(ChatBridgeError):
+        await service.deliver_pending(druks_db, conversation)
+
+    expected_releases = [call(host_id=identity.host_id)] if is_turn_ended else []
+    assert service.sandbox_client.release.await_args_list == expected_releases
+
+
+async def test_release_sandboxes_releases_each_box_of_the_scope(
+    druks_db, conversation, boxes, sandbox_client
+):
+    await service.release_sandboxes(druks_db, conversation.account_id, scoped_to="chat")
+
+    assert sorted(args.kwargs["host_id"] for args in sandbox_client.release.await_args_list) == [
+        identity.host_id for identity in boxes
+    ]
 
 
 async def test_each_box_holds_a_key_that_acts_only_in_its_chats(
@@ -500,26 +720,29 @@ async def test_each_box_holds_a_key_that_acts_only_in_its_chats(
     monkeypatch.setattr(Bridge, "start", AsyncMock())
     config = SimpleNamespace(secret_refs=[], secrets={}, secrets_hash="", env={})
 
+    agent = await Agent.create(druks_db, owner=conversation.account, **AGENT)
+    agent_conversation = await Conversation.create(
+        druks_db, account_id=conversation.account_id, body="Review this", agent_id=agent.id
+    )
     tokens = {}
-    for scoped_to in ("chat", "agent:reviewer"):
+    for turn_conversation in (conversation, agent_conversation):
         _host, identity = await service.get_sandbox(
             druks_db,
-            conversation.account_id,
-            scoped_to=scoped_to,
+            turn_conversation,
             config=config,
             allowed_tools=Toolkit.ALL,
             secret_refs=[],
         )
         [ref] = identity.secret_refs
         key = await VaultSecret.reload(druks_db, ref.secret_id)
-        tokens[scoped_to] = await PersonalAccessToken.get_for_prefix(
+        tokens[turn_conversation.scoped_to] = await PersonalAccessToken.get_for_prefix(
             druks_db, key.identity["token_prefix"]
         )
 
     # The key of one box stays when another box gets its key.
     assert {scope: (token.scoped_to, token.status) for scope, token in tokens.items()} == {
         "chat": ("chat", "active"),
-        "agent:reviewer": ("agent:reviewer", "active"),
+        f"agent:{agent.id}": (f"agent:{agent.id}", "active"),
     }
 
 
@@ -605,15 +828,13 @@ async def test_missing_sandbox_interrupts_delivered_turn_without_provisioning(
     [message] = await list_messages(druks_db, conversation)
     assert await message.mark_delivered(druks_db)
     await druks_db.commit()
-    get_running_sandbox = AsyncMock(side_effect=ChatSandboxGone("expired"))
-    monkeypatch.setattr(service, "get_running_sandbox", get_running_sandbox)
+    get_turn_sandbox = AsyncMock(side_effect=ChatSandboxGone("expired"))
+    monkeypatch.setattr(service, "get_turn_sandbox", get_turn_sandbox)
 
     await service.deliver_pending(druks_db, conversation)
 
     assert message.state == "interrupted"
-    get_running_sandbox.assert_awaited_once_with(
-        druks_db, conversation.account_id, scoped_to="chat"
-    )
+    get_turn_sandbox.assert_awaited_once_with(druks_db, conversation)
 
 
 @pytest.mark.usefixtures("tmp_data_dir")
@@ -912,7 +1133,7 @@ async def test_a_channel_turn_whose_sandbox_is_gone_tells_the_person(
     assert await message.mark_delivered(druks_db)
     await druks_db.commit()
     monkeypatch.setattr(
-        service, "get_running_sandbox", AsyncMock(side_effect=ChatSandboxGone("expired"))
+        service, "get_turn_sandbox", AsyncMock(side_effect=ChatSandboxGone("expired"))
     )
 
     await service.deliver_pending(druks_db, slack_conversation)
@@ -3929,7 +4150,7 @@ async def test_stop_during_startup_keeps_the_sandbox_and_sends_only_the_next_mes
     sandbox_requests = 0
     prompts = []
 
-    async def get_sandbox(session, account_id, *, scoped_to, config, allowed_tools, secret_refs):
+    async def get_sandbox(session, conversation, *, config, allowed_tools, secret_refs):
         nonlocal sandbox_requests
         sandbox_requests += 1
         await session.commit()
@@ -4030,10 +4251,10 @@ async def test_cancel_route_only_changes_the_requested_pending_message(
         settings=make_settings(tmp_path, identity={"mode": "header", "header": "X-User"}),
         authenticated=False,
     )
-    get_running_sandbox = AsyncMock(
+    get_turn_sandbox = AsyncMock(
         side_effect=AssertionError("Pending cancellation must not reach the sandbox.")
     )
-    monkeypatch.setattr(service, "get_running_sandbox", get_running_sandbox)
+    monkeypatch.setattr(service, "get_turn_sandbox", get_turn_sandbox)
     headers = {"X-User": "owner@example.com"}
     endpoint = f"/api/chat/conversations/{conversation.id}/cancel"
     async with asgi_client(api) as client:
@@ -4050,7 +4271,7 @@ async def test_cancel_route_only_changes_the_requested_pending_message(
     assert all(not message["deliveredAt"] for message in detail.json()["messages"])
     await druks_db.refresh(first)
     assert first.state == "pending"
-    get_running_sandbox.assert_not_called()
+    get_turn_sandbox.assert_not_called()
 
 
 async def test_a_message_gives_the_app_page_that_it_shows(druks_db, conversation, tmp_path):
@@ -4633,11 +4854,11 @@ async def test_an_agent_turn_runs_on_the_agents_harness_in_the_agents_box(druks_
     with pytest.raises(ChatSandboxGone):
         await service.deliver_pending(druks_db, conversation)
 
-    sandbox = get_sandbox.await_args.kwargs
-    assert sandbox["scoped_to"] == f"agent:{agent.id}"
-    assert sandbox["config"].harness_class is ClaudeHarness
-    assert sandbox["config"].model == "anthropic/claude-opus-4-7"
-    assert sandbox["config"].subscription.id == subscription.id
+    assert get_sandbox.await_args.args[1].scoped_to == f"agent:{agent.id}"
+    config = get_sandbox.await_args.kwargs["config"]
+    assert config.harness_class is ClaudeHarness
+    assert config.model == "anthropic/claude-opus-4-7"
+    assert config.subscription.id == subscription.id
 
 
 async def test_a_teammates_chatgpt_subscription_runs_their_chats_on_codex_and_no_other_chats(
@@ -4855,12 +5076,12 @@ async def test_a_public_agent_turn_runs_on_the_unattended_subscription_in_the_as
         with pytest.raises(ChatSandboxGone):
             await service.deliver_pending(druks_db, conversation)
 
-    turns = [(call.args[1], call.kwargs) for call in get_sandbox.await_args_list]
-    assert [account_id for account_id, _ in turns] == askers
-    for _, sandbox in turns:
-        assert sandbox["scoped_to"] == f"agent:{agent.id}"
-        assert sandbox["config"].subscription.id == unattended.id
-        assert not sandbox["config"].include_apps
+    turns = [(call.args[1], call.kwargs["config"]) for call in get_sandbox.await_args_list]
+    assert [conversation.account_id for conversation, _ in turns] == askers
+    for conversation, config in turns:
+        assert conversation.scoped_to == f"agent:{agent.id}"
+        assert config.subscription.id == unattended.id
+        assert not config.include_apps
 
 
 async def test_a_public_agent_turn_runs_on_the_install_api_key(druks_db, monkeypatch):
@@ -4908,16 +5129,19 @@ async def test_the_agent_box_and_the_chat_box_never_replace_each_other(
     )
     monkeypatch.setattr(service, "get_template_id", AsyncMock(return_value="chat-template"))
     monkeypatch.setattr(Bridge, "start", AsyncMock())
+    agent = await Agent.create(druks_db, owner=conversation.account, **AGENT)
+    agent_conversation = await Conversation.create(
+        druks_db, account_id=conversation.account_id, body="Review this", agent_id=agent.id
+    )
     hosts_by_scope = []
-    for scoped_to, secrets_hash in [
-        ("chat", "chat-key"),
-        ("agent:one", "agent-key"),
-        ("chat", "chat-key"),
+    for turn_conversation, secrets_hash in [
+        (conversation, "chat-key"),
+        (agent_conversation, "agent-key"),
+        (conversation, "chat-key"),
     ]:
         host, _identity = await service.get_sandbox(
             druks_db,
-            conversation.account_id,
-            scoped_to=scoped_to,
+            turn_conversation,
             config=SimpleNamespace(secret_refs=[], secrets={}, secrets_hash=secrets_hash, env={}),
             allowed_tools=Toolkit.ALL,
             secret_refs=[],
