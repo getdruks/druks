@@ -1,4 +1,3 @@
-import json
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -494,23 +493,14 @@ async def list_agent_schedules(
     readable_schedules = [
         schedule for schedule in schedules if schedule_service.can_read_calls(schedule, account)
     ]
-    latest_results = {
-        (result["schedule_id"], json.dumps(result["schedule_item"], sort_keys=True)): result
-        for result in await schedule_service.describe_results(
-            await Schedule.list_latest_results(session, account, readable_schedules)
-        )
-    }
+    latest_results = await schedule_service.list_latest_item_results(
+        session, account, readable_schedules
+    )
     rows = []
     for schedule in schedules:
         conversation_id = None
         if schedule.account_id == account.id:
             conversation_id = schedule.conversation_id
-        results = []
-        if schedule in readable_schedules:
-            results = [
-                latest_results.get((schedule.id, json.dumps(item, sort_keys=True)))
-                for item in schedule.items
-            ]
         rows.append(
             {
                 **AgentScheduleResponse.model_validate(schedule).model_dump(),
@@ -518,7 +508,7 @@ async def list_agent_schedules(
                     schedule, account, request.app.state.tool_parameters
                 ),
                 "conversation_id": conversation_id,
-                "results": results,
+                "results": latest_results.get(schedule.id, []),
                 "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
                 "is_enabled": states[schedule.schedule_name],
                 "room": rooms.get(schedule.conversation_id),

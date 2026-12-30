@@ -192,13 +192,14 @@ export interface ScheduleDetails {
   arguments: ScheduleArguments | null
   forEach: ScheduleArguments[]
   fields: ToolField[]
+  /** The newest result of each item of `forEach`, in its order. An item with no run yet has null. */
+  results: (ScheduleResult | null)[]
 }
 
 export interface DashboardAgentSchedule extends ScheduleDetails {
   conversationId: string
   agent: string | null
   arguments: ScheduleArguments
-  runs: ScheduledRun[]
 }
 
 /** A reminder of the person. Its cron is empty when it sends once. */
@@ -1254,7 +1255,6 @@ export interface AgentSchedule extends ScheduleDetails {
   accountId: string
   accountUsername: string
   conversationId: string | null
-  results: (ScheduleResult | null)[]
 }
 
 /** What /api/auth/me answers. It tells how this deployment authenticates, and which

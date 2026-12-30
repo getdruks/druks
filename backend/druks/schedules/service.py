@@ -1,7 +1,9 @@
 import json
 from datetime import datetime
 
-from dbos import DBOS, StepOptions, WorkflowSerializationFormat
+from dbos import DBOS, StepOptions, WorkflowSerializationFormat, WorkflowStatusString
+from sqlalchemy import Row
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
@@ -11,6 +13,7 @@ from druks.chat.constants import REFUSED_MESSAGE, SKIPPED_MESSAGE
 from druks.chat.enums import ConversationKind, MessageRole
 from druks.chat.models import Conversation
 from druks.chat.workflows import RunTask
+from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import step_session
 from druks.durable.enums import RunState
 from druks.durable.models import Run
@@ -254,3 +257,50 @@ async def describe_results(results: list[dict]) -> list[dict]:
             }
         )
     return described
+
+
+async def list_latest_item_results(
+    session: AsyncSession, account: Account, schedules: list[Schedule]
+) -> dict[str, list[dict | None]]:
+    """The described newest result of each item of ``schedules`` that ``account`` sees, by
+    the id of the schedule and in the order of its items. An item with no result has None."""
+    latest: dict[str, dict[str, dict]] = {schedule.id: {} for schedule in schedules}
+    for result in await describe_results(
+        await Schedule.list_latest_results(session, account, schedules)
+    ):
+        item = json.dumps(result["schedule_item"], sort_keys=True)
+        latest[result["schedule_id"]][item] = result
+    # As with a skip, only the owner sees the outcome of a due time.
+    own_names = [
+        schedule.schedule_name for schedule in schedules if schedule.account_id == account.id
+    ]
+    due_times = {
+        due_time.schedule_name: due_time
+        for due_time in await session.execute(latest_invocations(own_names, limit=1))
+    }
+    return {
+        schedule.id: [
+            describe_due_time(due_times.get(schedule.schedule_name), latest[schedule.id])
+            or latest[schedule.id].get(json.dumps(item, sort_keys=True))
+            for item in schedule.items
+        ]
+        for schedule in schedules
+    }
+
+
+def describe_due_time(due_time: Row | None, results: dict[str, dict]) -> dict | None:
+    """The newest due time as a result, when it left none of ``results``: its tool starts no
+    run, or an error stopped it before a call. None when it left one, or there is none."""
+    if not due_time:
+        return None
+    # A run keeps whole seconds, so it can look older than the due time that started it.
+    started_at = due_time.created_at.replace(microsecond=0)
+    if due_time.status == WorkflowStatusString.SUCCESS.value and not results:
+        state = RunState.FINISHED
+    elif due_time.status == WorkflowStatusString.ERROR.value and all(
+        result["created_at"] < started_at for result in results.values()
+    ):
+        state = RunState.FAILED
+    else:
+        return None
+    return {"run_id": None, "created_at": due_time.created_at, "state": state, "text": None}

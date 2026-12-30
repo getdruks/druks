@@ -1,7 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query'
 
 import { api } from '../api/client'
-import type { AgentSchedule, DashboardAgentSchedule, ScheduleArguments, ScheduleCalls, ScheduleDetails, ScheduledRun } from '../api/types'
+import type { AgentSchedule, DashboardAgentSchedule, ScheduleArguments, ScheduleCalls, ScheduleDetails, ScheduledRun, ScheduleResult } from '../api/types'
 import { calendarDaysSince } from './format'
 
 export type Entry = {
@@ -22,16 +22,27 @@ export type Entry = {
   remove?: () => Promise<unknown>
 }
 
+/** The values of a call that a person reads, such as `acme/api · 3`. */
+export const callWords = (call: ScheduleArguments) => Object.values(call).filter((value) => typeof value !== 'object').join(' · ')
+
+/** A call that did not start counts as failed. */
+export const isFailedResult = (result: ScheduleResult) => ['failed', 'orphaned', 'skipped'].includes(result.state)
+
+/** The task of a schedule, or its tool with the values of its calls. */
+export const scheduleName = ({ task, tool, arguments: common, forEach }: DashboardAgentSchedule | AgentSchedule) => (
+  task ?? [tool, ...[common ?? {}, ...forEach].map(callWords)].filter(Boolean).join(' · ')
+)
+
 export function scheduleEntry(schedule: DashboardAgentSchedule | AgentSchedule, canStop: boolean): Entry {
   return {
     key: `schedule:${schedule.id}`,
-    name: schedule.task ?? schedule.tool,
+    name: scheduleName(schedule),
     source: 'agent' in schedule ? schedule.agent ?? 'The Bot' : '',
     cron: schedule.cron,
     timezone: schedule.timezone,
     nextAt: schedule.nextRunAt,
     isPaused: !schedule.isEnabled,
-    runs: 'runs' in schedule ? schedule.runs : [],
+    runs: [],
     schedule,
     link: schedule.conversationId ? ['', 'Open the chat', `/chat/${schedule.conversationId}`, ''] : undefined,
     pause: canStop ? (isPaused) => api.setScheduleEnabled(schedule.id, !isPaused) : undefined,

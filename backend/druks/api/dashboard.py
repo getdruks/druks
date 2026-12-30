@@ -24,7 +24,7 @@ from druks.durable.exceptions import ScheduleUnavailable
 from druks.registry import get_workflow, workflow_registry
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import ScheduleResponse
-from druks.schedules.service import get_details
+from druks.schedules.service import get_details, list_latest_item_results
 from druks.settings import get_settings
 from druks.teams.dependencies import require_schedule_access
 
@@ -38,8 +38,8 @@ async def list_current_schedules(
     response: Response,
     account: Account = Depends(current_account),
 ) -> DashboardSchedules:
-    """The configured cadence and the recorded invocations of each schedule, not the
-    health of the scheduler. The poll of a watcher is not in the list."""
+    """The configured cadence and the last runs of each schedule, not the health of the
+    scheduler. The poll of a watcher is not in the list."""
     response.headers["Cache-Control"] = "no-store"
     timezone = get_settings().timezone
     usable = [
@@ -53,12 +53,9 @@ async def list_current_schedules(
     schedules = await Schedule.list_for_account(session, account.id)
     rooms = await Channel.list_room_names([schedule.conversation for schedule in schedules])
     states = await Schedule.list_enabled(schedules)
+    latest_results = await list_latest_item_results(session, account, schedules)
     history = await session.execute(
-        latest_invocations(
-            [workflow.kind for workflow in declared]
-            + [schedule.schedule_name for schedule in schedules],
-            limit=8,
-        )
+        latest_invocations([workflow.kind for workflow in declared], limit=8)
     )
     runs = {
         name: [ScheduledRun.model_validate(row) for row in group]
@@ -97,7 +94,7 @@ async def list_current_schedules(
                 "room": rooms.get(schedule.conversation_id),
                 "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
                 "is_enabled": states[schedule.schedule_name],
-                "runs": runs.get(schedule.schedule_name, []),
+                "results": latest_results[schedule.id],
             }
             for schedule in schedules
         ],

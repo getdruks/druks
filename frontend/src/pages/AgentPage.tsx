@@ -19,7 +19,7 @@ import { harnessLabel, payerLabel } from '../lib/harnessDisplay'
 import { refreshInbox } from '../lib/inbox'
 import { useTimezone } from '../lib/preferences'
 import { ToolRow } from './ChatPage'
-import { refreshSchedules, reportPlace, scheduleEntry } from '../lib/schedules'
+import { callWords, refreshSchedules, reportPlace, scheduleEntry, scheduleName } from '../lib/schedules'
 import { uncapitalize, workflowAgent } from '../lib/workflows'
 import '../agents.css'
 
@@ -49,7 +49,7 @@ function ScheduleRow({ schedule, index, result }: { schedule: AgentSchedule; ind
   const [isOpen, setIsOpen] = useState(false)
   const timezone = useTimezone()
   const item = schedule.forEach[index]
-  const name = item && Object.values(item).filter((value) => typeof value !== 'object').join(' · ')
+  const name = item && callWords(item)
   const history = useInfiniteQuery({
     queryKey: ['scheduleRuns', schedule.id, index, item],
     queryFn: ({ pageParam }) => api.scheduleRuns(schedule.id, index, pageParam),
@@ -67,6 +67,7 @@ function ScheduleRow({ schedule, index, result }: { schedule: AgentSchedule; ind
     </button>
     {isOpen && <div className="agents-history">
       {history.isPending && <p role="status">Loading runs…</p>}
+      {history.isSuccess && !history.data.pages.some((page) => page.runs.length) && <p>This call started no run.</p>}
       {history.isError && <p role="alert">Could not load the runs. <Button onClick={() => void (history.isFetchNextPageError ? history.fetchNextPage() : history.refetch())}>Try again</Button></p>}
       <ul>{history.data?.pages.flatMap((page) => page.runs).map((run) => {
         const when = <time dateTime={run.createdAt}>{dayLabel(run.createdAt, timezone, true)}</time>
@@ -358,7 +359,7 @@ export function AgentPage({ id, account }: { id: string; account: Account }) {
         {schedulesQuery.isError && <p role="alert">Could not load the schedules. <Button onClick={() => void schedulesQuery.refetch()}>Try again</Button></p>}
         {schedulesQuery.isSuccess && !schedules.length && <p className="agents-card-empty">No schedules yet.</p>}
         {schedules.map((schedule) => {
-          const title = schedule.task ?? schedule.tool
+          const title = scheduleName(schedule)
           const isOwner = schedule.accountId === account.id
           return <Fragment key={schedule.id}>
             <div className="agents-schedule-title">

@@ -173,8 +173,9 @@ and a reminder through `PATCH /api/chat/reminders/{reminder_id}`. A failed save 
 the window open with its error. Both pages read the schedules again after a save. A workflow
 change also refreshes the app settings.
 
-Each time shows in the timezone of its schedule, which the window names. The window
-shows the newest DBOS invocation of a schedule, including a dispatch tick, and the rows
+Each time shows in the timezone of its schedule, which the window names. For an agent
+schedule, the window shows the newest result of its items. For the schedule of a workflow,
+it shows the newest DBOS invocation, including a dispatch tick, and the rows
 that the tick of a workflow on a record started and did not start. These records exclude
 downstream runs. Run now calls `POST /api/dashboard/schedules/{kind}/run` and works
 while a schedule is paused.

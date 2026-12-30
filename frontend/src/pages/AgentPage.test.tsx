@@ -192,6 +192,15 @@ describe('AgentPage', () => {
     expect(screen.queryByRole('button', { name: 'Add another' })).toBeNull()
   })
 
+  it('says that a call with a result and no run started no run', async () => {
+    const result = { runId: null, state: 'finished' as const, text: null, createdAt: '2026-07-01T08:00:00Z' }
+    vi.mocked(api.agentSchedules).mockResolvedValue([{ ...schedule, results: [result] }])
+    vi.spyOn(api, 'scheduleRuns').mockResolvedValue({ runs: [], nextCursor: null })
+    mount(member)
+    fireEvent.click(await screen.findByRole('button', { name: /Finished/ }))
+    expect(await screen.findByText('This call started no run.')).toBeTruthy()
+  })
+
   it('adds an item in place and keeps the other items', async () => {
     const change = vi.spyOn(api, 'changeSchedule').mockResolvedValue({})
     mount()
