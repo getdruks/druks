@@ -15,6 +15,7 @@ from blinker import signal
 from dbos import DBOS, StepOptions
 from dbos import error as dbos_error
 from fastapi import APIRouter, Depends, FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import registry, workflows
 from druks.accounts.dependencies import current_account
@@ -27,6 +28,7 @@ from druks.durable.models import Run
 from druks.manifests import steps as file_steps
 from druks.manifests import watchers
 from druks.manifests.constants import MAX_HOPS
+from druks.notifications.exceptions import InvalidChoiceError
 from druks.sandbox.datastructures import Sandbox
 from druks.services import Connection
 from druks.user_settings.models import SettingsOverride
@@ -71,6 +73,8 @@ def declare_apps(box: BoxClient, manifest: dict, package_folders: Sequence[Path]
                 "icon": app["icon"],
                 "description": app["description"],
                 "has_app_file": app["has_app_file"],
+                # The box does not know the guest of a chat, so a guest can use no action.
+                "guest_operations": [],
                 "_box_sign_in_events": app["sign_in_events"],
                 "_box_settings": app["settings"],
                 "_box_subscriber_events": [
@@ -180,6 +184,7 @@ def declare_workflow(box: BoxClient, workflow: dict, owner: dict) -> None:
             "_box_row": workflow["row"],
             "_box_file": workflow["file"],
             "text_answers": workflow["text_answers"],
+            "list_changed_fields": classmethod(_list_changed_fields),
             "every": workflow["every"],
             **(
                 {
@@ -194,6 +199,22 @@ def declare_workflow(box: BoxClient, workflow: dict, owner: dict) -> None:
     )
     if workflow["acts_as_user"]:
         signal("oauth.apps_changed").connect(file_steps.continue_waiting_runs)
+
+
+async def _list_changed_fields(
+    workflow: type[workflows.Workflow], session: AsyncSession, **approval: object
+) -> dict[str, str]:
+    """Ask the box, which has the row. Without its answer nobody can approve, and the question
+    stays open."""
+    try:
+        return await workflow.box.list_changed_fields(workflow.kind, approval)
+    except BoxDownError as error:
+        raise InvalidChoiceError(
+            f"The app {workflow.app} does not answer now, and your answer is not saved. Try "
+            "again in a minute."
+        ) from error
+    except durable_exceptions.FatalError as error:
+        raise InvalidChoiceError(str(error)) from error
 
 
 @workflows.step(name="schedule.time")
