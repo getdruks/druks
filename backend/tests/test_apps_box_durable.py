@@ -32,6 +32,7 @@ from conftest import (
     snapshot_webhooks,
 )
 from dbos import DBOS, WorkflowStatus
+from dbos import error as dbos_error
 from druks import doctor
 from druks.accounts.context import (
     Delivery,
@@ -44,7 +45,7 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent, AgentChannel
 from druks.api import runs
 from druks.apps.loader import mount
-from druks.apps_box import actions, events, install, routes, steps
+from druks.apps_box import actions, apps, events, install, routes, steps
 from druks.apps_box import client as box_client
 from druks.apps_box.apps import connect_box
 from druks.apps_box.client import BoxClient
@@ -443,9 +444,9 @@ async def test_an_operator_changes_the_settings_of_a_workflow_of_the_box(
         outage.setattr(get_workflow("probe.tuned"), "box", down)
         away = await save(times=None, size=4)
     assert (away.status_code, "no change is saved" in away.json()["detail"]) == (503, True)
-    old_box = BoxClient(get_workflow("probe.tuned").box.url, release="r0", secret=SECRET)
+    other_box = BoxClient(get_workflow("probe.tuned").box.url, release="r1", secret=b"another")
     with monkeypatch.context() as outage:
-        outage.setattr(get_workflow("probe.tuned"), "box", old_box)
+        outage.setattr(get_workflow("probe.tuned"), "box", other_box)
         assert (await save(size=1)).status_code == 502
     assert await read() == {"times": 50, "unit": 10}
 
@@ -969,15 +970,14 @@ async def test_a_run_goes_on_after_a_restart_of_web(engine, counter):
     assert counter.read() >= 2
 
 
-async def test_a_box_of_another_release_runs_only_the_runs_of_files(engine, counter, monkeypatch):
+async def test_a_run_goes_on_in_a_box_of_another_release(engine, counter, monkeypatch):
     old_box = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r0", secret=SECRET)
-    workflow = get_workflow("probe.raise")
+    workflow = get_workflow("probe.tuned")
     file_workflow = get_workflow("greet-new-person")
     with monkeypatch.context() as past:
-        past.setattr(workflow, "_release", "r0")
         for each in (workflow, file_workflow):
             past.setattr(each, "box", old_box)
-        run_id = await start(engine, "probe.raise", counter.subject)
+        run_id = await start(engine, "probe.tuned", counter.subject)
         file_run_id = await start(engine, "greet-new-person", person="Ada")
         for each in (run_id, file_run_id):
             await wait_for(engine, each, RunState.RUNNING)
@@ -987,10 +987,8 @@ async def test_a_box_of_another_release_runs_only_the_runs_of_files(engine, coun
     run = await wait_for(engine, run_id, RunState.FAILED, RunState.FINISHED)
     file_run = await wait_for(engine, file_run_id, RunState.FAILED, RunState.FINISHED)
 
-    assert "release r0, and the box serves the release r1" in run.failure
+    assert run.state == RunState.FINISHED, run.failure
     assert file_run.state == RunState.FINISHED, file_run.failure
-    async with get_session(engine) as session:
-        assert not await (await session.get(Run, file_run_id)).get_release()
 
 
 @pytest.fixture
@@ -1954,6 +1952,69 @@ async def test_a_retry_starts_a_workflow_file_again_that_failed(engine, hosts):
     assert await get_output(retried) == {"grade": "A"}
 
 
+async def test_a_stop_of_a_run_stops_the_workflow_file_that_it_called(engine, hosts):
+    before = {run.id for run in await list_runs(engine, "test-a-person")}
+    hosts.script, is_working = hang_once(printing({"grade": "A"}))
+    run_id = await start(engine, "ask-for-a-test", person="op@example.com")
+    async with asyncio.timeout(30):
+        await is_working.wait()
+
+    async with session_scope(engine) as session:
+        await (await session.get(Run, run_id)).cancel(failure="Not now.")
+
+    [called] = [r for r in await list_runs(engine, "test-a-person") if r.id not in before]
+    called = await wait_for(engine, called.id, RunState.CANCELLED)
+    assert called.failure == "Not now."
+    retried = await retry(engine, await wait_for(engine, run_id, RunState.CANCELLED))
+    assert await get_output(retried) == {"grade": "A"}, retried.failure
+    # The stopped run and the run of the retry, and no other.
+    assert len(await list_runs(engine, "test-a-person")) == len(before) + 2
+
+
+async def test_a_retry_after_a_changed_step_of_a_called_workflow_starts_it_only_once(
+    engine, hosts, monkeypatch
+):
+    before = len(await list_runs(engine, "test-a-person"))
+    hosts.script = printing({"grade": "A"})
+    take_step = apps.take_step
+
+    async def meet_a_changed_step(run, call):
+        if run.kind == "test-a-person":
+            raise dbos_error.DBOSUnexpectedStepError(run.workflow_id, 1, "new", "old")
+        return await take_step(run, call)
+
+    with monkeypatch.context() as changed:
+        changed.setattr(apps, "take_step", meet_a_changed_step)
+        run = await run_to_end(engine, "ask-for-a-test", person="op@example.com")
+    assert run.state == RunState.FAILED
+
+    retried = await retry(engine, run)
+
+    assert await get_output(retried) == {"grade": "A"}, retried.failure
+    assert len(await list_runs(engine, "test-a-person")) == before + 2
+
+
+async def test_a_retry_does_not_keep_a_changed_step_from_before_its_last_call(
+    engine, counter, monkeypatch
+):
+    run = await run_to_end(engine, "probe.drift", counter.subject)
+    ids = {
+        step["function_name"]: step["function_id"]
+        for step in await DBOS.list_workflow_steps_async(run.id)
+    }
+    # As when web replays the run and meets its first call again with another name.
+    first = ids["probe.drift.0"]
+    error = dbos_error.DBOSUnexpectedStepError(run.id, first, "new", "old")
+    monkeypatch.setattr(Run, "get_step_change", AsyncMock(return_value=error))
+    fork = AsyncMock(side_effect=DBOS.fork_workflow_async)
+    monkeypatch.setattr(DBOS, "fork_workflow_async", fork)
+
+    await retry(engine, run)
+
+    # Without a changed step, the retry starts at the call after it.
+    assert ids["probe.drift.1"] > fork.await_args.args[1] == first
+
+
 async def test_a_restart_of_web_during_a_workflow_file_starts_it_only_once(engine, hosts):
     before = len(await list_runs(engine, "test-a-person"))
     hosts.script, is_working = hang_once(printing({"grade": "A"}))
@@ -2347,13 +2408,46 @@ async def test_the_tick_of_a_workflow_with_no_record_is_a_run(engine, account_id
     assert (calls[-1]["op"], calls[-1]["result"]) == ("done", result)
 
 
-async def test_a_run_of_a_tick_stays_on_the_release_it_started_on(engine, monkeypatch):
+async def test_a_run_that_waits_goes_on_with_the_sandbox_of_the_new_version(
+    engine, hosts, stop, monkeypatch
+):
+    get_template = AsyncMock(return_value="template-1")
+    monkeypatch.setattr("druks.workflows.get_template_id", get_template)
+    hosts.run_agent = answering({"text": "One"}, {"text": "Two"})
+    run_id = await start(engine, "tours.plan", stop.subject)
+    run = await wait_for(engine, run_id, RunState.PARKED, RunState.FAILED)
+    assert run.state == RunState.PARKED, run.failure
+
+    # An install puts another class in web.
+    old = get_workflow("tours.plan")
+    [tours] = [app for app in (await old.box.get_manifest())["apps"] if app["name"] == "tours"]
+    [plan] = [workflow for workflow in tours["workflows"] if workflow["kind"] == old.kind]
+    sandbox = {"setup": "", "script": "make tools\n", "env": {"NEW": "1"}}
+    workflows = get_app("tours").workflows
+    workflows.remove(old)
+    try:
+        apps.declare_workflow(old.box, plan | {"sandbox": sandbox}, {"__module__": old.__module__})
+        await answer_the_ask(engine, run, "request_changes", {}, note="Shorter.")
+        async with asyncio.timeout(30):
+            while get_template.await_count < 2:
+                await asyncio.sleep(0.05)
+    finally:
+        if new := get_workflow("tours.plan"):
+            workflows.remove(new)
+        workflows.register(old)
+
+    first, second = [call.args[0].env for call in get_template.await_args_list]
+    assert (first, second) == ({}, {"NEW": "1"})
+    async with session_scope(engine) as session:
+        await (await session.get(Run, run_id)).cancel()
+
+
+async def test_a_run_of_a_tick_goes_on_in_a_box_of_another_release(engine, monkeypatch):
     old_box = BoxClient(f"http://127.0.0.1:{get_free_port()}", release="r0", secret=SECRET)
     workflow = get_workflow("probe.nightly")
     async with session_scope(engine) as session:
         await apply_schedules(session)
     with monkeypatch.context() as past:
-        past.setattr(workflow, "_release", "r0")
         past.setattr(workflow, "box", old_box)
         run_id = await trigger_schedule(workflow.kind)
         async with asyncio.timeout(30):
@@ -2365,7 +2459,7 @@ async def test_a_run_of_a_tick_stays_on_the_release_it_started_on(engine, monkey
 
     run = await wait_for(engine, run_id, RunState.FAILED, RunState.FINISHED)
 
-    assert "release r0, and the box serves the release r1" in run.failure
+    assert run.state == RunState.FINISHED, run.failure
 
 
 INSPECT = "diary.inspect"

@@ -178,6 +178,12 @@ def get_end_error(answer: dict) -> FatalError:
             broadcast_topic=answer["broadcast_topic"],
             broadcast_facts=answer["broadcast_facts"],
         )
+    if unread := answer.get("unread"):
+        return FatalError(
+            f"The code of the workflow cannot read the saved result of its operation "
+            f"{answer['position']}, '{answer['expected']}': {unread} Retry the workflow to do "
+            "this operation again."
+        )
     return FatalError(
         f"The workflow took another way than before. Its operation {answer['position']} was "
         f"'{answer['expected']}', and it is now '{answer['found']}'."

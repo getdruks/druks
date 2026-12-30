@@ -338,6 +338,27 @@ finds the dependencies of every package again, so a dependency can get another v
 This needs PyPI. When a package no longer fits, `web` keeps the box that runs. After an
 upgrade, its log has the reason.
 
+#### Runs that go on in a new version
+
+A run of Python code goes on in the new box, with the new code. The steps that it
+finished keep their results. The result of the install lists in `waiting_runs` each
+run that waits for an answer, of each app whose commit changed or that is gone, with
+one of these notes:
+
+- "The run goes on with the new code after the answer."
+- "The new version has no such workflow, so the run cannot go on. Cancel it."
+
+A person who answers a question from before the install reads "The app changed since
+this question." The line is in the Inbox, on the page of the question, in the message
+in Slack or Teams, and in what `get_gate` returns. An agent that asked the person in
+its own words tells them. Druks refuses an answer on the dashboard, in a message or
+from an agent when the person or the agent did not get the line yet, and says to read
+the question again. The next answer goes in. A new build
+of the same commit, as after an upgrade of Druks, adds no line.
+
+When the new code does not fit what a run recorded, the run fails. See
+[A run fails because the code of its workflow changed](troubleshooting.md#a-run-fails-because-the-code-of-its-workflow-changed).
+
 #### The tables of a Python app
 
 A Python app brings its tables as

@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 
 from druks.mcp.constants import DRUKS_SERVER_NAME
+from druks.notifications.constants import APP_CHANGED_MESSAGE
 
 # The dot keeps the name outside NAME_PATTERN, so no registry server can share its vault row.
 CHAT_KEY_NAME = f"{DRUKS_SERVER_NAME}.chat"
@@ -119,6 +120,10 @@ PARKED_WITH_SUMMARY_MESSAGE = (
     "the run's artifact, when it has one. Tell the person what the run waits for, with a "
     "summary of the artifact in a few lines. Do not show all of it. Tell them where to "
     "answer it.{page}]"
+)
+PARKED_APP_CHANGED_MESSAGE = (
+    "[Internal: The app changed since run {run} asked its question. The run still waits for the "
+    f"answer, and goes on with the new code. Tell the person: {APP_CHANGED_MESSAGE}]"
 )
 PARKED_FOR_APPROVER_MESSAGE = (
     "[Internal: Run {run} waits for an answer from {approver}. Druks asked {approver}, and "

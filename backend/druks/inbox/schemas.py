@@ -11,6 +11,7 @@ class InboxWorkflowQuestion(Schema):
     run: str
     app: str | None
     asked_at: datetime
+    app_changed_at: datetime | None
     unread_notification: str | None
     conversation_id: str | None
     title: str

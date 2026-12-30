@@ -3,6 +3,8 @@
 import asyncio
 import logging
 
+from pydantic import ValidationError
+
 from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.durable.engine import step_session
@@ -49,9 +51,18 @@ async def _run_body(workflow: type[Workflow], replay: Replay, account: Account) 
     current_replay.set(replay)
     current_account_id.set(account.id)
     try:
-        instance, run_kwargs = _bind_instance(
-            workflow, subject=call.subject, input_=call.input, account=account
-        )
+        try:
+            instance, run_kwargs = _bind_instance(
+                workflow, subject=call.subject, input_=call.input, account=account
+            )
+        except ValidationError as error:
+            if not call.history:
+                raise
+            # The code of the app changed since the start of the run.
+            replay.fail(
+                f"The new code of the workflow does not take the input of this run: {error} "
+                "A retry keeps this input, so start the workflow again."
+            )
         instance._workflow_id = replay.id
         current_workflow.set(instance)
         replay.finish(await getattr(instance, workflow._body_method)(**run_kwargs))

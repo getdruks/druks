@@ -120,13 +120,13 @@ class BoxClient:
         return await self._ask_starts(kind, None)
 
     async def _ask_starts(self, kind: str, timer: dict | None) -> dict:
-        request = {"release": self.release, "kind": kind, "timer": timer}
+        request = {"kind": kind, "timer": timer}
         return await self._post_until_answered("/_druks/starts", request, timeout=READ_SECONDS)
 
     async def list_changed_fields(self, kind: str, approval: dict) -> dict[str, str]:
         """What ``list_changed_fields`` of the workflow ``kind`` gives for ``approval``. This
         calls one time, because a person waits for the answer."""
-        request = {"release": self.release, "kind": kind, **approval}
+        request = {"kind": kind, **approval}
         answer = await self._request("/_druks/approvals", request, timeout=READ_SECONDS)
         return answer["changed_fields"]
 
@@ -243,9 +243,12 @@ class BoxClient:
     ) -> dict:
         """The answer of the box to ``call``. The whole call can take ``timeout`` seconds. With
         none, a step and a route take as long as they need."""
-        body = json.dumps(call).encode() if call else b""
         await self._is_open.wait()
         url, secret = self.url, self.secret
+        if call and "release" in call:
+            # The box can be another one after the wait.
+            call = call | {"release": self.release}
+        body = json.dumps(call).encode() if call else b""
         headers = {
             "Content-Type": "application/json",
             signature.PROTOCOL_HEADER: signature.PROTOCOL,

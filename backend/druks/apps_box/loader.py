@@ -77,6 +77,8 @@ def get_manifest(errors: dict[str, Exception]) -> dict:
             apps[app.name] = {
                 "name": app.name,
                 "package": app.package,
+                # The package of an App file is only a name. Its code is in ``python``.
+                "python": app.manifest.python if app.manifest else app.package,
                 "icon": app.icon,
                 "description": app.description,
                 "has_app_file": app.has_app_file,

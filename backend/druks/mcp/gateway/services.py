@@ -59,6 +59,7 @@ async def answer_gate(
     account_id: str | None,
     *,
     parked_at: datetime,
+    app_changed_at: datetime | None = None,
     control: str,
     answers: dict[str, str],
     edits: dict[str, str],
@@ -83,6 +84,10 @@ async def answer_gate(
     ask = run.input_request
     if not ask or ask.get("presentation") != "in_app":
         raise exceptions.GateNotAnswerable(run_id)
+    # The caller read the question before the app changed.
+    changed_at = (await run.get_ask()).get("app_changed_at")
+    if changed_at and app_changed_at != datetime.fromisoformat(changed_at):
+        raise exceptions.GateAppChanged()
     try:
         payload = await validate_in_app_answer(
             session,

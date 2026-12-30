@@ -278,6 +278,13 @@ class MsteamsChannel(Channel):
         )
 
     @classmethod
+    async def update_question(
+        cls, session: AsyncSession, conversation: Conversation, notification: Notification
+    ) -> None:
+        chat_id, _, activity_id = notification.message_id.rpartition(":")
+        await delivery.deliver_notification(session, notification, chat_id, activity_id=activity_id)
+
+    @classmethod
     async def get_welcome(cls) -> str:
         """What the bot says when it meets a team or a person, for this installation's apps
         and address."""

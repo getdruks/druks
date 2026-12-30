@@ -143,6 +143,28 @@ def commit_files(
     return run_git(repository, "rev-parse", "HEAD")
 
 
+def test_only_a_new_commit_changes_the_time_of_a_package(tmp_path):
+    def make_record(**commits: str) -> dict:
+        for name in commits:
+            module = tmp_path / constants.PACKAGES_FOLDER / name / constants.UNPACKED_FOLDER
+            (module / "acme" / name).mkdir(parents=True, exist_ok=True)
+        return {
+            "packages": [
+                {"name": name, "commit": commit, "wheel": name} for name, commit in commits.items()
+            ]
+        }
+
+    first = make_record(billing="1", reports="1")
+    packages.mark_changes(first, {"packages": []})
+    second = make_record(billing="1", reports="2")
+    packages.mark_changes(second, first)
+
+    before, after = (packages.read_changes(tmp_path, record) for record in (first, second))
+    # Both packages have the first name ``acme``.
+    assert after["acme.billing"] == before["acme.billing"]
+    assert after["acme.reports"] > before["acme.reports"]
+
+
 async def test_the_source_is_the_one_of_the_commit(tmp_path):
     repository = tmp_path / "guests"
     first = commit_package(repository, "Hello")

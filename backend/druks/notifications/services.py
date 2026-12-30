@@ -14,6 +14,7 @@ from druks.durable.schemas import get_display_label
 from druks.exceptions import ObjectNotFound
 from druks.notifications.constants import (
     ACCOUNT_ONLY_MESSAGE,
+    APP_CHANGED_ANSWER_MESSAGE,
     APPROVER_ONLY_MESSAGE,
     EDIT_FIELD_PREFIX,
     NO_ANSWER_MESSAGE,
@@ -412,7 +413,8 @@ async def get_open_notification(
     """The notification of ``token``, with its conversation and its run, for a click by
     ``user_id`` or for a link, which names nobody. Raises when no notification has the
     token, when the agent of its chat was deleted, when the notification is closed, when
-    the round of its run ended, or when the click is not from the person of its chat."""
+    the round of its run ended, when the click is not from the person of its chat, or when
+    the app changed after the question and nothing told the person yet."""
     notification = await Notification.get_for_token(session, token)
     if not notification:
         raise UnknownTokenError()
@@ -441,6 +443,11 @@ async def get_open_notification(
         raise AnswerNotAllowedError(
             "Only the person of this conversation can answer it. Ask that person to answer it."
         )
+    # The message shows the question as it was before the app changed. The refusal tells the
+    # person, so the next click goes through, also when the edit of the message failed.
+    if run and "app_changed_at" in await run.get_ask() and await notification.add_app_change():
+        await session.commit()
+        raise AnswerNotAllowedError(APP_CHANGED_ANSWER_MESSAGE)
     return notification, conversation, run
 
 

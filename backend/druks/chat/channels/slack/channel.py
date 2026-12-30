@@ -624,6 +624,30 @@ class SlackChannel(Channel):
         )
 
     @classmethod
+    async def update_question(
+        cls,
+        session: AsyncSession,
+        conversation: Conversation | None,
+        notification: Notification,
+    ) -> None:
+        room, message_ts = notification.message_id.split(":")
+        fields, actions = await notification.get_inputs(session)
+        await deliver_notification(
+            SlackClient(token=await Slack.get_bot_token()),
+            channel=room,
+            body=notification.body,
+            session=session,
+            account=await notification.get_account(session),
+            blocks=notification.blocks,
+            message_ts=message_ts,
+            actions=actions,
+            fields=fields,
+            token=notification.correlation_token,
+            deep_link=notification.deep_link,
+            question_offset=notification.question_offset,
+        )
+
+    @classmethod
     async def show_status(
         cls,
         session: AsyncSession,
