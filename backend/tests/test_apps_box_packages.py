@@ -233,8 +233,19 @@ def test_packages_that_are_too_large_are_refused(monkeypatch):
 @pytest.mark.parametrize("name", ["../acme-1.0-py3-none-any.whl", "acme.txt"])
 def test_a_wheel_with_the_name_of_another_path_is_refused(tmp_path, name):
     with pytest.raises(InstallError, match="gave a wheel with the name"):
-        packages.save_wheels(tmp_path, packages.read_record(tmp_path), {name: b""}, None)
+        packages.save_wheels(tmp_path, packages.read_record(tmp_path), {name: b""}, None, "v1")
     assert not list(tmp_path.glob("*.whl"))
+
+
+def test_a_box_of_another_image_finds_the_dependencies_again(tmp_path):
+    record = packages.save_wheels(
+        tmp_path, packages.read_record(tmp_path), {"b.whl": b"b"}, None, "v1"
+    )
+
+    assert packages.is_resolved(record, "v1")
+    assert packages.read_wheels(tmp_path, record, "v1") == {"b.whl": b"b"}
+    assert not packages.is_resolved(record, "v2")
+    assert packages.read_wheels(tmp_path, record, "v2") == {}
 
 
 def test_only_a_package_that_an_install_added_can_go_away(tmp_path):
@@ -251,7 +262,7 @@ async def test_a_command_loads_an_app_file_whose_package_only_the_box_has(tmp_pa
     )
     (manifests / "orders.yaml").write_text(ORDERS_SERVICE)
     (manifests / "watcher.yaml").write_text(ORDERS_WATCHER)
-    record = {"druks": "", "packages": [{"wheel": "a1"}], "wheels": {"a1": "a.whl"}}
+    record = {"image": "", "packages": [{"wheel": "a1"}], "wheels": {"a1": "a.whl"}}
     package = packages.list_folders(tmp_path, record)[0] / "acme_guests"
     package.mkdir(parents=True)
     (package / "__init__.py").touch()

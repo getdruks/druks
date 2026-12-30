@@ -744,6 +744,25 @@ async def test_after_a_start_web_replaces_a_box_that_does_not_serve_the_folder(
     assert set(installation.boxes.processes) == {third["host_id"]}
 
 
+async def test_after_a_start_web_replaces_a_box_of_another_image(installation):
+    first = install.read_box(installation.settings)
+    # As after an upgrade on the channel main: another image with the same version of Druks.
+    settings = installation.settings.model_copy(update={"apps_box_image": "a newer image"})
+    configure_settings(settings)
+    try:
+        await install.ensure_box(installation.web)
+        second = install.read_box(settings)
+        await install.ensure_box(installation.web)
+        third = install.read_box(settings)
+    finally:
+        configure_settings(installation.settings)
+
+    assert (second["image"], second["release"]) == ("a newer image", first["release"])
+    assert second["box_id"] != first["box_id"]
+    assert third == second
+    assert await greet(installation) == {"greeting": "Hello Ada"}
+
+
 async def test_a_start_of_web_runs_no_change_with_a_finding(
     installation, folder, apps_engine, caplog
 ):
