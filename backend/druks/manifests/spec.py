@@ -1297,7 +1297,6 @@ class WorkflowPart(Part):
         if self.agent and self.agent.startswith("{{"):
             root, _, name = self.agent[2:-2].strip().partition(".")
             return root, name
-        return None
 
     @property
     def agent_source(self) -> str | None:
@@ -1306,7 +1305,6 @@ class WorkflowPart(Part):
             root, name = read
             source = "input" if root == "workflow" else "field"
             return f"{source} '{name}'"
-        return None
 
     @property
     def can_request_changes(self) -> bool:

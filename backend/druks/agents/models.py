@@ -69,6 +69,11 @@ class AgentChannel(Model, Uuid7Pk):
         JSONB, default=list, server_default=text("'[]'::jsonb")
     )
 
+    @property
+    def address(self) -> str | None:
+        """The Slack channel or the number. A channel that waits for one has none."""
+        return self.room_id or self.connection_id
+
     @staticmethod
     def list_guest_apps() -> list[type["App"]]:
         """The apps that a channel can name: each has a record with a guest field."""
@@ -358,21 +363,21 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                     "Druks has not loaded this file. It loads the file at its next start."
                 ]
                 continue
-            needs = []
+            agent_problems = []
             if manifest.parent and not await cls.get_for_slug(session, manifest.parent):
-                needs.append(
+                agent_problems.append(
                     f"No agent has the slug {manifest.parent!r}. Correct parent, or remove it."
                 )
             for name, source in constants.FILE_CHANNEL_SOURCES.items():
                 channel = agent.get_channel(source)
-                if channel and not (channel.room_id or channel.connection_id):
-                    address = "Slack channel" if source == ConversationSource.SLACK else "number"
-                    needs.append(
-                        f"The channel {name!r} needs a {address}. An admin selects it on the "
+                if channel and not channel.address:
+                    missing = "Slack channel" if source == ConversationSource.SLACK else "number"
+                    agent_problems.append(
+                        f"The channel {name!r} needs a {missing}. An admin selects it on the "
                         "Channels tab of the agent."
                     )
-            if needs:
-                problems[file_name] = needs
+            if agent_problems:
+                problems[file_name] = agent_problems
         return problems
 
     @classmethod
@@ -822,19 +827,19 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 if source == ConversationSource.SLACK:
                     raise ValidationError("Only an agent for Everyone can have a Slack channel.")
                 raise ValidationError("Only an agent for Everyone can answer a number.")
-            if not (values.get("room_id") or values.get("connection_id") or values.get("sid")):
-                current = saved.get(source)
-                if current and (current.room_id or current.connection_id):
-                    raise ValidationError(
-                        "This channel has an address. Select another address or remove the channel."
-                    )
-                continue
-            if source == ConversationSource.SLACK:
-                other = await Agent.get_for_room(session, values["room_id"])
+            room_id = values.get("room_id")
+            connection_id = values.get("connection_id")
+            has_address = room_id or connection_id or values.get("sid")
+            if source in saved and saved[source].address and not has_address:
+                raise ValidationError(
+                    "This channel has an address. Select another address or remove the channel."
+                )
+            if room_id:
+                other = await Agent.get_for_room(session, room_id)
                 if other and other.id != self.id:
                     raise ValidationError(f"The channel already belongs to {other.name!r}.")
-            elif source == ConversationSource.WHATSAPP:
-                other = await Agent.get_for_number(session, values["connection_id"])
+            elif connection_id and source == ConversationSource.WHATSAPP:
+                other = await Agent.get_for_number(session, connection_id)
                 if other and other.id != self.id:
                     raise ValidationError(f"The number already belongs to {other.name!r}.")
         phone = requested.get(ConversationSource.CALL)

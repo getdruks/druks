@@ -244,29 +244,24 @@ async def check_channels(
     if account.is_admin and not body.is_private:
         for channel in body.channels:
             saved = agent and agent.get_channel(channel.source)
-            address = (channel.room_id, channel.connection_id)
-            is_new = not saved or (saved.room_id, saved.connection_id) != address
-            if is_new and channel.room_id:
-                await check_channel(channel.room_id)
-            elif is_new and channel.source == ConversationSource.WHATSAPP and channel.connection_id:
-                await check_number(session, channel.connection_id)
-
-
-async def check_channel(channel_id: str) -> None:
-    if channel_id not in [channel["id"] for channel in await SlackChannel.list_rooms()]:
-        raise ValidationError(f"The bot is not in {channel_id}. Invite it to the channel first.")
-
-
-async def check_number(session: AsyncSession, number_id: str) -> None:
-    connection = await Waha.get_session(session, number_id)
-    if (
-        not connection
-        or not connection.is_live
-        or get_app(connection.identity["app"]).bot.access != BotAccess.PUBLIC
-    ):
-        raise ValidationError(
-            f"{number_id} is not the number of a public Bot. Choose a public Bot's number."
-        )
+            address = channel.room_id or channel.connection_id
+            is_new = address and not (saved and saved.address == address)
+            if is_new and channel.source == ConversationSource.SLACK:
+                if address not in [room["id"] for room in await SlackChannel.list_rooms()]:
+                    raise ValidationError(
+                        f"The bot is not in {address}. Invite it to the channel first."
+                    )
+            elif is_new and channel.source == ConversationSource.WHATSAPP:
+                connection = await Waha.get_session(session, address)
+                if (
+                    not connection
+                    or not connection.is_live
+                    or get_app(connection.identity["app"]).bot.access != BotAccess.PUBLIC
+                ):
+                    raise ValidationError(
+                        f"{address} is not the number of a public Bot. Choose a public Bot's "
+                        "number."
+                    )
 
 
 @router.get("/billing", response_model=schemas.AgentBillingResponse, response_model_by_alias=True)
