@@ -76,6 +76,10 @@ class OauthRefreshError(DruksError):
         self.reason = reason
 
 
+class SignedOutError(OauthRefreshError):
+    """The sign-in ended: its person disconnected it, or the provider revoked the grant."""
+
+
 class OauthRevokeError(DruksError):
     """The provider did not confirm that it revoked a grant: it refused the call, or
     Druks cannot get to the revocation endpoint. The grant has already ended in Druks."""

@@ -6,6 +6,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from druks.services import OauthExchangeError, Service, auth
+from druks.services.base import BearerAuth
 
 from .client import DocusignClient
 from .exceptions import DocusignError
@@ -88,7 +89,9 @@ class Docusign(Service):
             """The Docusign user of the sign-in, from ``GET /oauth/userinfo``. Druks takes the
             sign-in only from a user of the account of the card, on the server of the card."""
             card = await cls.service.get()
-            client = DocusignClient(f"https://{card.identity['account_server']}", access_token)
+            client = DocusignClient(
+                f"https://{card.identity['account_server']}", BearerAuth(access_token)
+            )
             try:
                 user = await client.request("GET", "/oauth/userinfo")
             except DocusignError as error:
@@ -132,4 +135,4 @@ class Docusign(Service):
         card = await cls.get()
         account_id = quote(card.identity["account_id"], safe="")
         url = f"https://{card.identity['server']}.docusign.net/restapi/v2.1/accounts/{account_id}"
-        return DocusignClient(url, await connection.get_access_token())
+        return DocusignClient(url, await connection.get_auth())

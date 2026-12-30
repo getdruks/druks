@@ -73,7 +73,7 @@ class MicrosoftTeams(MicrosoftOauth):
     @classmethod
     async def get_client(cls, connection) -> MicrosoftTeamsClient:
         """The channel calls of the sign-in ``connection``, with a token of the whole grant."""
-        return MicrosoftTeamsClient(cls.host, await connection.get_access_token())
+        return MicrosoftTeamsClient(cls.host, await connection.get_auth())
 
     @classmethod
     async def create_app_token(cls, scope: str) -> tuple[str, datetime]:

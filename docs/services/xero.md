@@ -129,5 +129,6 @@ When Xero refuses a request, the client raises `XeroError`, from
 `druks.services.xero`. Its message names the request, the HTTP status, and
 Xero's error: its message, and the message of each validation error. See
 [Response codes](https://developer.xero.com/documentation/api/http-response-codes).
-The client sends each request once, so a 429 of the
+The client sends a request again only after an HTTP 401, with a new token.
+So a 429 of the
 [rate limits](https://developer.xero.com/faq/limits) raises `XeroError` too.

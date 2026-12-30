@@ -52,7 +52,7 @@ of the person names the sign-in, and Settings shows the email.
 Druks keeps the refresh token of each sign-in, and gets a new access token when a
 call needs one. An access token lasts as long as the session timeout in
 Salesforce, and Druks counts one hour for each access token. So keep the
-session timeout at one hour or more. Else a call can get HTTP 401
+session timeout at one hour or more. Else a call from a box can get HTTP 401
 `INVALID_SESSION_ID` before Druks gets a new token. See
 [OAuth 2.0 Refresh Token Flow](https://developer.salesforce.com/docs/platform/mobile-sdk/guide/oauth-refresh-token-flow.html).
 When Salesforce refuses a refresh with `invalid_grant`, Druks revokes the
@@ -124,5 +124,6 @@ and the code and the message of each error of Salesforce. See
 Salesforce refuses a field that the field-level security of the user hides
 with HTTP 400. When more than one record has the external ID of an upsert,
 Salesforce answers HTTP 300, and the message quotes those records. The client
-sends each request once, so HTTP 403 `REQUEST_LIMIT_EXCEEDED`, which says that
-the org used up its API requests, raises `SalesforceError` too.
+sends a request again only after an HTTP 401, with a new token. So HTTP 403
+`REQUEST_LIMIT_EXCEEDED`, which says that the org used up its API requests,
+raises `SalesforceError` too.

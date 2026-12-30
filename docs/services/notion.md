@@ -506,6 +506,7 @@ When Notion refuses a request, the client raises `NotionError`, from
 `druks.services.notion`. After a 401, sign in again or ask an admin to
 replace the shared token in **Settings → Connections**. For other errors,
 the message names the request and gives Notion's status, error code and
-message. The client sends each request once, so a 429 of the
+message. The client sends a request again only after a 401 of a sign-in, with a
+new token. So a 429 of the
 [request limits](https://developers.notion.com/reference/request-limits) raises
 `NotionError` too.

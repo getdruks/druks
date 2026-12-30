@@ -113,5 +113,5 @@ PDF.
 
 When Docusign refuses a request, the client raises `DocusignError`, from
 `druks.services.docusign`. Its message names the request, the HTTP status, and
-Docusign's error: its `errorCode` and its `message`. The client sends each
-request once.
+Docusign's error: its `errorCode` and its `message`. The client sends a request
+again only after an HTTP 401, with a new token.

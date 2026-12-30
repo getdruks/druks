@@ -4,6 +4,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from druks.services import OauthExchangeError, Service, auth
+from druks.services.base import BearerAuth
 
 from .client import XeroClient
 from .exceptions import XeroError
@@ -59,7 +60,7 @@ class Xero(Service):
                 )
             row = await cls.service.get()
             try:
-                tenants = await XeroClient(access_token).list_tenants()
+                tenants = await XeroClient(BearerAuth(access_token)).list_tenants()
             except XeroError as error:
                 raise OauthExchangeError(cls.service.slug, str(error), context={}) from error
             except httpx.HTTPError as error:
@@ -87,5 +88,4 @@ class Xero(Service):
     async def get_client(cls, connection) -> XeroClient:
         """The Xero calls of the sign-in ``connection``, as its Xero user, in the organisation
         that the card names."""
-        token = await connection.get_access_token()
-        return XeroClient(token, connection.row.identity["tenant_id"])
+        return XeroClient(await connection.get_auth(), connection.row.identity["tenant_id"])

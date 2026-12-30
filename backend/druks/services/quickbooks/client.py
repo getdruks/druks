@@ -21,9 +21,10 @@ class QuickbooksClient(ServiceClient):
     name = "QuickBooks"
     error = QuickbooksError
 
-    def __init__(self, api_host: str, realm_id: str, access_token: str) -> None:
+    def __init__(self, api_host: str, realm_id: str, auth: httpx.Auth) -> None:
         self.url = f"https://{api_host}/v3/company/{quote(realm_id, safe='')}"
-        self.headers = {"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
+        self.auth = auth
+        self.headers = {"Accept": "application/json"}
 
     def get_error_message(self, response: httpx.Response) -> str:
         errors = response.json()["Fault"]["Error"]

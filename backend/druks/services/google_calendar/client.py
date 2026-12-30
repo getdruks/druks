@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
 
+import httpx
+
 from druks.services.google import GoogleClient, GoogleError
 
 EVENTS = "/calendar/v3/calendars/primary/events"
@@ -62,8 +64,8 @@ class GoogleCalendarClient(GoogleClient):
 
     calls = ("list_changes", "list_new_events")
 
-    def __init__(self, host: str, access_token: str, email: str) -> None:
-        super().__init__(host, access_token)
+    def __init__(self, host: str, auth: httpx.Auth, email: str) -> None:
+        super().__init__(host, auth)
         self.email = email
 
     async def list_changes(self, position: str | None) -> tuple[str, list[dict]]:

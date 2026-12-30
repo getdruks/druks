@@ -23,4 +23,4 @@ class MicrosoftExcel(MicrosoftOauth):
     @classmethod
     async def get_client(cls, connection) -> MicrosoftExcelClient:
         """The workbook calls of the sign-in ``connection``, with a token of the whole grant."""
-        return MicrosoftExcelClient(cls.host, await connection.get_access_token())
+        return MicrosoftExcelClient(cls.host, await connection.get_auth())

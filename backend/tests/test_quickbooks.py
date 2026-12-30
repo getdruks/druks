@@ -14,6 +14,7 @@ from druks.registry import service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, OauthExchangeError
+from druks.services.base import SignInAuth
 from druks.testing import asgi_client, configure_app_for_test, make_settings
 from pydantic import ValidationError
 
@@ -117,6 +118,7 @@ async def card(quickbooks, druks_db):
 @pytest.fixture
 async def client(quickbooks, card, monkeypatch):
     monkeypatch.setattr(Connection, "get_access_token", AsyncMock(return_value=TOKEN))
+    monkeypatch.setattr(SignInAuth, "renew_access_token", AsyncMock(return_value=TOKEN))
     connection = Connection(quickbooks.Quickbooks, SimpleNamespace(id="sign-in-1"))
     return await quickbooks.Quickbooks.get_client(connection)
 
@@ -311,7 +313,8 @@ async def test_a_list_asks_for_the_next_page_until_a_page_holds_fewer_than_1000(
 async def test_a_refused_call_raises_the_error_of_quickbooks(
     quickbooks, client, quickbooks_api, answer, reason
 ):
-    quickbooks_api.answers = [answer]
+    # A call that QuickBooks answers with 401 goes again with a new token.
+    quickbooks_api.answers = [answer, answer]
 
     with pytest.raises(quickbooks.QuickbooksError) as raised:
         await client.update_estimate("177", EXPIRY, sync_token="0", request_id="update-1042")

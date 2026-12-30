@@ -691,8 +691,8 @@ snippet, and the dict has no `body`. It returns a dict with these keys:
 | `snippet` | Plain text after Druks decodes HTML entities once, or `None` |
 | `body` | The `text/plain` part of the mail, or else the text that its `text/html` part shows, or `None` |
 
-The client sends each request once, and does not try it again. When Google
-refuses a request, a call raises `GoogleError`. See
+The client sends a request again only after an HTTP 401, with a new token.
+When Google refuses a request, a call raises `GoogleError`. See
 [When Google refuses a request](#when-google-refuses-a-request). An answer of
 HTTP 404 is an error too, with three exceptions: Gmail no longer has the
 history after the position, a person deleted the mail, or a person deleted the
@@ -823,8 +823,8 @@ in the trash. When the person has no such folder, the call returns the
 position of now and no file. When two folders have the name, the call raises
 `GoogleError`: give the ID of the folder.
 
-The client sends each request once, and does not try it again. When Google
-refuses a request, a call raises `GoogleError`. See
+The client sends a request again only after an HTTP 401, with a new token.
+When Google refuses a request, a call raises `GoogleError`. See
 [When Google refuses a request](#when-google-refuses-a-request).
 
 ## Google Search Console in a Python app
@@ -865,8 +865,9 @@ write `https://www.googleapis.com/webmasters/v3`, but a box sends the sign-in
 only to `searchconsole.googleapis.com`. So a step of an App file calls that
 host, such as `https://searchconsole.googleapis.com/webmasters/v3/sites`.
 
-The client sends each request once. Google limits the queries of each
-property, person, and project, and a query over a limit raises `GoogleError`.
+The client sends a request again only after an HTTP 401, with a new token.
+Google limits the queries of each property, person, and project, and a query
+over a limit raises `GoogleError`.
 See [Usage limits](https://developers.google.com/webmaster-tools/limits).
 
 ## Google Slides in a Python app

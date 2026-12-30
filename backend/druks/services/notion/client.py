@@ -42,9 +42,10 @@ class NotionClient(ServiceClient):
     error = NotionError
     calls = ("list_new_pages", "list_edited_pages", "list_pages", "read_page")
 
-    def __init__(self, host: str, api_key: str) -> None:
+    def __init__(self, host: str, auth: httpx.Auth) -> None:
         self.url = f"https://{host}"
-        self.headers = {"Authorization": f"Bearer {api_key}", "Notion-Version": NOTION_VERSION}
+        self.auth = auth
+        self.headers = {"Notion-Version": NOTION_VERSION}
 
     def get_error_message(self, response: httpx.Response) -> str:
         error = response.json()

@@ -540,9 +540,9 @@ class VaultSecret(Base, Uuid7Pk):
         if fresh_row := await VaultSecret.reload(self.session, self.id):
             return fresh_row.secrets
         # The services package imports the vault.
-        from druks.services.exceptions import OauthRefreshError
+        from druks.services.exceptions import SignedOutError
 
-        raise OauthRefreshError(self.audience_name, "the connection was revoked mid-refresh")
+        raise SignedOutError(self.audience_name, "the connection was revoked mid-refresh")
 
     async def update_refresh_token(self, rotated: str) -> None:
         # The provider already invalidated the old token. A later rollback of the
@@ -562,9 +562,9 @@ class VaultSecret(Base, Uuid7Pk):
             # over a revoke that lands between the two commits.
             self.session.expire(self, ["secrets"])
             return
-        from druks.services.exceptions import OauthRefreshError
+        from druks.services.exceptions import SignedOutError
 
-        raise OauthRefreshError(self.audience_name, "the connection was revoked mid-refresh")
+        raise SignedOutError(self.audience_name, "the connection was revoked mid-refresh")
 
     @property
     def audience_name(self) -> str:

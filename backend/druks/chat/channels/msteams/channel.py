@@ -27,6 +27,7 @@ from druks.prompts import render_prompt
 from druks.redis import get_client
 from druks.registry import iter_apps
 from druks.secrets.models import VaultSecret
+from druks.services.base import BearerAuth
 from druks.services.microsoft import MicrosoftError
 from druks.services.microsoft_teams import MicrosoftTeams
 from druks.services.microsoft_teams.client import MicrosoftTeamsClient
@@ -387,7 +388,7 @@ class MsteamsChannel(Channel):
         bot = await MicrosoftTeams.get_bot_client()
         group_id = (await bot.teams.get_by_id(team_id)).aad_group_id
         graph = MicrosoftTeamsClient(
-            MicrosoftTeams.host, await MicrosoftTeams.get_app_token("graph")
+            MicrosoftTeams.host, BearerAuth(await MicrosoftTeams.get_app_token("graph"))
         )
         root = await graph.get_message(group_id, channel_id, root_id)
         replies = sorted(

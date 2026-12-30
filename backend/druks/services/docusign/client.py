@@ -20,9 +20,9 @@ class DocusignClient(ServiceClient):
     name = "Docusign"
     error = DocusignError
 
-    def __init__(self, url: str, access_token: str) -> None:
+    def __init__(self, url: str, auth: httpx.Auth) -> None:
         self.url = url
-        self.headers = {"Authorization": f"Bearer {access_token}"}
+        self.auth = auth
 
     def get_error_message(self, response: httpx.Response) -> str:
         error = response.json()

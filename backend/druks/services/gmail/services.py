@@ -60,4 +60,4 @@ class Gmail(GoogleOauth):
     @classmethod
     async def get_client(cls, connection) -> GmailClient:
         """The Gmail calls of the sign-in ``connection``, with a token of the whole grant."""
-        return GmailClient(cls.host, await connection.get_access_token())
+        return GmailClient(cls.host, await connection.get_auth())

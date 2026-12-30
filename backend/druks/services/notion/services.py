@@ -2,6 +2,7 @@ import httpx
 from pydantic import BaseModel
 
 from druks.services import Connection, Service, auth
+from druks.services.base import BearerAuth
 from druks.services.exceptions import (
     OauthExchangeError,
     ServiceConnectError,
@@ -90,7 +91,7 @@ class Notion(Service):
     async def _get_bot(cls, token: str) -> dict:
         """What ``GET /v1/users/me`` says about the connection of ``token``: its workspace
         and its owner."""
-        client = NotionClient(cls.host, token)
+        client = NotionClient(cls.host, BearerAuth(token))
         with client.connecting():
             account = await client.request("GET", "/v1/users/me")
         return account["bot"]
@@ -111,7 +112,7 @@ class Notion(Service):
     async def get_client(cls, connection: Connection | None = None) -> NotionClient:
         """The Notion calls of the sign-in ``connection``, or of the shared token of the card."""
         if connection:
-            return NotionClient(cls.host, await connection.get_access_token())
+            return NotionClient(cls.host, await connection.get_auth())
         token = (await cls.get()).secrets.get("api_key")
 
         if not token:
@@ -120,4 +121,4 @@ class Notion(Service):
                 f"{cls.title} holds no API key on this Druks. "
                 "Give the step 'access' and say who it acts as.",
             )
-        return NotionClient(cls.host, token)
+        return NotionClient(cls.host, BearerAuth(token))

@@ -24,4 +24,4 @@ class Sharepoint(MicrosoftOauth):
     @classmethod
     async def get_client(cls, connection) -> SharepointClient:
         """The list calls of the sign-in ``connection``, with a token of the whole grant."""
-        return SharepointClient(cls.host, await connection.get_access_token())
+        return SharepointClient(cls.host, await connection.get_auth())

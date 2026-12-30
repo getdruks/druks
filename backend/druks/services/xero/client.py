@@ -47,9 +47,10 @@ class XeroClient(ServiceClient):
     name = "Xero"
     error = XeroError
 
-    def __init__(self, access_token: str, tenant_id: str = "") -> None:
+    def __init__(self, auth: httpx.Auth, tenant_id: str = "") -> None:
         self.url = "https://api.xero.com"
-        self.headers = {"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
+        self.auth = auth
+        self.headers = {"Accept": "application/json"}
         if tenant_id:
             # Each call of the Accounting API names its organisation. GET /connections names none.
             self.headers["xero-tenant-id"] = tenant_id

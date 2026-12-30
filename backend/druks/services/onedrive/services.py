@@ -25,4 +25,4 @@ class Onedrive(MicrosoftOauth):
     @classmethod
     async def get_client(cls, connection) -> OnedriveClient:
         """The file calls of the sign-in ``connection``, with a token of the whole grant."""
-        return OnedriveClient(cls.host, await connection.get_access_token())
+        return OnedriveClient(cls.host, await connection.get_auth())

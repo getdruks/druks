@@ -1579,7 +1579,7 @@ def declare_step(
                             file.name = posixpath.basename(file.name)
                             await file.save(app=self.app)
                     service_answer = dict.fromkeys(file_outputs, file)
-            except FileError as error:
+            except (FileError, service_errors.OauthRefreshError) as error:
                 raise FatalError(f"{called}. {error}") from error
             except client.error as error:
                 raise FatalError(f"{called}, and {service.title} refused it: {error}") from error

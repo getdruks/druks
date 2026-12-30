@@ -380,7 +380,7 @@ async def test_a_card_with_only_a_configured_api_key_refuses_sign_in(
     configure_settings(get_settings().model_copy(update={"services": services}))
     await notion.Notion.sync_configuration(druks_db)
     client = await notion.Notion.get_client()
-    assert client.headers["Authorization"] == f"Bearer {TOKEN}"
+    assert client.auth.token == TOKEN
 
     response = await druks_client.get("/api/oauth/notion/connect")
     assert response.status_code == 409

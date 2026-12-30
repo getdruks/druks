@@ -2,6 +2,8 @@ import time
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
+import httpx
+
 from druks.services.microsoft import MicrosoftClient, MicrosoftError
 
 # A watcher stops its call after 60 seconds, and the run keeps the old position. A poll asks
@@ -61,8 +63,8 @@ class OutlookCalendarClient(MicrosoftClient):
 
     calls = ("list_new_events",)
 
-    def __init__(self, host: str, access_token: str, email: str) -> None:
-        super().__init__(host, access_token)
+    def __init__(self, host: str, auth: httpx.Auth, email: str) -> None:
+        super().__init__(host, auth)
         self.email = email
 
     async def list_calendars(self) -> dict:

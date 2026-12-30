@@ -32,4 +32,4 @@ class GoogleDocs(GoogleOauth):
 
     @classmethod
     async def get_client(cls, connection) -> GoogleDocsClient:
-        return GoogleDocsClient(cls.host, await connection.get_access_token())
+        return GoogleDocsClient(cls.host, await connection.get_auth())

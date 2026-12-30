@@ -23,4 +23,4 @@ class OutlookMail(MicrosoftOauth):
     @classmethod
     async def get_client(cls, connection) -> OutlookMailClient:
         """The mail calls of the sign-in ``connection``, with a token of the whole grant."""
-        return OutlookMailClient(cls.host, await connection.get_access_token())
+        return OutlookMailClient(cls.host, await connection.get_auth())

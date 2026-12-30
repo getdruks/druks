@@ -32,4 +32,4 @@ class GoogleSlides(GoogleOauth):
     @classmethod
     async def get_client(cls, connection) -> GoogleSlidesClient:
         """The Slides calls of the sign-in ``connection``, with a token of the whole grant."""
-        return GoogleSlidesClient(cls.host, await connection.get_access_token())
+        return GoogleSlidesClient(cls.host, await connection.get_auth())
