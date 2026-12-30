@@ -8,6 +8,7 @@ from test_manifest_apps import add_row, load_records, mount_app_files, store_fil
 from test_manifest_apps import granted_accounts as granted_accounts
 
 POSTS = """
+navigation: [Campaign, Post]
 records:
   - name: Campaign
     fields:
@@ -77,10 +78,10 @@ async def test_the_add_page_names_the_calls_of_the_rows_that_the_record_lists(
 ):
     await load_records(manifests, druks_db, "planned_posts", POSTS)
     async with asgi_client(mount_app_files()) as client:
-        post = (await client.get("/api/planned_posts/pages/post/add")).json()
+        post = await client.get("/api/planned_posts/pages/post/add")
         campaign = await client.get("/api/planned_posts/pages/campaign")
 
-    assert post["accountCalls"] == {
+    assert post.raise_for_status().json()["accountCalls"] == {
         "operation": "preview_add_post",
         "arguments": {},
         "calls": ["facebook_pages.publish_post", "instagram.publish_post"],
