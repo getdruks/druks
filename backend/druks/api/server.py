@@ -43,7 +43,14 @@ from druks.database import (
     session_scope,
 )
 from druks.durable.constants import FILE_CHANGED_FAILURE
-from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
+from druks.durable.engine import (
+    configure_engine,
+    get_dbos_client,
+    init_dbos,
+    launch,
+    remove_task_schedule,
+    shutdown,
+)
 from druks.durable.models import Run
 from druks.events.routes import router as events_router
 from druks.files.routes import external_router as files_external_router
@@ -79,7 +86,7 @@ from druks.teams.routes import router as teams_router
 from druks.tracing import init_tracing, instrument_app
 from druks.user_settings.routes import router as settings_router
 from druks.webhooks import router as webhooks_router
-from druks.workflows import register_live_kinds
+from druks.workflows import register_live_kinds, register_live_ticks
 
 from .routes import router as health_router
 
@@ -124,10 +131,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await connection.run_sync(check_file_tables)
         async with session_scope(app.state.engine) as session:
             await Agent.load_files(session)
-        async with app.state.engine.begin() as connection:
-            await connection.run_sync(set_login_password, settings)
-            await connection.run_sync(set_tables_password, settings)
         if settings.apps_box_image:
+            async with app.state.engine.begin() as connection:
+                await connection.run_sync(set_login_password, settings)
+                await connection.run_sync(set_tables_password, settings)
             apps_engine = create_async_engine_from_url(
                 settings.apps_database_url.get_secret_value()
             )
@@ -157,6 +164,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             async with session_scope(app.state.engine) as session:
                 if await session.scalar(text("SELECT to_regclass('dbos.workflow_status')")):
                     register_live_kinds(await Run.list_live_kinds(session))
+                    register_live_ticks(await Run.list_live_ticks(session))
         await launch()
         # Run.cancel() needs the launched DBOS. Its DBOS cancel finds the run cancelled
         # already, and the rest records the failure and tells the person.
@@ -282,6 +290,13 @@ if settings.apps_box_image:
             apps_install.connect_running_box(app, settings, _box, _box_manifest)
             apps_install.set_workflow_files(_manifests)
             apps_install.declare_watchers(_manifests)
+else:
+    # These tasks do the work of an apps box, and each tick saves a row. The import is here
+    # because load() declares the App class that the tasks need.
+    from druks.core import tasks as core_tasks
+
+    for _task in (core_tasks.do_remaining_actions, core_tasks.reap_webhook_receipts):
+        remove_task_schedule(_task.name)
 
 # Tools derive from every route tagged "agent". The endpoint composes after load().
 # The tagged routes of an app then join tools/list too.

@@ -69,6 +69,12 @@ def save_record(data_dir: Path, record: dict) -> None:
             shutil.rmtree(path, ignore_errors=True)
 
 
+def get_digest(files: dict[str, str], disabled_apps: list[str]) -> str:
+    """The digest that a box gives in its health for ``files`` and ``disabled_apps``."""
+    call = json.dumps([files, disabled_apps], sort_keys=True)
+    return hashlib.sha256(call.encode()).hexdigest()
+
+
 def list_folders(data_dir: Path, record: dict) -> list[Path]:
     """The folder of each package of ``record``, with the files of its wheel. The check of the
     manifest files looks there for the package that an App file names."""

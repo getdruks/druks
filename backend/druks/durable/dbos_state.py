@@ -18,6 +18,7 @@ workflow_status = sa.Table(
     sa.MetaData(schema=DBOS_SYSTEM_SCHEMA),
     sa.Column("workflow_uuid", sa.String, primary_key=True),
     sa.Column("status", sa.String),
+    sa.Column("name", sa.String),
     sa.Column("schedule_name", sa.String),
     sa.Column("created_at", sa.BigInteger),
     sa.Column("started_at_epoch_ms", sa.BigInteger),

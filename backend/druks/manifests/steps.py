@@ -2135,12 +2135,16 @@ async def run_script_in_box(
 
 def find_method(call: str, failure: str) -> tuple[type[Service], inspect.Signature]:
     """The service of ``call``, such as ``postiz.create_post``, and the signature of the
-    method of its client."""
+    method of its client. The apps box can ask for a call that no check read, so refuse a
+    method that the client does not name in ``calls``."""
     slug, _, method = call.partition(".")
     service = registry.service_registry.get(slug)
     if not service:
         raise FatalError(f"{failure} did not run: {service_errors.ServiceDisabledError(slug)}")
     client_type = inspect.signature(service.get_client, eval_str=True).return_annotation
+    # A client of a library is no ServiceClient, and it names no call.
+    if method not in getattr(client_type, "calls", ()):
+        raise FatalError(f"{failure} did not run: the client of '{slug}' has no call '{method}'.")
     return service, inspect.signature(getattr(client_type, method), eval_str=True)
 
 
@@ -3642,6 +3646,11 @@ async def run_timer(kind: str, row_id: int, time: str, account_id: str | None) -
     says. DBOS records the start as a child of the timer, so a replay starts no run
     again. A workflow that the files no longer hold, or that no longer runs on a ``time``
     field, starts nothing, and the timer finishes."""
+    # The install imports the workflows, which import this module.
+    from druks.apps_box.install import wait_until_connected  # noqa: PLC0415
+
+    if not registry.get_workflow(kind):
+        await wait_until_connected()
     workflow = registry.get_workflow(kind)
     if workflow and hasattr(workflow, "schedule.time"):
         # A timer has no run, so the step runs on a bare instance, which holds nothing.

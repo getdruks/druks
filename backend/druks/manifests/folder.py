@@ -397,7 +397,8 @@ async def change_file(api: FastAPI, path: Path, text: str) -> None:
     With an apps box, install the folder then, so that Druks runs the change at once. The
     install takes an app that failed before, because no change here repairs an App file.
     An install that fails raises its ``ManifestError`` or ``InstallError`` and leaves the
-    file as it was, with its time, which ``update_file`` compares. No other install runs
+    file as it was, with its time, which ``update_file`` compares. A cancel after the move to
+    the new box keeps the new file, which that box runs. No other install runs
     between the write and the end, so none takes a file that this one puts back. The caller
     holds the lock of the folder."""
     # The install imports the workflows, and their models import this module.
@@ -413,10 +414,13 @@ async def change_file(api: FastAPI, path: Path, text: str) -> None:
         else:
             path.unlink()
         if has_box:
+            box = install.read_box(get_settings())
             try:
                 await install.install(api, can_keep_failed_apps=True, has_lock=True)
             except BaseException:
                 # A cancelled request can wait for no thread, so the file goes back here.
+                if install.read_box(get_settings()) != box:
+                    raise
                 if kept_file:
                     kept_text, changed_at = kept_file
                     write_file(path, kept_text)

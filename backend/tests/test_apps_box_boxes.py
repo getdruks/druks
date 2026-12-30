@@ -1,5 +1,6 @@
 """The apps box as a host of Drukbox."""
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +30,9 @@ class Drukbox:
         if host_id == "gone":
             raise SandboxNotFoundError("no such host")
 
+    async def renew_host(self, host_id: str, *, expires_at: datetime) -> None:
+        self.renewed = (host_id, expires_at)
+
     async def aclose(self) -> None:
         self.is_closed = True
 
@@ -52,6 +56,22 @@ async def test_a_new_box_holds_only_the_bearer_that_web_takes_for_its_secrets(
     assert bearer.value == secrets.get_token(settings, "box-1")
     assert not [value for value in drukbox.asked["env"].values() if "box-1" in value]
     assert drukbox.is_closed
+
+
+async def test_drukbox_deletes_a_box_that_no_install_keeps(tmp_path, monkeypatch):
+    drukbox = Drukbox()
+    monkeypatch.setattr(boxes.drukbox_sdk, "SandboxAPI", lambda **connection: drukbox)
+    settings = get_settings(tmp_path)
+
+    box = await boxes.start_box(settings, "box-1", "0.16.0")
+
+    assert drukbox.asked["expires_at"] < datetime.now(UTC) + timedelta(hours=1)
+
+    await boxes.keep_box(settings, box)
+
+    host_id, expires_at = drukbox.renewed
+    assert host_id == box["host_id"]
+    assert expires_at > datetime.now(UTC) + timedelta(days=365 * 50)
 
 
 async def test_the_stop_of_a_box_deletes_its_host_and_takes_one_that_is_gone(tmp_path, monkeypatch):

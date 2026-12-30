@@ -1,5 +1,6 @@
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import Dialect, engine_from_config, pool
+from sqlalchemy.exc import CompileError
 from sqlalchemy_encrypted_field import EncryptedBytes, EncryptedJson, EncryptedText
 
 from druks.database import _MIGRATION_SUPPORT_ONLY
@@ -22,6 +23,22 @@ def _render_item(type_, obj, autogen_context):
     if type_ == "check" and obj._type_bound:
         return None
     return False
+
+
+def _refuse_missing_values(dialect: Dialect) -> None:
+    """Refuse a statement that names a value and gives none, as a database does. Without this,
+    a colon before a word in the SQL of ``op.execute()`` becomes NULL."""
+
+    class Compiler(dialect.statement_compiler):
+        def render_literal_bindparam(self, bindparam, **kw) -> str:
+            if bindparam.required:
+                raise CompileError(
+                    f"The SQL names the value :{bindparam.key} and gives none. Write a colon "
+                    "of the text as \\\\:"
+                )
+            return super().render_literal_bindparam(bindparam, **kw)
+
+    dialect.statement_compiler = Compiler
 
 
 def run_alembic_env(target_metadata=None) -> None:
@@ -62,6 +79,7 @@ def run_alembic_env(target_metadata=None) -> None:
             dialect_opts={"paramstyle": "named"},
             **options,
         )
+        _refuse_missing_values(context.get_context().dialect)
         with context.begin_transaction():
             context.run_migrations()
         return

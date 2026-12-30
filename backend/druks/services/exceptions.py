@@ -30,6 +30,10 @@ class ServiceStoppedError(ServiceConnectError):
     """The provider confirmed that the service cannot act with its credential."""
 
 
+class ServiceAddressError(DruksError):
+    """A request to another host than that of the service. The credential does not go there."""
+
+
 class ServiceManagedError(DruksError):
     """Configuration owns the service's credentials."""
 

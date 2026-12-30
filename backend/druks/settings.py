@@ -628,9 +628,12 @@ def load_settings(**values: str) -> Settings:
 
 
 def list_disabled_apps() -> set[str]:
-    """The apps that druks.toml turns off with ``enabled = false``. It reads only
-    druks.toml, so it answers where no installation is configured."""
-    tables = _TomlSource(Settings, toml_file=find_config())().get("apps", {})
+    """The apps that druks.toml turns off with ``enabled = false``. It also answers where no
+    installation is configured."""
+    if _settings:
+        tables = _settings.apps
+    else:
+        tables = _TomlSource(Settings, toml_file=find_config())().get("apps", {})
     return {name for name, table in tables.items() if not table.get("enabled", True)}
 
 

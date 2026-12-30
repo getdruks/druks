@@ -280,10 +280,9 @@ async def run_in_box(self: workflows.Workflow, /, **_input) -> object:
     context = await DBOS.run_step_async(
         StepOptions(name="run.context", **workflows._IO_RETRIES), read_context
     )
-    release = context.pop("release") or self.box.release
     self.pin = None
     call = {
-        "run": {"kind": self.kind, "release": release},
+        "run": {"kind": self.kind, "release": context.pop("release")},
         "subject": self._subject,
         "account_id": self.account_id,
         "input": self.input.model_dump(mode="json") if self.input else {},
