@@ -2140,8 +2140,9 @@ If the record has an add form, the list header has a button such as
 **Add peer**. Druks opens a dialog on the list for short inputs, including
 groups of checkboxes. Druks opens a separate page if the form asks for a file,
 Markdown, a list with one value per line, rows or a sign-in.
-An add form with a [post preview](services/meta.md#preview-a-post-before-approval)
-always opens on a separate page.
+A form with an account that a step calls, such as the account of a
+[post](services/meta.md#preview-a-post-before-approval), always opens on a
+separate page.
 
 On a separate page, Druks shows the fields in body order in
 [one card](druks-ui.md#form). Short fields can share a line.
@@ -2889,6 +2890,8 @@ argument.
   `file: "{{ record.creative.asset }}"` through one link, or
   `file: "{{ workflow.asset }}"` for an input. The client gets the name and
   content type of the file. It can read the content in parts with `file.stream()`.
+  A client can name the content types that it takes, as in
+  `file: Annotated[File, "image/jpeg", "video/mp4"]`.
 
 A template inside an object or a list in `with` always gives text. To put a
 list in an object, write the whole object as one expression, for example
@@ -2899,6 +2902,12 @@ Druks checks each argument against the type that the client declares. If a
 value does not fit, the step fails before the call. The failure names the
 argument, its value and the type that the call takes. The
 [check of one step](#try-one-step) does the same with the sample.
+
+A step can call a service for an account that the row holds, in a field with
+the type of the service. When each value in `with` reads one field, as in
+`{{ record.asset }}`, Druks refuses a file of a type that the client does not
+name before the step runs: in the add and the edit form, and before an `ask`
+step with `approves` asks about the values.
 
 When the call gives an object, each output without a `value` takes the key
 with its own name. Use `from` to take another key. This example saves

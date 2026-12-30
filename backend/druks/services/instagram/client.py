@@ -1,7 +1,9 @@
+from typing import Annotated
 from urllib.parse import quote
 
 from druks.files import File
 from druks.services.meta import MetaAccountsClient, MetaError
+from druks.services.meta.constants import VIDEO_TYPES
 
 
 class InstagramClient(MetaAccountsClient):
@@ -32,7 +34,11 @@ class InstagramClient(MetaAccountsClient):
         return {"message_id": reply["id"]}
 
     async def publish_post(
-        self, account: str, text: str, file: File, cover: File | None = None
+        self,
+        account: str,
+        text: str,
+        file: Annotated[File, *picture_types, *VIDEO_TYPES],
+        cover: Annotated[File | None, *picture_types] = None,
     ) -> dict:
         """Publish a picture, or a video as a reel, on the account. Give ``live_post``, the
         key that each comment on the post carries, the ``url`` of the post, and the time

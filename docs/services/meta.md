@@ -169,9 +169,12 @@ if the form has the account and text fields of a post that a step publishes.
 If the row lists the rows that the step publishes, Druks matches the account
 by service and the other fields by name.
 
-Druks checks the file and cover for each selected account when you add a
-post or change its account, file or cover. Druks checks them again before
-it asks you to approve the post and when it publishes the post.
+Druks checks the type of the file and of the cover for each selected account
+when you add a post or change its account, file or cover, and again before it
+asks you to approve the post. See
+[a step that calls a client](/manifest-files#a-step-that-calls-a-client).
+Only a video takes a cover: Druks refuses a cover on a picture when it
+publishes the post.
 
 ## Instagram
 

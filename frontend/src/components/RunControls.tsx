@@ -4,7 +4,8 @@ import { api } from '../api/client'
 import type { ArtifactContent, Block, GateAnswer, InputRequest } from '../api/types'
 import { Blocks } from '../druksui/Blocks'
 import { HasExactTimesContext, PagesContext } from '../druksui/pages'
-import { PostPreview } from '../druksui/PostPreview'
+import type { PostFile } from '../druksui/PostPreview'
+import { POSTS } from '../druksui/posts'
 import { Markdown } from './Markdown'
 import './RunControls.css'
 
@@ -117,7 +118,8 @@ export function InAppReview({
   const [isRequestingChanges, setIsRequestingChanges] = useState(false)
   const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const post = ask.post_preview
+  const post = ask.account_calls?.find(({ call, fields }) => POSTS[call] && fields.text)
+  const drawing = post && POSTS[post.call]
   const context = post?.context ?? ask.context
   let critique = ''
   let blocks: Block[] = []
@@ -154,7 +156,7 @@ export function InAppReview({
 
   const questions = ask.questions ?? []
   const editableTexts = ask.editable_texts ?? []
-  const postText = post && editableTexts.find(({ name }) => name === post.text_field)
+  const postText = post && editableTexts.find(({ name }) => name === post.fields.text)
   const postDraft = postText && !isRequestingChanges ? drafts.get(postText.name) : undefined
   const hasEmptyDraft = [...drafts.values()].some((text) => !text.trim())
   const isAskStep = gate === 'ask'
@@ -193,7 +195,7 @@ export function InAppReview({
     return (
       <textarea
         className="review-note"
-        rows={name === post?.text_field ? 10 : 4}
+        rows={name === post?.fields.text ? 10 : 4}
         maxLength={max_length}
         aria-labelledby={`${formId}-text-${name}`}
         value={drafts.get(name)}
@@ -268,9 +270,15 @@ export function InAppReview({
           <Markdown source={critique} />
         </div>
       )}
-      {post ? (
+      {post && drawing ? (
         <div className="review-post">
-          <PostPreview {...post} text={postDraft ?? post.text} />
+          <drawing.Post
+            account={post.account}
+            time={post.time}
+            text={postDraft ?? (post.values.text as string | null) ?? ''}
+            file={(post.values.file as PostFile | null) ?? null}
+            cover={(post.values.cover as PostFile | null) ?? null}
+          />
           <div className="review-post-details">{details}</div>
           {postText && postDraft !== undefined && textBox(postText)}
         </div>

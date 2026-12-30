@@ -38,19 +38,17 @@ const POST: InputRequest = {
     { name: 'caption', label: 'Text', type: 'markdown', max_length: 64000, value: '**First**' },
     ...APPROVAL.editable_texts!,
   ],
-  post_preview: {
-    network: 'facebook',
+  account_calls: [{
+    call: 'facebook_pages.publish_post',
     account: 'Studio',
     time: '2027-01-05T10:00:00+01:00',
-    text_field: 'caption',
-    text: '**First**',
-    file: null,
-    cover: null,
+    fields: { text: 'caption', file: 'file' },
+    values: { text: '**First**', file: null },
     context: [{
       block: 'facts', title: '',
       facts: [{ label: 'Goes out', value: { value: 'time', when: '2027-01-05T10:00:00+01:00', empty: '' } }],
     }],
-  },
+  }],
 }
 
 afterEach(() => {

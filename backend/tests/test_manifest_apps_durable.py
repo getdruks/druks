@@ -4231,7 +4231,7 @@ async def test_an_answer_without_a_row_names_the_workflow(runtime, box):
 
 async def test_a_covered_text_without_editable_stays_read_only(runtime, box):
     _, run, ask = await review_memo(runtime, box, "read only")
-    assert "post_preview" not in ask
+    assert "account_calls" not in ask
     assert ask["context"] == [{"block": "text", "text": "read only"}]
     with pytest.raises(InvalidChoiceError, match="title"):
         await answer_the_ask(runtime.engine, run.id, "continue", {}, edits={"title": "New"})
@@ -8327,14 +8327,14 @@ async def test_continue_approves_the_values_of_the_ask_and_lets_the_workflow_sta
 
 
 @pytest.mark.parametrize(
-    ("service", "account_field", "text_field", "network", "label"),
+    ("service", "account_field", "text_field", "label"),
     [
-        ("facebook_pages", "page", "text", "facebook", "Facebook Page"),
-        ("instagram", "instagram_account", "caption", "instagram", "Instagram account"),
+        ("facebook_pages", "page", "text", "Facebook Page"),
+        ("instagram", "instagram_account", "caption", "Instagram account"),
     ],
 )
 async def test_an_approval_shows_the_post_for_the_account_of_the_row(
-    runtime, service, account_field, text_field, network, label
+    runtime, service, account_field, text_field, label
 ):
     async with session_scope(runtime.engine):
         await install_service(
@@ -8348,7 +8348,7 @@ async def test_an_approval_shows_the_post_for_the_account_of_the_row(
     row = await add_row(
         runtime.engine,
         review.subject,
-        code=network,
+        code=service,
         planned_at=when,
         file=video,
         cover=cover,
@@ -8363,16 +8363,20 @@ async def test_an_approval_shows_the_post_for_the_account_of_the_row(
     await wait_for_the_end(runtime.engine, run_id)
 
     facts, *body, movie, picture = ask["context"]
-    assert ask["post_preview"] == {
-        "network": network,
-        "account": "studio",
-        "time": "2027-01-05T09:00:00Z",
-        "text_field": text_field,
-        "text": text,
-        "file": ui.FileSummary.model_validate(video).model_dump(by_alias=True),
-        "cover": ui.FileSummary.model_validate(cover).model_dump(by_alias=True),
-        "context": [facts],
-    }
+    assert ask["account_calls"] == [
+        {
+            "call": f"{service}.publish_post",
+            "account": "studio",
+            "time": "2027-01-05T09:00:00Z",
+            "fields": {"text": text_field, "file": "file", "cover": "cover"},
+            "values": {
+                "text": text,
+                "file": ui.FileSummary.model_validate(video).model_dump(by_alias=True),
+                "cover": ui.FileSummary.model_validate(cover).model_dump(by_alias=True),
+            },
+            "context": [facts],
+        }
+    ]
     assert movie["url"] == video.url
     assert picture["url"] == cover.url
     if text_field == "caption":
@@ -8406,7 +8410,7 @@ async def test_an_approval_fails_before_it_asks_when_one_network_refuses_the_fil
     assert run.state == RunState.FAILED
     assert run.failure == (
         "The step 'approve' cannot ask for approval. The file has type 'image/png'. "
-        "Give Instagram a picture (image/jpeg) or a video (MP4 or MOV)."
+        "Instagram takes image/jpeg, video/mp4, video/quicktime."
     )
     assert not await list_asked(runtime.engine, run.id, 0)
 
@@ -8424,7 +8428,7 @@ async def test_an_approval_shows_the_name_of_an_account_from_its_checkpoint(runt
     _, ask = await wait_for_the_ask(runtime.engine, run_id)
 
     assert ui.Stack.from_context(ask["context"]).to_markdown() == "- **Account**: studio"
-    assert "post_preview" not in ask
+    assert "account_calls" not in ask
     # A replay reads the names from the checkpoint, so they stay when the install changes.
     steps = await get_dbos_client().list_workflow_steps_async(run_id)
     outputs = {step["function_name"]: step["output"] for step in steps}

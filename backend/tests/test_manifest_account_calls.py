@@ -77,25 +77,21 @@ workflows:
         post = (await client.get("/api/planned_posts/pages/post/add")).json()
         campaign = await client.get("/api/planned_posts/pages/campaign/add")
 
-    assert post["postFields"] == [
+    assert post["accountCalls"] == [
         {
-            "network": "facebook",
+            "call": "facebook_pages.publish_post",
             "account": "pages",
-            "text": "body",
-            "file": None,
-            "cover": None,
+            "fields": {"text": "body"},
             "time": "planned_at",
         },
         {
-            "network": "instagram",
+            "call": "instagram.publish_post",
             "account": "profiles",
-            "text": "body",
-            "file": "clip",
-            "cover": "poster",
+            "fields": {"text": "body", "file": "clip", "cover": "poster"},
             "time": "planned_at",
         },
     ]
-    assert "postFields" not in campaign.raise_for_status().json()
+    assert "accountCalls" not in campaign.raise_for_status().json()
 
 
 async def test_a_short_form_for_a_post_keeps_its_page(manifests, granted_accounts, druks_db):
@@ -133,9 +129,10 @@ workflows:
         page = (await client.get("/api/short_posts/pages/notice/add")).json()
 
     assert listing["controls"][0]["page"] == "add:notice"
-    [post] = page["postFields"]
-    assert (post["network"], post["account"], post["text"]) == ("facebook", "page", "message")
-    assert not post["file"]
+    assert [(call["account"], call["fields"]) for call in page["accountCalls"]] == [
+        ("page", {"text": "message"}),
+        ("other_page", {}),
+    ]
 
 
 POST_MEDIA = """
@@ -188,8 +185,8 @@ async def test_an_add_checks_the_file_only_for_selected_accounts(
         assert refused.json()["detail"] == [
             {
                 "loc": ["body", "asset"],
-                "msg": "The file has type 'image/webp'. Give Instagram a picture "
-                "(image/jpeg) or a video (MP4 or MOV).",
+                "msg": "The file has type 'image/webp'. Instagram takes image/jpeg, video/mp4, "
+                "video/quicktime.",
             }
         ]
         start.assert_not_awaited()
@@ -220,9 +217,7 @@ async def test_an_account_change_checks_the_stored_file_but_a_text_change_keeps_
     assert (copy.read_value("profile"), copy.read_value("body")) == ("201", "Open today")
 
 
-async def test_an_edit_marks_the_cover_when_a_picture_replaces_the_video(
-    manifests, granted_accounts, druks_db
-):
+async def test_an_edit_marks_a_cover_that_is_no_picture(manifests, granted_accounts, druks_db):
     records = await load_records(manifests, druks_db, "cover_posts", POST_MEDIA)
     video = await store_file("cover_posts", "shop.mp4", "video/mp4")
     picture = await store_file("cover_posts", "shop.jpg", "image/jpeg")
@@ -233,14 +228,14 @@ async def test_an_edit_marks_the_cover_when_a_picture_replaces_the_video(
     )
     path = f"/api/cover_posts/actions/records/copy/{row}/edit"
     async with asgi_client(mount_app_files()) as client:
-        refused = await client.patch(path, json={"asset": picture.id})
+        refused = await client.patch(path, json={"poster": video.id})
         saved = await client.patch(path, json={"asset": None, "poster": None})
 
     assert refused.status_code == 422
     assert refused.json()["detail"] == [
         {
             "loc": ["body", "poster"],
-            "msg": "Only a video takes a cover. Give a video or omit the cover.",
+            "msg": "The file has type 'video/mp4'. Instagram takes image/jpeg.",
         }
     ]
     assert saved.status_code == 200

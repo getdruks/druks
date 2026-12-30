@@ -310,16 +310,10 @@ export interface InputRequest {
   approves?: string | null
   /** Each text of an approval that the person can change before Approve, by its field. */
   editable_texts?: { name: string; label: string; type: 'text' | 'markdown'; max_length: number; value: string }[]
-  post_preview?: {
-    network: 'facebook' | 'instagram'
-    account: string
-    time: string | null
-    text_field: string
-    text: string
-    file: FileSummary | null
-    cover: FileSummary | null
-    context: Block[]
-  }
+  /** The calls that a step makes with the values of an approval. ``account`` is the name of
+   * the account, ``values`` holds what fills each argument, and ``context`` the rest of the
+   * question. */
+  account_calls?: (AccountCall & { values: Record<string, unknown>; context: Block[] })[]
   controls?: AskControl[]
   questions?: AskQuestion[]
   artifact_id?: string | null
@@ -848,17 +842,19 @@ export interface Follows {
   subjectId: string
 }
 
+/** A call that a step makes for an account of a row. ``account`` and ``time`` name fields,
+ * and ``fields`` gives the field that fills each other argument. */
+export interface AccountCall {
+  call: string
+  account: string
+  fields: Record<string, string>
+  time: string | null
+}
+
 // What a page function returned at one moment. It is the ``Page`` of the contract.
 export interface PageSnapshot {
   title: string
-  postFields?: {
-    network: 'facebook' | 'instagram'
-    account: string
-    text: string
-    file: string | null
-    cover: string | null
-    time: string | null
-  }[]
+  accountCalls?: AccountCall[]
   redirect?: Link
   isRefreshedWithDock?: boolean
   status?: SubjectStatusValue | null
