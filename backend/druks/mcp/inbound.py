@@ -1,3 +1,4 @@
+from jsonschema import Draft202012Validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import PersonalAccessToken
@@ -13,15 +14,19 @@ from druks.settings import get_settings
 
 
 def check_arguments(tool: str, parameters: dict, arguments: dict) -> None:
+    properties = parameters["properties"]
     problems = [
-        f"unknown argument {name!r}"
-        for name in sorted(arguments.keys() - parameters["properties"].keys())
+        f"unknown argument {name!r}" for name in sorted(arguments.keys() - properties.keys())
     ]
     problems += [
-        f"missing argument {name!r}"
-        for name in parameters["required"]
-        # ast-grep-ignore: rule-2 -- The request drops null but keeps zero and false.
-        if arguments.get(name) is None
+        f"missing argument {name!r}" for name in parameters["required"] if name not in arguments
+    ]
+    validator = Draft202012Validator(parameters)
+    problems += [
+        f"argument {name!r} cannot be null"
+        for name in sorted(arguments.keys() & properties.keys())
+        # ast-grep-ignore: rule-2 -- Zero, false and an empty text are values.
+        if arguments[name] is None and not validator.evolve(schema=properties[name]).is_valid(None)
     ]
     if problems:
         raise InvalidToolArguments(tool, reason="; ".join(problems))

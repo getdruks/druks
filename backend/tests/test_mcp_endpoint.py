@@ -27,7 +27,7 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
-from druks.api.exceptions import AgentApiError
+from druks.api.exceptions import AgentApiError, InvalidToolArguments
 from druks.api.server import _agent_api_error_handler, mcp_app
 from druks.apps import App, loader
 from druks.browser.constants import BROWSER_TOOLS
@@ -48,6 +48,7 @@ from druks.manifests.tables import change_file_tables
 from druks.mcp import server
 from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import InvalidAgentToolError
+from druks.mcp.inbound import check_arguments
 from druks.mcp.server import create_mcp_app
 from druks.redis import get_client
 from druks.schedules.exceptions import ScheduleSkipped
@@ -345,6 +346,30 @@ async def test_issues_ticket_tools_read_and_comment_as_the_pat_account(app, acco
     assert commented["body"] == "first plan"
     assert [line["body"] for line in reread["comments"]] == ["first plan"]
     assert reread["comments"][0]["author"] == account.username
+
+
+async def test_an_agent_unassigns_a_ticket_with_a_null_assignee(app, account, pat_token):
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    repo = await ProjectRepo.create(project_id=project.id, full_name="acme/widget")
+    ticket = await Ticket.create(project_repo=repo, title="Add an endpoint", assignee_id=account.id)
+
+    async with live(app), _client(app, pat_token) as client:
+        retitled = (
+            await client.call_tool(
+                "software_factory_update_ticket",
+                {"identifier": ticket.identifier, "title": "Add a route"},
+            )
+        ).structured_content
+        await client.call_tool(
+            "software_factory_update_ticket",
+            {"identifier": ticket.identifier, "assignee_id": None},
+        )
+        reread = (
+            await client.call_tool("software_factory_get_ticket", {"identifier": ticket.identifier})
+        ).structured_content
+
+    assert (retitled["assigneeId"], reread["assigneeId"]) == (account.id, None)
 
 
 async def test_a_ticket_token_reaches_only_its_tools(druks_db, app, account):
@@ -811,6 +836,28 @@ async def test_every_tool_failure_answers_the_agent_route_shape(app, pat_token):
         "message": "Give choices or fields. Give only one of them.",
         "retryable": False,
     }
+
+
+def test_a_null_passes_only_for_an_argument_whose_schema_accepts_null():
+    parameters = {
+        "properties": {
+            "note": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "owner": {"$ref": "#/$defs/Owner"},
+            "title": {"type": "string"},
+            "count": {"type": "integer"},
+        },
+        "required": ["note", "owner", "title"],
+        "$defs": {"Owner": {"anyOf": [{"type": "string"}, {"type": "null"}]}},
+    }
+
+    check_arguments("edit", parameters, {"note": None, "owner": None, "title": "", "count": 0})
+    with pytest.raises(InvalidToolArguments) as refusal:
+        check_arguments("edit", parameters, {"note": None, "title": None, "count": None})
+
+    assert str(refusal.value) == (
+        "edit: missing argument 'owner'; argument 'count' cannot be null; "
+        "argument 'title' cannot be null. Call it with the arguments its input schema declares."
+    )
 
 
 async def test_cancel_run_is_destructive_but_repeatable(app, pat_token, druks_db, monkeypatch):
@@ -1436,28 +1483,33 @@ async def test_an_app_file_gives_its_action_tools_to_the_accounts_that_can_use_t
     assert "vendor_tools_list_vendor" not in hidden
 
 
+async def _load_vendors(manifests, druks_db, name: str, vendors: str) -> tuple:
+    """Load the App file ``vendors`` as the app ``name``. Give the API, its MCP endpoint
+    and the table of Vendor."""
+    (manifests / f"{name}.yaml").write_text(vendors.replace("vendor_review", name))
+    shutil.copy(Path(__file__).parent / "mailgun.yaml", manifests)
+    loader.load_installed_apps()
+    await (await druks_db.connection()).run_sync(change_file_tables)
+    api = FastAPI()
+    loader.load(api)
+    mcp = create_mcp_app(api)
+    api.router.routes.append(
+        Route("/mcp", mcp, methods=["POST", "DELETE"], include_in_schema=False)
+    )
+    return api, mcp, sys.modules[f"druks_manifest_{name}.manifest"].Vendor.__table__
+
+
 async def test_an_agent_lists_the_rows_of_a_record_with_the_arguments_of_its_tool(
     manifests, druks_db, declared_services, pat_token
 ):
     vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
-    (manifests / "vendor-lists.yaml").write_text(vendors.replace("vendor_review", "vendor_lists"))
-    shutil.copy(Path(__file__).parent / "mailgun.yaml", manifests)
-    loader.load_installed_apps()
-    await (await druks_db.connection()).run_sync(change_file_tables)
-    table = sys.modules["druks_manifest_vendor_lists.manifest"].Vendor.__table__
+    api, mcp, table = await _load_vendors(manifests, druks_db, "vendor_lists", vendors)
     billing, search = [
         await druks_db.scalar(
             insert(table).values(repo=repo, profile="# Plans", stage="new").returning(table.c.id)
         )
         for repo in ["acme/billing", "acme/search"]
     ]
-    api = FastAPI()
-    loader.load(api)
-    api.router.routes.append(
-        Route(
-            "/mcp", mcp := create_mcp_app(api), methods=["POST", "DELETE"], include_in_schema=False
-        )
-    )
 
     async with mcp.lifespan(api), _client(api, pat_token) as client:
         every = (await client.call_tool("vendor_lists_list_vendor", {})).structured_content
@@ -1490,6 +1542,76 @@ async def test_an_agent_lists_the_rows_of_a_record_with_the_arguments_of_its_too
             "fields": {"repo": "acme/billing", "profile": "# Plans", "stage": "new"},
         }
     ]
+
+
+async def test_an_agent_empties_a_field_of_a_row_with_a_null_in_its_edit_tool(
+    manifests, druks_db, declared_services, pat_token
+):
+    vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
+    api, mcp, table = await _load_vendors(
+        manifests,
+        druks_db,
+        "vendor_edits",
+        vendors.replace(
+            "{name: profile, type: markdown}", "{name: profile, type: markdown, editable: true}"
+        ),
+    )
+    row_id = await druks_db.scalar(
+        insert(table)
+        .values(repo="acme/billing", profile="# Plans", stage="new")
+        .returning(table.c.id)
+    )
+    stored = []
+
+    async with mcp.lifespan(api), _client(api, pat_token) as client:
+        for values in [
+            {"stage": None, "profile": "# New"},
+            {"stage": "watched"},
+            {"profile": None},
+        ]:
+            await client.call_tool("vendor_edits_edit_vendor", {"row_id": row_id, **values})
+            stored.append(
+                tuple((await druks_db.execute(select(table.c.stage, table.c.profile))).one())
+            )
+
+    assert stored == [(None, "# New"), ("watched", "# New"), ("watched", None)]
+
+
+async def test_an_edit_tool_refuses_a_null_key_and_writes_no_field(
+    manifests, druks_db, declared_services, pat_token
+):
+    vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
+    api, mcp, table = await _load_vendors(
+        manifests,
+        druks_db,
+        "vendor_keys",
+        vendors.replace(
+            "type: repository, key: true}", "type: repository, key: true, editable: true}"
+        ),
+    )
+    row_id = await druks_db.scalar(
+        insert(table)
+        .values(repo="acme/billing", profile="# Plans", stage="new")
+        .returning(table.c.id)
+    )
+
+    async with mcp.lifespan(api), _client(api, pat_token) as client:
+        refused = await _call_error(
+            client, "vendor_keys_edit_vendor", {"row_id": row_id, "repo": None, "stage": "watched"}
+        )
+
+    assert refused == {
+        "code": "INVALID_TOOL_ARGUMENTS",
+        "message": (
+            "vendor_keys_edit_vendor: argument 'repo' cannot be null. "
+            "Call it with the arguments its input schema declares."
+        ),
+        "retryable": False,
+    }
+    assert tuple((await druks_db.execute(select(table.c.repo, table.c.stage))).one()) == (
+        "acme/billing",
+        "new",
+    )
 
 
 WORKFLOW_FILE = """

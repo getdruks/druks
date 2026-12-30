@@ -108,7 +108,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
         self.cron = cron
 
     def check_calls(self, parameters: dict) -> None:
-        """Refuse a call whose argument names the tool refuses, so that a mistake shows now
+        """Refuse a call whose arguments the tool refuses, so that a mistake shows now
         and not at the due time. ``parameters`` is the input schema of the tool."""
         if len(self.items) > 100:
             raise ValidationError("The list is too long. Give at most 100 items.")

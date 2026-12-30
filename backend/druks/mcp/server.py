@@ -208,9 +208,9 @@ class ToolErrors(Middleware):
 
 
 class StrictInputValidation(Middleware):
-    # A derived tool drops an argument that its route does not declare. A misnamed
-    # argument then reaches the route as absent. fastmcp's strict_input_validation
-    # covers only function tools.
+    # A derived tool drops an argument that its route does not declare, and a null that
+    # the schema of its argument does not accept. The route then sees the argument as
+    # absent. fastmcp's strict_input_validation covers only function tools.
     async def on_call_tool(
         self,
         context: MiddlewareContext[CallToolRequestParams],
