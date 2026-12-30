@@ -202,7 +202,7 @@ async def list_runs_before(
     return list(runs)
 
 
-async def describe_runs(
+async def get_run_details(
     session: AsyncSession, manifest: spec.Workflow, runs: list[schemas.WorkflowRun]
 ) -> dict:
     """What the page shows of each of ``runs`` beside its state, by the id of the run: its
@@ -230,7 +230,7 @@ async def get_runs(
     runs = [schemas.WorkflowRun.model_validate(run) for run in found[:RUNS_PAGE]]
     return schemas.WorkflowRunPage(
         runs=runs,
-        **await describe_runs(session, manifest, runs),
+        **await get_run_details(session, manifest, runs),
         next_cursor=runs[-1].id if len(found) > RUNS_PAGE else None,
     )
 
@@ -285,7 +285,7 @@ async def get_workflow(
             if entry.type in sign_in_services
         },
         last_inputs=last_inputs,
-        **await describe_runs(session, manifest, row.runs),
+        **await get_run_details(session, manifest, row.runs),
         next_cursor=next_cursor,
         step_files=await asyncio.to_thread(folder.list_step_files, manifest),
         changed_at=changed_at,

@@ -183,7 +183,7 @@ async def list_schedule_runs(
     )
     page = results[:PAGE_SIZE]
     return {
-        "runs": await service.describe_results(page),
+        "runs": await service.add_result_texts(page),
         "next_cursor": page[-1]["id"] if len(results) > PAGE_SIZE else None,
     }
 
