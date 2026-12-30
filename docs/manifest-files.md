@@ -1314,9 +1314,11 @@ instead, put `needs` on the `ask` step: a skipped step does not end the workflow
 
 Only an `ask` step takes `approves`. It names an
 [approval field](#an-approval-in-a-row) of the record. Include each field
-that the approval covers in `ask`. Druks shows each other plain type that the
-approval covers as text with the label of the field. The question of such a
-step reads Approve in place of Continue, and Reject in place of Stop.
+that the approval covers in `ask`. Druks groups consecutive plain values
+in a list of facts with the field labels. For a single `time`, the page
+shows the day and the hour in your time zone. A question about a post can
+show a [preview of the post](services/meta.md#preview-a-post-before-approval).
+The question reads Approve in place of Continue, and Reject in place of Stop.
 
 The person who answers can change a text of the question before Approve. Such
 a text is a `text` or a `markdown` field of the record with `editable: true`

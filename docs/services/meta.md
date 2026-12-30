@@ -149,6 +149,21 @@ the number of people that it can message outside a customer service window in
 
 The client calls version `v27.0` of the Graph API.
 
+## Preview a post before approval
+
+When an `ask` step has `approves`, Druks looks for a step that calls
+`facebook_pages.publish_post` or `instagram.publish_post` in any workflow
+on the same record. Each value in `with` must read one field directly,
+as in `{{ record.text }}`. A longer template or a read from `workflow`
+prevents a preview for that step.
+
+The question must name the fields for `account` and `text`, and for
+`file` and `cover` if the call uses them. Druks shows the post for the
+account on the row. If the approval covers one `time` field with a
+single value, the preview uses that time. The page shows the exact text
+without Markdown formatting. When you edit the text, the preview changes
+as you type.
+
 ## Instagram
 
 `instagram` covers the Instagram professional accounts that are linked to the

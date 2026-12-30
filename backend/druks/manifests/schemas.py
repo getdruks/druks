@@ -53,6 +53,17 @@ class RecordPage(ui.Page):
     is_refreshed_with_dock: bool = pydantic.Field(False, exclude_if=lambda value: not value)
 
 
+class PostFields(Schema):
+    """The fields that supply a post and its planned time."""
+
+    network: str
+    account: str
+    text: str
+    file: str | None = None
+    cover: str | None = None
+    time: str | None = None
+
+
 class ManifestInput(pydantic.BaseModel):
     """The input of a workflow of a manifest file."""
 

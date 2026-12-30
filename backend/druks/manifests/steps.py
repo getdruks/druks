@@ -104,6 +104,7 @@ from .check import get_field_reads, is_cron
 from .contracts import ManifestOutput, StoredFile
 from .datastructures import NoBox
 from .exceptions import StartRefusedError, StepCheckError, StepStoppedError
+from .posts import find_post, get_preview, list_posts
 
 logger = logging.getLogger(__name__)
 
@@ -275,6 +276,7 @@ def declare_steps(
     ]
     column_names = {field.name for field in columns}
     approvals = {field.name: field for field in columns if field.type == "approval"}
+    posts = list_posts(record, workflows) if approvals else []
     field_inputs = [entry for entry in workflow.inputs if entry.name in column_names]
     link_keys = {
         field.name: records[field.type].key_field.name for field in columns if field.type in records
@@ -628,6 +630,16 @@ def declare_steps(
                         request["covered_values"] = record.get_covered_values(
                             approvals[workflow_step.approves], shown
                         )
+                        if post := find_post(posts, shown):
+                            names = accounts.get(record_holders[post.account], {})
+                            parts = (post.text, post.file, post.cover)
+                            details = [each for each in other_values if each[0] not in parts]
+                            _, context = get_asked(details, shown, records, accounts)
+                            # A run that parked before a checkpoint kept the names shows no post.
+                            if account_name := names.get(str(shown[post.account])):
+                                request["post_preview"] = to_jsonable_python(
+                                    get_preview(post, account_name, shown, context), by_alias=True
+                                )
                     gate = AskReply
                     if workflow_step.request_changes:
                         gate = druks.workflows.AskReplyWithNote
@@ -2291,19 +2303,19 @@ def get_asked(
     read. ``asked`` holds each name of ``ask`` with the part that gives its type.
     ``accounts`` holds the names of the accounts of each service that lists accounts, by
     the slug of the service: a value typed with one shows the name of its account. Each
-    item of a ``many`` text is one question. Each other value is one block of the
-    context, by its type: a ``markdown`` is a ``ui.Markdown``, a ``text`` is a
-    ``ui.Text``, a ``file`` is what ``pages.get_file_block`` gives, and rows are a
-    ``ui.Table`` of plain fields. A title field comes first and replaces the key.
-    The step shows other values that it approves as text with the field label.
-    An empty value gives nothing."""
+    item of a ``many`` text is one question. Text, Markdown, files and tables each
+    have a block. A title field comes first and replaces the key in a table.
+    Other values in sequence share a list of facts. An empty value gives nothing."""
     questions = []
     blocks = []
+    fact_list = None
     for name, declaration in asked:
         value = shown[name]
         if is_empty(value):
             continue
         form = spec.get_asked_form(declaration, records)
+        if form:
+            fact_list = None
         if form == "questions":
             # A ``forEach`` step gives null for a call that left the output out.
             questions += [question for question in value if question]
@@ -2345,14 +2357,19 @@ def get_asked(
             blocks.append(ui.Table(columns=columns, rows=table_rows))
         else:
             if declaration.type in accounts:
-                text = pages.get_account_names(accounts[declaration.type], declaration, value)
+                fact = pages.get_account_names(accounts[declaration.type], declaration, value)
             elif declaration.many:
-                text = to_json(value).decode()
+                fact = to_json(value).decode()
+            elif declaration.type == "time":
+                fact = ui.TimeValue(value)
             elif declaration.type == "boolean":
-                text = "Yes" if value else "No"
+                fact = "Yes" if value else "No"
             else:
-                text = str(value)
-            blocks.append(ui.Text(f"{declaration.get_label()}: {text}"))
+                fact = str(value)
+            if not fact_list:
+                fact_list = ui.Facts()
+                blocks.append(fact_list)
+            fact_list.facts.append(ui.Fact(declaration.get_label(), fact))
     return questions, blocks
 
 

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Block, InputRequest } from '../api/types'
@@ -29,6 +29,28 @@ const APPROVAL: InputRequest = {
     { id: 'stop', label: 'Reject', note_required: false },
   ],
   reply_fields: ['action', 'answers', 'edits', 'note'],
+}
+
+const POST: InputRequest = {
+  ...APPROVAL,
+  context: [{ block: 'markdown', text: '**First**' }],
+  editable_texts: [
+    { name: 'caption', label: 'Text', type: 'markdown', max_length: 64000, value: '**First**' },
+    ...APPROVAL.editable_texts!,
+  ],
+  post_preview: {
+    network: 'facebook',
+    account: 'Studio',
+    time: '2027-01-05T10:00:00+01:00',
+    text_field: 'caption',
+    text: '**First**',
+    file: null,
+    cover: null,
+    context: [{
+      block: 'facts', title: '',
+      facts: [{ label: 'Goes out', value: { value: 'time', when: '2027-01-05T10:00:00+01:00', empty: '' } }],
+    }],
+  },
 }
 
 afterEach(() => {
@@ -321,6 +343,39 @@ describe('InAppReview', () => {
     fireEvent.click(edit)
 
     expect((screen.getByRole('textbox', { name: 'Reply' }) as HTMLTextAreaElement).value).toBe('Dear Sam')
+  })
+
+  it('shows the post once and sends the text that the person sees as they type', async () => {
+    const send = vi.fn(async () => {})
+    render(<InAppReview runId="copy" gate="ask" ask={POST} send={send} />)
+
+    const preview = screen.getByRole('article', { name: 'Preview of the Facebook post' })
+    expect(screen.getAllByText('**First**')).toHaveLength(1)
+    expect(screen.queryByText('First')).toBeNull()
+    expect(screen.getByText('Dear Sam')).toBeTruthy()
+    expect(screen.getByText('Tue 5 Jan, 09:00')).toBeTruthy()
+    expect(preview.textContent).toContain('5 January at 09:00 · Public')
+    fireEvent.click(screen.getByText('Edit the text'))
+    const text = '**bold**\n\nSee https://example.com/pricing.\n'
+    fireEvent.change(screen.getByRole('textbox', { name: 'Text' }), { target: { value: text } })
+    expect(preview.textContent).toContain(text)
+    expect(within(preview).getByRole('link').getAttribute('href')).toBe('https://example.com/pricing')
+    fireEvent.click(screen.getByText('Approve'))
+    await waitFor(() => expect(send).toHaveBeenCalledWith({
+      control: 'continue', answers: {}, edits: { caption: text }, note: '',
+    }))
+  })
+
+  it('restores the post on Cancel and keeps it under a request for changes', () => {
+    render(<InAppReview runId="copy" gate="ask" ask={POST} />)
+    fireEvent.click(screen.getByText('Edit the text'))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Discard' } })
+    fireEvent.click(screen.getByText('Cancel'))
+    expect(within(screen.getByRole('article')).getByText('**First**')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('Request changes'))
+    expect(screen.getByRole('textbox', { name: 'What must change?' })).toBeTruthy()
+    expect(within(screen.getByRole('article')).getByText('**First**')).toBeTruthy()
   })
 
   it('discards the edit on Cancel and approves the original text', async () => {

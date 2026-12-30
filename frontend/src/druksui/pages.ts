@@ -44,6 +44,10 @@ export const RegionContext = createContext('')
 // cannot draw the block, or a value inside it.
 export const HasTextFormContext = createContext(false)
 
+// Whether a time shows its day and hour in place of how far away it is. A person who
+// approves a time needs the time itself.
+export const HasExactTimesContext = createContext(false)
+
 /** Empty when an argument is missing, which reads as a broken link. */
 export function fillPath(path: string, args: Record<string, string>): string {
   let hasMissingArgument = false

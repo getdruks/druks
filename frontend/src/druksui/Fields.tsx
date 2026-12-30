@@ -3,9 +3,9 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { Block, Cell, Fact, Field, FileSummary, Option, RowsField } from '../api/types'
 import { Select } from '../components/Control'
 import { Markdown } from '../components/Markdown'
-import { secondsUntil, timeAway, zonedInput, zonedToUtc } from '../lib/format'
-import { useFormatters, useTimezone } from '../lib/preferences'
-import { Datum } from './DataBlocks'
+import { zonedInput, zonedToUtc } from '../lib/format'
+import { useTimezone } from '../lib/preferences'
+import { Datum, ExactTime } from './DataBlocks'
 import { isTyped } from './fieldValues'
 import { FoldedText } from './FoldedText'
 import { LinkControl } from './LinkControl'
@@ -165,7 +165,6 @@ function hasValue(field: Field) {
 
 /** The value of a field as text, in the form that fits its kind. */
 function FieldValue({ field, value: given }: { field: Field; value?: unknown }) {
-  const { dayAndTime } = useFormatters()
   if (field.field === 'secret') return null
   const value = given === undefined ? field.value : given
   // Zero and false are values.
@@ -200,12 +199,8 @@ function FieldValue({ field, value: given }: { field: Field; value?: unknown }) 
       return value ? 'Yes' : 'No'
     case 'number':
       return <Datum value={{ value: 'number', number: Number(value), unit: '', tone: 'neutral' }} />
-    case 'date_time': {
-      const when = String(value)
-      const isWithinDay = Math.abs(secondsUntil(when)) < 24 * 60 * 60
-      const description = isWithinDay ? timeAway(when) : ''
-      return <Datum value={{ value: 'text', text: dayAndTime(when), description, link: null, image: null }} />
-    }
+    case 'date_time':
+      return <ExactTime when={String(value)} />
     case 'upload':
       return <HeldFile file={value as FileSummary} />
     case 'multi_upload':
