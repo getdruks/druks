@@ -7,6 +7,7 @@ from druks import ui
 from druks.apps.schemas import Operation
 from druks.durable.enums import RunState
 from druks.schemas import Schema
+from druks.services.meta import MetaAccountsClient
 
 
 class RowTitle(ui.TextValue):
@@ -56,12 +57,17 @@ class RecordPage(ui.Page):
 class PostFields(Schema):
     """The fields that supply a post and its planned time."""
 
-    network: str
+    client: type[MetaAccountsClient] = pydantic.Field(exclude=True)
     account: str
     text: str
     file: str | None = None
     cover: str | None = None
     time: str | None = None
+
+    @pydantic.computed_field
+    @property
+    def network(self) -> str:
+        return self.client.network
 
 
 class AddPage(ui.Page):

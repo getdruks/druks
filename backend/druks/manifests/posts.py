@@ -1,4 +1,5 @@
 import inspect
+from collections.abc import Sequence
 
 import jinja2
 import pydantic
@@ -30,23 +31,24 @@ def list_posts(record: spec.Record, workflows: list[spec.AppWorkflow]) -> list[s
     ]
     posts = []
     for step in steps:
-        network = get_network(step.call)
+        client = get_post_client(step.call)
         reads = {name: get_read_field(value, fields) for name, value in step.arguments.items()}
-        if network and all(reads.values()):
-            posts.append(schemas.PostFields(network=network, time=time, **reads))
+        if client and all(reads.values()):
+            posts.append(schemas.PostFields(client=client, time=time, **reads))
     return posts
 
 
-def list_add_posts(
+def list_row_posts(
     record: spec.Record,
     manifest: spec.App,
     records: dict[str, spec.Record],
-    entries: list[BodyEntry],
+    entries: Sequence[BodyEntry | spec.Field],
 ) -> list[schemas.PostFields]:
-    """The post that each account field of the add form of ``record`` becomes. The row goes
+    """The post that each account field of ``record`` in ``entries`` becomes. The row goes
     out itself, or it lists the rows that go out, such as one for each account. A listed row
     takes its account from the field of the same service, and its other parts from the fields
-    of the same names."""
+    of the same names. An add gives its inputs, and an edit all fields, because the row
+    already holds the ones that the edit leaves out."""
     fields = record.fields_by_name
     inputs = [fields[entry.name] for entry in entries if entry.name in fields]
     types = {field.name: field.type or "text" for field in inputs if not field.many}
@@ -71,14 +73,14 @@ def list_add_posts(
     return [posts[field.name] for field in inputs if field.name in posts]
 
 
-def get_network(call: str) -> str | None:
-    """The network on which ``call`` publishes a post, when it publishes one."""
+def get_post_client(call: str) -> type[MetaAccountsClient] | None:
+    """The client that publishes the post, if ``call`` publishes one."""
     slug, _, method = call.partition(".")
     service = registry.service_registry.get(slug)
     if service and method == "publish_post":
         client = inspect.signature(service.get_client, eval_str=True).return_annotation
         if issubclass(client, MetaAccountsClient):
-            return client.network
+            return client
 
 
 def get_read_field(value: pydantic.JsonValue, fields: dict[str, spec.Field]) -> str | None:
@@ -89,13 +91,14 @@ def get_read_field(value: pydantic.JsonValue, fields: dict[str, spec.Field]) -> 
             return path[0]
 
 
-def find_post(posts: list[schemas.PostFields], shown: dict) -> schemas.PostFields | None:
-    """The post that a question about the values ``shown`` asks about: the row has its
-    account, and the question names each part of it."""
-    for post in posts:
-        parts = {post.text, post.file, post.cover} - {None}
-        if shown.get(post.account) and parts <= shown.keys():
-            return post
+def list_shown_posts(posts: list[schemas.PostFields], shown: dict) -> list[schemas.PostFields]:
+    """The posts that a question about the values ``shown`` asks about: the row has the
+    account of each one, and the question names each part of it."""
+    return [
+        post
+        for post in posts
+        if shown.get(post.account) and {post.text, post.file, post.cover} - {None} <= shown.keys()
+    ]
 
 
 def get_preview(post: schemas.PostFields, account_name: str, shown: dict, context: list) -> dict:
