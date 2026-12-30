@@ -71,7 +71,7 @@ export function AgentEditorPage({ id, account }: { id?: string; account: Account
   const servicesQuery = useQuery({ queryKey: ['agentServices'], queryFn: api.agentServices })
   const harnessesQuery = useQuery({ queryKey: ['harnesses'], queryFn: api.harnesses })
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: api.providers })
-  const catalogsQuery = useQuery({ queryKey: ['providerCatalogs'], queryFn: api.providerCatalogs })
+  const catalogsQuery = useQuery({ queryKey: ['providerCatalogs'], queryFn: api.providerCatalogs, refetchOnWindowFocus: 'always' })
   const settingsQuery = useQuery({ queryKey: ['settings'], queryFn: api.getSettings })
   const queries = [accountsQuery, skillsQuery, servicesQuery, harnessesQuery, providersQuery, catalogsQuery, settingsQuery, ...(sourceId ? [agentQuery] : [])]
   if (queries.some((query) => query.isError && !query.data)) return <Page inset><p role="alert">Could not load the agent editor. <Button onClick={() => queries.forEach((query) => void query.refetch())}>Try again</Button></p></Page>

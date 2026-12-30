@@ -65,9 +65,13 @@ async def get_usage(
         subscription = await VaultSecret.lookup(
             session, SecretKind.SUBSCRIPTION, Audience.provider(provider.id), account.id
         )
+        row = None
+        # The readings of a login stay after it, and a pasted token has none.
+        if subscription and provider.has_usage(subscription):
+            row = await UsageScrape.latest_for(session, provider.id, account.id)
         summaries.append(
             _summarize(
-                await UsageScrape.latest_for(session, provider.id, account.id),
+                row,
                 provider=provider,
                 now=now,
                 connected=bool(subscription),

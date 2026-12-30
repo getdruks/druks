@@ -832,6 +832,7 @@ export function ProvidersPane({
     queryKey: ['usage'],
     queryFn: () => api.usage(),
     retry: 1,
+    refetchOnWindowFocus: 'always',
   })
   const todayQuery = useUsageToday()
   const configuredIds = new Set([
@@ -986,9 +987,8 @@ export function ProvidersPane({
       <div className="hrs-list">
         {configured.map((provider) => {
           const subscription = subscriptions.find((row) => row.provider === provider.id) ?? null
-          const unavailableLabel = subscription?.revokedAt
-            ? 'Subscription disconnected'
-            : 'Subscription expired'
+          const credential = subscription?.providerEmail === null ? 'Setup token' : 'Subscription'
+          const unavailableLabel = `${credential} ${subscription?.revokedAt ? 'disconnected' : 'expired'}`
           const apiKey = keys.find((row) => row.provider === provider.id) ?? null
           const usage = usageQuery.data?.providers.find((row) => row.id === provider.id)
           const weekly = usage?.weeks.find((week) => week.model === null)
@@ -1013,7 +1013,7 @@ export function ProvidersPane({
                     <h3 className="hr-name">{provider.label}</h3>
                     <p className="provider-account">
                       {subscription
-                        ? (subscription.providerEmail ?? 'Pasted token')
+                        ? (subscription.providerEmail ?? 'Setup token')
                         : apiKey
                           ? `API key …${apiKey.keyTail}`
                           : isAdmin
@@ -1028,7 +1028,7 @@ export function ProvidersPane({
                       connected={subscription.connected}
                       label={
                         subscription.connected
-                          ? 'Subscription connected'
+                          ? `${credential} connected`
                           : unavailableLabel
                       }
                     />
@@ -1215,11 +1215,11 @@ export function ProviderConnect({
   const disconnect = () => {
     if (
       !window.confirm(
-        `Disconnect the ${provider.label} subscription? Agents billed to it will need another subscription.`,
+        `Disconnect the ${provider.label} ${hasToken ? 'setup token' : 'subscription'}? Agents billed to it will need another subscription.`,
       )
     )
       return
-    run(() => api.disconnectProvider(provider.id), refresh, 'Subscription disconnected.')
+    run(() => api.disconnectProvider(provider.id), refresh, `${hasToken ? 'Setup token' : 'Subscription'} disconnected.`)
   }
 
   const removeKey = () => {
@@ -1247,95 +1247,81 @@ export function ProviderConnect({
       await api.signInWithToken(provider.id, token)
       setToken('')
       setTokenFormOpen(false)
-    }, refresh, 'Token saved.')
+    }, refresh, 'Setup token saved.')
   }
 
+  // A setup token names no email.
+  const hasToken = subscription?.providerEmail === null
+  const login = hasToken ? null : subscription
+  const setupToken = hasToken ? subscription : null
   const unavailableLabel = subscription?.revokedAt ? 'Disconnected' : 'Expired'
-  const connected = Boolean(subscription?.connected)
-  const disconnected = Boolean(subscription) && !connected
-  const needsSignIn = !subscription || disconnected
-  const loginExpiresAt = subscription?.refreshTokenExpiresAt
+  const loginExpiresAt = login?.refreshTokenExpiresAt
   // The subscription stays connected until its next refresh fails.
   const loginExpired = loginExpiresAt ? secondsUntil(loginExpiresAt) <= 0 : false
-  // A pasted token names no email.
-  const pasted = subscription?.providerEmail === null
+  const status = subscription && (
+    <SubscriptionStatus connected={subscription.connected} label={subscription.connected ? undefined : unavailableLabel} />
+  )
+  const disconnectButton = subscription && !subscription.revokedAt && (
+    <button
+      className="druks-button druks-button--danger"
+      aria-label={`Disconnect ${provider.label} ${hasToken ? 'setup token' : 'subscription'}`}
+      onClick={disconnect}
+      disabled={busy || flow.busy}
+    >
+      Disconnect
+    </button>
+  )
+  const revocation = subscription?.revokedAt && (
+    <p className="provider-stale">
+      Disconnected on{' '}
+      <time dateTime={subscription.revokedAt}>
+        {absTime(subscription.revokedAt)}
+      </time>
+      {' · '}Reason:{' '}
+      {subscriptionReasons[subscription.revokedReason] ?? <code>{subscription.revokedReason}</code>}
+    </p>
+  )
   const showKeyForm = isAdmin && acceptsApiKey && (keyFormOpen || replacing)
   const settingNames = directoryEntry?.settings ?? []
   return (
     <div className="hr-connect">
-      {acceptsSubscription && (
-        <section className="hr-block" aria-label={`${provider.label} subscription`}>
+      {acceptsSubscription && (!pastesToken || login) && (
+        <section className="hr-block" aria-label={`${provider.label} subscription login`}>
           <div className="provider-method-head">
-            <h4 className="hr-block-title">Subscription</h4>
-            {subscription && (
-              <SubscriptionStatus connected={connected} label={disconnected ? unavailableLabel : undefined} />
-            )}
+            <h4 className="hr-block-title">Subscription login</h4>
+            {login && status}
             <div className="hr-conn-actions">
-              {(needsSignIn || loginExpiresAt) && !pastesToken && !flow.challenge && (
+              {(!login?.connected || loginExpiresAt) && !pastesToken && !flow.challenge && (
                 <button
                   className="druks-button druks-button--primary"
                   onClick={() => void flow.start()}
                   disabled={busy || flow.busy}
                 >
-                  {subscription ? 'Reconnect' : `Sign in with ${provider.label}`}
+                  {login ? 'Reconnect' : `Sign in with ${provider.label}`}
                 </button>
               )}
-              {needsSignIn && pastesToken && !tokenFormOpen && (
-                <button
-                  className="druks-button druks-button--primary"
-                  type="button"
-                  onClick={() => setTokenFormOpen(true)}
-                  disabled={busy}
-                >
-                  Paste token
-                </button>
-              )}
-              {subscription && !subscription.revokedAt && (
-                <button
-                  className="druks-button druks-button--danger"
-                  aria-label={`Disconnect ${provider.label} subscription`}
-                  onClick={disconnect}
-                  disabled={busy || flow.busy}
-                >
-                  Disconnect
-                </button>
-              )}
+              {login && disconnectButton}
             </div>
           </div>
-          {subscription ? (
+          {login ? (
             <>
               <p className="provider-account">
                 {usage?.planTier ? `${usage.planTier} · ` : ''}
-                {subscription.providerEmail ?? 'Pasted token'}
-                {pasted && subscription.expiresAt && (
-                  <>
-                    {' · '}expires{' '}
-                    <time dateTime={subscription.expiresAt}>{absTime(subscription.expiresAt)}</time>
-                  </>
-                )}
+                {login.providerEmail}
               </p>
-              {subscription.revokedAt && (
-                <p className="provider-stale">
-                  Disconnected on{' '}
-                  <time dateTime={subscription.revokedAt}>
-                    {absTime(subscription.revokedAt)}
-                  </time>
-                  {' · '}Reason:{' '}
-                  {subscriptionReasons[subscription.revokedReason] ?? <code>{subscription.revokedReason}</code>}
-                </p>
-              )}
-              {connected && loginExpiresAt && (
+              {revocation}
+              {login.connected && loginExpiresAt && (
                 <p className={loginExpired ? 'provider-stale' : 'provider-account'}>
                   {loginExpired ? 'Login expired' : 'Login expires'}{' '}
-                  <time dateTime={loginExpiresAt}>{absTime(loginExpiresAt)}</time>
-                  {loginExpired ? '. Reconnect now.' : '. Reconnect before then.'}
+                  <time dateTime={loginExpiresAt}>{absTime(loginExpiresAt)}</time>.
+                  {!pastesToken && (loginExpired ? ' Reconnect now.' : ' Reconnect before then.')}
                 </p>
               )}
-              {subscription.lastRefreshedAt && (
+              {login.lastRefreshedAt && (
                 <p className="provider-account">
                   Last refreshed{' '}
-                  <time dateTime={subscription.lastRefreshedAt}>
-                    {absTime(subscription.lastRefreshedAt)}
+                  <time dateTime={login.lastRefreshedAt}>
+                    {absTime(login.lastRefreshedAt)}
                   </time>
                 </p>
               )}
@@ -1348,19 +1334,54 @@ export function ProviderConnect({
           ) : (
             <p className="provider-account">Not connected</p>
           )}
+          <ConnectSteps flow={flow} />
+        </section>
+      )}
+      {acceptsSubscription && (pastesToken || setupToken) && (
+        <section className="hr-block" aria-label={`${provider.label} setup token`}>
+          <div className="provider-method-head">
+            <h4 className="hr-block-title">Setup token</h4>
+            {setupToken && status}
+            <div className="hr-conn-actions">
+              {pastesToken && !setupToken?.connected && !tokenFormOpen && (
+                <button
+                  className="druks-button druks-button--primary"
+                  type="button"
+                  onClick={() => setTokenFormOpen(true)}
+                  disabled={busy}
+                >
+                  Paste setup token
+                </button>
+              )}
+              {setupToken && disconnectButton}
+            </div>
+          </div>
+          {setupToken && revocation}
+          {setupToken?.expiresAt && !setupToken.revokedAt && (
+            <p className={setupToken.connected ? 'provider-account' : 'provider-stale'}>
+              {setupToken.connected ? 'Token expires' : 'Token expired'}{' '}
+              <time dateTime={setupToken.expiresAt}>{absTime(setupToken.expiresAt)}</time>.
+            </p>
+          )}
+          {pastesToken && !setupToken?.connected && (
+            <p className="provider-account">
+              Run <code>claude setup-token</code>, and paste the token that it prints.
+              {login?.connected && ' It replaces the login above.'}
+            </p>
+          )}
           {tokenFormOpen && (
             <form
               className="provider-key-form"
-              aria-label={`${provider.label} token`}
+              aria-label={`${provider.label} setup token`}
               onSubmit={pasteToken}
             >
               <input
-                aria-label="Token"
+                aria-label="Setup token"
                 autoComplete="off"
                 className="hr-conn-input"
                 disabled={busy}
                 onChange={(event) => setToken(event.target.value)}
-                placeholder="Paste token"
+                placeholder="Paste setup token"
                 spellCheck={false}
                 type="password"
                 value={token}
@@ -1380,7 +1401,6 @@ export function ProviderConnect({
               </button>
             </form>
           )}
-          <ConnectSteps flow={flow} />
         </section>
       )}
       {acceptsApiKey && (

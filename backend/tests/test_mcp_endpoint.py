@@ -14,6 +14,7 @@ import httpx
 import httpx2
 import pytest
 from conftest import (
+    connect_provider,
     connect_service,
     finish_agent_run,
     make_test_note,
@@ -42,6 +43,7 @@ from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.models import Artifact, Run
+from druks.harnesses.providers import OpenAiProvider
 from druks.manifests.tables import change_file_tables
 from druks.mcp import server
 from druks.mcp.enums import Toolkit
@@ -618,6 +620,7 @@ async def test_claims_resolve_the_calling_account(app, druks_db):
     theirs = await Account.get_or_create(druks_db, "peer@example.com")
     _, my_token = await PersonalAccessToken.create(druks_db, account_id=mine.id, name="mine")
     _, their_token = await PersonalAccessToken.create(druks_db, account_id=theirs.id, name="theirs")
+    await connect_provider(OpenAiProvider, {})
     druks_db.add(
         UsageScrape(
             provider="openai",

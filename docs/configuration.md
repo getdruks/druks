@@ -1342,12 +1342,14 @@ Anthropic signs in with `oauth`, the login on the Connect page, or with
 paste it on the Providers page. A setup token lasts one year. It has no
 refresh token and carries only the `user:inference` scope. Druks does not
 refresh it and shows no quota for it. Druks asks for a new token when it
-expires.
+expires. The Providers page shows a login and a setup token in separate
+sections. A person has one of them at a time: the new one replaces the old one.
 
 An `oauth` login expires on a date that Anthropic sets at each sign-in, about
 four weeks later. A token refresh does not move it. The Providers page shows the
-date. Reconnect before it to start a new login. Three days before the date,
-Druks sends the account a notification.
+date. Reconnect before it to start a new login. If the installation now uses
+`setup_token`, paste a setup token instead. Three days before the date, Druks sends the
+account a notification.
 
 The `[providers.anthropic]` table in `druks.toml` selects the method, `oauth` by
 default.

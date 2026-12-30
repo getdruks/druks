@@ -185,6 +185,7 @@ def test_get_usage_empty_returns_available_false(client) -> None:
 async def test_get_usage_serializes_latest_per_provider(client, app_settings) -> None:
     # Plant a snapshot for anthropic only — openai should still report
     # ``available=false`` rather than missing-key/404.
+    await connect_anthropic_subscription("op@example.com")
     await _seed(
         [
             UsageScrape(
@@ -222,6 +223,7 @@ async def test_get_usage_serializes_latest_per_provider(client, app_settings) ->
 
 
 async def test_get_usage_flags_stale_after_24h(client, app_settings) -> None:
+    await connect_anthropic_subscription("op@example.com")
     await _seed(
         [
             UsageScrape(
@@ -241,6 +243,7 @@ async def test_get_usage_exposes_unlimited_flag(client, app_settings) -> None:
     # ChatGPT business plan: scraper synthesizes permanently-full buckets
     # and marks the row unmetered so the UI can render "unmetered"
     # instead of a quota bar that never moves.
+    await connect_provider(OpenAiProvider, {})
     await _seed(
         [
             UsageScrape(
@@ -258,6 +261,24 @@ async def test_get_usage_exposes_unlimited_flag(client, app_settings) -> None:
     assert _provider(body, "openai")["unlimited"] is True
     assert _provider(body, "openai")["fiveHour"]["percentLeft"] == 100
     assert _provider(body, "anthropic")["unlimited"] is False
+
+
+async def test_the_quota_of_a_login_goes_with_it(client, druks_db) -> None:
+    login = await connect_anthropic_subscription("op@example.com")
+    await _seed([UsageScrape(provider="anthropic", parse_ok=True, five_hour_percent_left=0)])
+    claude = _provider(client.get("/api/usage").json(), "anthropic")
+    assert (claude["connected"], claude["fiveHour"]["percentLeft"]) == (True, 0)
+
+    await login.revoke("user")
+    claude = _provider(client.get("/api/usage").json(), "anthropic")
+    assert (claude["connected"], claude["available"], claude["fiveHour"]) == (False, False, None)
+
+    # A pasted token has no quota of its own.
+    await connect_provider(
+        AnthropicProvider, {"claudeAiOauth": {"accessToken": "oat", "scopes": ["user:inference"]}}
+    )
+    claude = _provider(client.get("/api/usage").json(), "anthropic")
+    assert (claude["connected"], claude["available"], claude["fiveHour"]) == (True, False, None)
 
 
 async def test_usage_history_serializes_series_oldest_first(client, app_settings) -> None:

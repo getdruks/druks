@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type {
@@ -134,7 +134,7 @@ describe('ProviderConnect', () => {
 
     expect(screen.getByRole('button', { name: 'Add API key' })).toBeTruthy()
     expect(screen.queryByLabelText('API key')).toBeNull()
-    expect(screen.queryByText('Subscription')).toBeNull()
+    expect(screen.queryByText('Subscription login')).toBeNull()
     expect(screen.queryByRole('button', { name: /Sign in/ })).toBeNull()
   })
 
@@ -492,10 +492,10 @@ describe('ProviderConnect', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const { invalidate } = renderCard(provider({ signIn: 'token' }))
-    expect(screen.queryByRole('button', { name: /Sign in/ })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Paste token' }))
-    expect(screen.queryByRole('button', { name: 'Paste token' })).toBeNull()
-    fireEvent.change(screen.getByLabelText('Token'), {
+    expect(screen.queryByRole('region', { name: 'Anthropic subscription login' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Paste setup token' }))
+    expect(screen.queryByRole('button', { name: 'Paste setup token' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Setup token'), {
       target: { value: 'sk-ant-oat01-pasted' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -508,15 +508,17 @@ describe('ProviderConnect', () => {
     expect(JSON.parse(String(pasteCall?.[1]?.body))).toEqual({ token: 'sk-ant-oat01-pasted' })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['providerSubscriptions'] })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['usage'] })
-    expect(screen.queryByLabelText('Token')).toBeNull()
+    expect(screen.queryByLabelText('Setup token')).toBeNull()
   })
 
-  it('a pasted token shows its method and expiry, and an expired one asks for a new paste', () => {
+  it('a setup token shows its expiry in its own section, and an expired one asks for a new paste', () => {
     const pasted = subscription({ providerEmail: null, expiresAt: '2027-10-19T00:00:00Z' })
     const { view } = renderCard(provider({ signIn: 'token' }), { subscription: pasted })
 
-    expect(screen.getByText(/Pasted token · expires/)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Paste token' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Anthropic subscription login' })).toBeNull()
+    expect(screen.getByText(/Token expires/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Disconnect Anthropic setup token' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Paste setup token' })).toBeNull()
 
     view.unmount()
     renderCard(provider({ signIn: 'token' }), {
@@ -524,7 +526,45 @@ describe('ProviderConnect', () => {
     })
 
     expect(screen.getByText('Expired')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Paste token' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Paste setup token' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Sign in|Reconnect/ })).toBeNull()
+  })
+
+  it('an expired browser login on an installation on a pasted token takes a paste over it', async () => {
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+      async () =>
+        new Response(JSON.stringify(subscription({ providerEmail: null })), { status: 200 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderCard(provider({ signIn: 'token' }), {
+      subscription: subscription({ refreshTokenExpiresAt: '2020-01-01T00:00:00Z' }),
+    })
+    const login = within(screen.getByRole('region', { name: 'Anthropic subscription login' }))
+    expect(login.getByText(/Login expired/)).toBeTruthy()
+    expect(login.getAllByRole('button').map((button) => button.textContent)).toEqual(['Disconnect'])
+    const setupToken = within(screen.getByRole('region', { name: 'Anthropic setup token' }))
+    expect(setupToken.getByText(/It replaces the login above/)).toBeTruthy()
+    fireEvent.click(setupToken.getByRole('button', { name: 'Paste setup token' }))
+    fireEvent.change(screen.getByLabelText('Setup token'), {
+      target: { value: 'sk-ant-oat01-pasted' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await flush()
+
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['/api/providers/anthropic/sign-in/token', 'POST'],
+    ])
+  })
+
+  it('a setup token stays in its section after the installation returns to the login', () => {
+    renderCard(provider(), {
+      subscription: subscription({ providerEmail: null, expiresAt: '2099-10-19T00:00:00Z' }),
+    })
+
+    const login = within(screen.getByRole('region', { name: 'Anthropic subscription login' }))
+    expect(login.getAllByRole('button').map((button) => button.textContent)).toEqual(['Sign in with Anthropic'])
+    const setupToken = within(screen.getByRole('region', { name: 'Anthropic setup token' }))
+    expect(setupToken.getAllByRole('button').map((button) => button.textContent)).toEqual(['Disconnect'])
   })
 })
