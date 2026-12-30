@@ -201,7 +201,14 @@ async def test_the_ticket_page_saves_in_place_and_opens_its_build(druks_client):
 
     after = (await druks_client.get(f"{_PAGES}/tickets/{created['identifier']}")).json()
     thread = after["blocks"][0]["blocks"][0]["blocks"][1]
-    assert thread["blocks"][0]["blocks"][0]["text"] == "looks good"
+    posted, body = thread["blocks"][0]["blocks"]
+    assert posted["facts"] == [
+        {
+            "label": "Posted",
+            "value": {"value": "time", "when": written.json()["createdAt"], "empty": ""},
+        }
+    ]
+    assert body["text"] == "looks good"
 
 
 async def test_a_ticket_nobody_wrote_is_an_empty_state(druks_client):

@@ -37,6 +37,7 @@ const MARK_RADIUS = 2.5
 /** One value: of a fact, a metric, a list item, or a table cell. */
 export function Datum({ value }: { value: Value }) {
   const hasTextForm = useContext(HasTextFormContext)
+  const { absTime } = useFormatters()
 
   switch (value.value) {
     case 'text':
@@ -57,7 +58,7 @@ export function Datum({ value }: { value: Value }) {
     case 'time':
       if (!value.when) return <span className="dim">{value.empty}</span>
       return (
-        <span className="mono dim" title={value.when}>
+        <span className="mono dim" title={absTime(value.when)}>
           <RelTime iso={value.when} />
         </span>
       )

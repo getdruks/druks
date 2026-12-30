@@ -815,6 +815,7 @@ export function ProvidersPane({
   onRetry: () => void
   isAdmin: boolean
 }) {
+  const { absTime } = useFormatters()
   const [managing, setManaging] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [pendingProviders, setPendingProviders] = useState<Provider[]>([])
@@ -1060,7 +1061,7 @@ export function ProvidersPane({
                           Usage {usage.stale ? 'stale · ' : ''}checked{' '}
                           <time
                             dateTime={usage.scrapedAt}
-                            title={new Date(usage.scrapedAt).toLocaleString()}
+                            title={absTime(usage.scrapedAt)}
                           >
                             {relTimeFromIso(usage.scrapedAt)}
                           </time>
@@ -1120,7 +1121,7 @@ export function ProvidersPane({
                       Catalog fetched{' '}
                       <time
                         dateTime={list.fetchedAt}
-                        title={new Date(list.fetchedAt).toLocaleString()}
+                        title={absTime(list.fetchedAt)}
                       >
                         {relTimeFromIso(list.fetchedAt)}
                       </time>
@@ -1539,6 +1540,7 @@ export function ProviderConnect({
 
 function QuotaRow({ label, metric }: { label: string; metric: UsageMetric }) {
   useTicker(Boolean(metric.resetsAt))
+  const { absTime } = useFormatters()
   if (metric.percentLeft === null)
     return <p className="provider-state">{label} quota unavailable</p>
   const resets = metric.resetsAt
@@ -1564,7 +1566,7 @@ function QuotaRow({ label, metric }: { label: string; metric: UsageMetric }) {
         <time
           className="hr-quota-reset"
           dateTime={resets}
-          title={new Date(resets).toLocaleString()}
+          title={absTime(resets)}
         >
           {minutes > 0 ? `Resets in ${remaining}` : 'Reset due'}
         </time>
@@ -2095,17 +2097,18 @@ function PatRow({
   busy: boolean
   onRevoke: (pat: Pat) => Promise<void>
 }) {
+  const { absDay, absTime } = useFormatters()
   const active = pat.status === 'active'
   return (
     <div className={'druks-panel mcp-row' + (active ? '' : ' is-off')}>
       <div className="mcp-id">
         <span className="mcp-name">{pat.name}</span>
         <span className="mcp-url">
-          {pat.prefix}… · expires {new Date(pat.expiresAt).toLocaleDateString()}
+          {pat.prefix}… · expires {absDay(pat.expiresAt)}
         </span>
       </div>
       <span className="mcp-tok">
-        last used {pat.lastUsedAt ? new Date(pat.lastUsedAt).toLocaleString() : 'never'}
+        last used {pat.lastUsedAt ? absTime(pat.lastUsedAt) : 'never'}
       </span>
       <span className={'hr-chip ' + (active ? 'hr-chip-on' : 'hr-chip-off')}>{pat.status}</span>
       {pat.status !== 'revoked' && (

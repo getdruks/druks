@@ -6,6 +6,7 @@ import { Router } from 'wouter'
 import { api } from '../api/client'
 import type { Connection, Service, WorkflowDetail, WorkflowRun } from '../api/types'
 import { ActionMessageProvider } from '../components/MessageBar'
+import { UserPreferencesProvider } from '../lib/preferences'
 import { WorkflowPage } from './WorkflowPage'
 
 const account = { id: 'a1', username: 'ana', isDefault: true, role: 'member' as const }
@@ -25,6 +26,7 @@ const workflow: WorkflowDetail = {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -98,6 +100,24 @@ describe('WorkflowPage', () => {
     )
 
     expect(await screen.findByText('Every day at 11:45 (UTC)')).toBeTruthy()
+  })
+
+  it('lists the next runs in the timezone of the person and names it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-26T12:00:00Z'))
+    vi.spyOn(api, 'readWorkflow').mockResolvedValue({ ...workflow, schedule: '15 20 * * *', nextRuns: ['2026-12-26T20:15:00Z'] })
+    vi.spyOn(api, 'getPersonalSettings').mockResolvedValue({ timezone: 'Asia/Tokyo', theme: 'system', notificationChannelId: null, chatSubscription: null, dockApps: null })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <UserPreferencesProvider accountId={account.id}>
+          <Router><WorkflowPage name="daily-tip-note" account={account} /></Router>
+        </UserPreferencesProvider>
+      </QueryClientProvider>,
+    )
+
+    const next = await screen.findByRole('list', { name: 'Next runs in your timezone (Asia/Tokyo)' })
+    expect(within(next).getByText('Dec 27 05:15')).toBeTruthy()
+    expect(screen.getByText('Every day at 20:15 (UTC)')).toBeTruthy()
   })
 
   it('asks for a sign-in, then turns an event workflow on for it', async () => {

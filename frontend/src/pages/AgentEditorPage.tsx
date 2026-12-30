@@ -19,6 +19,7 @@ import { agentDraftKey, agentExamples, canEditAgent, canTalkToAgent, copyAgent, 
 import { scheduleCadence } from '../lib/cron'
 import { initials } from '../lib/format'
 import { harnessLabel, payerLabel, subscriptionPlan } from '../lib/harnessDisplay'
+import { useFormatters } from '../lib/preferences'
 import '../agents.css'
 
 const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif']
@@ -120,6 +121,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
   const search = new URLSearchParams(useSearch())
   const tabName = search.get('tab')
   const isAgentTab = tabName !== 'skills' && tabName !== 'channels'
+  const { clockTime } = useFormatters()
   const queryClient = useQueryClient()
   const storageKey = agentDraftKey(account.id, agent?.id, duplicate?.id)
   const [preview, setPreview] = useState<{ agentId: string | null; stored: boolean }>(() => {
@@ -802,7 +804,7 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
     {/* Outside the page's scroll, so that the bar never covers the form. */}
     <div className="settings-save-bar agents-save-bar">
       <div className="agents-save-state" aria-live="polite">
-        <span>{agent ? changedFields.length ? `Unsaved ${changedFields.length === 1 ? 'change' : 'changes'}: ${changedFields.map((field) => FIELD_LABELS[field]).join(', ')}` : 'No unsaved changes' : savedAt ? `Draft saved at ${new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'A name and a model are enough to create it'}</span>
+        <span>{agent ? changedFields.length ? `Unsaved ${changedFields.length === 1 ? 'change' : 'changes'}: ${changedFields.map((field) => FIELD_LABELS[field]).join(', ')}` : 'No unsaved changes' : savedAt ? `Draft saved at ${clockTime(savedAt)}` : 'A name and a model are enough to create it'}</span>
         {storageError && <span>The browser could not keep this draft. Save before you reload.</span>}
         {error && <span className="mcp-error" role="alert">{error}</span>}
       </div>
