@@ -246,10 +246,14 @@ main() {
 
   # The apps box runs the image of web. A run with DRUKS_APPS_BOX turns it on, and each
   # later run moves it to the image of that run. docker-sbx has no secrets proxy,
-  # which the box needs.
+  # which the box needs. A tag such as latest can name another image tomorrow, so the
+  # setting holds the digest, or the id of an image that no registry has. Druks starts a
+  # new box when the setting changes.
   if [ "$PROVIDER" != "docker-sbx" ] \
     && { [ -n "${DRUKS_APPS_BOX:-}" ] || grep -q '^DRUKS_APPS_BOX_IMAGE=.' .env; }; then
-    set_env_var DRUKS_APPS_BOX_IMAGE "$BACKEND_IMAGE"
+    APPS_BOX_IMAGE=$(docker image inspect "$BACKEND_IMAGE" \
+      --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}')
+    set_env_var DRUKS_APPS_BOX_IMAGE "$APPS_BOX_IMAGE"
   fi
 
   # Shape selection, written to .env. After that, `docker compose` in this

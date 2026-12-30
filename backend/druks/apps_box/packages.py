@@ -49,11 +49,11 @@ def _get_folder(data_dir: Path) -> Path:
 def read_record(data_dir: Path) -> dict:
     """What the last install left: ``packages`` with the repository, the commit and the digest
     of the wheel of each one, ``wheels`` with the file name of each wheel by its digest, and
-    the version of ``druks`` that the wheels fit."""
+    the ``image`` of Druks that the wheels fit."""
     path = _get_folder(data_dir) / constants.PACKAGES_FILE
     if path.is_file():
         return json.loads(path.read_text())
-    return {"druks": importlib.metadata.version("druks"), "packages": [], "wheels": {}}
+    return {"image": "", "packages": [], "wheels": {}}
 
 
 def save_record(data_dir: Path, record: dict) -> None:
@@ -97,12 +97,12 @@ def find_frontend(folders: Iterable[Path], package: str) -> Path | None:
                 return dist
 
 
-def read_wheels(data_dir: Path, record: dict) -> dict[str, bytes]:
-    """The wheels of ``record`` that a new box needs, by file name. After a change of
-    the packages or of Druks, these are only the packages, and the box finds their
+def read_wheels(data_dir: Path, record: dict, image: str) -> dict[str, bytes]:
+    """The wheels of ``record`` that a new box of ``image`` needs, by file name. After a
+    change of the packages or of Druks, these are only the packages, and the box finds their
     dependencies again."""
     digests = [package["wheel"] for package in record["packages"]]
-    if is_resolved(record):
+    if is_resolved(record, image):
         digests = list(record["wheels"])
     return {
         record["wheels"][digest]: (
@@ -112,10 +112,11 @@ def read_wheels(data_dir: Path, record: dict) -> dict[str, bytes]:
     }
 
 
-def is_resolved(record: dict) -> bool:
-    """Whether the wheels of ``record`` hold each dependency for the Druks that runs. After a
-    change of the packages they do not."""
-    return record["druks"] == importlib.metadata.version("druks")
+def is_resolved(record: dict, image: str) -> bool:
+    """Whether the wheels of ``record`` hold each dependency for the Druks of ``image``. After
+    a change of the packages they do not. Two images can have one version of Druks and other
+    dependencies."""
+    return record.get("image") == image
 
 
 def remove_package(record: dict, name: str) -> dict:
@@ -128,20 +129,20 @@ def remove_package(record: dict, name: str) -> dict:
         )
     # With no package left, no wheel is left.
     wheels = record["wheels"] if kept else {}
-    return record | {"druks": "", "packages": kept, "wheels": wheels}
+    return record | {"image": "", "packages": kept, "wheels": wheels}
 
 
 def drop_repository(record: dict, repository: str) -> dict:
     """``record`` without the package of ``repository``, for a new commit of it, which can
     have another name."""
     kept = [package for package in record["packages"] if package["repository"] != repository]
-    return record | {"druks": "", "packages": kept}
+    return record | {"image": "", "packages": kept}
 
 
 def save_wheels(
-    data_dir: Path, record: dict, wheels: dict[str, bytes], source: dict | None
+    data_dir: Path, record: dict, wheels: dict[str, bytes], source: dict | None, image: str
 ) -> dict:
-    """Save ``wheels``, all that a new box installed, and return the record of them.
+    """Save ``wheels``, all that a new box of ``image`` installed, and return the record of them.
     ``source`` is the package that the box built: its repository, its commit, and the file
     name of its wheel. The record of now stays until ``save_record``."""
     folder = _get_folder(data_dir)
@@ -168,7 +169,7 @@ def save_wheels(
             shutil.rmtree(target, ignore_errors=True)
             made.rename(target)
     return {
-        "druks": importlib.metadata.version("druks"),
+        "image": image,
         "packages": sorted(packages, key=lambda package: package["name"]),
         "wheels": {digest: name for name, digest in digests.items()},
     }
