@@ -265,8 +265,8 @@ describe('a declared page', () => {
     expect(screen.getByText('a jotted observation')).toBeTruthy()
   })
 
-  it('puts the page action beside the page title', async () => {
-    const { container } = renderAt('/field_notes', 'notes', {
+  it('keeps the draft in the header action dialog when the page refreshes', async () => {
+    const noteList = (value: string): PageSnapshot => ({
       ...NOTES,
       controls: [
         {
@@ -279,7 +279,7 @@ describe('a declared page', () => {
               field: 'text',
               name: 'body',
               label: 'Note',
-              value: '',
+              value,
               placeholder: '',
               helpText: '',
               isRequired: true,
@@ -291,16 +291,25 @@ describe('a declared page', () => {
           link: null,
         },
       ],
-      blocks: [{ block: 'text', text: 'a jotted observation' }],
     })
+    const { container, queryClient } = renderAt('/field_notes', 'notes', noteList(''))
 
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Write a note' })).toBeTruthy(),
-    )
+    const write = await screen.findByRole('button', { name: 'Write a note' })
     expect(container.querySelector('.dui-page-head .dui-dialog-trigger')?.textContent).toBe(
       'Write a note',
     )
     expect(screen.getByText('a jotted observation')).toBeTruthy()
+    fireEvent.click(write)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Fan noise' } })
+
+    readPage.mockResolvedValue({
+      ...noteList('New default'),
+      blocks: [{ block: 'text', text: 'Another note' }],
+    })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['page', 'field_notes'] }))
+    await screen.findByText('Another note')
+    const dialog = within(screen.getByRole('dialog', { name: 'Write a note' }))
+    expect(dialog.getByDisplayValue('Fan noise')).toBeTruthy()
   })
 
   it('draws a page control link as a button', async () => {

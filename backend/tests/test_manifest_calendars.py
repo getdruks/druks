@@ -63,7 +63,7 @@ async def test_the_first_view_opens_with_the_choices_in_file_order(
     assert listing["blocks"][-1]["blocks"][0]["block"] == "table"
 
 
-async def test_the_calendar_keeps_the_header_add_link_and_metrics(
+async def test_the_calendar_keeps_the_header_add_action_and_metrics(
     manifests, declared_services, druks_db
 ):
     """The calendar replaces only the table."""
@@ -72,7 +72,8 @@ async def test_the_calendar_keeps_the_header_add_link_and_metrics(
         page = (await client.get("/api/lead_header/pages/lead?view=calendar")).json()
 
     assert (page["title"], page["description"]) == ("Leads", "Companies to call.")
-    assert page["controls"][0]["page"] == "add:lead"
+    [add] = page["controls"]
+    assert add["operation"] == "add_lead"
     assert page["filters"][0]["value"] == "calendar"
     metrics, section = page["blocks"]
     assert metrics["block"] == "metrics"

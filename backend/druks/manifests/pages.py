@@ -446,6 +446,7 @@ async def get_list_page(
     app: type[App],
     record: spec.Record,
     *,
+    add_entries: Sequence[BodyEntry] = (),
     view: spec.AppView | None = None,
     view_kind: str | None = None,
     month: date | None = None,
@@ -466,15 +467,17 @@ async def get_list_page(
     ``list_columns`` says, and ``get_cells`` gives the cells of a row.
 
     The page of a row shows the rows that it lists. The list page includes those
-    rows too. The record list links to the add page if it exists. Only the home page
-    opens the row when the caller sees exactly one. The shell reads the list again
-    with the dock for a calendar, a chart, a timeline, a long table, a row that can
-    name a row that it lists, a number that Druks counts over other rows, or the
-    numbers of the app above the list."""
+    rows too. The list opens short add forms in a dialog and links to other add forms.
+    Only the home page opens the row when the caller sees exactly one.
+    The shell reads the list again with the dock for a calendar, a chart, a timeline,
+    a long table, a row that can name a row that it lists, a number that Druks counts
+    over other rows, or the numbers of the app above the list."""
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     session = db_session()
     account = await Account.get_current(session)
+    list_link = None
+
     if is_home:
         # A view can leave out rows that have no number or time.
         visible = select(model).where(model.is_visible_to(account)).limit(2)
@@ -482,6 +485,9 @@ async def get_list_page(
         if len(rows) == 1:
             [row] = rows
             return schemas.RedirectPage(row.key, redirect=ui.Link(subject=row))
+        if not rows and add_entries:
+            # A refresh of the empty home page would open the first row.
+            list_link = get_list_link(app, record)
 
     heading = ""
     controls = []
@@ -501,6 +507,21 @@ async def get_list_page(
         pages = get_pages_by_path(app.page_routes.all())
         if add_page := pages.get(f"/{models.snake_name(record.name)}/add"):
             controls.append(ui.Link(add_page.label, page=add_page.name, tone="primary"))
+        elif add_entries:
+            services = registry.service_registry.list_sign_in_services()
+            fields = [
+                await get_form_field(module, entry, model.records, services)
+                for entry in add_entries
+            ]
+            controls.append(
+                ui.Action(
+                    label=f"Add {record.get_label().lower()}",
+                    operation=actions.get_record_operation("add", record),
+                    fields=fields,
+                    tone="primary",
+                    link=list_link,
+                )
+            )
     section, is_refreshed_with_dock = await get_list_section(
         app, model, shown, account, month=month, heading=heading
     )
@@ -704,8 +725,8 @@ async def get_form_field(
     A user is a select of the usernames of
     ``actions.list_users``, a sign-in is a select of the sign-ins of the
     caller, as ``get_sign_in_field`` says, a service that lists accounts is a select of the
-    names of its accounts, a file is an upload, a list
-    holds one value on each line, and a value with ``fields`` is a table of rows, as
+    names of its accounts and a file is an upload. Lists of agents and accounts use
+    checkboxes. Other lists take one value per line. A value with ``fields`` is a table of rows, as
     ``get_rows_field`` says. ``services`` gives each sign-in service by its slug."""
     declaration = entry.declaration
     default = entry.default
@@ -1682,8 +1703,8 @@ def discover(app: type[App]) -> list[ModuleType]:
 
     Declare Overview when the column has several entries or a person can start a
     workflow without a row. The home page of each other app is the one list or view of
-    its column. Declare each app view, each record list and its add page
-    if the record has an add form. Put the lists and views in column order. A list
+    its column. Declare each app view and each record list. Give an add form its own
+    page if it needs more than a dialog. Put the lists and views in column order. A list
     and the home page or tab that shows it take the same view and month parameters. Keep
     each page that the package declares at the same path and the navigation that
     the package gives the app."""
@@ -1696,6 +1717,7 @@ def discover(app: type[App]) -> list[ModuleType]:
     records_with_pages = manifest.records_with_pages
     records = {record.name: record for record in manifest.records}
     views = {view.name: view for view in manifest.views}
+    add_dialogs: dict[str, list[BodyEntry]] = {}
 
     def declare_page(path: str, name: str, label: str, read: PageFunction) -> PageRoute:
         if path in paths:
@@ -1727,6 +1749,7 @@ def discover(app: type[App]) -> list[ModuleType]:
             return await get_list_page(
                 app,
                 record,
+                add_entries=add_dialogs.get(record.name, ()),
                 view_kind=view,
                 month=month,
                 is_home=is_home and not view and not month,
@@ -1752,7 +1775,9 @@ def discover(app: type[App]) -> list[ModuleType]:
         )
         if record.name in manifest.subjects and not record.saves:
             entries = actions.list_add_entries(record, manifest, records)
-            if not holds_rows_in_a_row(entries):
+            if entries and all(entry.has_short_input for entry in entries):
+                add_dialogs[record.name] = entries
+            elif not holds_rows_in_a_row(entries):
                 declare_page(f"/{name}/add", f"add:{name}", title, read_add)
         return listing
 
