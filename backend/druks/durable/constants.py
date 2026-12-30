@@ -42,3 +42,6 @@ STEP_CHANGED_FAILURE = (
 # The workflow that records that failure. The run cannot: a step of its own can meet the
 # same mismatch.
 STEP_CHANGED_WORKFLOW = "run.record_step_change"
+# The most characters of a task in the line that shows its run. A task is free text of any
+# length, and that line is short.
+TASK_LENGTH = 100

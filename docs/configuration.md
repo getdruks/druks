@@ -1928,8 +1928,9 @@ Druks sends these notifications:
 
 The notification of a run's question, of its failure, or of its wait for a usage
 limit opens with a card. The card shows the app, then what the run is about, such
-as a repository or an email. A run with no subject shows its app alone. When
-nobody answers a question in time, the run fails. Its notification says
+as a repository or an email. The run of an agent's task shows its item if it has
+one, then its task on one short line. Another run with no subject shows its app
+alone. When nobody answers a question in time, the run fails. Its notification says
 `Failed: Nobody answered the question in time.`
 
 **Settings → Preferences → Notifications** chooses where the bot sends your

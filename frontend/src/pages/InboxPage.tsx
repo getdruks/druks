@@ -14,7 +14,7 @@ import { PagesContext } from '../druksui/pages'
 import { SubjectActivity } from '../druksui/RunBlocks'
 import { dashboardPoll } from '../lib/dashboard'
 import { eventLine } from '../lib/feed'
-import { calendarDaysSince, clockTime, dayAndTime } from '../lib/format'
+import { calendarDaysSince, clockTime, dayAndTime, taskWords } from '../lib/format'
 import { subscriptionPlan } from '../lib/harnessDisplay'
 import { doneQuery, needsYouQuery, refreshInbox, updatesQuery } from '../lib/inbox'
 import { useFormatters } from '../lib/preferences'
@@ -88,6 +88,7 @@ function UpdateCard({ item }: { item: InboxUpdate }) {
   const { timezone } = useFormatters()
   const { heading, body } = updateText(item, timezone)
   const failure = 'run' in item && !item.resumesAt ? item : undefined
+  const task = 'run' in item ? taskWords(item) : ''
   const events = useQuery({
     queryKey: ['runEvents', failure?.run],
     queryFn: () => api.runEvents(failure!.run),
@@ -110,6 +111,7 @@ function UpdateCard({ item }: { item: InboxUpdate }) {
   return (
     <>
       <h2 className="ib-h">{item.title}</h2>
+      {task && <p className="run-task" title={task}>{task}</p>}
       <section className={'run' in item && item.resumesAt ? 'dui-decision dui-question' : 'dui-workflow-failure'}>
         <header>
           <h2>{heading}</h2>
@@ -306,6 +308,7 @@ function ItemRow({ item, isOpen, username, onOpen }: {
 }) {
   const { timezone, clockTime, dayAndTime } = useFormatters()
   const { source, title, action } = itemText(item, username, timezone)
+  const task = 'run' in item && 'at' in item ? taskWords(item) : ''
   const time = itemTime(item)
   const timestamp = dayAndTime(time)
   const days = calendarDaysSince(new Date(time), timezone)
@@ -327,6 +330,7 @@ function ItemRow({ item, isOpen, username, onOpen }: {
         {isUnread && <i className="ib-dot" aria-label="Not read" />}
         {title}
       </span>
+      {task && <span className="ib-ask">{task}</span>}
       <span className={isProblem ? 'ib-ask bad' : 'ib-ask'}>{action}</span>
     </>
   )

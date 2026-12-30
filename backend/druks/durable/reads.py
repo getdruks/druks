@@ -176,8 +176,14 @@ async def read_ask(session: AsyncSession, run: Run) -> dict:
 
 
 async def get_run_response(run: Run) -> RunResponse:
+    # Chat imports the durable package.
+    from druks.chat.workflows import RunTask  # noqa: PLC0415
+
     ask = await read_ask(run.session, run) if run.input_request else None
-    return RunResponse.model_validate(run).model_copy(update={"input_request": ask})
+    tasks = await RunTask.list_tasks([run])
+    return RunResponse.model_validate(run).model_copy(
+        update={"input_request": ask, **tasks.get(run.id, {})}
+    )
 
 
 def _status(status_run: Run | None, retryable_run_ids: set[str]) -> SubjectStatus:

@@ -254,8 +254,9 @@ async def test_agent_reads_keep_other_chats_and_hidden_runs_private(
 
 
 async def test_only_its_account_sees_a_task_of_a_private_agent(
-    tmp_path: Path, druks_db, page_agent
+    tmp_path: Path, druks_db, page_agent, monkeypatch
 ):
+    monkeypatch.setattr(Run, "list_inputs", AsyncMock(return_value={}))
     agent, _ = page_agent
     owner = await Account.get_or_create(druks_db, "asker@example.com")
     admin = await Account.get_or_create(druks_db, "admin@example.com")

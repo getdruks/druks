@@ -109,6 +109,9 @@ class RunResponse(Schema):
     # The structured ask the parked run declared at ``Gate.wait(input_request=…)`` —
     # set while the run is PARKED, cleared on resume. Presence = "needs you".
     input_request: dict | None = None
+    # The task in words that the run does, and the item that the task is for.
+    task: str | None = None
+    item: str | None = None
     created_at: datetime
     updated_at: datetime
     account_username: str = Field(validation_alias=AliasPath("account", "username"))

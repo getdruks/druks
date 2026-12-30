@@ -101,6 +101,9 @@ export interface WorkflowUpdate {
   canRetry: boolean
   provider: string | null
   resumesAt: string | null
+  // The task in words that the run does, and the item that the task is for.
+  task?: string | null
+  item?: string | null
 }
 
 export type InboxUpdate = WorkflowUpdate | {
@@ -343,6 +346,7 @@ export interface RunSummary {
   updatedAt: string
   accountUsername: string
   task?: string | null
+  item?: string | null
   channel?: string | null
   room?: string | null
   scheduleId?: string | null

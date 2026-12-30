@@ -175,8 +175,6 @@ class AgentUsageResponse(Schema):
 
 
 class AgentRunResponse(RunResponse):
-    # The task in words of a run that chat_run_task started.
-    task: str | None
     channel: str | None
     room: str | None
     schedule_id: str | None

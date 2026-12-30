@@ -117,6 +117,9 @@ class WorkflowUpdate(Schema):
     # Only a wait for a quota has these two.
     provider: str | None = None
     resumes_at: datetime | None = None
+    # The task in words that the run does, and the item that the task is for.
+    task: str | None = None
+    item: str | None = None
 
 
 class FileUpdate(Schema):

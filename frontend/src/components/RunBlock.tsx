@@ -4,7 +4,7 @@ import { subjectApi } from '../api/client'
 import type { RunSummary } from '../api/types'
 import { AppPagesProvider } from '../druksui/AppPage'
 import { GateControls } from '../druksui/GateControls'
-import { httpUrl, relTimeFromIso } from '../lib/format'
+import { httpUrl, relTimeFromIso, taskWords } from '../lib/format'
 import { isActiveRun } from '../lib/states'
 import { CancelRun, RetryRun } from './RunControls'
 import { RunTranscript } from './RunTranscript'
@@ -32,6 +32,7 @@ export function RunBlock({
 }) {
   const ask = run.state === 'parked' ? run.inputRequest : null
   const call = run.agentCalls.at(-1)
+  const task = taskWords(run)
   const [open, setOpen] = useState(false)
   const block = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -58,6 +59,7 @@ export function RunBlock({
         {isActiveRun(run) && <CancelRun runId={run.id} />}
         {run.state === 'failed' && newest && <RetryRun runId={run.id} onRetried={onRetried} />}
       </div>
+      {task && <p className="run-task" title={task}>{task}</p>}
       {ask?.presentation !== 'external' && (expected || ask?.presentation === 'in_app') && (
         <AppPagesProvider app={run.app}>
           <GateControls run={run.id} expected={expected} />

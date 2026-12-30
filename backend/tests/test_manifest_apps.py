@@ -30,6 +30,7 @@ from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
 from druks.chat.constants import CONVERSATION_HEADER
 from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation
+from druks.chat.workflows import RunTask
 from druks.durable.dbos_state import workflow_status
 from druks.durable.exceptions import FatalError
 from druks.durable.models import Artifact, Run
@@ -4891,6 +4892,33 @@ async def test_the_run_card_shows_the_row_title(manifests, declared_services, dr
     run = await seed_run(druks_db, kind="post_message.write_post", subject=post)
 
     assert (await get_run_card(run)).description == "Launch video"
+
+
+async def test_the_run_card_of_a_task_shows_its_item_and_its_task_on_one_short_line(
+    druks_db, monkeypatch
+):
+    short, long, unread = [await seed_run(druks_db, kind=RunTask.kind) for _ in range(3)]
+    inputs = {
+        short.id: {"task": "Check for new\nreleases.", "item": "acme/api"},
+        long.id: {"task": "Check " * 30, "item": None},
+    }
+    monkeypatch.setattr(
+        Run,
+        "list_inputs",
+        AsyncMock(
+            side_effect=lambda run_ids: {
+                run_id: inputs[run_id] for run_id in run_ids if run_id in inputs
+            }
+        ),
+    )
+
+    cards = [await get_run_card(run) for run in (short, long, unread)]
+
+    assert [card.description for card in cards] == [
+        "acme/api · Check for new releases.",
+        "Check " * 16 + "Che…",
+        "",
+    ]
 
 
 async def test_add_opens_a_page_and_returns_to_the_list_with_the_first_row(

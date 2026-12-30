@@ -1,10 +1,12 @@
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import connect_provider, connect_service
 from druks.accounts.models import Account
+from druks.chat.workflows import RunTask
 from druks.durable.exceptions import AgentCallNotFound
-from druks.durable.models import Artifact
+from druks.durable.models import Artifact, Run
 from druks.durable.reads import get_agent_call_files
 from druks.harnesses.providers import AnthropicProvider
 from druks.sandbox.models import IssuedSandboxSecret, SandboxIdentity, SecretRef
@@ -310,6 +312,26 @@ async def test_a_run_reads_with_its_app_and_work_item(druks_client, druks_db):
     assert body["run"]["id"] == run.id
     assert body["run"]["state"] == "failed"
     assert body["run"]["failure"] == "the disk is full"
+
+
+async def test_a_run_of_a_task_reads_with_its_task_and_its_item(
+    druks_client, druks_db, monkeypatch
+):
+    run = await seed_run(druks_db, kind=RunTask.kind, state="failed", failure="the sandbox died")
+    monkeypatch.setattr(
+        Run,
+        "list_inputs",
+        AsyncMock(return_value={run.id: {"task": "Check for new releases.", "item": "acme/api"}}),
+    )
+
+    response = await druks_client.get(f"/api/runs/{run.id}")
+
+    read = response.json()["run"]
+    assert (read["label"], read["task"], read["item"]) == (
+        "Run task",
+        "Check for new releases.",
+        "acme/api",
+    )
 
 
 async def test_a_run_reads_with_the_documents_of_its_calls(druks_client, druks_db):
