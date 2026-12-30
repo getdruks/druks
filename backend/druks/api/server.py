@@ -280,6 +280,7 @@ if settings.apps_box_image:
             # The apps of the box that runs, before web builds its tools and DBOS recovers
             # the runs.
             apps_install.connect_running_box(app, settings, _box, _box_manifest)
+            apps_install.set_workflow_files(_manifests)
             apps_install.declare_watchers(_manifests)
 
 # Tools derive from every route tagged "agent". The endpoint composes after load().

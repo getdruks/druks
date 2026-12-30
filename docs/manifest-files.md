@@ -614,7 +614,8 @@ with a service while nothing takes its event. To see all watchers, open
 
 A shared step at `/workflows/steps/<name>` shows its inputs, outputs, services,
 file and the workflows that use it. After you edit a Step file, the next start
-of Druks cancels the live runs of each workflow whose fingerprint changed.
+of Druks cancels the live runs of each workflow whose fingerprint changed. With
+[the apps box](deployment.md#the-apps-box), the save cancels them.
 
 For an App file, an admin can select the gear beside the app name to open
 **Details**. It shows the workflows, records, setup and file. If the app has
@@ -643,15 +644,23 @@ Druks replaces the file in one step, so the folder never holds a part of a file.
 
 **Delete** on the page of a workflow deletes the file of that workflow. Druks
 refuses when another file of the folder names it, in a `uses` step or in
-`onWorkflowFinished`. The refusal names that file and the key.
+`onWorkflowFinished`. The refusal names that file and the key. Druks deletes a
+file that is not valid with no check.
 
-Druks loads a file when it starts. So a new workflow, an edit and a delete
-take effect at the next start of Druks, or at the next `druks apps install` of
-an installation with [the apps box](deployment.md#the-apps-box). Until then, the workflow shows that it
-is new, changed or removed. The next start cancels the live runs
-of a changed workflow and of a removed workflow, as the fingerprint above
-decides. A change that changes no key, such as a comment, changes no
-fingerprint.
+Without [the apps box](deployment.md#the-apps-box), Druks loads a file when it
+starts. So a new workflow, an edit and a delete take effect at the next start of
+Druks. Until then, the workflow shows that it is new, changed or removed. The
+next start cancels the live runs of a changed workflow and of a removed
+workflow, as the fingerprint above decides. A change that changes no key, such
+as a comment, changes no fingerprint.
+
+With the apps box, a save and a delete take effect at once. The page waits some
+seconds while Druks
+[installs the folder](deployment.md#a-change-on-the-workflows-page), and that
+install cancels the live runs in the same way. It takes the whole folder, so it
+also puts in use each other file that someone changed on the server. The page
+names those files before you save or delete. When the install refuses, the page
+shows the reason, and the file stays as it was.
 
 A YAML file that someone copied to the folder by hand can have the wrong shape.
 In the Inbox, **Updates** lists the problems of each file that is not valid.
@@ -662,7 +671,8 @@ Only an admin signed in through the browser can read, check or save a file, or
 delete a Workflow file. A member sees only the workflows that run on demand.
 
 You can also copy a Workflow file to `<DRUKS_DATA_DIR>/manifests/` by hand,
-and restart Druks. The page shows that workflow too.
+and restart Druks, or run `druks apps install` with the apps box. The page shows
+that workflow too.
 
 A Workflow file that runs `onSchedule` starts once at each tick of its cron, as
 the default account and with no inputs, as

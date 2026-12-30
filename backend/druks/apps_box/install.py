@@ -84,13 +84,31 @@ def get_digest(files: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
+def get_file_digests(files: dict[str, str]) -> dict[str, str]:
+    """The digest of the text of each of ``files``, by its name."""
+    return {name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()}
+
+
 def read_box(settings: Settings) -> dict | None:
-    """Which box the last install left: its id, its address, its host at Drukbox and its
-    release. None before the first install. What the box declares is only in the box, and
-    web asks it."""
+    """Which box the last install left: its id, its address, its host at Drukbox, its
+    release, and the digest of each file that it got. None before the first install. What
+    the box declares is only in the box, and web asks it."""
     path = settings.data_dir / constants.BOX_FILE
     if path.is_file():
         return json.loads(path.read_text())
+
+
+def list_changed_files() -> list[str]:
+    """The name of each manifest file that the folder holds with another text than the box
+    of now got: a changed file, a new file, and a file that is gone. The next install puts
+    all of them in use."""
+    settings = get_settings()
+    box = read_box(settings)
+    installed = box["files"] if box else {}
+    held = get_file_digests(read_files(settings.manifests_dir))
+    return sorted(
+        name for name in installed.keys() | held.keys() if installed.get(name) != held.get(name)
+    )
 
 
 def _save_box(settings: Settings, box: dict) -> None:
@@ -228,6 +246,16 @@ def declare_watchers(manifests: dict[Path, spec.Manifest]) -> None:
             manifest_loader.declare_watcher(file)
 
 
+def set_workflow_files(manifests: dict[Path, spec.Manifest]) -> None:
+    """Give the class of each workflow of the box its Workflow file of ``manifests``, as the
+    check of the folder read it. The Workflows page lists a workflow by its file."""
+    for file in manifests.values():
+        workflow = registry.get_workflow(file.name) if file.kind == "Workflow" else None
+        # The box did not load the file of an app that failed there.
+        if workflow and workflow._box_file:
+            workflow.manifest = file
+
+
 def switch_to_box(
     api: FastAPI,
     box: dict,
@@ -251,6 +279,7 @@ def switch_to_box(
     try:
         _remove_declared(api)
         _declared = _declare(api, manifest, package_folders)
+        set_workflow_files(manifests)
         for file in manifests.values():
             if file.kind == "Service":
                 # The class of the file takes the place of the one that web holds.
@@ -492,6 +521,8 @@ async def install(
     api: FastAPI,
     *,
     is_strict: bool = True,
+    can_keep_failed_apps: bool = False,
+    has_lock: bool = False,
     is_confirmed: bool = False,
     repository: str = "",
     commit: str = "",
@@ -504,8 +535,11 @@ async def install(
     A refusal raises ``ManifestError`` or ``InstallError``, and the box of before serves. An
     app that does not load in the new box refuses the install. An install that is not
     ``is_strict`` takes the other apps: the start of web does this, so that one app does not
-    stop each of them. Only an install that ``is_confirmed`` runs a change of a table in
-    which Squawk found a risk.
+    stop each of them. An install that ``can_keep_failed_apps`` takes an app that failed in
+    the box of before too: a save of the Workflows page does this, because the page changes
+    no App file. That save writes its file first, so it ``has_lock``: it holds the lock of
+    the installs from before the write, and no other install takes the file in between. Only
+    an install that ``is_confirmed`` runs a change of a table in which Squawk found a risk.
 
     ``commit`` of ``repository`` is a Python package that the install adds, or a new version
     of one, and ``token`` opens a private repository. ``removed_package`` is the name of one
@@ -517,7 +551,7 @@ async def install(
             "restart. Set DRUKS_APPS_BOX_IMAGE to the image of Druks, and start Druks again."
         )
     started_at = time.monotonic()
-    async with lock(constants.INSTALL_LOCK):
+    async with contextlib.nullcontext() if has_lock else lock(constants.INSTALL_LOCK):
         folder = settings.manifests_dir
         record = packages.read_record(settings.data_dir)
         source = b""
@@ -559,13 +593,21 @@ async def install(
             failed_apps = {
                 app["name"]: app["error"] for app in manifest["apps"] if app["status"] == "failed"
             }
-            if failed_apps and is_strict:
+            kept_apps = set()
+            if can_keep_failed_apps and _declared:
+                kept_apps = {
+                    app["name"]
+                    for app in _declared["manifest"]["apps"]
+                    if app["status"] == "failed"
+                }
+            if failed_apps.keys() - kept_apps and is_strict:
                 raise InstallError(
                     "\n".join(
                         f"The app {name} does not load in the apps box: {error}. Fix the app, "
                         f"or set `enabled = false` under `[apps.{name}]` in druks.toml. Then "
                         "run `druks apps install` again."
                         for name, error in failed_apps.items()
+                        if name not in kept_apps
                     )
                 )
             old_box = read_box(settings)
@@ -588,7 +630,7 @@ async def install(
             raise
         # web uses the new box from here on, also when a later step fails.
         packages.save_record(settings.data_dir, record)
-        _save_box(settings, new_box)
+        _save_box(settings, new_box | {"files": get_file_digests(files)})
         try:
             cancelled = await _refresh_web(api)
         finally:

@@ -14,7 +14,7 @@ import { WorkflowPanels } from '../components/WorkflowPanels'
 import { WorkflowStepList } from '../components/WorkflowStepList'
 import { readWorkflow, type WorkflowDraft } from '../lib/workflowFile'
 import { declareInputs, firstSentence, stepProblems, workflowSteps, type Panel } from '../lib/workflowSteps'
-import { EXAMPLES, STATE_NOTES, workflowAgent, workflowEventsQuery, workflowLabel, workflowMapQuery } from '../lib/workflows'
+import { EXAMPLES, LIVE_NOTES, otherFilesNote, STATE_NOTES, workflowAgent, workflowEventsQuery, workflowLabel, workflowMapQuery } from '../lib/workflows'
 import { initials } from '../lib/format'
 import '../agents.css'
 import '../workflows.css'
@@ -245,6 +245,8 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   }
 
   const lineWords = [...badLines].filter(Boolean).map((line) => `line ${line}`)
+  // With an apps box, a save installs the folder at once, with these other changed files.
+  const otherFiles = check?.otherChangedFiles
   return (<>
     <Page inset className="wf-edit-page" header={
       <>
@@ -351,17 +353,18 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
                 {title && `${title}: `}{firstSentence(first.message)}
               </button> : <span>{first.message} <button className="wf-quiet" onClick={() => navigate(tab('yaml'))}>Open the YAML</button></span>}
             </p>
-            : <p className="wf-note wf-feedback">{!check ? 'Checking the file…' : problems.length
+            : <p className="wf-note wf-feedback" role={isBusy && otherFiles ? 'status' : undefined}>{!check ? 'Checking the file…' : isBusy && otherFiles ? 'Druks puts the change in use. This takes a moment.' : problems.length
             ? `${problems.length === 1 ? '1 problem' : `${problems.length} problems`}${lineWords.length ? `, at ${lineWords.join(' and ')}` : ''}. Fix ${problems.length === 1 ? 'it' : 'them'} to save the file.`
-            : isStep ? 'The file is valid. At its next start, Druks uses the change and cancels the live runs of workflows that use this step.'
+            : isStep ? `The file is valid. ${otherFiles ? 'A save uses the change at once' : 'At its next start, Druks uses the change'} and cancels the live runs of workflows that use this step. ${otherFilesNote(otherFiles ?? [])}`
             : check.manifest!.kind === 'Watcher' ? <>
               {hasRun ? <CircleAlert className="wf-bad" size={16} aria-hidden="true" /> : <CircleCheck size={16} aria-hidden="true" />}
-              {hasRun ? "Druks cannot save a watcher with 'run' here. Write the watcher with 'call', or install it on the server." : 'Ready to save. Druks uses the file after its next start.'}
+              {hasRun ? "Druks cannot save a watcher with 'run' here. Write the watcher with 'call', or install it on the server." : `Ready to save. Druks uses the file ${otherFiles ? 'at once' : 'after its next start'}.`}
               {' '}{check.replacedWatchers.length
                 ? `It replaces the ${check.replacedWatchers.length === 1 ? 'watcher' : 'watchers'} ${new Intl.ListFormat('en-GB').format(check.replacedWatchers.map(workflowLabel))} of the service, because it has the same name or event.`
                 : 'It runs next to the other watchers, when a workflow or a record takes its event.'}
+              {' '}{otherFilesNote(otherFiles ?? [])}
             </>
-            : <><CircleCheck size={16} aria-hidden="true" />Ready to save. {file ? STATE_NOTES.changed : STATE_NOTES.new}</>}</p>}
+            : <><CircleCheck size={16} aria-hidden="true" />Ready to save. {(otherFiles ? LIVE_NOTES : STATE_NOTES)[file ? 'changed' : 'new']} {otherFilesNote(otherFiles ?? [])}</>}</p>}
           <div>
             <Button onClick={() => navigate(file && savedName ? `${base}/${savedName}` : list)} disabled={isBusy}>Cancel</Button>
             <Button variant="primary" onClick={() => void save()} disabled={isBusy || !check?.manifest || Boolean(problems.length) || hasRun}>Save</Button>
