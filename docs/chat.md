@@ -17,7 +17,7 @@ Chat runs on Claude, Codex, or OpenCode. The Bot's harness, model, billing, and
 effort come from Chat's row in **Settings → Bots**. A field that you
 leave unset uses the
 [installation settings](configuration.md#personal-and-installation-settings).
-A conversation with an agent runs on the agent's harness and model: see
+A conversation with an agent runs on the agent's harness, model, and effort: see
 [Talk to an agent](#talk-to-an-agent). You can choose what your own chats with Chat
 run on: see [Choose the model of your chats](#choose-the-model-of-your-chats).
 A chat runs at the highest effort that its model lists, at or below the
@@ -257,8 +257,8 @@ When you disconnect the plan that your chats run on, they follow the team again.
 choice applies from your next turn.
 
 The choice covers only your own conversations with the Chat Bot. A conversation with an
-agent runs on the agent's harness and model. A run that a chat starts keeps the shared
-settings. The personal API carries the choice as `chatSubscription`: see
+agent runs on the agent's harness, model, and effort. A run that a chat starts keeps
+the shared settings. The personal API carries the choice as `chatSubscription`: see
 [Personal and installation settings](configuration.md#personal-and-installation-settings).
 
 ## Start a conversation
@@ -280,7 +280,7 @@ The new conversation page also lists the installed apps.
 
 An agent can answer a conversation instead of the Bot. Select **New agent** on
 the **Agents** page. New agent and Edit have three tabs. On **Agent**, set the
-name, picture, description, access, model, and instructions. On **Skills and services**,
+name, picture, description, access, model, effort, and instructions. On **Skills and services**,
 choose what the agent can use. On **Channels**, see where people reach the agent
 outside Druks. All three tabs share one draft. You can use **Try it** on each tab.
 
@@ -317,13 +317,19 @@ file on the server. **Try it** uses a separate draft and leaves the file alone.
 The model picker groups models by the harness that runs them. When some model can run,
 the picker leaves out the models that cannot, and the editor says why under the picker.
 The editor names who pays, including when an admin edits another owner's agent.
+**Effort**, below the model, is the effort of the agent. The first choice, such as
+`default · high`, gives the agent no effort of its own. The agent then uses the
+default effort of the installation, also after an admin changes that default. The
+five levels follow: `low`, `medium`, `high`, `xhigh`, and `max`.
+[Personal and installation settings](configuration.md#personal-and-installation-settings)
+says how each harness runs a level.
 The browser keeps an unsaved draft through a reload. **Discard draft** on New agent
-and **Discard** on Edit clear it. A change to the saved agent also clears an older draft.
+and **Discard** on Edit clear it. The draft stays when another person changes the agent.
 
 **Describe the job** fills the form from a description. The example buttons fill
 that box on New agent and from the empty Agents list. **Fill in the form** proposes
 a name, description, instructions, enabled skills, services, model, and access. It changes no
-owner, picture, or channel. The badge marks the drafted form.
+effort, owner, picture, or channel. The badge marks the drafted form.
 The draft says who the agent is and how it works. It does not include a task or a
 time for a task. Give the agent a task in a chat, or ask it there for a
 [schedule](#schedules).
@@ -577,7 +583,7 @@ again. Retire it on the agent page.
 ### Try the draft
 
 **Try it** beside New agent and Edit runs a real chat with the form's current
-instructions, skills, services, model, and access, and the saved agent's
+instructions, skills, services, model, effort, and access, and the saved agent's
 [lessons](#lessons). It saves no change to the agent.
 Druks keeps the form as a draft agent. No list of agents shows a draft.
 It runs as you, in a sandbox for you and this draft, apart from your other chats.
@@ -620,7 +626,8 @@ The Slack channel, WhatsApp number, phone number, agent name, and slug become
 free. There is no restore or hard delete.
 
 **Duplicate**, on the list and the agent page, opens New agent with `Copy of` before
-the name. It copies the description, instructions, skills, services, harness, and model.
+the name. It copies the description, instructions, skills, services, harness, model, and
+effort.
 The copy belongs to you, uses **Only you**, and has no picture or channels.
 The model picker explains when that model cannot run for Only you.
 **Copy an existing agent** on New agent uses the same fields as Duplicate.
@@ -681,8 +688,8 @@ who pays after the change. Save stops the schedules of accounts other than the
 owner. The owner or an admin can make this change. An admin who makes another person's agent private no longer
 sees it. The conversations stay.
 Each turn adds the agent's instructions to the Chat prompt. The turn runs on
-the agent's harness and model. Its sandbox holds the sign-ins of the person who
-asks, and only at the services that the agent lists.
+the agent's harness and model, at the agent's effort. Its sandbox holds the
+sign-ins of the person who asks, and only at the services that the agent lists.
 Druks saves an agent only on a harness that Chat runs on: Claude, Codex, or
 OpenCode. A turn reads the agent when it starts. An edit to the agent
 reaches the next turn.

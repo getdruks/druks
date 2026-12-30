@@ -1165,6 +1165,7 @@ export interface AgentInput {
   services: string[]
   harness: string
   model: string
+  effort: AgentEffort | null
   isPrivate: boolean
   ownerId: string | null
   parentId: string | null

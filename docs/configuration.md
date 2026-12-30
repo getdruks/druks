@@ -294,6 +294,11 @@ model lists no such level, Druks sets none. The harness then picks the effort. A
 live chat keeps the effort that it has. Druks does not say when it runs a lower
 level.
 
+A saved agent can have an effort of its own: see
+[Talk to an agent](chat.md#talk-to-an-agent). An agent with none uses the default
+effort, also after an admin changes it. The effort of an instruction override
+does not apply to an agent.
+
 **Include apps** is off by default. When it is on, a run loads the apps of the
 subscription that it runs on in its sandbox: claude.ai connectors or ChatGPT apps.
 An instruction that takes no MCP server loads none.

@@ -494,6 +494,31 @@ async def test_a_call_as_an_agent_runs_its_prompt_model_and_skills(
     assert prompt.startswith("You are Price watcher.\n\nWatches prices.\n\nReport prices in euros.")
 
 
+async def test_a_call_as_an_agent_runs_at_the_effort_of_the_agent(
+    druks_db, tmp_path, monkeypatch, current_run
+):
+    sandbox = _patch_runtime(monkeypatch, tmp_path, {"ok": True})
+    _patch_ephemeral(monkeypatch, sandbox)
+    for effort in ("low", "max"):
+        agent = await Agent.create(
+            db_session(),
+            owner=await Account.get_default(db_session()),
+            name=f"Reviewer at {effort}",
+            description="Reviews changes.",
+            instructions="Read the diff.",
+            skills=[],
+            services=[],
+            harness="claude",
+            model="anthropic/claude-sonnet-4-6",
+            is_private=True,
+            effort=effort,
+        )
+        await DUMMY_INSTRUCTION._run(workflow_id="wf-9", agent_id=agent.id)
+
+    efforts = [call.args[0].effort for call in sandbox.run_agent.await_args_list]
+    assert efforts == ["low", "max"]
+
+
 async def test_a_call_as_an_agent_reads_its_accepted_lessons_after_its_prompt_and_records_them(
     druks_db, tmp_path, monkeypatch, current_run
 ):

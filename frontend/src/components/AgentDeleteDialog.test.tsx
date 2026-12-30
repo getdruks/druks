@@ -8,7 +8,7 @@ import { AgentDeleteDialog } from './AgentDeleteDialog'
 
 const owner: Account = { id: 'owner', username: 'Sam Lee', role: 'member', isDefault: false }
 const coworker: Account = { ...owner, id: 'other', username: 'Ana Ruiz' }
-const agent: Agent = { id: 'review', name: 'Security engineer', slug: 'security-engineer', description: '', instructions: '', skills: [], services: ['github'], harness: 'claude', model: 'anthropic/opus', isPrivate: false, ownerId: owner.id, picture: null, channels: [{ id: 'room', source: 'slack', roomId: 'C1', connectionId: null, instructions: '', guestApps: [], name: '#security' }, { id: 'phone', source: 'call', roomId: null, connectionId: 'P1', instructions: '', guestApps: [], name: '+15550100' }], parentId: null, fileName: null }
+const agent: Agent = { id: 'review', name: 'Security engineer', slug: 'security-engineer', description: '', instructions: '', skills: [], services: ['github'], harness: 'claude', model: 'anthropic/opus', effort: 'max', isPrivate: false, ownerId: owner.id, picture: null, channels: [{ id: 'room', source: 'slack', roomId: 'C1', connectionId: null, instructions: '', guestApps: [], name: '#security' }, { id: 'phone', source: 'call', roomId: null, connectionId: 'P1', instructions: '', guestApps: [], name: '+15550100' }], parentId: null, fileName: null }
 const usage = {
   runs: { running: 1, waiting: 1, waitingForYou: 0 },
   conversations: Array.from({ length: 18 }, () => ({ account: coworker })),
@@ -64,7 +64,7 @@ it('creates a private copy before deleting the original and keeps a copy after a
   expect(await screen.findByText('Copy of Security engineer was created for Only you.')).toBeTruthy()
   expect(create).toHaveBeenCalledExactlyOnceWith({
     name: 'Copy of Security engineer', description: '', instructions: '', skills: [], services: ['github'],
-    harness: 'claude', model: 'anthropic/opus', isPrivate: true, picture: null, channels: [], parentId: null,
+    harness: 'claude', model: 'anthropic/opus', effort: 'max', isPrivate: true, picture: null, channels: [], parentId: null,
   })
   expect(remove).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: 'Duplicate first' })).toHaveProperty('disabled', true)

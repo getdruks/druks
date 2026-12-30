@@ -3092,12 +3092,14 @@ turns on no service.
 Druks loads Agent files at startup, even before the first account exists.
 Restart Druks after you add or change a file on the server. A new agent is
 for **Everyone** and has no owner. It uses the installation's default
-harness and model. Only admins can change it until an admin assigns an owner.
+harness and model, and it has no effort of its own. Only admins can change it
+until an admin assigns an owner.
 
 If a public agent has the slug, Druks sets its name, description,
 instructions, skills, services and parent. It also sets the instructions
 and guest apps of each channel the file names. It keeps the agent's id,
-owner, harness, model, channel addresses, picture, chats, schedules and costs.
+owner, harness, model, effort, channel addresses, picture, chats, schedules and
+costs.
 Druks sets the parents after it loads all the agents. If it cannot find a
 parent, it saves the agent without one. The [Agents page](chat.md#save-or-delete-an-agent)
 decides when to show it under its parent.
@@ -3188,12 +3190,13 @@ Each step that an agent answers then works as that agent: an `instruction`
 step, and a `uses` step on a Step file with a `prompt`. The agent reads its
 name, its description, its instructions and its [lessons](chat.md#lessons)
 before the prompt of the step. The
-call uses the harness and the model of the agent, and not those that Settings
-gives the instruction. Its box holds only the skills of the agent, so no
-instruction and no Step file of the workflow has `skills`. The box also holds
-the sign-ins of the account that the workflow runs for, only at the services
-that the agent lists. The call gets the MCP servers of these services too. A
-step of a workflow with no `agent` gets no MCP server.
+call uses the harness, the model and the effort of the agent, and not those
+that Settings gives the instruction. An agent with no effort of its own uses
+the default effort of the installation. Its box holds only the skills of the
+agent, so no instruction and no Step file of the workflow has `skills`. The
+box also holds the sign-ins of the account that the workflow runs for, only at
+the services that the agent lists. The call gets the MCP servers of these
+services too. A step of a workflow with no `agent` gets no MCP server.
 [Talk to an agent](chat.md#talk-to-an-agent) says who pays for a public agent.
 `druks check manifest --step` prints the prompt of the step without the name,
 the description, the instructions and the lessons of the agent.

@@ -5066,6 +5066,33 @@ async def test_an_agent_turn_runs_on_the_agents_harness_in_the_agents_box(druks_
     assert config.subscription.id == subscription.id
 
 
+async def test_an_agent_turn_runs_at_the_agents_effort_or_at_the_default_of_the_installation(
+    druks_db, monkeypatch
+):
+    subscription = await connect_anthropic_subscription("owner@example.com")
+    owner = await Account.get(druks_db, id=subscription.account_id)
+    settings = await InstallationSettings.get_or_create(druks_db)
+    agents = [
+        await Agent.create(druks_db, owner=owner, **{**AGENT, "name": name, "effort": effort})
+        for name, effort in (("Low", "low"), ("Max", "max"), ("Default", None))
+    ]
+    get_sandbox = AsyncMock(side_effect=ChatSandboxGone("stop at the box"))
+    monkeypatch.setattr(service, "get_sandbox", get_sandbox)
+
+    for default_effort in ("medium", "xhigh"):
+        await settings.update(default_effort=default_effort)
+        for agent in agents:
+            conversation = await Conversation.create(
+                druks_db, account_id=owner.id, body="Review this", agent_id=agent.id
+            )
+            await druks_db.refresh(conversation, ["account", "agent"])
+            with pytest.raises(ChatSandboxGone):
+                await service.deliver_pending(druks_db, conversation)
+
+    efforts = [call.kwargs["config"].effort for call in get_sandbox.await_args_list]
+    assert efforts == ["low", "max", "medium", "low", "max", "xhigh"]
+
+
 async def test_a_teammates_chatgpt_subscription_runs_their_chats_on_codex_and_no_other_chats(
     druks_db, monkeypatch
 ):

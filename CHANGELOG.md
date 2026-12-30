@@ -50,6 +50,11 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - An Agent file can name channels, their instructions and the apps a guest can use.
 - A channel of an agent can wait for its address. **Channels** shows **Needs a
   number** or **Needs a Slack channel** until an admin selects one.
+- An agent can have its own effort. On **Agent**, **Effort** below the model
+  takes one of the five levels, or the default of the installation. An agent
+  on the default follows it, also after an admin changes it. The agent works
+  at its effort in a chat, a task, a schedule and a step of a workflow.
+  **Try it** uses the effort in the form, and **Duplicate** copies it.
 - On **Channels**, an admin can choose the apps a guest can use on each
   WhatsApp or phone number of an agent. A guest reaches only their own rows.
 - An admin can give an agent a Twilio phone number on **Channels**. Anyone
