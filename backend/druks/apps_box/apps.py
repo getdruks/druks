@@ -25,8 +25,8 @@ from druks.chat.dependencies import current_conversation
 from druks.durable import exceptions as durable_exceptions
 from druks.durable.engine import step_session
 from druks.durable.models import Run
+from druks.manifests import spec, watchers
 from druks.manifests import steps as file_steps
-from druks.manifests import watchers
 from druks.manifests.constants import MAX_HOPS
 from druks.notifications.exceptions import InvalidChoiceError
 from druks.sandbox.datastructures import Sandbox
@@ -77,6 +77,7 @@ def declare_apps(box: BoxClient, manifest: dict, package_folders: Sequence[Path]
                 "guest_operations": [],
                 "_box_sign_in_events": app["sign_in_events"],
                 "_box_settings": app["settings"],
+                "_box_form_types": app["form_types"],
                 "_box_subscriber_events": [
                     taken["topic"] for taken in app["subscriptions"] if taken["is_python"]
                 ],
@@ -118,7 +119,7 @@ def declare_apps(box: BoxClient, manifest: dict, package_folders: Sequence[Path]
 
 def _get_routers(manifest: dict, app: type[App], modules: list[ModuleType]) -> list[APIRouter]:
     return [
-        pages.make_page_router(manifest["form_types"], app),
+        pages.make_page_router(app),
         # Core keeps the bytes of an upload.
         app._get_upload_routes(),
         *pages.make_board_routers(app),
@@ -160,6 +161,10 @@ def declare_workflow(box: BoxClient, workflow: dict, owner: dict) -> None:
     """Make the Workflow class of ``workflow``. ``owner`` holds the attribute that says
     which app has it."""
     name = workflow["kind"].rpartition(".")[2]
+    file = workflow["file"]
+    if file:
+        steps = [spec.WorkflowStep.model_validate(step) for step in file["steps"]]
+        file = file | {"steps": steps}
     type(
         name,
         (workflows.Workflow,),
@@ -182,7 +187,7 @@ def declare_workflow(box: BoxClient, workflow: dict, owner: dict) -> None:
             "_box_settings": workflow["settings"],
             **({"subject": Connection} if workflow["is_on_sign_in"] else {}),
             "_box_row": workflow["row"],
-            "_box_file": workflow["file"],
+            "_box_file": file,
             "text_answers": workflow["text_answers"],
             "list_changed_fields": classmethod(_list_changed_fields),
             "every": workflow["every"],

@@ -184,7 +184,10 @@ async def _ask(app: str | None, workflow: str | None, event: dict) -> dict:
         if sign_in_id := event["facts"].get("sign_in"):
             sign_in = await file_steps.read_sign_in(sign_in_id, [owner] if app else [])
         copies = await read_copies(
-            session, accounts=[event["account_id"]], sign_ins=[sign_in.id] if sign_in else []
+            session,
+            accounts=[event["account_id"]],
+            sign_ins=[sign_in.id] if sign_in else [],
+            app=owner if app else None,
         )
         overrides = await SettingsOverride.get_app_overrides(session, app)
     return await owner.box.send_event(

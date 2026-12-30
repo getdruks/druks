@@ -7,7 +7,10 @@ from sqlalchemy import column, or_, select, table
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks import registry
 from druks.accounts.models import Account
+from druks.agents.models import Agent
+from druks.apps import App
 from druks.durable.engine import step_session
 from druks.files.models import FileRecord
 from druks.models import Base
@@ -27,9 +30,11 @@ async def read_copies(
     usernames: Collection[str] = (),
     sign_ins: Collection[str] = (),
     files: Collection[str] = (),
+    app: type[App] | None = None,
 ) -> dict:
     """The ``Copies`` of the rows of core with these ids, and of the accounts with these
-    ``usernames``. A sign-in brings the account that owns it."""
+    ``usernames``. A sign-in brings the account that owns it. An ``app`` with a field of the
+    type ``agent`` brings the public agents."""
     sign_in_rows = []
     if sign_ins:
         statement = select(VaultSecret).where(
@@ -48,7 +53,12 @@ async def read_copies(
         file_rows = (
             await session.scalars(select(FileRecord).where(FileRecord.id.in_(files)))
         ).all()
-    copies = schemas.Copies(accounts=account_rows, sign_ins=sign_in_rows, files=file_rows)
+    agents = []
+    if app and "agent" in app._box_form_types:
+        agents = await Agent.list_public(session)
+    copies = schemas.Copies(
+        accounts=account_rows, sign_ins=sign_in_rows, files=file_rows, agents=agents
+    )
     return copies.model_dump(mode="json")
 
 
@@ -63,8 +73,8 @@ async def read_current(run: Workflow, call: dict) -> dict:
 
 async def read_run_copies(session: AsyncSession, run: Workflow, call: dict) -> dict:
     """The ``Copies`` for ``call``, a ``StepCall`` of ``run``: its account, the sign-in that it
-    is about, and what its input and the last answer of core name. An earlier call of the run
-    brought what each answer before that names."""
+    is about, what its input and the last answer of core name, and the agents that its app can
+    save. An earlier call of the run brought what each answer before that names."""
     names = find_names(run._checked_inputs, call["input"])
     subject = call["subject"]
     if subject and subject["type"] == Connection.subject_type:
@@ -84,7 +94,8 @@ async def read_run_copies(session: AsyncSession, run: Workflow, call: dict) -> d
                 if not entry["refusal"]:
                     kind = "usernames" if entry["type"] == "user" else "files"
                     names[kind].append(entry["value"])
-    return await read_copies(session, accounts=[run.account_id], **names)
+    app = registry.get_app(run.app) if run.app else None
+    return await read_copies(session, accounts=[run.account_id], app=app, **names)
 
 
 def find_names(types: dict[str, str], values: dict) -> dict[str, list[str]]:

@@ -34,10 +34,12 @@ def get_retry_position(answers: list[dict | None], failed_operations: set[int]) 
 
 def _find_start(answers: list[dict], position: int) -> int:
     """Where a retry of the operation at ``position`` starts. For the script and the call of
-    a step of a file, that is the read of the step, so a person can correct a field first. For
-    a write, it is the check of its users and files in core, so an admin can give a user the
-    app first."""
+    a step of a file, and for the pin of a repository, that is the read before it, so a person
+    can correct a field first. For a write, it is the check of its users and files in core, so
+    an admin can give a user the app first."""
     operation = answers[position]
+    if operation["op"] == "pin":
+        return position - 1
     if position and answers[position - 1]["op"] == "values":
         return position - 1
     if operation["op"] not in ("run", "call"):

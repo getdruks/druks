@@ -165,6 +165,7 @@ def describe_workflow(workflow: type[Workflow]) -> dict:
         # The class of the row is only in the box, and core decides who sees a run on it.
         "row": {
             "type": workflow.subject.subject_type,
+            "label": workflow.get_subject_label(),
             "has_owner": workflow._has_owned_rows(),
         }
         if workflow.subject and workflow.subject is not Connection
@@ -189,6 +190,11 @@ def describe_workflow(workflow: type[Workflow]) -> dict:
             "label": workflow.get_label(),
             "description": workflow.manifest.description,
             "agent": workflow.manifest.agent,
+            # As the file gives them, so that core reads them with the same check.
+            "steps": [
+                step.model_dump(mode="json", by_alias=True, exclude_unset=True)
+                for step in workflow.manifest.steps
+            ],
             # A person can start it from a chat with its kind.
             "start_operation": get_start_operation(workflow.manifest)
             if workflow.manifest.runs.on_demand
