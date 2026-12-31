@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from 'react'
 
 import type { AccountCall, AccountCalls } from '../api/types'
-import { keyOf, POSTS, usePosts, type PostFile } from './posts'
+import { listKeys, POSTS, usePosts, type PostFile } from './posts'
 
 /** One tab for each post, named for its network and its account, and the panel of the
  * open post, ``current``, which holds ``children``. */
@@ -13,12 +13,13 @@ export function PostTabs({ posts, current, onOpen, className, children }: {
   children: ReactNode
 }) {
   const id = useId()
+  const keys = listKeys(posts)
   return (
     <>
       <div className="druks-tabs" role="tablist" aria-label="Accounts">
         {posts.map((post, index) => (
           <button
-            key={keyOf(post)}
+            key={keys[index]}
             id={`${id}-${index}`}
             type="button"
             className="druks-tab"
@@ -41,6 +42,8 @@ export function PostTabs({ posts, current, onOpen, className, children }: {
         ))}
       </div>
       <div
+        // A drawing starts again when another post opens.
+        key={keys[posts.indexOf(current)]}
         role="tabpanel"
         id={`${id}-panel`}
         className={className}
@@ -64,7 +67,6 @@ export function Post({ post, values = {} }: { post: AccountCall; values?: Record
 
   return (
     <Drawing
-      key={keyOf(post)}
       account={post.account}
       // A network shows no empty line at the end of a text.
       text={((post.values.text as string | null) ?? '').trimEnd()}

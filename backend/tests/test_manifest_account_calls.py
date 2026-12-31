@@ -1,3 +1,4 @@
+from importlib import import_module
 from unittest.mock import AsyncMock
 
 from druks import ui
@@ -25,6 +26,7 @@ records:
       - {name: clip, type: file, editable: true}
       - {name: poster, type: file, editable: true}
       - {name: placements, type: Placement, many: true}
+      - {name: approval, type: approval, of: [body, caption, clip, poster]}
   - name: Placement
     fields:
       - {name: code, type: slug, key: true}
@@ -162,6 +164,61 @@ async def test_the_add_preview_fills_one_post_for_each_account_of_the_form(
     assert not await druks_db.scalar(select(records.Post))
 
 
+async def test_the_add_preview_reads_the_row_that_a_link_of_the_form_names(
+    manifests, granted_accounts, druks_db
+):
+    app_file = """
+records:
+  - name: Shop
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: city, type: text}
+  - name: Notice
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: shop, type: Shop}
+      - {name: page, type: facebook_pages}
+      - {name: message, type: text}
+workflows:
+  - name: publish
+    record: Notice
+    runs: {onRecordAdd: true}
+    inputs: [{name: shop}, {name: page}, {name: message}]
+    steps:
+      - name: send
+        call: facebook_pages.publish_post
+        with:
+          account: "{{ record.page }}"
+          text: "{{ record.shop.city }}: {{ record.message }}"
+"""
+    records = await load_records(manifests, druks_db, "shop_posts", app_file)
+    await add_row(druks_db, records.Shop, {"code": "north", "city": "Lisbon"})
+    notice = {"code": "open", "shop": "north", "page": "102", "message": "Open today"}
+    async with asgi_client(mount_app_files()) as client:
+        posts = await client.post("/api/shop_posts/actions/records/notice/preview", json=notice)
+
+    assert [each["values"] for each in posts.json()] == [{"text": "Lisbon: Open today"}]
+
+
+async def test_a_service_that_is_off_leaves_the_posts_of_the_other_service(
+    manifests, granted_accounts, druks_db, monkeypatch
+):
+    await load_records(manifests, druks_db, "off_posts", POSTS)
+    start = AsyncMock(return_value="run-1")
+    monkeypatch.setattr(get_workflow("off_posts.prepare"), "start", start)
+    instagram = import_module("druks.services.instagram").Instagram
+    monkeypatch.setattr(instagram, "is_enabled", classmethod(lambda cls: False))
+    draft = {"code": "shop", "pages": ["101"], "body": "Open"}
+    path = "/api/off_posts/actions/records/post"
+    async with asgi_client(mount_app_files()) as client:
+        posts = await client.post(f"{path}/preview", json=draft)
+        added = await client.post(f"{path}/add", json=draft)
+        edited = await client.patch(f"{path}/{added.json()['id']}/edit", json={"pages": ["102"]})
+
+    assert [each["account"] for each in posts.json()] == ["North"]
+    assert (added.status_code, edited.status_code) == (201, 200)
+
+
 async def test_the_row_preview_fills_the_post_of_each_listed_row_with_the_edited_text(
     manifests, granted_accounts, druks_db
 ):
@@ -176,7 +233,10 @@ async def test_the_row_preview_fills_the_post_of_each_listed_row_with_the_edited
     path = f"/api/row_posts/actions/records/post/{post}/preview"
     async with asgi_client(mount_app_files()) as client:
         posts = await client.post(path, json={"body": "Open today"})
+        # Only a text that a person can change in a question is an edit.
+        refused = await client.post(path, json={"placements": "north"})
 
+    assert refused.status_code == 422
     clip = ui.FileSummary.model_validate(video).model_dump(by_alias=True)
     assert [(each["account"], each["values"]) for each in posts.json()] == [
         ("North", {"text": "Open today #north", "file": clip, "cover": None}),
@@ -237,3 +297,45 @@ async def test_an_edit_refuses_a_cover_that_is_no_picture(manifests, granted_acc
     assert refused.json()["detail"] == (
         "The cover has type 'video/mp4'. Give Instagram a picture (image/jpeg)."
     )
+
+
+async def test_an_edit_checks_a_new_file_for_the_accounts_that_only_the_listed_rows_hold(
+    manifests, granted_accounts, druks_db
+):
+    app_file = """
+records:
+  - name: Reel
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: clip, type: file, editable: true}
+      - {name: slots, type: Slot, many: true}
+  - name: Slot
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: reel, type: Reel}
+      - {name: profile, type: instagram}
+workflows:
+  - name: publish
+    record: Slot
+    steps:
+      - name: on_instagram
+        call: instagram.publish_post
+        with:
+          account: "{{ record.profile }}"
+          text: "{{ record.code }}"
+          file: "{{ record.reel.clip }}"
+"""
+    records = await load_records(manifests, druks_db, "slot_posts", app_file)
+    picture = await store_file("slot_posts", "shop.webp", "image/webp")
+    video = await store_file("slot_posts", "shop.mp4", "video/mp4")
+    reel = await add_row(druks_db, records.Reel, {"code": "shop"})
+    slot = {"_reel_id": reel, "reel": reel, "code": "studio", "profile": "201"}
+    await add_row(druks_db, records.Slot, slot)
+    path = f"/api/slot_posts/actions/records/reel/{reel}/edit"
+    async with asgi_client(mount_app_files()) as client:
+        refused = await client.patch(path, json={"clip": picture.id})
+        saved = await client.patch(path, json={"clip": video.id})
+
+    assert (refused.status_code, refused.json()["detail"]) == (422, WEBP_REFUSAL)
+    assert saved.status_code == 200
+    assert (await druks_db.get(records.Reel, reel)).read_value("clip").id == video.id

@@ -124,8 +124,19 @@ export function InAppReview({
     isRequestingChanges ? {} : Object.fromEntries(drafts),
   )
   // The question waits for the posts, so its texts do not show twice for a moment.
+  const isWaitingForPosts = Boolean(ask.account_calls) && !posts
   const isDrawn = Boolean(ask.account_calls) && posts?.length !== 0
-  const context = isDrawn ? ask.account_calls?.context : ask.context
+  // The open post shows these fields, and each other post shows the rest of the drawn ones.
+  const openNames = Object.values(openPost?.fields ?? {}).flat()
+  const drawnNames = (posts ?? []).flatMap(({ fields }) => Object.values(fields).flat())
+  let context = ask.context
+  if (isDrawn && ask.account_calls) {
+    // A field that no drawn post reads shows beside the posts, because the approval covers it.
+    const undrawn = Object.entries(ask.account_calls.field_contexts ?? {})
+      .filter(([name]) => !drawnNames.includes(name))
+      .flatMap(([, shown]) => shown)
+    context = [...(ask.account_calls.context ?? []), ...undrawn]
+  }
   let critique = ''
   let blocks: Block[] = []
   if (typeof context === 'string') critique = context.trim()
@@ -161,9 +172,6 @@ export function InAppReview({
 
   const questions = ask.questions ?? []
   const editableTexts = ask.editable_texts ?? []
-  // The open post shows these texts, and each other post shows the rest of the drawn ones.
-  const openNames = Object.values(openPost?.fields ?? {}).flat()
-  const drawnNames = (posts ?? []).flatMap(({ fields }) => Object.values(fields).flat())
   const hasEmptyDraft = [...drafts.values()].some((text) => !text.trim())
   const isAskStep = gate === 'ask'
   const isLastShown = !isAskStep || shownIndex >= questions.length - 1
@@ -403,7 +411,11 @@ export function InAppReview({
             <button
               key={control.id}
               className={`review-btn review-btn-${control.id} druks-button ${variant}`}
-              disabled={disabled || isPending || needsGuidance || (control.id === 'continue' && hasEmptyDraft)}
+              // A person approves a post only after the question shows it.
+              disabled={
+                disabled || isPending || needsGuidance ||
+                (control.id === 'continue' && (hasEmptyDraft || isWaitingForPosts))
+              }
               title={needsGuidance ? 'add an answer or a note first' : undefined}
               onClick={() => {
                 if (opensNoteBox) setIsRequestingChanges(true)

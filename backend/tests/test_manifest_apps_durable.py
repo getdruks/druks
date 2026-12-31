@@ -8355,10 +8355,15 @@ async def test_an_approval_shows_the_post_for_the_account_of_the_row(
 
     facts, *body, movie, picture = ask["context"]
     # The posts show the text and the files, so their context keeps only the other values.
+    # The shell shows a field beside the posts when no post that it draws reads the field.
+    field_contexts = {"file": [movie], "cover": [picture]}
+    if text_field == "caption":
+        field_contexts["caption"] = body
     assert ask["account_calls"] == {
         "operation": "preview_copy",
         "arguments": {"row_id": row.id},
         "context": [facts],
+        "field_contexts": field_contexts,
     }
     assert movie["url"] == video.url
     assert picture["url"] == cover.url

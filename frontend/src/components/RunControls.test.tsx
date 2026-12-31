@@ -47,6 +47,10 @@ const POST: InputRequest = {
       block: 'facts', title: '',
       facts: [{ label: 'Goes out', value: { value: 'time', when: '2027-01-05T10:00:00+01:00', empty: '' } }],
     }],
+    field_contexts: {
+      file: [{ block: 'markdown', text: 'The file of the posts' }],
+      thread: [{ block: 'markdown', text: 'A text for another network' }],
+    },
   },
 }
 
@@ -382,6 +386,9 @@ describe('InAppReview', () => {
     expect(within(preview).getByRole('link').getAttribute('href')).toBe('https://example.com/?tag=studio')
     expect(screen.getByText('Tue 5 Jan, 09:00')).toBeTruthy()
     expect(screen.queryByText('The whole question')).toBeNull()
+    // The posts show the file. No post reads the text for another network.
+    expect(screen.queryByText('The file of the posts')).toBeNull()
+    expect(screen.getByText('A text for another network')).toBeTruthy()
     expect(screen.getByText('Dear Sam')).toBeTruthy()
     expect(screen.queryByText('Text for Instagram')).toBeNull()
 
@@ -416,6 +423,29 @@ describe('InAppReview', () => {
     expect(screen.getByRole('textbox', { name: 'What must change?' })).toBeTruthy()
     await waitFor(() => expect(screen.getByRole('article').textContent).toContain('**First**'))
     expect(screen.queryByText('Edit the text')).toBeNull()
+  })
+
+  it('opens the post of each of two accounts that have one name', async () => {
+    vi.spyOn(api, 'callOperation').mockResolvedValue(['In the north', 'In the south'].map((text) => (
+      { call: 'facebook_pages.publish_post', account: 'Studio', values: { text, file: null }, fields: {} }
+    )))
+    renderPost()
+
+    expect((await screen.findByRole('article')).textContent).toContain('In the north')
+    fireEvent.click(screen.getAllByRole('tab', { name: 'Facebook · Studio' })[1]!)
+    expect(screen.getByRole('article').textContent).toContain('In the south')
+  })
+
+  it('approves only after the question shows the posts', async () => {
+    let answer!: (posts: object[]) => void
+    vi.spyOn(api, 'callOperation').mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    renderPost()
+    const approve = screen.getByText<HTMLButtonElement>('Approve')
+    expect(approve.disabled).toBe(true)
+
+    answer([])
+    expect(await screen.findByText('The whole question')).toBeTruthy()
+    expect(approve.disabled).toBe(false)
   })
 
   it('shows the whole question when the shell draws none of the calls', async () => {
