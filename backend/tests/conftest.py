@@ -1,6 +1,10 @@
+import asyncio
 import base64
+import gc
 import json
+import os
 import sys
+import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
@@ -114,6 +118,61 @@ class Probes(App):
 CONFIG_PROBE = Probes.config_probe
 # The head commit of each repository that a test reads with no token.
 PINNED = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+
+
+_STDERR = pytest.StashKey[int]()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    # The capture of pytest is off here. During a test, fd 2 is a file of the capture, and
+    # a worker that the time limit stops never shows that file.
+    config.stash[_STDERR] = os.dup(sys.__stderr__.fileno())
+
+
+def format_task_stacks() -> str:
+    """Where each asyncio task of the process waits: its chain of awaits, outermost first.
+    The stack of a thread shows only the event loop for a task that waits in an ``await``."""
+    lines = []
+    for task in gc.get_objects():
+        if not isinstance(task, asyncio.Task) or task.done():
+            continue
+        lines.append(f"Task {task.get_name()} (most recent await last):")
+        awaited = task.get_coro()
+        while awaited:
+            kind = next(
+                (kind for kind in ("cr", "ag", "gi") if hasattr(awaited, f"{kind}_frame")), None
+            )
+            if not kind:
+                # The step of an async generator, such as a fixture, holds the generator.
+                # A future holds none, and ends the chain.
+                awaited = next(
+                    (held for held in gc.get_referents(awaited) if hasattr(held, "ag_frame")), None
+                )
+                continue
+            frame = getattr(awaited, f"{kind}_frame")
+            code = frame.f_code
+            lines.append(f'  File "{code.co_filename}", line {frame.f_lineno} in {code.co_name}')
+            awaited = getattr(awaited, "gi_yieldfrom" if kind == "gi" else f"{kind}_await")
+    return "\n".join(lines)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item):
+    """Write where each asyncio task waits when a test passes ``faulthandler_timeout``,
+    next to the thread stacks that pytest writes at that time."""
+    timeout = item.config.getini("faulthandler_timeout")
+    if not timeout:
+        return (yield)
+    timer = threading.Timer(
+        timeout,
+        lambda: os.write(item.config.stash[_STDERR], f"{format_task_stacks()}\n".encode()),
+    )
+    timer.daemon = True
+    timer.start()
+    try:
+        return (yield)
+    finally:
+        timer.cancel()
 
 
 def settings_client(tmp_path: Path) -> TestClient:
