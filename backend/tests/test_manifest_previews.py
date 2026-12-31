@@ -24,7 +24,7 @@ records:
       - {name: caption, type: text}
       - {name: clip, type: file}
       - {name: poster, type: file}
-      - {name: clips, type: file, many: true}
+      - {name: tags, type: text, many: true}
 workflows:
   - name: prepare
     record: Post
@@ -75,15 +75,18 @@ async def test_a_short_add_form_keeps_its_page_when_the_shell_draws_its_accounts
     manifests, granted_accounts, druks_db
 ):
     page = "{name: page, type: facebook_pages}"
-    drawn = NOTICES.replace(page, "{name: page, type: facebook_pages, preview: {text: [message]}}")
+    # Two apps of one installation cannot have a record of the same name.
+    drawn = NOTICES.replace("Notice", "Bulletin").replace(
+        page, "{name: page, type: facebook_pages, preview: {text: [message]}}"
+    )
     await load_records(manifests, druks_db, "plain_notices", NOTICES)
     await load_records(manifests, druks_db, "drawn_notices", drawn)
     async with asgi_client(mount_app_files()) as client:
         plain_list = (await client.get("/api/plain_notices/pages/notice")).json()
-        drawn_list = (await client.get("/api/drawn_notices/pages/notice")).json()
+        drawn_list = (await client.get("/api/drawn_notices/pages/bulletin")).json()
 
     assert plain_list["controls"][0]["operation"] == "add_notice"
-    assert drawn_list["controls"][0]["page"] == "add:notice"
+    assert drawn_list["controls"][0]["page"] == "add:bulletin"
 
 
 @pytest.mark.parametrize(
@@ -102,8 +105,8 @@ async def test_a_short_add_form_keeps_its_page_when_the_shell_draws_its_accounts
             "'clip' is no text or markdown field of 'Post'.",
         ),
         (
-            "{name: page, type: facebook_pages, preview: {file: [clips]}}",
-            "'clips' is no file field of 'Post'.",
+            "{name: page, type: facebook_pages, preview: {text: [tags]}}",
+            "'tags' is no text or markdown field of 'Post'.",
         ),
         (
             "{name: page, type: facebook_pages, preview: {cover: [picture]}}",
@@ -114,9 +117,9 @@ async def test_a_short_add_form_keeps_its_page_when_the_shell_draws_its_accounts
 async def test_the_check_refuses_a_preview_that_the_shell_cannot_draw(
     manifests, granted_accounts, field, problem
 ):
-    clips = "      - {name: clips, type: file, many: true}\n"
+    tags = "      - {name: tags, type: text, many: true}\n"
     path = manifests / "posts.yaml"
-    path.write_text(APP_FILE + POSTS.replace(clips, f"{clips}      - {field}\n"))
+    path.write_text(APP_FILE + POSTS.replace(tags, f"{tags}      - {field}\n"))
 
     with pytest.raises(ManifestError, match=re.escape(problem)):
         check_manifests([path])
