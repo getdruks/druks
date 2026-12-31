@@ -1,27 +1,16 @@
 ---
-title: "Colima on macOS"
-description: "Run Druks on macOS with Colima."
-sidebarTitle: "Colima on macOS"
-icon: "apple"
+title: "Prepare Colima on macOS"
+sidebarTitle: "Colima"
+hideFooterPagination: true
 ---
 
-[Full local setup](/full-local) on macOS needs a Docker host. [Docker Desktop](/container-runtimes/docker-desktop) is one option. Colima is a valid, open source alternative to Docker Desktop. Colima runs the Docker daemon in a Linux VM. The Compose services use `network_mode: host`, so "the host" is that VM, not your Mac. Colima forwards the ports that the VM listens on to your Mac.
+Colima runs Docker in a Linux virtual machine (VM). Install [Colima](https://colima.run/docs/), the Docker CLI and the Compose plugin. Allow about 11 GB of free space for the initial images, plus room for your data and agent runs.
 
-Two installer defaults assume Docker Desktop. On Colima they behave as follows:
+**Block incoming connections to port 8001 on your Mac.** Colima can forward this port to your network. Anyone who reaches the local dashboard can use Druks without signing in.
 
-| Default | Docker Desktop | Colima |
-| --- | --- | --- |
-| `DRUKS_DOCKER_GID=0` | The mounted Docker socket has group `root` | The socket has the VM's `docker` group. Add it, see step 2 |
-| `DRUKS_WEB_BIND_HOST=0.0.0.0` | Port publishing follows Docker Desktop's settings | Colima listens on `*:8001` on the Mac. See [ports and exposure](#ports-and-exposure) |
+## Start a VM
 
-## Prerequisites
-
-- Free disk space on the Mac. The service images, the sandbox base image, and the two sandbox templates use about 11 GB before the first agent run. A VM disk grows on the Mac's disk. When the Mac's disk fills, the VM's filesystem records I/O errors that remain after you free space.
-- The same Docker CLI and Compose plugin that the installer requires.
-
-## 1. Start a VM for Druks
-
-If you might be using more than one local instance of Druks, give each installation its own Colima profile. Two local installations cannot share one Docker daemon, because Drukbox, the secrets exchange, and the secrets proxy use fixed host-network ports.
+Give each local installation its own Colima profile. The sandbox services use fixed ports and cannot share one Docker host.
 
 ```bash
 colima start druks --cpu 4 --memory 8 --disk 60 \
@@ -29,19 +18,18 @@ colima start druks --cpu 4 --memory 8 --disk 60 \
 export DOCKER_CONTEXT=colima-druks
 ```
 
-`--activate=false` keeps your current Docker context. Set `DOCKER_CONTEXT` in each shell that runs the installer or `docker compose` for this installation. Omit the flag to make this VM the default context.
+The flag keeps your default Docker context. Run the `export` command in each new terminal where you manage Druks.
 
-Colima mounts your home directory into the VM with write access. Thus, the installer's default paths under `~` work without extra mounts.
+## Give the sandbox services access to Docker
 
-## 2. Give Drukbox access to the Docker socket
-
-Read the group of the socket inside the VM:
+Create the installation directory and read the Docker socket’s group ID inside the VM.
 
 ```bash
-colima ssh -p druks -- stat -c '%g' /var/run/docker.sock
+mkdir -p ~/druks
+colima ssh druks -- stat -c '%g' /var/run/docker.sock
 ```
 
-Colima's socket belongs to the `docker` group, for example `991`, with mode `660`. The installer writes `DRUKS_DOCKER_GID=0` on macOS and writes it again on every run. Thus, a change to `.env` does not last. Add the group in `compose.override.yaml` in the installation directory before you run the installer. The installer creates this file only when it is absent and never changes it.
+Add the following to `~/druks/compose.override.yaml`. Replace both instances of `991` with the printed number. The installer preserves this file but resets `DRUKS_DOCKER_GID` in `.env` to `0` on macOS.
 
 ```yaml
 services:
@@ -51,32 +39,13 @@ services:
     group_add: ["991"]
 ```
 
-Use the number that `stat` printed.
+## Check the sandbox
 
-## 3. Install and verify
-
-Run the installer and the steps in [full local setup](/full-local) with `DOCKER_CONTEXT` set. Then prove the sandbox path:
+[Install Druks in this terminal](/start/local#install-and-check-druks). Once the dashboard responds, test the Docker connection.
 
 ```bash
+cd ~/druks
 docker compose exec web druks doctor --sandbox
 ```
 
-The `sandbox_e2e` check creates a real sandbox container through the socket. A wrong group fails this check.
-
-## Ports and exposure
-
-Colima forwards each port that the VM listens on to the Mac. The installer binds the dashboard to `0.0.0.0` on macOS, and Colima then listens on `*:8001` on the Mac. The local instance has no browser authentication. Thus, any device that reaches your Mac on your network can open the dashboard. Do not run a local installation on an untrusted network.
-
-Two running Colima VMs that both listen on `8001` compete for the same Mac port, and the first one to bind wins. Nothing reports the conflict. Stop one VM, or run the other installation on another dashboard port.
-
-To move the dashboard, change `DRUKS_WEB_PORT`, `DRUKS_UPSTREAM`, `[urls].endpoint`, and `[sandbox].issuer_url` together.
-
-## Reset a Colima VM
-
-`colima delete <profile>` keeps the container runtime data disk. The next `colima start` attaches it again with its images, volumes, and any filesystem damage. To start from an empty daemon, also delete the data:
-
-```bash
-colima delete druks --data
-```
-
-WARNING: This deletes the Postgres volume of the installation. The installation directory on your Mac remains.
+Look for a passing `sandbox_e2e` check. If it fails, [check the Colima profile](/fix/colima).

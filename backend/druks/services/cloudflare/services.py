@@ -18,6 +18,7 @@ PLACEHOLDER_SCRIPT = (
 
 class Cloudflare(Service):
     slug = "cloudflare"
+    docs = "https://docs.druks.ai/services/cloudflare#connect-cloudflare"
     description = "Hosts the sites that you build."
     host = "api.cloudflare.com"
 

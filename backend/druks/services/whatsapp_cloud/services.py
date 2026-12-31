@@ -14,7 +14,7 @@ class WhatsappCloud(Service):
         "Sends and receives messages on one business phone number through Meta's WhatsApp Cloud "
         "API. It is not the WhatsApp of Chat, which links a number through WAHA."
     )
-    docs = "https://docs.druks.ai/services/meta#connect-a-phone-number"
+    docs = "https://docs.druks.ai/services/whatsapp-cloud#connect-a-phone-number"
     host = "graph.facebook.com"
     required = False
 

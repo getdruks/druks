@@ -1,19 +1,14 @@
 ---
-title: "Docker Desktop on macOS"
-description: "Enable host networking in Docker Desktop before you install Druks locally."
-sidebarTitle: "Docker Desktop on macOS"
-icon: "container"
+title: "Prepare Docker Desktop on macOS"
+sidebarTitle: "Docker Desktop"
+hideFooterPagination: true
 ---
 
-The Compose services use `network_mode: host`. On macOS, Docker Desktop needs host networking for the dashboard and health endpoint at `127.0.0.1:8001`. Docker Desktop 4.34 or later supports this feature.
-
-Before you run the installer:
+Druks uses [host networking](https://docs.docker.com/engine/network/drivers/host/#docker-desktop) to serve the dashboard. Use Docker Desktop 4.34 or later.
 
 1. Open Docker Desktop and sign in to your Docker account.
 2. Open **Settings → Resources → Network**.
 3. Select **Enable host networking**.
 4. Select **Apply & restart**.
 
-See [Docker's host networking guide](https://docs.docker.com/engine/network/drivers/host/#docker-desktop) for the platform requirements and limitations.
-
-Then continue with [full local setup](/full-local).
+When Docker Desktop starts again, [install Druks locally](/start/local).

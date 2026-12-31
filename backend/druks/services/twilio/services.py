@@ -22,7 +22,7 @@ class Twilio(Service):
     connection."""
 
     description = "Answers calls on your Twilio phone numbers."
-    docs = "https://docs.druks.ai/services/twilio#link-a-number"
+    docs = "https://docs.druks.ai/services/calls#connect-twilio-and-voice"
     required = False
 
     class Settings(BaseModel):

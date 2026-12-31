@@ -1,39 +1,23 @@
 ---
 title: "Licensing"
-description: "What the Functional Source License lets you do with Druks."
-icon: "scale"
+hideFooterPagination: true
 ---
 
-Druks uses the [Functional Source License, version 1.1, with an Apache 2.0
-future license](https://github.com/getdruks/druks/blob/main/LICENSE)
-(FSL-1.1-ALv2). The license text is the contract. This page explains it.
+Druks uses the [Functional Source License, version 1.1, with an Apache 2.0 future license](https://github.com/getdruks/druks/blob/main/LICENSE) (FSL-1.1-ALv2). The license text governs use of the software.
 
-## What you can do
+## Permitted uses
 
-- Run Druks for your own company, on your own infrastructure.
-- Change the code.
-- Write apps for Druks and license them on your own terms.
+- Run Druks for your company and change the code.
+- Write your own apps and license them on your terms.
 - Use Druks for non-commercial education and research.
-- Install and operate Druks for a client, in the client's own infrastructure.
+- Install, operate and extend Druks on a client’s infrastructure. The client holds the license and you provide professional services.
 
-## What you cannot do
+If you redistribute Druks, include the license or a link to it and keep the copyright notices.
 
-You cannot make Druks available to others in a commercial product or service
-that competes with Druks. A hosted Druks service is an example.
+## Competing services
 
-## Software houses and agencies
+The license prohibits offering Druks as part of a competing commercial product or service. For example, to host Druks for multiple clients as a paid service, [contact Druks](https://druks.ai) about a partner agreement.
 
-You can install, operate, and extend Druks for one client in the client's own
-infrastructure. The client is the licensee, and you supply professional
-services to it.
+## When the license changes
 
-If you host Druks for many clients as a paid service, that is a competing use.
-For this case, contact us through [druks.ai](https://druks.ai) about a partner
-agreement.
-
-## When a release becomes Apache 2.0
-
-Each release becomes available under the Apache License 2.0 two years after we
-publish it. Druks code published before the change to the Functional Source
-License, which includes v0.12.0 and earlier releases, stays under the MIT
-License.
+Each FSL release also becomes available under Apache 2.0 two years after publication. Versions through v0.12.0 remain under the MIT license.

@@ -16,7 +16,7 @@ _VERIFY_TIMEOUT = 10.0
 
 class Linear(Service):
     description = "Reads and updates your tickets."
-    docs = "https://docs.druks.ai/configuration#ticketing-integrations"
+    docs = "https://docs.druks.ai/services/linear#connect-linear"
     required = False
     mcp_host = "mcp.linear.app"
 

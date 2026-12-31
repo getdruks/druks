@@ -12,7 +12,7 @@ class Instagram(MetaOauth):
     The grant holds the access token of the Page of each account, and no token of the person."""
 
     description = "Publishes posts and answers comments and messages on your professional accounts."
-    docs = "https://docs.druks.ai/services/meta#connect-the-instagram-accounts"
+    docs = "https://docs.druks.ai/services/instagram#connect-the-instagram-accounts"
     required = False
 
     class Settings(BaseModel):

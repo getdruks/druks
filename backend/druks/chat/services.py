@@ -18,7 +18,7 @@ class SpeechToText(Service):
     description = (
         "The service Druks sends voice notes to. Any server that speaks the OpenAI audio API."
     )
-    docs = "https://docs.druks.ai/configuration#speech-to-text"
+    docs = "https://docs.druks.ai/services/speech-to-text#connect-speech-to-text"
     required = False
 
     class Authentication(auth.Authentication):

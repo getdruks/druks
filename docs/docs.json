@@ -2,7 +2,7 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "linden",
   "name": "Druks",
-  "description": "AI agents work. You make the call. Druks runs Claude Code and Codex on your recurring engineering work, self-hosted or in the cloud, and asks a person before anything changes.",
+  "description": "Build and run apps for recurring work. Give your team shared records, pages and workflows where AI agents use your tools and people approve actions.",
   "seo": {
     "metatags": {
       "canonical": "https://docs.druks.ai"
@@ -28,11 +28,11 @@
   "navbar": {
     "links": [
       {
-        "label": "Website",
+        "label": "Druks.ai",
         "href": "https://druks.ai"
       },
       {
-        "label": "Try it now",
+        "label": "Sign in to Druks Cloud",
         "href": "https://app.druks.ai/sign-in?utm_source=docs"
       }
     ],
@@ -42,122 +42,760 @@
     }
   },
   "navigation": {
-    "groups": [
+    "tabs": [
       {
-        "group": "Get started",
-        "pages": [
-          "index",
-          "quickstart",
-          "cloud",
-          "approvals",
-          "full-local",
+        "tab": "Start",
+        "groups": [
           {
-            "group": "Container runtimes",
+            "group": "Get started",
             "pages": [
-              "container-runtimes/docker-desktop",
-              "container-runtimes/colima"
+              "index",
+              "start/first-run",
+              "start/how-it-works"
+            ]
+          },
+          {
+            "group": "Setup options",
+            "pages": [
+              "start/cloud",
+              "start/local",
+              {
+                "group": "Docker on macOS",
+                "expanded": false,
+                "pages": [
+                  "container-runtimes/docker-desktop",
+                  "container-runtimes/colima"
+                ]
+              }
             ]
           }
         ]
       },
       {
-        "group": "Understand Druks",
-        "pages": [
-          "concepts",
-          "licensing"
+        "tab": "Use",
+        "groups": [
+          {
+            "group": "Daily work",
+            "pages": [
+              "use/work",
+              "use/inbox",
+              "use/apps",
+              "use/chat",
+              "use/start-work",
+              "use/questions",
+              "use/approvals",
+              "use/workflows",
+              "use/schedules",
+              "use/watchers",
+              "use/reminders"
+            ]
+          },
+          {
+            "group": "Agents",
+            "expanded": false,
+            "pages": [
+              "use/agents",
+              "use/agent-channels",
+              "use/lessons",
+              "use/preview",
+              "use/agent-access",
+              "use/browser",
+              "use/workflow-browser",
+              "use/recordings"
+            ]
+          },
+          {
+            "group": "Account and usage",
+            "expanded": false,
+            "pages": [
+              "use/preferences",
+              "use/notifications",
+              "use/usage",
+              "use/limits"
+            ]
+          },
+          {
+            "group": "Channels",
+            "expanded": false,
+            "pages": [
+              "use/slack",
+              "use/teams",
+              "use/whatsapp",
+              "use/whatsapp-groups",
+              "use/github",
+              "use/calls"
+            ]
+          },
+          {
+            "group": "Software Factory",
+            "expanded": false,
+            "pages": [
+              "use/software-factory",
+              "use/repository",
+              "use/rig",
+              "use/trackers",
+              "use/assignment",
+              "use/ticket-tools",
+              "use/dependencies"
+            ]
+          }
         ]
       },
       {
-        "group": "Build an app",
-        "pages": [
-          "writing-an-app",
-          "manifest-files",
-          "druks-ui",
-          "files"
-        ]
-      },
-      {
-        "group": "Operate",
-        "pages": [
-          "deployment",
-          "configuration",
+        "tab": "Connect",
+        "groups": [
           {
             "group": "Services",
             "pages": [
               "services",
-              "services/airtable",
-              "services/apify",
-              "services/apollo",
-              "services/asana",
-              "services/atlassian",
-              "services/attio",
-              "services/aws",
-              "services/brave-search",
-              "services/brevo",
-              "services/browserbase",
-              "services/cal-com",
-              "services/calendly",
-              "services/canva",
-              "services/clickup",
-              "services/cloudinary",
-              "services/dataforseo",
-              "services/deepgram",
-              "services/discord",
-              "services/docusign",
-              "services/dropbox",
-              "services/elevenlabs",
-              "services/exa",
-              "services/fal",
-              "services/firecrawl",
-              "services/forgejo",
-              "services/gitlab",
-              "services/google",
-              "services/hubspot",
-              "services/hunter",
-              "services/intercom",
-              "services/linkedin",
-              "services/mailchimp",
-              "services/meta",
-              "services/microsoft",
-              "services/neon",
-              "services/notion",
-              "services/people-data-labs",
-              "services/pipedrive",
-              "services/posthog",
-              "services/postiz",
-              "services/postmark",
-              "services/quickbooks",
-              "services/replicate",
-              "services/resend",
-              "services/salesforce",
-              "services/sentry",
-              "services/shopify",
-              "services/supabase",
-              "services/tally",
-              "services/tavily",
-              "services/telegram",
-              "services/tiktok",
-              "services/twilio",
-              "services/typeform",
-              "services/umami",
-              "services/vercel",
-              "services/webflow",
-              "services/woocommerce",
-              "services/wordpress",
-              "services/xero",
-              "services/zendesk"
+              "connect/access",
+              "connect/hosts"
             ]
           },
-          "connect-your-agent",
-          "chat",
-          "troubleshooting"
+          {
+            "group": "External assistants",
+            "expanded": false,
+            "pages": [
+              "connect-your-agent",
+              "connect/tokens",
+              "connect/tools",
+              "connect/mcp-identity"
+            ]
+          },
+          {
+            "group": "Setup by provider",
+            "expanded": false,
+            "pages": [
+              {
+                "group": "A–C",
+                "pages": [
+                  "services/airtable",
+                  "services/aws",
+                  "services/apify",
+                  "services/apollo",
+                  "services/asana",
+                  "services/attio",
+                  "services/brave-search",
+                  "services/brevo",
+                  "services/browserbase",
+                  "services/cal-com",
+                  "services/calendly",
+                  "services/canva",
+                  "services/clickup",
+                  "services/cloudflare",
+                  "services/cloudinary",
+                  "services/atlassian"
+                ]
+              },
+              {
+                "group": "D–G",
+                "pages": [
+                  "services/dataforseo",
+                  "services/deepgram",
+                  "services/discord",
+                  "services/docusign",
+                  "services/dropbox",
+                  "services/elevenlabs",
+                  "services/exa",
+                  "services/facebook-pages",
+                  "services/fal",
+                  "services/firecrawl",
+                  "services/forgejo",
+                  "services/github",
+                  "services/github-permissions",
+                  "services/github-reviewer",
+                  "services/gitlab",
+                  "services/google"
+                ]
+              },
+              {
+                "group": "H–M",
+                "pages": [
+                  "services/hubspot",
+                  "services/hunter",
+                  "services/instagram",
+                  "services/intercom",
+                  "services/jira",
+                  "services/linear",
+                  "services/linkedin",
+                  "services/mailchimp",
+                  "services/meta",
+                  "services/microsoft"
+                ]
+              },
+              {
+                "group": "N–R",
+                "pages": [
+                  "services/neon",
+                  "services/notion",
+                  "services/people-data-labs",
+                  "services/pipedrive",
+                  "services/posthog",
+                  "services/postiz",
+                  "services/postmark",
+                  "services/quickbooks",
+                  "services/replicate",
+                  "services/resend"
+                ]
+              },
+              {
+                "group": "S–Z",
+                "pages": [
+                  "services/salesforce",
+                  "services/sentry",
+                  "services/shopify",
+                  "services/slack",
+                  "services/speech-to-text",
+                  "services/stripe",
+                  "services/supabase",
+                  "services/tally",
+                  "services/tavily",
+                  "services/teams-bot",
+                  "services/telegram",
+                  "services/tiktok",
+                  "services/calls",
+                  "services/typeform",
+                  "services/umami",
+                  "services/vercel",
+                  "services/webflow",
+                  "services/whatsapp-cloud",
+                  "services/waha",
+                  "services/waha-number",
+                  "services/woocommerce",
+                  "services/wordpress",
+                  "services/xero",
+                  "services/zendesk",
+                  "services/zoom"
+                ]
+              }
+            ]
+          },
+          {
+            "group": "Examples by service",
+            "expanded": false,
+            "pages": [
+              {
+                "group": "D–G",
+                "pages": [
+                  "recipes/github-post-a-check",
+                  "recipes/github-run-actions",
+                  "recipes/google-read-a-drive-file",
+                  "recipes/google-read-an-email",
+                  "recipes/google-read-a-thread",
+                  "recipes/google-send-an-email",
+                  "recipes/google-watch-gmail",
+                  "recipes/google-watch-google-calendar",
+                  "recipes/google-watch-google-drive"
+                ]
+              },
+              {
+                "group": "H–M",
+                "pages": [
+                  "recipes/meta-publish",
+                  "recipes/meta-reply-on-facebook",
+                  "recipes/meta-reply-on-instagram",
+                  "recipes/microsoft-watch-outlook-calendar",
+                  "recipes/microsoft-watch-outlook-mail"
+                ]
+              },
+              {
+                "group": "N–R",
+                "pages": [
+                  "recipes/notion-list-pages",
+                  "recipes/notion-read-a-page",
+                  "recipes/notion-watch-new-pages",
+                  "recipes/notion-watch-page-edits",
+                  "recipes/postiz-measure-a-post",
+                  "recipes/postiz-publish-a-post",
+                  "recipes/postiz-schedule-a-post"
+                ]
+              },
+              {
+                "group": "S–Z",
+                "pages": [
+                  "recipes/sentry-watch-new-issues",
+                  "recipes/tiktok-reply-to-a-comment",
+                  "recipes/umami-count-daily-views",
+                  "recipes/zendesk-watch-new-tickets"
+                ]
+              }
+            ]
+          },
+          {
+            "group": "Service events",
+            "expanded": false,
+            "pages": [
+              {
+                "group": "A–C",
+                "pages": [
+                  "events/calcom",
+                  "events/calendly"
+                ]
+              },
+              {
+                "group": "D–G",
+                "pages": [
+                  "events/facebook-pages",
+                  "events/forgejo",
+                  "events/github",
+                  "events/gitlab"
+                ]
+              },
+              {
+                "group": "H–M",
+                "pages": [
+                  "events/instagram",
+                  "events/meta-results",
+                  "events/linkedin"
+                ]
+              },
+              {
+                "group": "N–R",
+                "pages": [
+                  "events/resend"
+                ]
+              },
+              {
+                "group": "S–Z",
+                "pages": [
+                  "events/stripe",
+                  "events/tally",
+                  "events/telegram",
+                  "events/tiktok",
+                  "events/typeform",
+                  "events/whatsapp-cloud",
+                  "events/zoom"
+                ]
+              }
+            ]
+          },
+          {
+            "group": "Python clients",
+            "expanded": false,
+            "pages": [
+              {
+                "group": "A–C",
+                "pages": [
+                  "clients/airtable",
+                  "clients/amazon-s3",
+                  "clients/apify",
+                  "clients/apollo",
+                  "clients/asana",
+                  "clients/attio",
+                  "clients/brave-search",
+                  "clients/brevo",
+                  "clients/browserbase",
+                  "clients/calcom",
+                  "clients/calendly",
+                  "clients/canva",
+                  "clients/clickup",
+                  "clients/cloudinary",
+                  "clients/confluence"
+                ]
+              },
+              {
+                "group": "D–G",
+                "pages": [
+                  "clients/dataforseo",
+                  "clients/deepgram",
+                  "clients/discord",
+                  "clients/docusign",
+                  "clients/dropbox",
+                  "clients/elevenlabs",
+                  "clients/exa",
+                  "clients/facebook-pages",
+                  "clients/fal",
+                  "clients/firecrawl",
+                  "clients/forgejo",
+                  "clients/gitlab",
+                  "clients/gmail",
+                  "clients/google-analytics",
+                  "clients/google-docs",
+                  "clients/google-drive",
+                  "clients/google-search-console",
+                  "clients/google-slides"
+                ]
+              },
+              {
+                "group": "H–M",
+                "pages": [
+                  "clients/hubspot",
+                  "clients/hunter",
+                  "clients/instagram",
+                  "clients/intercom",
+                  "clients/mailchimp",
+                  "clients/microsoft-excel",
+                  "clients/microsoft-teams"
+                ]
+              },
+              {
+                "group": "N–R",
+                "pages": [
+                  "clients/neon",
+                  "clients/notion",
+                  "clients/onedrive",
+                  "clients/outlook-calendar",
+                  "clients/outlook-mail",
+                  "clients/people-data-labs",
+                  "clients/pipedrive",
+                  "clients/posthog",
+                  "clients/postiz",
+                  "clients/postmark",
+                  "clients/quickbooks-online",
+                  "clients/replicate",
+                  "clients/resend"
+                ]
+              },
+              {
+                "group": "S–Z",
+                "pages": [
+                  "clients/salesforce",
+                  "clients/sentry",
+                  "clients/sharepoint",
+                  "clients/shopify",
+                  "clients/supabase",
+                  "clients/tally",
+                  "clients/tavily",
+                  "clients/telegram",
+                  "clients/tiktok",
+                  "clients/typeform",
+                  "clients/vercel",
+                  "clients/webflow",
+                  "clients/whatsapp-cloud",
+                  "clients/woocommerce",
+                  "clients/wordpress",
+                  "clients/xero",
+                  "clients/zendesk"
+                ]
+              }
+            ]
+          }
         ]
       },
       {
-        "group": "Contribute",
-        "pages": [
-          "development",
-          "releasing"
+        "tab": "Build",
+        "groups": [
+          {
+            "group": "Workflows and apps",
+            "pages": [
+              "build/choose",
+              "build/first-app",
+              "build/editor",
+              "build/first-workflow",
+              "build/recovery"
+            ]
+          },
+          {
+            "group": "Manifest files",
+            "expanded": false,
+            "pages": [
+              "manifest-files",
+              "build/check",
+              "build/agent-file",
+              "build/test-step",
+              "build/yaml/names",
+              "build/yaml/app",
+              "build/yaml/workflow",
+              "build/yaml/step",
+              "build/yaml/uses",
+              "build/yaml/service",
+              "build/yaml/watcher",
+              "build/yaml/python"
+            ]
+          },
+          {
+            "group": "YAML steps and inputs",
+            "expanded": false,
+            "pages": [
+              "build/yaml/steps",
+              "build/yaml/scripts",
+              "build/yaml/instructions",
+              "build/yaml/templates",
+              "build/yaml/agent",
+              "build/yaml/browser",
+              "build/yaml/repository",
+              "build/yaml/shared-sandbox",
+              "build/yaml/call",
+              "build/yaml/access",
+              "build/yaml/as-user"
+            ]
+          },
+          {
+            "group": "YAML records",
+            "expanded": false,
+            "pages": [
+              "build/yaml/fields",
+              "build/yaml/records",
+              "build/yaml/sign-ins",
+              "build/yaml/service-accounts",
+              "build/yaml/guests",
+              "build/yaml/approval",
+              "build/yaml/revisions",
+              "build/yaml/files",
+              "build/yaml/changes",
+              "build/yaml/queries",
+              "build/yaml/table-changes"
+            ]
+          },
+          {
+            "group": "YAML pages",
+            "expanded": false,
+            "pages": [
+              "build/yaml/navigation",
+              "build/yaml/views",
+              "build/yaml/lists",
+              "build/yaml/tables",
+              "build/yaml/metrics",
+              "build/yaml/rows",
+              "build/yaml/forms",
+              "build/yaml/activity"
+            ]
+          },
+          {
+            "group": "YAML triggers",
+            "expanded": false,
+            "pages": [
+              "build/yaml/triggers",
+              "build/yaml/record-change",
+              "build/yaml/schedules",
+              "build/yaml/after",
+              "build/yaml/save-event",
+              "build/yaml/events",
+              "build/yaml/sign-in-events",
+              "build/yaml/poll"
+            ]
+          },
+          {
+            "group": "Python apps",
+            "expanded": false,
+            "pages": [
+              "writing-an-app",
+              "build/python/package",
+              "build/python/imports",
+              "build/python/workflows",
+              "build/python/test",
+              "build/python/models",
+              "build/python/transactions",
+              "build/python/routes",
+              "build/python/settings"
+            ]
+          },
+          {
+            "group": "Python workflows",
+            "expanded": false,
+            "pages": [
+              "build/python/start",
+              "build/python/journal",
+              "build/python/cost",
+              "build/python/schedule",
+              "build/python/background",
+              "build/python/gates",
+              "build/python/wait",
+              "build/python/progress",
+              "build/python/subjects"
+            ]
+          },
+          {
+            "group": "Python events and files",
+            "expanded": false,
+            "pages": [
+              "build/python/activity",
+              "build/python/events",
+              "build/python/files",
+              "build/python/webhooks",
+              "build/python/tickets"
+            ]
+          },
+          {
+            "group": "Python agents and tools",
+            "expanded": false,
+            "pages": [
+              "build/python/instructions",
+              "build/python/resolution",
+              "build/python/secrets",
+              "build/python/skills",
+              "build/python/hooks",
+              "build/python/bot",
+              "build/python/sandbox",
+              "build/python/workspace",
+              "build/python/browser",
+              "build/python/browser-agent",
+              "build/python/rig"
+            ]
+          },
+          {
+            "group": "Python services",
+            "expanded": false,
+            "pages": [
+              "build/python/service",
+              "build/python/resources",
+              "build/python/oauth",
+              "build/python/connection",
+              "build/python/cache"
+            ]
+          },
+          {
+            "group": "Python app pages",
+            "expanded": false,
+            "pages": [
+              "druks-ui",
+              "build/ui/routes",
+              "build/ui/live",
+              "build/ui/action",
+              "build/ui/submit",
+              "build/ui/api",
+              "build/ui/frontend",
+              "build/ui/choose"
+            ]
+          },
+          {
+            "group": "UI components",
+            "expanded": false,
+            "pages": [
+              "build/ui/layout",
+              "build/ui/controls",
+              "build/ui/forms",
+              "build/ui/progress",
+              "build/ui/calendar",
+              "build/ui/activity",
+              "build/ui/runs",
+              "build/ui/media",
+              "build/ui/data",
+              "build/ui/values",
+              "build/ui/fields",
+              "build/ui/uploads",
+              "build/ui/serialization"
+            ]
+          },
+          {
+            "group": "Channel messages",
+            "expanded": false,
+            "pages": [
+              "build/channels/text",
+              "build/channels/blocks",
+              "build/channels/status",
+              "build/channels/slack",
+              "build/channels/slack-media",
+              "build/channels/slack-layout",
+              "build/channels/slack-actions",
+              "build/channels/teams"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Operate",
+        "groups": [
+          {
+            "group": "Administration",
+            "pages": [
+              "configuration",
+              "operate/teams",
+              "operate/providers",
+              "operate/provider-key",
+              "operate/models",
+              "operate/settings-api"
+            ]
+          },
+          {
+            "group": "Agent tools",
+            "expanded": false,
+            "pages": [
+              "operate/skills",
+              "operate/mcp",
+              "connect/grants",
+              "operate/mcp-catalog",
+              "operate/mcp-access",
+              "operate/slack"
+            ]
+          },
+          {
+            "group": "Self-hosting",
+            "expanded": false,
+            "pages": [
+              "operate/deploy",
+              "operate/identity",
+              "operate/network",
+              "operate/install-files",
+              "operate/overrides",
+              "operate/upgrade",
+              "operate/calls",
+              "licensing"
+            ]
+          },
+          {
+            "group": "Server settings",
+            "expanded": false,
+            "pages": [
+              "operate/toml",
+              "operate/environment",
+              "operate/secrets",
+              "operate/rotate"
+            ]
+          },
+          {
+            "group": "Sandboxes",
+            "expanded": false,
+            "pages": [
+              "operate/machines",
+              "operate/sandbox",
+              "operate/images",
+              "operate/cli-files",
+              "operate/credentials",
+              "operate/issuer",
+              "operate/browser"
+            ]
+          },
+          {
+            "group": "Monitoring",
+            "expanded": false,
+            "pages": [
+              "operate/logs",
+              "operate/traces",
+              "operate/usage"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Fix",
+        "groups": [
+          {
+            "group": "Troubleshooting",
+            "pages": [
+              "fix/find",
+              "fix/access",
+              "fix/startup",
+              "fix/colima",
+              "fix/apps",
+              "fix/report"
+            ]
+          },
+          {
+            "group": "Agents and runs",
+            "expanded": false,
+            "pages": [
+              "fix/agent",
+              "fix/chat",
+              "fix/triggers",
+              "fix/waiting",
+              "fix/runs",
+              "fix/browser",
+              "fix/browser-network"
+            ]
+          },
+          {
+            "group": "Tools and services",
+            "expanded": false,
+            "pages": [
+              "fix/mcp",
+              "fix/skills",
+              "fix/webhooks",
+              "fix/google",
+              "fix/teams-bot",
+              "fix/microsoft"
+            ]
+          }
         ]
       }
     ]
@@ -182,6 +820,14 @@
           {
             "label": "Security",
             "href": "https://github.com/getdruks/druks/blob/main/SECURITY.md"
+          },
+          {
+            "label": "License",
+            "href": "/licensing"
+          },
+          {
+            "label": "Contribute",
+            "href": "https://github.com/getdruks/druks/blob/main/CONTRIBUTING.md"
           }
         ]
       }

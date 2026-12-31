@@ -8,14 +8,12 @@
 <h3 align="center">Event-driven AI agents on your own server.</h3>
 
 <p align="center">
-  A self-hosted alternative to ElevenLabs Agents and Claude Code routines.<br>
-  A webhook, a schedule or a chat message starts your harness in a sandbox,<br>
-  on your subscription or API key. A person approves before it acts.
+  Build and run AI factories for your company.<br>
+  Agents work across your tools. You decide which steps need a person’s approval.
 </p>
 
 <p align="center">
   <a href="#quick-start"><b>Quick start</b></a> ·
-  <a href="#factories-that-start-on-their-own"><b>Factories</b></a> ·
   <a href="https://docs.druks.ai/?utm_source=github&utm_medium=readme">Docs</a>
 </p>
 
@@ -30,114 +28,59 @@ https://github.com/user-attachments/assets/a85d6919-b2a2-4e11-b1ac-d0e65468607f
 
 ## Quick start
 
-You need Docker with Compose.
+Use [Druks Cloud](https://docs.druks.ai/start/cloud) to open your company’s
+cloud or create one.
+
+To run Druks on your computer, use Docker with Compose. The local dashboard
+has no sign-in. Keep port 8001 private. On macOS, [prepare Docker first](https://docs.druks.ai/start/local).
 
 ```bash
 curl -fsSL https://druks.ai/install.sh | bash
 ```
 
-Open http://127.0.0.1:8001. Druks walks you through the rest: connect your harness, on your subscription or API key, then pick a first factory. It connects only what that factory needs.
+Open [the local dashboard](http://127.0.0.1:8001).
+For shared access on your own infrastructure, [deploy a server](https://docs.druks.ai/operate/deploy).
 
-Or paste this into Claude Code, Codex or any coding agent on the machine, and it sets up Druks for you:
+Once your dashboard opens, [create your first agent](https://docs.druks.ai/start/first-run).
+Give it a job your team does often. Each person can use it in a separate chat.
 
-```text
-Install Druks on this machine with https://druks.ai/install.sh. Read the script, then run it. If it fails, stop. Show me the failed step and its output. Do not improvise a fix. When it finishes, open http://127.0.0.1:8001 in my browser.
-```
+## What you can run
 
-<details>
-<summary>Remote installs (exe.dev and other providers)</summary>
+A factory is a Druks app for one kind of work. It has its own records, pages
+and workflows. Factories share your team’s connected tools and keep a history
+of each run.
 
-Name the provider. The installer lists the values only you know, then exits. Set them in `~/druks/druks.toml` and `~/druks/.env`, and run the same command again.
-
-```bash
-curl -fsSL https://druks.ai/install.sh | DRUKS_PROVIDER=exe bash
-```
-
-The [deployment guide](https://docs.druks.ai/deployment) covers access control, upgrades and rollback.
-</details>
+| When this happens | What the app can do |
+| --- | --- |
+| A ticket moves to **Ready for Agent** | The included [Software Factory](https://docs.druks.ai/use/software-factory) writes the change, runs checks and opens a pull request. Failed checks can send the work back to the agent. |
+| A customer asks for a refund | Build a [support factory](https://docs.druks.ai/start/how-it-works) that checks the policy in Confluence, gets approval in Slack and replies in Zendesk. |
+| A campaign post gets approval | [Schedule the post](https://docs.druks.ai/recipes/postiz-schedule-a-post) through Postiz. [Collect the results](https://docs.druks.ai/recipes/postiz-measure-a-post) for your team. |
 
 ## How it works
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/how-it-works-dark.svg">
-    <img src="docs/assets/readme/how-it-works-light.svg" alt="How Druks works. A message, a webhook, a schedule or your own event starts a workflow on your server. A harness runs in a sandbox: Claude Code, Codex, OpenCode or Pi. The workflow asks a person in a chat, in the dashboard or on your own channel, and waits up to 14 days. After the yes, it acts: a pull request, a reply or a record." width="600">
-  </picture>
-</p>
+Write an app in YAML or Python. A message, webhook or schedule can start
+work without an open chat. Druks runs Claude Code, Codex, OpenCode or Pi
+in a sandbox. On your own server, use a supported subscription or API key.
 
-<p align="center"><sub>An event starts the work. A person says yes before it acts.</sub></p>
+DBOS and Postgres keep the run state while a workflow waits for a decision.
+After a restart, Druks reuses completed checkpoints. An interrupted operation
+can run again.
 
-One server that you run with Docker Compose: a web app and API, Postgres, Redis and a sandbox service. On it you build factories and make agents.
-
-- **A factory** is a Druks app: a small Python package for one kind of work, such as code review, support or prospecting. An event starts one of its workflows. A factory can also add its own events and chat channels.
-- **An agent** has its own instructions, skills, model and harness, and the factories that it uses. One agent can use many factories. Talk to it in Slack, WhatsApp or the dashboard, or give it a schedule.
-- **A harness** is what runs under the hood: Claude Code, Codex, OpenCode or Pi. Druks runs it in a sandbox, for an agent or for a step of a workflow.
-
-**Rent the intelligence. Own the factory.** Claude Code, Codex, OpenCode or Pi does the work. The factory, the record of every run and the server stay yours.
-
-Each step that runs a harness gets a throwaway sandbox, with only the tools and keys of that step. A workflow can wait up to 14 days for an answer, and a restart does not repeat finished steps.
-
-## Factories that start on their own
-
-| When this happens | The factory does this |
-| --- | --- |
-| You label an issue in GitHub or Linear | An agent posts a plan and waits for your yes. Then it writes the change, runs the checks and opens the pull request. |
-| A new email arrives | An agent reads the thread and drafts a reply. Nothing goes out until a person approves it. |
-| A new lead arrives in your CRM | An agent researches the lead and drafts the first message for your approval. |
-| Someone texts your WhatsApp number | An agent builds what they ask for in a sandbox, deploys it and replies with the link. |
-| Every Monday | A security sweep upgrades vulnerable packages in a sandbox, runs your tests and asks before it opens a pull request. |
-
-## Is Druks for you?
-
-Yes, if work should start without you: on a webhook, a schedule or a message, with a person who approves. No, if you run one agent by hand in your terminal. Claude Code alone does that well.
-
-## A person approves
-
-- A workflow asks the right person before an important step, in Slack, WhatsApp, GitHub or the dashboard.
-- An agent step gets only the tools and keys of that step.
-- Your server keeps the database, the record of every run and the sandboxes. Each agent step sends its prompt, and the files it reads, to the model provider that you chose.
-- No telemetry. Druks does not send usage data to us.
-
-Found a security problem? Follow the [security policy](SECURITY.md). Do not open a public issue.
-
-## Compared with
-
-| If you know | Druks is different |
-| --- | --- |
-| ElevenLabs Agents | It runs on your server, and Claude Code, Codex, OpenCode or Pi does the coding in your own sandbox. Phone calls are inbound only today. |
-| Claude Code routines | It runs on your server and works with Codex, OpenCode and Pi too. A workflow has many steps, survives a restart and can wait days for a person's yes. |
-| n8n | Each agent step runs Claude Code, Codex, OpenCode or Pi in its own sandbox. It can change code, run the tests and open a pull request. A factory is Python code, not a graph on a canvas. |
-
-**Build your own, or use ours.** We build and run AI factories for companies. [druks.ai](https://druks.ai/?utm_source=github&utm_medium=readme)
+Your model provider receives the prompts and content sent to it.
+[Report a security issue privately](SECURITY.md).
 
 ## Documentation
 
-| I want to… | Start here |
-| --- | --- |
-| Install Druks on my machine | [Quickstart](https://docs.druks.ai/quickstart) |
-| Run Druks for my team | [Deployment](https://docs.druks.ai/deployment) and [configuration](https://docs.druks.ai/configuration) |
-| Automate my own process | [Writing an app](https://docs.druks.ai/writing-an-app), then `uvx --from druks druks create app my-app` |
-| Understand restarts and approvals | [Concepts](https://docs.druks.ai/concepts) |
-| Fix a problem | [Troubleshooting](https://docs.druks.ai/troubleshooting) |
+[Start](https://docs.druks.ai/) · [Use](https://docs.druks.ai/use/work) ·
+[Connect](https://docs.druks.ai/services) · [Build](https://docs.druks.ai/build/choose) ·
+[Operate](https://docs.druks.ai/configuration) · [Fix](https://docs.druks.ai/fix/find)
 
-Your coding agent can read these docs too. [`llms.txt`](https://docs.druks.ai/llms.txt) lists the pages. [`llms-full.txt`](https://docs.druks.ai/llms-full.txt) holds all of them in one file. The docs also have an MCP server that searches them. It needs no sign-in. Add it to Claude Code:
+For coding agents, use the [page index](https://docs.druks.ai/llms.txt) or
+the documentation search server at `https://docs.druks.ai/mcp`.
+To act on your installation, [connect your assistant](https://docs.druks.ai/connect-your-agent).
 
-```bash
-claude mcp add --transport http druks-docs https://docs.druks.ai/mcp
-```
-
-For Codex, add this to `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.druks-docs]
-url = "https://docs.druks.ai/mcp"
-```
-
-This server is not the `/mcp` endpoint of your own Druks. To let an agent work in your Druks, see [Connect your agent](https://docs.druks.ai/connect-your-agent).
-
-## Status
-
-Druks is **pre-1.0**. Breaking changes can happen. `main` and `latest` are edge builds, not stable releases. Run the installer again to upgrade. For a fixed version, see [installing an immutable version](https://docs.druks.ai/releasing#install-an-immutable-version).
+Druks is pre-1.0. Breaking changes are possible.
+[Choose a release](https://docs.druks.ai/operate/upgrade) before you upgrade.
 
 ## Community
 
@@ -146,24 +89,12 @@ Druks is **pre-1.0**. Breaking changes can happen. `main` and `latest` are edge 
 
 ## License
 
-Druks is available under the [Functional Source License](LICENSE) (FSL-1.1-ALv2):
+Druks uses the [Functional Source License](LICENSE) (FSL-1.1-ALv2).
+You can run and change it for your company. The license restricts competing
+hosted services. Each release becomes Apache 2.0 after two years.
+Versions through v0.12.0 remain under MIT.
 
-- You can read, run and change all of the code.
-- You can self-host Druks for your company's work and build factories on it.
-- You cannot sell it as a competing hosted service.
-- Each release becomes Apache 2.0 two years after it ships.
-
-The [licensing page](https://docs.druks.ai/licensing) explains the details.
-
-### Why FSL?
-
-**Why not an MIT or Apache license?** FSL lets everyone read, run and change all of the code, and it stops other companies from selling Druks as a hosted service. Each release still becomes Apache 2.0 after two years.
-
-**Can my company self-host Druks?** Yes. Run it for your own company's work, on your own infrastructure, and change the code.
-
-**Can an agency install Druks for a client?** Yes, in the client's own infrastructure. To host Druks for many clients as a paid service, [contact us](https://druks.ai) about a partner agreement.
-
-**What about older releases?** v0.12.0 and earlier releases stay under the MIT License.
+[Licensing and client installations](https://docs.druks.ai/licensing)
 
 ## Contributors
 
