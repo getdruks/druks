@@ -1,12 +1,14 @@
 import { Heart, MessageCircle, Send } from 'lucide-react'
 import { useState } from 'react'
 
-import type { PostProps } from '../posts'
+import type { PreviewProps } from '../previews'
 import { PostMedia, PostPreview } from './PostPreview'
+import { readPost } from './posts'
 
 const CAPTION_LENGTH = 125
 
-export function InstagramPost({ account, text, file, cover }: PostProps) {
+export function InstagramPost({ account, values }: PreviewProps) {
+  const { text, file, cover } = readPost(values)
   const [isExpanded, setIsExpanded] = useState(false)
   let caption = text
   if (!isExpanded && text.length > CAPTION_LENGTH) {

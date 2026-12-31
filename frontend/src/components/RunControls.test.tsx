@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { api } from '../api/client'
 import type { Block, InputRequest } from '../api/types'
 import { PagesContext } from '../druksui/pages'
 import { CancelRun, InAppReview, RetryRun } from './RunControls'
@@ -40,53 +39,30 @@ const POST: InputRequest = {
     { name: 'story', label: 'Text for Instagram', type: 'markdown', max_length: 64000, value: 'Second' },
     ...APPROVAL.editable_texts!,
   ],
-  account_calls: {
-    operation: 'preview_post',
-    arguments: { row_id: 7 },
+  preview: {
+    accounts: [
+      { service: 'facebook_pages', account: 'Studio', fields: { text: 'caption', file: 'clip' } },
+      { service: 'instagram', account: 'studio.shop', fields: { text: 'story', file: 'clip' } },
+    ],
+    values: {
+      caption: '**First**',
+      story: 'Second',
+      clip: { url: '/api/files/1', contentType: 'image/jpeg', name: 'shop.jpg' },
+    },
     context: [{
       block: 'facts', title: '',
       facts: [{ label: 'Goes out', value: { value: 'time', when: '2027-01-05T10:00:00+01:00', empty: '' } }],
     }],
-    field_contexts: {
-      file: [{ block: 'markdown', text: 'The file of the posts' }],
-      thread: [{ block: 'markdown', text: 'A text for another network' }],
-    },
   },
 }
 
-// Druks fills each post. The stub fills it as the steps of the test app would.
-function stubPosts() {
-  return vi.spyOn(api, 'callOperation').mockImplementation(async (_method, _path, body) => {
-    const edits = body as { caption?: string; story?: string }
-    const caption = edits.caption ?? '**First**'
-    return [
-      {
-        call: 'facebook_pages.publish_post', account: 'Studio',
-        values: { text: `${caption}\n\nhttps://example.com/?tag=studio`, file: null },
-        fields: { text: ['caption'], file: ['file'] },
-      },
-      {
-        call: 'instagram.publish_post', account: 'studio.shop',
-        values: { text: edits.story ?? 'Second', file: null },
-        fields: { text: ['story', 'caption'], file: ['file'] },
-      },
-    ]
-  })
-}
-
-function renderPost(send?: (answer: object) => Promise<unknown>) {
-  const operations = [{ id: 'preview_post', method: 'POST', path: '/api/marketing/posts/{row_id}/preview' }]
-  return render(
-    <PagesContext.Provider value={{ app: 'marketing', pages: [], operations }}>
-      <InAppReview runId="post" gate="ask" ask={POST} send={send} />
-    </PagesContext.Provider>,
-  )
+function renderPost(send?: (answer: object) => Promise<unknown>, ask = POST) {
+  return render(<InAppReview runId="post" gate="ask" ask={ask} send={send} />)
 }
 
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
-  vi.restoreAllMocks()
 })
 
 describe('InAppReview', () => {
@@ -376,85 +352,65 @@ describe('InAppReview', () => {
     expect((screen.getByRole('textbox', { name: 'Reply' }) as HTMLTextAreaElement).value).toBe('Dear Sam')
   })
 
-  it('draws the post of each account in a tab, as Druks fills it for the row', async () => {
-    const callOperation = stubPosts()
+  it('draws each account of the question in a tab, from the values of the row', () => {
     renderPost()
 
-    const preview = await screen.findByRole('article', { name: 'Preview of the Facebook post' })
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/marketing/posts/7/preview', {})
+    const preview = screen.getByRole('article', { name: 'Preview of the Facebook post' })
     expect(preview.textContent).toContain('**First**')
-    expect(within(preview).getByRole('link').getAttribute('href')).toBe('https://example.com/?tag=studio')
+    expect(within(preview).getByRole('img', { name: 'shop.jpg' })).toBeTruthy()
     expect(screen.getByText('Tue 5 Jan, 09:00')).toBeTruthy()
     expect(screen.queryByText('The whole question')).toBeNull()
-    // The posts show the file. No post reads the text for another network.
-    expect(screen.queryByText('The file of the posts')).toBeNull()
-    expect(screen.getByText('A text for another network')).toBeTruthy()
     expect(screen.getByText('Dear Sam')).toBeTruthy()
     expect(screen.queryByText('Text for Instagram')).toBeNull()
 
     fireEvent.click(screen.getByRole('tab', { name: 'Instagram · studio.shop' }))
     expect(screen.getByRole('article', { name: 'Preview of the Instagram post' }).textContent).toContain('Second')
-    expect(screen.getAllByText('Edit the text')).toHaveLength(2)
+    // Each tab edits the one text that it draws.
+    expect(screen.getAllByText('Edit the text')).toHaveLength(1)
+    expect(screen.getByText('Text for Instagram')).toBeTruthy()
   })
 
-  it('reads the posts again with the text that the person types, and sends that text', async () => {
-    const callOperation = stubPosts()
+  it('draws the text that the person types, and sends that text', async () => {
     const send = vi.fn(async () => {})
     renderPost(send)
 
-    fireEvent.click(await screen.findByText('Edit the text'))
+    fireEvent.click(screen.getByText('Edit the text'))
     fireEvent.change(screen.getByRole('textbox', { name: 'Text' }), { target: { value: 'New words' } })
-    await waitFor(() => expect(screen.getByRole('article').textContent).toContain('New words'))
-    expect(callOperation).toHaveBeenLastCalledWith('POST', '/api/marketing/posts/7/preview', { caption: 'New words' })
+    expect(screen.getByRole('article').textContent).toContain('New words')
     fireEvent.click(screen.getByText('Approve'))
     await waitFor(() => expect(send).toHaveBeenCalledWith({
       control: 'continue', answers: {}, edits: { caption: 'New words' }, note: '',
     }))
   })
 
-  it('shows the posts as the row holds them under a request for changes', async () => {
-    stubPosts()
+  it('shows the accounts as the row holds them under a request for changes', () => {
     renderPost()
-    fireEvent.click(await screen.findByText('Edit the text'))
+    fireEvent.click(screen.getByText('Edit the text'))
     fireEvent.change(screen.getByRole('textbox', { name: 'Text' }), { target: { value: 'New words' } })
-    await waitFor(() => expect(screen.getByRole('article').textContent).toContain('New words'))
+    expect(screen.getByRole('article').textContent).toContain('New words')
 
     fireEvent.click(screen.getByText('Request changes'))
     expect(screen.getByRole('textbox', { name: 'What must change?' })).toBeTruthy()
-    await waitFor(() => expect(screen.getByRole('article').textContent).toContain('**First**'))
+    expect(screen.getByRole('article').textContent).toContain('**First**')
     expect(screen.queryByText('Edit the text')).toBeNull()
   })
 
-  it('opens the post of each of two accounts that have one name', async () => {
-    vi.spyOn(api, 'callOperation').mockResolvedValue(['In the north', 'In the south'].map((text) => (
-      { call: 'facebook_pages.publish_post', account: 'Studio', values: { text, file: null }, fields: {} }
-    )))
-    renderPost()
+  it('opens each of two accounts that have one name', () => {
+    const accounts = ['caption', 'story'].map((text) => (
+      { service: 'facebook_pages', account: 'Studio', fields: { text } }
+    ))
+    renderPost(undefined, { ...POST, preview: { ...POST.preview!, accounts } })
 
-    expect((await screen.findByRole('article')).textContent).toContain('In the north')
+    expect(screen.getByRole('article').textContent).toContain('**First**')
     fireEvent.click(screen.getAllByRole('tab', { name: 'Facebook · Studio' })[1]!)
-    expect(screen.getByRole('article').textContent).toContain('In the south')
+    expect(screen.getByRole('article').textContent).toContain('Second')
   })
 
-  it('approves only after the question shows the posts', async () => {
-    let answer!: (posts: object[]) => void
-    vi.spyOn(api, 'callOperation').mockReturnValue(new Promise((resolve) => { answer = resolve }))
-    renderPost()
-    const approve = screen.getByText<HTMLButtonElement>('Approve')
-    expect(approve.disabled).toBe(true)
+  it('shows the whole question when the shell has no drawing of the service', () => {
+    const accounts = [{ service: 'whatsapp', account: 'Studio', fields: { text: 'caption' } }]
+    renderPost(undefined, { ...POST, preview: { ...POST.preview!, accounts } })
 
-    answer([])
-    expect(await screen.findByText('The whole question')).toBeTruthy()
-    expect(approve.disabled).toBe(false)
-  })
-
-  it('shows the whole question when the shell draws none of the calls', async () => {
-    vi.spyOn(api, 'callOperation').mockResolvedValue([
-      { call: 'facebook_pages.send_private_reply', account: 'Studio', values: { text: 'Hello' }, fields: {} },
-    ])
-    renderPost()
-
-    expect(await screen.findByText('The whole question')).toBeTruthy()
+    expect(screen.getByText('The whole question')).toBeTruthy()
     expect(screen.queryByRole('tab')).toBeNull()
     expect(screen.queryByText('Tue 5 Jan, 09:00')).toBeNull()
   })

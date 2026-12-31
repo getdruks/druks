@@ -267,6 +267,10 @@ class Service:
     # secret of an OAuth app. When Druks refuses an event, Settings → Connections asks
     # for it and for the secrets that no method owns.
     webhook_secret_stored_in: ClassVar[str | None] = None
+    # The inputs of the drawing that the shell has of an account of this service, such as
+    # a post, each with the types of field that can fill it. A field of a manifest file
+    # that holds accounts of the service names its fields for them in ``preview``.
+    preview_inputs: ClassVar[dict[str, tuple[str, ...]]] = {}
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)

@@ -4,8 +4,8 @@ import { api } from '../api/client'
 import type { ArtifactContent, Block, GateAnswer, InputRequest } from '../api/types'
 import { Blocks } from '../druksui/Blocks'
 import { HasExactTimesContext, PagesContext } from '../druksui/pages'
-import { Post, PostTabs } from '../druksui/PostTabs'
-import { usePosts } from '../druksui/posts'
+import { AccountDrawing, PreviewTabs } from '../druksui/PreviewTabs'
+import { PREVIEWS, useOpenPreview } from '../druksui/previews'
 import { Markdown } from './Markdown'
 import './RunControls.css'
 
@@ -118,25 +118,16 @@ export function InAppReview({
   const [isRequestingChanges, setIsRequestingChanges] = useState(false)
   const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // A request for changes shows the texts as the row holds them.
-  const { posts, current: openPost, open } = usePosts(
-    ask.account_calls,
-    isRequestingChanges ? {} : Object.fromEntries(drafts),
-  )
-  // The question waits for the posts, so its texts do not show twice for a moment.
-  const isWaitingForPosts = Boolean(ask.account_calls) && !posts
-  const isDrawn = Boolean(ask.account_calls) && posts?.length !== 0
-  // The open post shows these fields, and each other post shows the rest of the drawn ones.
-  const openNames = Object.values(openPost?.fields ?? {}).flat()
-  const drawnNames = (posts ?? []).flatMap(({ fields }) => Object.values(fields).flat())
-  let context = ask.context
-  if (isDrawn && ask.account_calls) {
-    // A field that no drawn post reads shows beside the posts, because the approval covers it.
-    const undrawn = Object.entries(ask.account_calls.field_contexts ?? {})
-      .filter(([name]) => !drawnNames.includes(name))
-      .flatMap(([, shown]) => shown)
-    context = [...(ask.account_calls.context ?? []), ...undrawn]
-  }
+  // The shell draws only the accounts of a service that it has a drawing of.
+  const previews = (ask.preview?.accounts ?? []).filter(({ service }) => PREVIEWS[service])
+  const { current: openPreview, open } = useOpenPreview(previews)
+  // A drawing shows the text that the person types. A request for changes shows the
+  // texts as the row holds them.
+  const drawnValues = { ...ask.preview?.values, ...(isRequestingChanges ? {} : Object.fromEntries(drafts)) }
+  // The open drawing shows these fields, and each other drawing shows the rest of the drawn ones.
+  const openNames = Object.values(openPreview?.fields ?? {})
+  const drawnNames = previews.flatMap(({ fields }) => Object.values(fields))
+  const context = openPreview ? ask.preview?.context : ask.context
   let critique = ''
   let blocks: Block[] = []
   if (typeof context === 'string') critique = context.trim()
@@ -229,16 +220,16 @@ export function InAppReview({
   )
   const details = (
     <>
-      {!isDrawn && content ? <div className="review-artifact">{content}</div> : content}
+      {!openPreview && content ? <div className="review-artifact">{content}</div> : content}
       {editableTexts.map((field) => {
         const { name, label, type, value } = field
-        const isPost = openNames.includes(name)
-        if (isPost ? isRequestingChanges : drawnNames.includes(name)) return null
+        const isDrawn = openNames.includes(name)
+        if (isDrawn ? isRequestingChanges : drawnNames.includes(name)) return null
         const isEditing = !isRequestingChanges && drafts.has(name)
         const labelId = `${formId}-text-${name}`
         const text = type === 'markdown' ? <Markdown source={value} /> : <p>{value}</p>
         return (
-          <div className="review-text" key={name} data-post={isPost || undefined}>
+          <div className="review-text" key={name} data-drawn={isDrawn || undefined}>
             <div className="review-text-label">
               <span id={labelId}>{label}</span>
               {!isRequestingChanges && (
@@ -254,11 +245,11 @@ export function InAppReview({
                     setDrafts(nextDrafts)
                   }}
                 >
-                  {isEditing ? 'Cancel' : isPost ? 'Edit the text' : 'Edit'}
+                  {isEditing ? 'Cancel' : isDrawn ? 'Edit the text' : 'Edit'}
                 </button>
               )}
             </div>
-            {!isPost && (isEditing ? textBox(field) : text)}
+            {!isDrawn && (isEditing ? textBox(field) : text)}
           </div>
         )
       })}
@@ -285,15 +276,14 @@ export function InAppReview({
           <Markdown source={critique} />
         </div>
       )}
-      {posts && openPost && (
-        <PostTabs posts={posts} current={openPost} onOpen={open} className="review-post">
-          <Post post={openPost} />
-          <div className="review-post-details">{details}</div>
+      {openPreview ? (
+        <PreviewTabs previews={previews} current={openPreview} onOpen={open} className="review-preview">
+          <AccountDrawing preview={openPreview} values={drawnValues} />
+          <div className="review-preview-details">{details}</div>
           {!isRequestingChanges &&
             editableTexts.filter(({ name }) => openNames.includes(name) && drafts.has(name)).map(textBox)}
-        </PostTabs>
-      )}
-      {posts && !openPost && details}
+        </PreviewTabs>
+      ) : details}
       {artifact && (
         <div className="review-artifact">
           <div className="review-artifact-title">{artifact.title}</div>
@@ -411,11 +401,7 @@ export function InAppReview({
             <button
               key={control.id}
               className={`review-btn review-btn-${control.id} druks-button ${variant}`}
-              // A person approves a post only after the question shows it.
-              disabled={
-                disabled || isPending || needsGuidance ||
-                (control.id === 'continue' && (hasEmptyDraft || isWaitingForPosts))
-              }
+              disabled={disabled || isPending || needsGuidance || (control.id === 'continue' && hasEmptyDraft)}
               title={needsGuidance ? 'add an answer or a note first' : undefined}
               onClick={() => {
                 if (opensNoteBox) setIsRequestingChanges(true)

@@ -54,13 +54,12 @@ class RecordPage(ui.Page):
 
 
 class AddPage(ui.Page):
-    """The add page of a record. With ``account_calls``, the shell draws what each call
-    for an account sends for the values of the form, such as the post on each account. It
-    holds ``operation``, the operation that gives what the calls send, ``arguments``, what
-    the operation takes beside the values, and ``calls``, each call as
-    ``<service>.<call>``."""
+    """The add page of a record. ``previews`` holds one entry for each field of the form
+    with ``preview``: ``service``, the service of its accounts, ``field``, its name, and
+    ``inputs``, the fields of the form that fill each input of the drawing. The shell draws
+    each account that the person picks, from the values of the form."""
 
-    account_calls: dict | None = pydantic.Field(None, exclude_if=lambda calls: not calls)
+    previews: list[dict] = pydantic.Field([], exclude_if=lambda previews: not previews)
 
 
 class ManifestInput(pydantic.BaseModel):

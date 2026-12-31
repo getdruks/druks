@@ -1,8 +1,10 @@
 import { httpUrl } from '../../lib/format'
-import type { PostProps } from '../posts'
+import type { PreviewProps } from '../previews'
 import { PostMedia, PostPreview } from './PostPreview'
+import { readPost } from './posts'
 
-export function FacebookPost({ account, text, file, cover }: PostProps) {
+export function FacebookPost({ account, values }: PreviewProps) {
+  const { text, file, cover } = readPost(values)
   return (
     <PostPreview
       network="Facebook"

@@ -75,7 +75,7 @@ from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import autocommit_session, bound_session, step_session
 from druks.events.models import Event
-from druks.exceptions import DruksError, PermissionDenied
+from druks.exceptions import PermissionDenied
 from druks.files import File
 from druks.files.exceptions import FileError
 from druks.files.models import FileRecord
@@ -99,7 +99,7 @@ from druks.webhooks import WebhookEvent
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
 
-from . import account_calls, actions, constants, pages, python_types, schemas, spec
+from . import actions, constants, pages, python_types, schemas, spec
 from .check import get_field_reads, is_cron
 from .contracts import ManifestOutput, StoredFile
 from .datastructures import NoBox
@@ -275,7 +275,6 @@ def declare_steps(
     ]
     column_names = {field.name for field in columns}
     approvals = {field.name: field for field in columns if field.type == "approval"}
-    calls = account_calls.list_account_calls(record, workflows, records) if approvals else []
     field_inputs = [entry for entry in workflow.inputs if entry.name in column_names]
     link_keys = {
         field.name: records[field.type].key_field.name for field in columns if field.type in records
@@ -473,7 +472,13 @@ def declare_steps(
             for name in workflow_step.ask
             if name not in editable_fields
         ]
-        asked[workflow_step.name] = other_values, editable_fields
+        # The asked fields whose accounts the shell draws, as ``spec.Field`` says.
+        previewed = [
+            field
+            for field in (record.fields if record else [])
+            if field.preview and field.name in workflow_step.ask
+        ]
+        asked[workflow_step.name] = other_values, editable_fields, previewed
         instruction = instructions.get(workflow_step.instruction)
         # The one read of ``uses``: each other place takes the Step file or the Workflow
         # file from here.
@@ -494,7 +499,6 @@ def declare_steps(
             record=record,
             columns=columns,
             asked_values=other_values,
-            calls=calls,
             editable_fields=editable_fields,
             link_keys=link_keys,
             records=records,
@@ -590,7 +594,7 @@ def declare_steps(
                     shown = {
                         name: read_value(name, given, set(link_keys)) for name in workflow_step.ask
                     }
-                    other_values, editable_fields = asked[workflow_step.name]
+                    other_values, editable_fields, previewed = asked[workflow_step.name]
                     # A run that parked before a checkpoint kept the names has none, and
                     # shows the IDs.
                     accounts = given.get("accounts", {})
@@ -630,32 +634,47 @@ def declare_steps(
                         request["covered_values"] = record.get_covered_values(
                             approvals[workflow_step.approves], shown
                         )
-                        # A run that parked before a checkpoint kept the ID has none.
-                        if row_id := given.get("row_id"):
-                            sent = {
-                                name
-                                for call in calls
-                                for names in call["fields"].values()
-                                for name in names
-                            }
-                            # A post shows the fields that its call reads. The shell
-                            # shows a field beside the posts when it draws no post that
-                            # reads the field, such as the text of a network that the
-                            # row has no account of.
-                            details = []
-                            field_contexts = {}
-                            for each in other_values:
-                                if each[0] not in sent:
-                                    details.append(each)
-                                elif shown_field := get_asked([each], shown, records, accounts)[1]:
-                                    field_contexts[each[0]] = shown_field
-                            _, context = get_asked(details, shown, records, accounts)
-                            request["account_calls"] = {
-                                "operation": actions.get_record_operation("preview", record),
-                                "arguments": {"row_id": row_id},
-                                "context": to_jsonable_python(context, by_alias=True),
-                                "field_contexts": to_jsonable_python(field_contexts, by_alias=True),
-                            }
+                    # The shell draws each account of a field with ``preview``. A drawing
+                    # shows the first field of each input that has a value.
+                    drawn_accounts = []
+                    drawn_values = {}
+                    for field in previewed:
+                        held = shown[field.name]
+                        if not is_empty(held):
+                            fields = {}
+                            for part, names in field.preview.items():
+                                values = {
+                                    name: read_value(name, given, set(link_keys)) for name in names
+                                }
+                                filled = [name for name in names if not is_empty(values[name])]
+                                if filled:
+                                    fields[part] = filled[0]
+                                    drawn_values[filled[0]] = values[filled[0]]
+                            account_names = accounts.get(field.type, {})
+                            drawn_accounts += [
+                                {
+                                    "service": field.type,
+                                    # An account that the install no longer has shows its ID.
+                                    "account": account_names.get(account) or account,
+                                    "fields": fields,
+                                }
+                                for account in (held if field.many else [held])
+                            ]
+                    if drawn_accounts:
+                        # The drawings show these values, so the context beside them holds
+                        # only the other values of the question.
+                        details = [each for each in other_values if each[0] not in drawn_values]
+                        _, context = get_asked(details, shown, records, accounts)
+                        for name in file_names & set(drawn_values):
+                            drawn_values[name] = ui.FileSummary.model_validate(drawn_values[name])
+                        request["preview"] = to_jsonable_python(
+                            {
+                                "accounts": drawn_accounts,
+                                "values": drawn_values,
+                                "context": context,
+                            },
+                            by_alias=True,
+                        )
                     gate = AskReply
                     if workflow_step.request_changes:
                         gate = druks.workflows.AskReplyWithNote
@@ -845,7 +864,6 @@ def declare_step(
     record: spec.Record | None,
     columns: list[spec.Field],
     asked_values: list[tuple[str, spec.Entry]],
-    calls: list[dict],
     editable_fields: dict[str, spec.Field],
     link_keys: dict[str, str],
     records: dict[str, spec.Record],
@@ -928,9 +946,7 @@ def declare_step(
     output after the answer, so its template reads the answer as ``workflow.<name>``.
 
     A step with ``ask`` has the method ``step.<name>.read``. The body asks the person
-    with what the method returns. With ``approves``, the read fails the run when a call
-    for an account of the row cannot send what the row holds, as
-    ``account_calls.check_account_calls`` says. ``step.<name>.write`` saves the
+    with what the method returns. With ``approves``, ``step.<name>.write`` saves the
     approval of those values after Approve, with each text that the person changed.
 
     A step with ``uses`` runs ``step_file``, its Step file, as a step with the ``run`` or
@@ -1167,16 +1183,6 @@ def declare_step(
                     slug: await services[slug].list_granted_accounts()
                     for slug in sorted(asked_types & set(services))
                 }
-                if workflow_step.approves and calls:
-                    # The shell reads what each call sends for this row.
-                    given["row_id"] = (await self.subject).id
-        if given and workflow_step.approves and calls:
-            try:
-                await account_calls.check_account_calls(calls, given["record"])
-            except DruksError as error:
-                raise FatalError(
-                    f"The step '{workflow_step.name}' cannot ask for approval. {error}"
-                ) from error
         return given
 
     async def is_true(key: str, text: str, given: dict) -> bool:

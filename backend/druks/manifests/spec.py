@@ -314,7 +314,12 @@ class Field(Entry):
     that Druks counts over rows when it reads, and that no table holds. The key gives the
     path to the rows or to the number of each row. ``where`` keeps the rows that match,
     and ``days`` the rows that Druks added in the last days of that number. The
-    ``fields`` of the app are counted fields too."""
+    ``fields`` of the app are counted fields too.
+
+    A field that holds accounts of a service can have ``preview``. The shell then draws
+    each account as the service shows it, such as a post. ``preview`` names the fields of
+    the record that fill each input of the drawing, as ``Service.preview_inputs`` lists
+    them. The first of these fields with a value fills the input."""
 
     key: bool = False
     title: bool = False
@@ -322,6 +327,7 @@ class Field(Entry):
     is_image: bool = pydantic.Field(False, alias="image")
     editable: bool = False
     covers: list[Slug] = pydantic.Field([], alias="of")
+    preview: dict[Slug, Annotated[list[Slug], pydantic.Field(min_length=1)]] = {}
     count: str = pydantic.Field("", min_length=1)
     sum: str = pydantic.Field("", min_length=1)
     max: str = pydantic.Field("", min_length=1)
