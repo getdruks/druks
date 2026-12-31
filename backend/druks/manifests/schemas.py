@@ -8,6 +8,8 @@ from druks.apps.schemas import Operation
 from druks.durable.enums import RunState
 from druks.schemas import Schema
 
+from .enums import FileState
+
 
 class RowTitle(ui.TextValue):
     """The cell that names a row in its list. ``description_link`` opens the row that the
@@ -112,11 +114,12 @@ class WorkflowRun(Schema):
 
 class WorkflowRow(Schema):
     """A workflow of the Workflows page. ``manifest`` is its Workflow file as the check read
-    it, with the keys of the file. ``state`` is the state of ``folder.list_files``.
-    ``question`` is the run that waits for the answer of the caller."""
+    it, with the keys of the file. ``problems`` says why Druks refuses the file. ``question``
+    is the run that waits for the answer of the caller."""
 
     file: str | None
-    state: str
+    state: FileState
+    problems: list[str]
     manifest: dict
     schedule: str | None
     is_paused: bool
@@ -224,6 +227,8 @@ class WorkflowFile(Schema):
     """A file of the manifests folder, or the file of a watcher that comes with a service.
     ``kind`` and ``name`` are ``None`` when the text does not give them."""
 
+    model_config = pydantic.ConfigDict(from_attributes=True)
+
     text: str
     kind: str | None
     name: str | None
@@ -295,12 +300,12 @@ class WatcherPoll(Schema):
 
 
 class WatcherRow(WorkflowWatcher):
-    """A watcher of the Watchers page. ``state`` has the meaning that it has in
-    ``folder.list_files``. Druks loads a watcher when something takes its event, so a
-    ``new`` one with no targets does not run. Druks polls a ``removed`` one until its
-    next start."""
+    """A watcher of the Watchers page. ``problems`` says why Druks refuses its file. Druks
+    loads a watcher when something takes its event, so a ``new`` one with no targets does
+    not run. Druks polls a ``removed`` one until its next start."""
 
-    state: Literal["loaded", "new", "removed"]
+    state: FileState
+    problems: list[str]
     label: str
     service: str
     schedule: str

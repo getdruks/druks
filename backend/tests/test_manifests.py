@@ -515,8 +515,8 @@ def fields(manifest):
         (
             "mailgun.yaml",
             lambda manifest: manifest.update(kind="Skill"),
-            "",
-            "'kind'",
+            "kind",
+            "Write App, Workflow, Step, Service or Watcher.",
         ),
         (
             "peer-tracker.yaml",
@@ -4497,8 +4497,7 @@ def test_the_check_refuses_a_key_that_a_file_has_twice(tmp_path):
     with pytest.raises(ManifestError) as refused:
         check_manifests([path])
 
-    assert str(refused.value).startswith(f"{path}: The key 'host' is here twice.")
-    assert "line 9" in str(refused.value)
+    assert str(refused.value) == f"{path}: line 9: The key 'host' is here twice. Keep one of them."
 
 
 def test_the_check_reports_every_refusal_of_every_file(tmp_path):

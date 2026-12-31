@@ -1,8 +1,6 @@
-import asyncio
 import bisect
 import contextlib
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pydantic
@@ -25,16 +23,22 @@ from druks.settings import get_settings
 from druks.user_settings.models import SettingsOverride
 from druks.workflows import Workflow
 
-from . import actions, constants, events, folder, pages, schemas, spec, workflow_map
+from . import actions, constants, pages, schemas, spec, workflow_map
+from .enums import FileState
+from .folder import ManifestFile
 
 
-async def list_files(account: Account) -> list[dict]:
-    """Each file of ``folder.list_files`` for an admin, and for another account each workflow
-    that it can start."""
+async def list_files(account: Account) -> list[ManifestFile]:
+    """Each Workflow file that an admin can see: each one that Druks can read, and each
+    workflow that this process runs. For another account, each workflow that it can start,
+    with no file."""
     if account.is_admin:
-        return await asyncio.to_thread(folder.list_files)
+        files = await ManifestFile.check_all()
+        return [file for file in files if file.kind == "Workflow" and file.shown_manifest]
     return [
-        {"file": None, "workflow": manifest, "state": "loaded"}
+        ManifestFile(
+            kind=manifest.kind, name=manifest.name, loaded=manifest, state=FileState.LOADED
+        )
         for _, manifest in actions.list_workflow_files()
     ]
 
@@ -49,44 +53,18 @@ def list_names_with_page(account: Account) -> set[str]:
     }
 
 
-async def list_files_to_fix(session: AsyncSession, account: Account) -> list[dict]:
-    """Each file of the folder that an admin has to look at: an invalid file with its
-    problems, the file of a watcher whose event nothing takes, and an Agent file with a
-    problem."""
-    manifests, problems = await asyncio.to_thread(folder.read_folder)
-    identities = await asyncio.to_thread(folder.get_identities, problems)
-    files = [
-        {
-            "file": file,
-            "kind": kind,
-            "title": spec.make_label(name or file.removesuffix(".yaml")),
-            "problems": problems[file],
-        }
-        for file, (kind, name) in identities.items()
-    ]
-    if any(
-        part.kind == "Watcher" and not Path(file).is_absolute() for file, part in manifests.items()
-    ):
+async def list_files_to_fix(session: AsyncSession, account: Account) -> list[ManifestFile]:
+    """Each file of the folder that an admin has to look at: a file with a problem, and the
+    file of a watcher whose event nothing takes."""
+    files = await ManifestFile.check_all()
+    idle = set()
+    if any(file.kind == "Watcher" and file.file_name for file in files):
         parts = await workflow_map.get_workflow_map(session, account)
-        files.extend(
-            {"file": part.file, "kind": "Watcher", "title": part.title, "problems": []}
-            for part in parts.values()
-            # A file with a problem is in the list already.
-            if part.is_idle and not part.problems
-        )
-    files = [{**file, "at": folder.get_changed_at(file["file"])} for file in files]
-    agent_problems = await Agent.list_file_problems(session)
-    files.extend(
-        {
-            "file": file,
-            "kind": "Agent",
-            "title": spec.make_label(file.removesuffix(".md")),
-            "problems": file_problems,
-            "at": datetime.fromtimestamp(folder.get_agent_file(file).lstat().st_mtime, UTC),
-        }
-        for file, file_problems in agent_problems.items()
-    )
-    return files
+        idle = {part.file for part in parts.values() if part.is_idle}
+    to_fix = [
+        file for file in files if file.file_name and (file.problems or file.file_name in idle)
+    ]
+    return to_fix + await Agent.list_files_to_fix(session)
 
 
 # The runs that a workflow's page lists at once.
@@ -94,12 +72,11 @@ RUNS_PAGE = 10
 
 
 async def list_rows(
-    session: AsyncSession, account: Account, files: list[dict]
+    session: AsyncSession, account: Account, files: list[ManifestFile]
 ) -> list[schemas.WorkflowRow]:
-    """The row of each of ``files`` that names a workflow, with the ``RUNS_PAGE`` newest runs
-    that ``account`` may see. A workflow that Druks does not run yet has the schedule of its
-    file."""
-    manifests = [file["workflow"] for file in files]
+    """The row of each of ``files``, with the ``RUNS_PAGE`` newest runs that ``account`` may
+    see. A workflow that Druks does not run yet has the schedule of its file."""
+    manifests = [file.shown_manifest for file in files]
     names = [manifest.name for manifest in manifests]
     runs = await Run.list_latest_for_workflows(session, names, account, limit=RUNS_PAGE)
     reconnects = await list_reconnects(session, account, manifests, runs)
@@ -113,7 +90,7 @@ async def list_rows(
     agents = {agent.slug: agent.name for agent in await Agent.list_for_account(session, account)}
     rows = []
     for file in files:
-        manifest = file["workflow"]
+        manifest = file.shown_manifest
         loaded = registry.get_workflow(manifest.name)
         if source := manifest.agent_source:
             agent = f"From {source}"
@@ -127,8 +104,9 @@ async def list_rows(
         rows.append(
             schemas.WorkflowRow.model_validate(
                 {
-                    "file": file["file"],
-                    "state": file["state"],
+                    "file": file.file_name,
+                    "state": file.state,
+                    "problems": file.problems,
                     "manifest": manifest.model_dump(by_alias=True, exclude_defaults=True),
                     "schedule": schedule,
                     "is_paused": is_paused,
@@ -173,12 +151,13 @@ async def list_reconnects(
     return reconnects
 
 
-async def get_file(account: Account, name: str) -> dict:
-    """The file of ``list_files`` that names the workflow ``name``."""
-    for file in await list_files(account):
-        if file["workflow"].name == name:
-            return file
-    raise ObjectNotFound("workflow", {"name": name})
+async def get_file(account: Account, name: str) -> ManifestFile:
+    """The file of ``list_files`` that names the workflow ``name``. When two files name it,
+    the one with a problem, because that is the file to change."""
+    files = [file for file in await list_files(account) if file.name == name]
+    if not files:
+        raise ObjectNotFound("workflow", {"name": name})
+    return next((file for file in files if file.problems), files[0])
 
 
 async def list_runs_before(
@@ -225,7 +204,7 @@ async def get_runs(
     session: AsyncSession, account: Account, name: str, before: str
 ) -> schemas.WorkflowRunPage:
     """The page of the runs of the workflow ``name`` that came before the run ``before``."""
-    manifest = (await get_file(account, name))["workflow"]
+    manifest = (await get_file(account, name)).shown_manifest
     found = await list_runs_before(session, account, name, before, RUNS_PAGE + 1)
     runs = [schemas.WorkflowRun.model_validate(run) for run in found[:RUNS_PAGE]]
     return schemas.WorkflowRunPage(
@@ -240,13 +219,12 @@ async def get_workflow(
 ) -> schemas.WorkflowDetail:
     """The workflow ``name`` of ``list_files``."""
     file = await get_file(account, name)
-    manifest = file["workflow"]
-    is_loaded = bool(registry.get_workflow(name))
+    manifest = file.shown_manifest
     [row] = await list_rows(session, account, [file])
     start = None
     operations = []
     sign_in_services = registry.service_registry.list_sign_in_services()
-    if is_loaded and manifest.runs.on_demand:
+    if file.loaded and manifest.runs.on_demand:
         # A Workflow file has no app, so it has no module and no records.
         entries = actions.list_start_entries(manifest, records={})
         if pages.holds_rows_in_a_row(entries):
@@ -281,12 +259,9 @@ async def get_workflow(
     if len(row.runs) == RUNS_PAGE:
         older = await list_runs_before(session, account, name, row.runs[-1].id, 1)
         next_cursor = row.runs[-1].id if older else None
-    changed_at = None
-    if file["file"]:
-        changed_at = folder.get_changed_at(file["file"])
     next_runs = []
     # Druks runs no schedule of a file that it has not loaded.
-    if row.schedule and is_loaded and not row.is_paused:
+    if row.schedule and file.loaded and not row.is_paused:
         next_runs = list_next_runs(row.schedule)
     return schemas.WorkflowDetail(
         **dict(row),
@@ -301,8 +276,8 @@ async def get_workflow(
         last_inputs=last_inputs,
         **await get_run_details(session, manifest, row.runs),
         next_cursor=next_cursor,
-        step_files=await asyncio.to_thread(folder.list_step_files, manifest),
-        changed_at=changed_at,
+        step_files=await file.list_step_files(),
+        changed_at=file.changed_at,
         next_runs=next_runs,
         timezone=get_settings().timezone,
     )
@@ -366,25 +341,13 @@ async def list_latest_polls(
     }
 
 
-async def list_watchers(
-    session: AsyncSession, manifests: dict[str, spec.Manifest]
-) -> list[schemas.WatcherRow]:
-    """Each watcher of ``manifests``, and each watcher that Druks polls until its next
-    start although ``manifests`` has it no more, so that an admin can pause it."""
-    installed = await events.list_events(session, manifests)
-    targets = workflow_map.list_event_targets(manifests)
-    loaded = {
-        workflow.kind: workflow for workflow in registry.workflow_registry.all() if workflow.watcher
-    }
-    names = {choice.watcher.name for choice in installed.values() if choice.watcher}
-    removed = {name: workflow.watcher for name, workflow in loaded.items() if name not in names}
-    previous = await events.list_events(session, removed)
-    polled = [
-        (event, choice)
-        for event, choice in [*installed.items(), *previous.items()]
-        if choice.watcher
-    ]
-    polls = await list_latest_polls(session, list(loaded))
+async def list_watchers(session: AsyncSession) -> list[schemas.WatcherRow]:
+    """Each watcher of the folder and of the services, and each watcher that Druks polls until
+    its next start although it has no file now, so that an admin can pause it."""
+    files = await ManifestFile.check_all()
+    targets = workflow_map.list_event_targets(files)
+    loaded = [file.name for file in files if file.kind == "Watcher" and file.loaded]
+    polls = await list_latest_polls(session, loaded)
     keys = [
         f"workflow:{name}:{field}" for name in loaded for field in ("schedule", "schedule_enabled")
     ]
@@ -395,33 +358,38 @@ async def list_watchers(
     )
     authors = {setting: username for setting, username in settings}
     overrides = {setting.key: setting for setting in authors}
+    services = {service.slug: service for service in registry.service_registry.declared()}
 
     rows = []
-    for event, choice in polled:
-        name = choice.watcher.name
+    for file in files:
+        # The file says what the watcher polls after the next start. A file that Druks cannot
+        # read says nothing, so its row shows the watcher that Druks polls now.
+        manifest = file.manifest or file.loaded
+        if not manifest or manifest.kind != "Watcher":
+            continue
+        event = manifest.emits.name
+        service = services.get(manifest.watches)
         row = {
-            "name": name,
-            "file": choice.watcher.file,
-            "state": "new",
-            "label": choice.label or event,
-            "service": choice.service,
-            "schedule": choice.schedule,
+            "name": file.name,
+            "file": file.file_name,
+            "state": file.state,
+            "problems": file.problems,
+            "label": manifest.emits.label or event,
+            "service": service.title if service else spec.make_label(manifest.watches),
+            "schedule": manifest.runs.on_schedule,
             "targets": targets.get(event, []),
-            "latest_poll": polls.get(name),
+            "latest_poll": polls.get(file.name),
         }
-        if workflow := loaded.get(name):
-            row["state"] = "loaded"
+        if file.loaded:
+            workflow = registry.get_workflow(file.name)
             row["schedule"] = await workflow.get_schedule(session, overrides=overrides)
             if await workflow.has_enabled_schedule(session, overrides=overrides):
                 row["next_poll_at"] = next(iter(list_next_runs(row["schedule"], limit=1)), None)
             else:
-                pause = overrides[f"workflow:{name}:schedule_enabled"]
+                pause = overrides[f"workflow:{file.name}:schedule_enabled"]
                 row["is_paused"] = True
                 row["paused_by"] = authors[pause]
                 row["paused_at"] = pause.updated_at
-        if name in removed:
-            row["state"] = "removed"
-            row["file"] = None
         rows.append(schemas.WatcherRow.model_validate(row))
     return rows
 

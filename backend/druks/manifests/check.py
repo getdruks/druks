@@ -36,30 +36,55 @@ from .exceptions import ManifestError
 from .python_types import IS_UNCHANGED, value_type
 
 
+def read_file(path: Path) -> str:
+    """The text of the file at ``path``, with its own line ends."""
+    try:
+        return path.read_bytes().decode()
+    except OSError as error:
+        raise ManifestError(error.strerror) from error
+    except UnicodeDecodeError as error:
+        raise ManifestError("The file is not UTF-8 text. Save it as UTF-8.") from error
+
+
+def parse_file(path: Path, text: str) -> spec.Manifest:
+    """What the manifest file at ``path`` declares in ``text``. Raise ``ManifestError`` with
+    one line for each problem of the file by itself."""
+    text = text.replace("\r\n", "\n")
+    is_agent = path.suffix == ".md"
+    try:
+        if is_agent:
+            return parse_agent(text)
+        return spec.MANIFEST.validate_python(yaml.load(text, Loader=UniqueKeyLoader))
+    except pydantic.ValidationError as error:
+        refusals = list_shape_refusals(error, starts_with_kind=not is_agent)
+        raise ManifestError("\n".join(refusals)) from error
+    except RecursionError as error:
+        raise ManifestError(
+            "The file holds too many values inside each other. Write it with fewer levels."
+        ) from error
+    except yaml.MarkedYAMLError as error:
+        raise ManifestError(f"line {error.problem_mark.line + 1}: {error.problem}") from error
+    # YAML raises a plain ValueError for a date that does not exist, such as 2026-13-01.
+    except (yaml.YAMLError, ValueError) as error:
+        reason = " ".join(str(error).split())
+        raise ManifestError(reason.replace(' in "<unicode string>",', " at")) from error
+
+
 def parse_agent(text: str) -> spec.Agent:
     """The agent that the text of an Agent file declares. The keys are above the second
     line of three hyphens, and the instructions are all the text below it."""
     frontmatter, end, instructions = (text + "\n").partition("\n---\n")
-    if text.startswith("---\n") and end:
-        try:
-            fields = yaml.load(frontmatter, Loader=UniqueKeyLoader)
-            match fields:
-                case {"instructions": _}:
-                    raise ManifestError(
-                        "Write the instructions below the second line of three hyphens."
-                    )
-                case dict():
-                    fields["instructions"] = instructions.removeprefix("\n").rstrip("\n")
-            return spec.Agent.model_validate(fields)
-        except pydantic.ValidationError as error:
-            refusals = list_shape_refusals(error, starts_with_kind=False)
-            raise ManifestError("\n".join(refusals)) from error
-        except RecursionError as error:
-            raise ManifestError("The file has too many levels.") from error
-        # YAML raises a plain ValueError for a date that does not exist, such as 2026-13-01.
-        except (yaml.YAMLError, ValueError) as error:
-            raise ManifestError(" ".join(str(error).split())) from error
-    raise ManifestError("Start and end the keys of the Agent file with a line of three hyphens.")
+    if not (text.startswith("---\n") and end):
+        raise ManifestError(
+            "Start and end the keys of the Agent file with a line of three hyphens."
+        )
+    fields = yaml.load(frontmatter, Loader=UniqueKeyLoader)
+    match fields:
+        case {"instructions": _}:
+            raise ManifestError("Write the instructions below the second line of three hyphens.")
+        case dict():
+            fields["instructions"] = instructions.removeprefix("\n").rstrip("\n")
+    return spec.Agent.model_validate(fields)
 
 
 def list_agents_of_two_files(manifests: dict[str, spec.Agent]) -> dict[str, str]:
@@ -3565,6 +3590,8 @@ def list_shape_refusals(
                 f"The format has no key '{refusal['loc'][-1]}' here. Remove the key, or "
                 "correct its name."
             )
+        if starts_with_kind and not refusal["loc"]:
+            reason = "kind: Write App, Workflow, Step, Service or Watcher."
         refusals.append(": ".join(filter(None, [key, reason])))
     return refusals
 
@@ -3590,27 +3617,14 @@ def check_manifests(
     agents = {}
     for path in [*installed, *paths]:
         try:
-            if path.suffix == ".md":
-                agents[path] = parse_agent(path.read_text(encoding="utf-8"))
-                continue
-            manifests[path] = spec.MANIFEST.validate_python(
-                yaml.load(path.read_text(), Loader=UniqueKeyLoader)
-            )
+            manifest = parse_file(path, read_file(path))
         except ManifestError as error:
             refusals.extend(f"{path}: {line}" for line in str(error).splitlines())
-        except OSError as error:
-            refusals.append(f"{path}: {error.strerror}")
-        except UnicodeDecodeError:
-            refusals.append(f"{path}: The file is not UTF-8 text. Save it as UTF-8.")
-        except RecursionError:
-            refusals.append(
-                f"{path}: The file holds too many values inside each other. Write it with "
-                "fewer levels."
-            )
-        except yaml.YAMLError as error:
-            refusals.append(f"{path}: {' '.join(str(error).split())}")
-        except pydantic.ValidationError as error:
-            refusals.extend(f"{path}: {refusal}" for refusal in list_shape_refusals(error))
+            continue
+        if path.suffix == ".md":
+            agents[path] = manifest
+        else:
+            manifests[path] = manifest
     agents_by_file = {str(path): agent for path, agent in agents.items()}
     refusals.extend(
         f"{file}: {refusal}" for file, refusal in list_agents_of_two_files(agents_by_file).items()

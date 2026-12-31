@@ -85,6 +85,26 @@ run: |
   async def poll(mailgun, position):
       return position, []
 """
+READ_MAIL = """\
+apiVersion: druks/v1
+kind: Workflow
+name: read-new-mail
+inputs: [{name: account, type: gmail}]
+runs: {onEvent: {gmail.email_received: {}}}
+steps: [{name: read, run: "true"}]
+"""
+LOCAL_MAIL = """\
+apiVersion: druks/v1
+kind: Watcher
+name: local-inbox-arrivals
+watches: gmail
+access: [gmail.read]
+runs: {onSchedule: "0 * * * *"}
+emits: {name: gmail.email_received}
+run: |
+  async def poll(gmail, position):
+      return position, []
+"""
 # The example of the docs of Gmail: the mail that gets the label Billing.
 BILLING = """\
 apiVersion: druks/v1
@@ -195,21 +215,97 @@ async def test_an_admin_sees_each_workflow_of_the_folder_with_its_state(manifest
     ]
 
 
-async def test_an_invalid_file_keeps_the_workflow_that_druks_runs(manifests, druks_db):
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (SCAN.replace("steps:", "stops:"), "stops: The format has no key 'stops' here."),
+        (f"{SCAN}when: 2026-13-01\n", "month must be in 1..12"),
+        ("steps: [\n", "line 2: "),
+        ("", "kind: Write App, Workflow, Step, Service or Watcher."),
+    ],
+)
+async def test_an_invalid_file_keeps_the_workflow_that_druks_runs(
+    manifests, druks_db, text, problem
+):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
-    (manifests / "scan.yaml").write_text(SCAN)
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN)
     loader.load_installed_apps()
-    (manifests / "scan.yaml").write_text(SCAN.replace("steps:", "stops:"))
+    (manifests / "osv-scan-deps.yaml").write_text(text)
 
     async with read_page_as(admin) as client:
         listed = (await client.get("/api/workflows")).json()
 
     [row] = listed["workflows"]
     assert (row["file"], row["state"], row["manifest"]["name"]) == (
-        "scan.yaml",
-        "invalid",
+        "osv-scan-deps.yaml",
+        "changed",
         "osv-scan-deps",
     )
+    assert any(line.startswith(problem) for line in row["problems"])
+
+
+async def test_a_file_that_names_no_file_has_a_problem_when_druks_can_read_each_file(
+    manifests, druks_db, tmp_path
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    api = header_app(tmp_path)
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN)
+    (manifests / "nightly-sweep-repos.yaml").write_text(SWEEP)
+    step = manifests / "say-hello-once.yaml"
+    step.write_text(HELLO)
+    loader.load_installed_apps()
+    (manifests / "weekly-sweep-repos.yaml").write_text(SWEEP.replace("nightly", "weekly"))
+
+    async with asgi_client(api) as client:
+
+        async def list_rows():
+            rows = (await client.get("/api/workflows", headers=ADMIN)).json()["workflows"]
+            return [(row["file"], row["state"], len(row["problems"])) for row in rows]
+
+        step.unlink()
+        refused = await list_rows()
+        pages = [
+            (await client.get(f"/api/workflows/{name}", headers=ADMIN)).json()
+            for name in ("nightly-sweep-repos", "weekly-sweep-repos")
+        ]
+        step.write_bytes(HELLO.encode("utf-16"))
+        unread = await list_rows()
+        updates = (await client.get("/api/inbox/updates", headers=ADMIN)).json()
+        opened = await client.get(f"/api/workflows/files/{step.name}", headers=ADMIN)
+
+    assert refused == [
+        ("nightly-sweep-repos.yaml", "loaded", 1),
+        ("osv-scan-deps.yaml", "loaded", 0),
+        ("weekly-sweep-repos.yaml", "new", 1),
+    ]
+    for page in pages:
+        assert page["problems"][0].startswith("steps.0.uses: 'say-hello-once' names no Step file")
+    # Druks runs the first one, and not the second one.
+    assert [len(page["nextRuns"]) for page in pages] == [3, 0]
+    assert unread == [
+        ("nightly-sweep-repos.yaml", "loaded", 0),
+        ("osv-scan-deps.yaml", "loaded", 0),
+        ("weekly-sweep-repos.yaml", "new", 0),
+    ]
+    reason = "The file is not UTF-8 text. Save it as UTF-8."
+    assert [(item["file"], item["problems"]) for item in updates] == [(step.name, [reason])]
+    assert (opened.status_code, opened.json()["detail"]) == (422, reason)
+
+
+async def test_the_page_of_a_name_that_two_files_give_opens_the_file_with_the_problem(
+    manifests, druks_db
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN)
+    loader.load_installed_apps()
+    (manifests / "osv-scan-deps-copy.yaml").write_text(SCAN)
+
+    async with read_page_as(admin) as client:
+        listed = (await client.get("/api/workflows")).json()["workflows"]
+        page = (await client.get("/api/workflows/osv-scan-deps")).json()
+
+    [refused] = [row["file"] for row in listed if row["problems"]]
+    assert (len(listed), page["file"]) == (2, refused)
 
 
 async def test_updates_show_each_problem_until_the_file_is_valid(manifests, tmp_path, druks_db):
@@ -349,31 +445,11 @@ async def test_a_local_watcher_replaces_the_watcher_of_the_service_for_the_same_
     for module in ("druks.services.gmail", "druks.services.gmail.services"):
         monkeypatch.delitem(sys.modules, module, raising=False)
     loader.register_enabled_services({"gmail"})
-    (manifests / "mail.yaml").write_text(
-        """apiVersion: druks/v1
-kind: Workflow
-name: read-new-mail
-inputs: [{name: account, type: gmail}]
-runs: {onEvent: {gmail.email_received: {}}}
-steps: [{name: read, run: "true"}]
-"""
-    )
+    (manifests / "mail.yaml").write_text(READ_MAIL)
     async with read_page_as(admin) as client:
         parts = (await client.get("/api/workflows/map")).json()
         assert not parts["Watcher:gmail-new-emails"]["file"]
-        (manifests / "local.yaml").write_text(
-            """apiVersion: druks/v1
-kind: Watcher
-name: local-inbox-arrivals
-watches: gmail
-access: [gmail.read]
-runs: {onSchedule: "0 * * * *"}
-emits: {name: gmail.email_received}
-run: |
-  async def poll(gmail, position):
-      return position, []
-"""
-        )
+        (manifests / "local.yaml").write_text(LOCAL_MAIL)
         events = (await client.get("/api/workflows/events")).json()
         parts = (await client.get("/api/workflows/map")).json()
 
@@ -385,6 +461,28 @@ run: |
     }
     assert "Watcher:gmail-new-emails" not in parts
     assert parts["Watcher:local-inbox-arrivals"]["file"] == "local.yaml"
+
+
+@pytest.mark.parametrize("name", ["gmail-new-emails", "local-inbox-arrivals"])
+async def test_a_broken_copy_of_a_watcher_keeps_the_place_of_the_watcher(
+    manifests, declared_services, druks_db, monkeypatch, tmp_path, name
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    api = header_app(tmp_path, services={"gmail": {"enabled": True}})
+    (manifests / "mail.yaml").write_text(READ_MAIL)
+    copy = manifests / "local.yaml"
+    copy.write_text(LOCAL_MAIL.replace("local-inbox-arrivals", name))
+    loader.load_installed_apps()
+    copy.write_text(copy.read_text().replace("emits:", "emit:"))
+
+    async with asgi_client(api) as client:
+        rows = (await client.get("/api/workflows/watchers", headers=ADMIN)).json()
+
+    [row] = [row for row in rows if row["service"] == "Gmail"]
+    assert (row["name"], row["file"], row["state"]) == (name, "local.yaml", "changed")
+    assert row["problems"]
 
 
 async def seed_tick(session, kind, position, *polls):
@@ -526,6 +624,12 @@ async def test_only_admins_pause_and_resume_a_watcher_and_see_who_paused_it(
         assert active["targets"] == [
             {"kind": "Workflow", "name": "notify-the-sender", "label": None}
         ]
+
+        (manifests / "watch.yaml").write_text(BOUNCES.replace("onSchedule", "onTime"))
+        rows = (await client.get("/api/workflows/watchers", headers=ADMIN)).json()
+        refused = next(row for row in rows if row["name"] == kind)
+        assert (refused["state"], refused["file"]) == ("changed", "watch.yaml")
+        assert refused["problems"] and refused["nextPollAt"]
 
         # Druks polls until its next start, so an admin can still pause the watcher.
         (manifests / "watch.yaml").unlink()
@@ -1325,8 +1429,17 @@ async def test_a_save_refuses_a_file_of_another_kind(manifests, druks_db, tmp_pa
             assert file.read_text() == text
             file.unlink()
         refused = await client.post("/api/workflows/files", json={"text": MAILGUN}, headers=ADMIN)
-    assert refused.status_code == 422
-    assert list(manifests.iterdir()) == []
+        assert refused.status_code == 422
+        assert list(manifests.iterdir()) == []
+        # Nothing says the kind of a file that is no text.
+        content = f"# Caf\xe9\n{MAILGUN}".encode("latin-1")
+        file.write_bytes(content)
+        answers = [
+            await save_file(client, "read-only.yaml", SCAN),
+            await client.delete(address, headers=ADMIN),
+        ]
+    assert [answer.status_code for answer in answers] == [422, 422]
+    assert file.read_bytes() == content
 
 
 async def test_a_save_of_a_new_workflow_replaces_no_file_of_the_folder(
@@ -1368,14 +1481,25 @@ async def test_a_save_of_an_edit_replaces_the_file_and_keeps_its_name(
     assert {path.name: path.read_text() for path in manifests.iterdir()} == {"scan.yaml": edited}
 
 
-async def test_a_remove_takes_the_file_unless_another_file_names_it(manifests, druks_db, tmp_path):
+@pytest.mark.parametrize(
+    "text",
+    [
+        # The file has another problem already: Druks cannot read the other file that it names.
+        SWEEP + "  - {name: half, uses: half-a-file}\n",
+        SWEEP.replace("steps:", "stops:"),
+    ],
+)
+async def test_a_remove_takes_the_file_unless_another_file_names_it(
+    manifests, druks_db, tmp_path, text
+):
     await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "half-a-file.yaml").write_text("kind: Workflow\nname: half-a-file\n")
     (manifests / "say-hello-once.yaml").write_text(
         HELLO.replace("Step", "Workflow").replace(
             "run: echo hello", 'steps:\n  - {name: hello, run: "true"}'
         )
     )
-    (manifests / "nightly-sweep-repos.yaml").write_text(SWEEP)
+    (manifests / "nightly-sweep-repos.yaml").write_text(text)
 
     async with asgi_client(header_app(tmp_path)) as client:
         refused = await client.delete("/api/workflows/files/say-hello-once.yaml", headers=ADMIN)
@@ -1384,9 +1508,12 @@ async def test_a_remove_takes_the_file_unless_another_file_names_it(manifests, d
         )
 
     assert refused.status_code == 422
-    assert refused.json()["detail"].startswith("nightly-sweep-repos.yaml: steps.0.uses: ")
+    assert refused.json()["detail"] == (
+        "nightly-sweep-repos.yaml names this workflow. Remove the name from that file first."
+    )
     assert removed.status_code == 204
-    assert [path.name for path in manifests.iterdir()] == ["say-hello-once.yaml"]
+    assert not (manifests / "nightly-sweep-repos.yaml").exists()
+    assert (manifests / "say-hello-once.yaml").exists()
 
 
 async def test_a_member_is_refused_on_each_route_of_the_workflow_files(
@@ -1437,15 +1564,16 @@ async def test_an_edit_of_an_invalid_file_keeps_the_name_of_the_workflow_that_dr
     assert (manifests / "scan.yaml").read_text() == SCAN
 
 
+@pytest.mark.parametrize("text", ["kind: Workflow\nsteps: [\n", SWEEP])
 async def test_a_remove_takes_an_invalid_file_beside_another_invalid_file(
-    manifests, druks_db, tmp_path
+    manifests, druks_db, tmp_path, text
 ):
     await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "half-a-file.yaml").write_text("kind: Workflow\nname: half-a-file\n")
-    (manifests / "no-yaml.yaml").write_text("kind: Workflow\nsteps: [\n")
+    (manifests / "invalid.yaml").write_text(text)
 
     async with asgi_client(header_app(tmp_path)) as client:
-        removed = await client.delete("/api/workflows/files/no-yaml.yaml", headers=ADMIN)
+        removed = await client.delete("/api/workflows/files/invalid.yaml", headers=ADMIN)
 
     assert removed.status_code == 204
     assert [path.name for path in manifests.iterdir()] == ["half-a-file.yaml"]

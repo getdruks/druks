@@ -129,7 +129,7 @@ button.wf-name { padding: 0; border: 0; background: none; font-family: inherit; 
 .wf-callout > svg { color: var(--druks-color-status-danger); }
 .wf-callout strong { display: block; font-size: 14px; font-weight: 600; }
 .wf-callout p { margin: 2px 0 0; color: var(--druks-color-text-secondary); font-size: 13px; }
-.wf-callout > div:last-child { display: flex; gap: 8px; }
+.wf-callout > div + div { display: flex; gap: 8px; }
 .wf-delete { display: grid; gap: 8px; margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.5; }
 
 /* The file editor. */
@@ -433,7 +433,7 @@ dialog.nv-watch { width: min(460px, calc(100vw - 48px)); }
   .wf-detail-head h1 { font-size: 23px; }
   .wf-card { padding: 18px 16px; }
   .wf-callout { grid-template-columns: 20px minmax(0, 1fr); }
-  .wf-callout > div:last-child { grid-column: 2; flex-wrap: wrap; }
+  .wf-callout > div + div { grid-column: 2; flex-wrap: wrap; }
   .wf-examples, .wf-empty .wf-examples { grid-template-columns: minmax(0, 1fr); }
   .wf-runs li { grid-template-columns: 16px minmax(0, 1fr) auto; row-gap: 2px; }
   .wf-runs .wf-at { grid-column: 2; grid-row: 2; }

@@ -1,10 +1,8 @@
 """The parts of an installation and the parts that each one uses, for the Map page.
 ``<kind>:<name>`` is the key of a part, such as ``Step:send-email``."""
 
-import asyncio
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from pathlib import Path
 
 from blinker import signal
 from sqlalchemy import func, select
@@ -16,8 +14,9 @@ from druks.agents.models import Agent
 from druks.durable import Run
 from druks.durable.enums import ACTIVE_STATES
 
-from . import folder, spec
+from . import spec
 from .events import get_event_service, list_webhook_events
+from .folder import ManifestFile
 from .schemas import WorkflowMapPart
 
 
@@ -37,8 +36,8 @@ def list_service_links(names: list[str]) -> set[str]:
 async def list_files_by_service() -> dict[str, set[str]]:
     """For each service, the names of the App, Workflow and Watcher files that use it,
     directly or through a Step file or a Watcher file."""
-    manifests = await folder.read_manifests()
-    parts = list_file_parts(manifests, list_event_sources(manifests), {})
+    manifest_files = await ManifestFile.read_all()
+    parts = list_file_parts(manifest_files, list_event_sources(manifest_files), {})
     files = defaultdict(set)
     for part in parts.values():
         if part["kind"] not in ("App", "Workflow", "Watcher") or not part["file"]:
@@ -62,10 +61,11 @@ def list_subscriptions(package: str, events: Iterable[str]) -> set[str]:
     }
 
 
-def list_event_targets(manifests: dict[str, spec.Manifest]) -> dict[str, list[dict]]:
+def list_event_targets(files: list[ManifestFile]) -> dict[str, list[dict]]:
     """The direct users of each event, down to the workflow or record in an App file."""
     targets = defaultdict(list)
-    for manifest in manifests.values():
+    manifests = [file.manifest for file in files if file.manifest]
+    for manifest in manifests:
         if manifest.kind == "Workflow":
             for name in manifest.runs.on_event:
                 targets[name].append({"kind": "Workflow", "name": manifest.name, "label": None})
@@ -79,7 +79,7 @@ def list_event_targets(manifests: dict[str, spec.Manifest]) -> dict[str, list[di
                     for name in record.saves.on_event:
                         targets[name].append({**app, "label": record.get_list_label()})
 
-    events = [part.emits.name for part in manifests.values() if part.kind == "Watcher"]
+    events = [part.emits.name for part in manifests if part.kind == "Watcher"]
     for subscriber in registry.app_registry.all():
         if not subscriber.builtin:
             for name in list_subscriptions(subscriber.package, events):
@@ -113,38 +113,40 @@ def list_workflow_links(
     return links
 
 
-def list_event_sources(manifests: dict[str, spec.Manifest]) -> dict[str, str]:
+def list_event_sources(files: list[ManifestFile]) -> dict[str, str]:
     events = {
         name: f"Service:{service.slug}"
         for name, event in list_webhook_events().items()
         if (service := get_event_service(event))
     }
-    for manifest in manifests.values():
-        if manifest.kind == "Watcher":
-            events[manifest.emits.name] = f"Watcher:{manifest.name}"
+    for file in files:
+        if file.manifest and file.kind == "Watcher":
+            events[file.manifest.emits.name] = f"Watcher:{file.name}"
     return events
 
 
 def list_file_parts(
-    manifests: dict[str, spec.Manifest], events: dict[str, str], live: dict[str, int]
+    manifest_files: list[ManifestFile], events: dict[str, str], live: dict[str, int]
 ) -> dict[str, dict]:
-    """The part of each file of ``manifests``. ``live`` gives the number of live runs of each
-    kind of run."""
+    """The part of each of ``manifest_files`` that Druks can read. ``live`` gives the number
+    of live runs of each kind of run."""
+    readable = [file for file in manifest_files if file.manifest]
     files = {
-        manifest.name: f"{manifest.kind}:{manifest.name}"
-        for manifest in manifests.values()
-        if manifest.kind in ("Step", "Workflow")
+        file.name: f"{file.kind}:{file.name}"
+        for file in readable
+        if file.kind in ("Step", "Workflow")
     }
-    step_files = {part.name: part for part in manifests.values() if part.kind == "Step"}
-    workflow_files = {part.name: part for part in manifests.values() if part.kind == "Workflow"}
+    step_files = {file.name: file.manifest for file in readable if file.kind == "Step"}
+    workflow_files = {file.name: file.manifest for file in readable if file.kind == "Workflow"}
     parts = {}
-    for file_name, manifest in manifests.items():
+    for file in readable:
+        manifest = file.manifest
         part = {
             "kind": manifest.kind,
             "name": manifest.name,
             "title": spec.make_label(manifest.name),
             "description": manifest.description,
-            "file": None if Path(file_name).is_absolute() else file_name,
+            "file": file.file_name,
             "uses": set(),
         }
         parts[f"{manifest.kind}:{manifest.name}"] = part
@@ -207,28 +209,28 @@ def list_file_parts(
 async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str, WorkflowMapPart]:
     """Each part by its key. ``uses`` holds the keys of the parts that it uses. ``live``
     counts the live runs that ``account`` may see."""
-    manifests, problems = await asyncio.to_thread(folder.read_folder)
+    files = await ManifestFile.check_all()
     counts = await session.execute(
         select(Run.kind, func.count())
         .where(Run.state.in_(ACTIVE_STATES), Run.is_visible_to(account))
         .group_by(Run.kind)
     )
     live = dict(counts.all())
-    events = list_event_sources(manifests)
-    parts = list_file_parts(manifests, events, live)
-    for file_name in problems.keys() - manifests.keys():
-        kind, name = folder.get_identity(folder.get_file(file_name).read_text())
-        # A file that gives no kind can be a Workflow file, as ``folder.list_files`` reads it.
-        kind = kind if kind in ("App", "Step", "Watcher", "Service") else "Workflow"
-        name = name or file_name.removesuffix(".yaml")
-        parts[f"{kind}:{name}"] = {
-            "kind": kind,
-            "name": name,
-            "title": spec.make_label(name),
-            "description": None,
-            "file": file_name,
-            "uses": set(),
-        }
+    events = list_event_sources(files)
+    parts = list_file_parts(files, events, live)
+    for file in files:
+        if file.file_name and not file.manifest:
+            # A file that gives no kind can be a Workflow file.
+            kind = file.kind if file.kind in ("App", "Step", "Watcher", "Service") else "Workflow"
+            name = file.name or file.path.stem
+            parts[f"{kind}:{name}"] = {
+                "kind": kind,
+                "name": name,
+                "title": file.title,
+                "description": None,
+                "file": file.file_name,
+                "uses": set(),
+            }
 
     services = {service.slug: service for service in registry.service_registry.declared()}
     used_by = {slug: service.list_used_by() for slug, service in services.items()}
@@ -277,9 +279,10 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
                 "is_connected": await service.is_connected(),
                 "uses": set(),
             }
+    problems = {file.file_name: len(file.problems) for file in files if file.file_name}
     listed = {}
     for key, part in parts.items():
-        part["problems"] = len(problems.get(part.get("file"), []))
+        part["problems"] = problems.get(part.get("file"), 0)
         if part["kind"] != "Service" or key in used or part["problems"]:
             listed[key] = part
     for part in listed.values():

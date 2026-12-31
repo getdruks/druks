@@ -13,7 +13,7 @@ import { useAction, useFieldState } from '../druksui/Form'
 import { Page } from '../components/Page'
 import { StepList } from '../components/WorkflowParts'
 import { connectionIdentity, toggleApp } from '../lib/connections'
-import { connectPath, editPath, eventWords, isFailed, LOOKS, STATE_NOTES, workflowEventsQuery, workflowLabel } from '../lib/workflows'
+import { connectPath, editPath, eventWords, isFailed, LOOKS, NOT_VALID, STATE_NOTES, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 import { Blocks } from '../druksui/Blocks'
 import { GateControls } from '../druksui/GateControls'
 import { PagesContext } from '../druksui/pages'
@@ -74,6 +74,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
   const label = workflowLabel(manifest.name)
   const latest = runs[0]
   const isLoaded = workflow.state !== 'new'
+  const isRefused = workflow.problems.length > 0
   const when = [
     workflow.schedule && `${cronWords(workflow.schedule, workflow.timezone)}${workflow.isPaused ? ' (paused)' : ''}`,
     ...Object.keys(manifest.runs?.onEvent ?? {}).map((event) => eventWords([event], labels.data)),
@@ -104,7 +105,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
       <header className="wf-detail-head">
         <div>
           <h1>{label}</h1>
-          <p>{STATE_NOTES[workflow.state] ?? manifest.description}</p>
+          <p>{(!isRefused && STATE_NOTES[workflow.state]) || manifest.description}</p>
           <p className="wf-detail-meta">Last 7 days: {workflow.weekRuns} {workflow.weekRuns === 1 ? 'run' : 'runs'} · {money(workflow.weekCost)} · {workflow.weekPeople} {workflow.weekPeople === 1 ? 'person' : 'people'}</p>
         </div>
         {isAdmin && workflow.file && (
@@ -119,6 +120,12 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
         )}
       </header>
       {error && <p className="mcp-error" role="alert">{error}</p>}
+      {isRefused && (
+        <section className="druks-panel wf-callout" role="alert">
+          <CircleX size={20} aria-hidden="true" />
+          <div><strong>{NOT_VALID}</strong>{workflow.problems.map((problem) => <p key={problem}>{problem}</p>)}</div>
+        </section>
+      )}
       {workflow.question && (
         <section className="druks-panel wf-ask" aria-labelledby="question">
           <header>

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 
 from druks import ui
 from druks.notifications.datastructures import LoginNoticeReason
@@ -123,11 +123,13 @@ class WorkflowUpdate(Schema):
 
 
 class FileUpdate(Schema):
-    file: str
+    model_config = ConfigDict(from_attributes=True)
+
+    file: str = Field(validation_alias="file_name")
     # The kind that the file gives. A file that is not valid can give none.
     kind: str | None
     title: str
-    at: datetime
+    at: datetime = Field(validation_alias="changed_at")
     # A watcher with no problem is in the list because nothing takes its event.
     problems: list[str]
 

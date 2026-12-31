@@ -912,11 +912,15 @@ export interface WorkflowRun {
   startedBy: 'schedule' | 'watcher' | 'webhook' | 'workflow' | null
 }
 
-/** ``state`` compares the file with the workflow that Druks runs: loaded, new, changed,
- * removed or invalid. ``question`` is the run that waits for the person's answer. */
+/** How a file differs from what Druks loaded when it started. */
+export type FileState = 'loaded' | 'new' | 'changed' | 'removed'
+
+/** ``problems`` says why Druks refuses the file. ``question`` is the run that waits for the
+ * person's answer. */
 export interface WorkflowRow {
   file: string | null
-  state: 'loaded' | 'new' | 'changed' | 'removed' | 'invalid'
+  state: FileState
+  problems: string[]
   manifest: WorkflowManifest
   schedule: string | null
   isPaused: boolean
@@ -991,10 +995,11 @@ interface WorkflowWatcher {
   isEditable: boolean
 }
 
-/** ``state`` compares the file with the watcher that Druks runs. A ``new`` watcher with no
- * ``targets`` does not run. A ``removed`` one polls until the next start. */
+/** ``problems`` says why Druks refuses the file. A ``new`` watcher with no ``targets`` does not
+ * run. A ``removed`` one polls until the next start. */
 export interface WatcherRow extends WorkflowWatcher {
-  state: 'loaded' | 'new' | 'removed'
+  state: FileState
+  problems: string[]
   label: string
   service: string
   schedule: string

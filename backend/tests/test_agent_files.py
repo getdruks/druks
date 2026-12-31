@@ -1,5 +1,6 @@
 import hashlib
 import sys
+from pathlib import Path
 
 import pytest
 import yaml
@@ -8,8 +9,9 @@ from druks import cli
 from druks.accounts.models import Account
 from druks.agents.models import Agent, AgentChannel
 from druks.apps import loader
-from druks.manifests import check, folder, spec
+from druks.manifests import check, spec
 from druks.manifests.exceptions import ManifestError
+from druks.manifests.folder import ManifestFile
 from druks.mcp.enums import IdentityMode
 from druks.mcp.models import McpServer
 from druks.registry import get_workflow
@@ -75,7 +77,8 @@ async def list_problems(client) -> dict[str, str]:
     return {item["file"]: item["problems"][0] for item in updates if item.get("kind") == "Agent"}
 
 
-def test_an_agent_file_keeps_its_keys_and_its_markdown(manifests):
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+async def test_an_agent_file_keeps_its_keys_and_its_markdown(manifests, line_end):
     manifest = spec.Agent(
         apiVersion="druks/v1",
         kind="Agent",
@@ -87,9 +90,10 @@ def test_an_agent_file_keeps_its_keys_and_its_markdown(manifests):
         parent="release-lead",
         instructions="## Check\n\nRead the notes.\n\n---\n\nShip the release.",
     )
-    file_hash = folder.write_agent_file("manager.md", manifest)
-    assert folder.read_agent_files(set()) == ({"manager.md": (manifest, file_hash)}, {})
-    assert folder.read_agent_file("manager.md", file_hash) == manifest
+    text = manifest.get_text().replace("\n", line_end)
+    await ManifestFile(path=manifests / "manager.md", text=text).write()
+    [file] = await ManifestFile.list_agent_files(set())
+    assert (file.manifest, file.problems) == (manifest, [])
 
 
 def test_the_command_checks_only_the_shape_of_each_given_agent_file(manifests, monkeypatch, capsys):
@@ -136,7 +140,9 @@ Review the change.
 )
 def test_an_agent_file_refuses_a_wrong_channel(channels, reason):
     with pytest.raises(ManifestError) as error:
-        check.parse_agent(agent_file("front-desk", "Front desk", f"channels: {channels}"))
+        check.parse_file(
+            Path("desk.md"), agent_file("front-desk", "Front desk", f"channels: {channels}")
+        )
     assert reason in str(error.value)
 
 
@@ -339,7 +345,7 @@ async def test_files_load_before_the_first_account_and_sign_in_does_not_reload_t
     )
     await Agent.load_files(druks_db)
     assert len(await Agent.list_public(druks_db)) == 6
-    assert not await Agent.list_file_problems(druks_db)
+    assert not await Agent.list_files_to_fix(druks_db)
     (manifests / "release.md").write_text(RELEASE)
 
     agents = (await client.get("/api/agents")).json()
@@ -473,7 +479,7 @@ async def test_a_file_that_druks_cannot_read_keeps_its_agent_and_gives_a_reason(
     assert agent.file_name == "release.md"
     problems = await list_problems(client)
     assert set(problems) == {"release.md", "date.md"}
-    assert "cannot read this file as an Agent file" in problems["release.md"]
+    assert "with a line of three hyphens" in problems["release.md"]
 
 
 async def test_a_file_that_names_another_agent_frees_the_first_agent(

@@ -1,5 +1,4 @@
 from datetime import datetime
-from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,6 +7,7 @@ from druks.services import Service
 from druks.webhooks import WebhookEvent
 
 from . import spec
+from .folder import ManifestFile
 from .schemas import WorkflowEventChoice
 
 # What an input declares for a field of each type. A description can be longer than a
@@ -55,10 +55,10 @@ def list_event_values(event: type[WebhookEvent]) -> list[dict]:
 
 
 async def list_events(
-    session: AsyncSession, manifests: dict[str, spec.Manifest]
+    session: AsyncSession, files: list[ManifestFile]
 ) -> dict[str, WorkflowEventChoice]:
-    """Each event that can start a workflow, by its name. ``manifests`` holds each watcher
-    that comes with a service by its absolute path, as ``folder.read_folder`` gives it."""
+    """Each event that can start a workflow, by its name: of a webhook, or of a watcher of
+    ``files``."""
     events = {}
     for name, event in list_webhook_events().items():
         service = get_event_service(event)
@@ -71,8 +71,9 @@ async def list_events(
             "watcher": None,
         }
     services = {service.slug: service for service in registry.service_registry.declared()}
-    for file_name, manifest in manifests.items():
-        if manifest.kind == "Watcher":
+    for file in files:
+        manifest = file.manifest
+        if manifest and manifest.kind == "Watcher":
             service = services.get(manifest.watches)
             sign_in = None
             if service and await service.has_sign_in(session):
@@ -87,9 +88,6 @@ async def list_events(
                 ],
                 "sign_in": sign_in,
                 "schedule": manifest.runs.on_schedule,
-                "watcher": {
-                    "name": manifest.name,
-                    "file": None if Path(file_name).is_absolute() else str(file_name),
-                },
+                "watcher": {"name": manifest.name, "file": file.file_name},
             }
     return {name: WorkflowEventChoice.model_validate(event) for name, event in events.items()}
