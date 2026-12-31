@@ -47,11 +47,12 @@ async def check_workflow_file(
     text: str = Body(...), file: str | None = Body(None)
 ) -> schemas.WorkflowCheck:
     try:
-        manifest = await folder.check_workflow(text, file)
+        manifest, other_refusals = await folder.check_workflow(text, file)
     except ManifestError as error:
         return schemas.WorkflowCheck.model_validate(
             {
                 "problems": folder.list_problems(text, error),
+                "other_problems": error.other_refusals,
                 "manifest": None,
                 "step_files": [],
             }
@@ -62,6 +63,7 @@ async def check_workflow_file(
     return schemas.WorkflowCheck.model_validate(
         {
             "problems": [],
+            "other_problems": other_refusals,
             "manifest": manifest.model_dump(by_alias=True, exclude_defaults=True),
             "step_files": step_files,
             "timezone": get_settings().timezone,

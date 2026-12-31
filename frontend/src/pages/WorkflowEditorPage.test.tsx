@@ -61,7 +61,7 @@ const RUN = `${WATCHES}run: ${POLL}`
 const WATCHER = { kind: 'Watcher' as const, name: 'gmail-new-emails' }
 const REPLACES = 'It replaces the watcher Gmail new emails of the service, because it has the same name or event.'
 const NEXT_TO = 'It runs next to the other watchers, when a workflow or a record takes its event.'
-const VALID = { problems: [], manifest: { kind: 'Workflow' as const, name: 'osv-scan-deps', steps: [] }, stepFiles: [], replacedWatchers: [] }
+const VALID = { problems: [], manifest: { kind: 'Workflow' as const, name: 'osv-scan-deps', steps: [] }, stepFiles: [], otherProblems: [], replacedWatchers: [] }
 
 async function clickSave() {
   const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
@@ -90,7 +90,7 @@ describe('WorkflowEditorPage', () => {
     vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: SAMPLE })
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({
       problems: [{ path: 'steps.1.run', line: 6, message: 'steps.1.run: Fix the command.' }],
-      manifest: null, stepFiles: [], replacedWatchers: [],
+      manifest: null, stepFiles: [], otherProblems: [], replacedWatchers: [],
     })
     renderEditor(<WorkflowEditorPage file="scan.yaml" />)
     const reason = await screen.findByText('Fix the command.')
@@ -150,6 +150,7 @@ describe('WorkflowEditorPage', () => {
       problems: [{ path: 'stops', line: 6, message: "stops: The format has no key 'stops' here." }],
       manifest: null,
       stepFiles: [],
+      otherProblems: [],
       replacedWatchers: [],
     })
 
@@ -163,6 +164,16 @@ describe('WorkflowEditorPage', () => {
     expect(screen.queryByRole('button', { name: 'Change' })).toBeNull()
     expect(screen.getByText('1 problem, at line 6. Fix it to save the file.')).toBeTruthy()
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
+  })
+
+  it('names the problem of another file, and keeps Save on', async () => {
+    const problem = "sync-contacts.yaml: steps.0.uses: 'write-crm' names no Step file and no Workflow file."
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({ ...VALID, otherProblems: [problem] })
+
+    renderEditor(<WorkflowEditorPage />, '/workflows/new?tab=yaml')
+
+    expect(await screen.findByText(problem)).toBeTruthy()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(false)
   })
 
   it('tells a shared step from another workflow', async () => {
@@ -349,7 +360,7 @@ describe('WorkflowEditorPage', () => {
   it('saves no copy that an author gives a run, and says to install it on the server', async () => {
     vi.spyOn(api, 'readWatcher').mockResolvedValue(GMAIL_WATCHER)
     vi.spyOn(api, 'checkWorkflowFile').mockImplementation(async (text) => ({
-      problems: [], manifest: text === RUN ? { ...WATCHER, run: POLL } : WATCHER, stepFiles: [], replacedWatchers: ['gmail-new-emails'],
+      problems: [], manifest: text === RUN ? { ...WATCHER, run: POLL } : WATCHER, stepFiles: [], otherProblems: [], replacedWatchers: ['gmail-new-emails'],
     }))
     const create = vi.spyOn(api, 'createWorkflowFile')
     const update = vi.spyOn(api, 'updateWorkflowFile')
@@ -374,7 +385,7 @@ describe('WorkflowEditorPage', () => {
     await waitFor(() => expect(check).toHaveBeenCalledTimes(1))
     expect(screen.getByText('Checking the file…')).toBeTruthy()
     expect(save.disabled).toBe(true)
-    act(() => answers[0]!({ problems: [], manifest: WATCHER, stepFiles: [], replacedWatchers: ['gmail-new-emails'] }))
+    act(() => answers[0]!({ problems: [], manifest: WATCHER, stepFiles: [], otherProblems: [], replacedWatchers: ['gmail-new-emails'] }))
     expect(await screen.findByText(`${ready} ${REPLACES}`)).toBeTruthy()
     expect(save.disabled).toBe(false)
 
@@ -383,7 +394,7 @@ describe('WorkflowEditorPage', () => {
     expect(screen.queryByText(`${ready} ${REPLACES}`)).toBeNull()
     expect(save.disabled).toBe(true)
     await waitFor(() => expect(check).toHaveBeenCalledTimes(2))
-    act(() => answers[1]!({ problems: [], manifest: { ...WATCHER, name: 'acme-billing-mail' }, stepFiles: [], replacedWatchers: [] }))
+    act(() => answers[1]!({ problems: [], manifest: { ...WATCHER, name: 'acme-billing-mail' }, stepFiles: [], otherProblems: [], replacedWatchers: [] }))
     expect(await screen.findByText(`${ready} ${NEXT_TO}`)).toBeTruthy()
     expect(save.disabled).toBe(false)
 
@@ -391,7 +402,7 @@ describe('WorkflowEditorPage', () => {
     await waitFor(() => expect(check).toHaveBeenCalledTimes(3))
     act(() => answers[2]!({
       problems: [{ path: 'whatches', line: 4, message: "whatches: The format has no key 'whatches' here." }],
-      manifest: null, stepFiles: [], replacedWatchers: [],
+      manifest: null, stepFiles: [], otherProblems: [], replacedWatchers: [],
     }))
     expect(await screen.findByText('1 problem, at line 4. Fix it to save the file.')).toBeTruthy()
     expect(screen.queryByText(`${ready} ${NEXT_TO}`)).toBeNull()
@@ -400,7 +411,7 @@ describe('WorkflowEditorPage', () => {
 
   it('saves a copy that calls the client as a new file, and returns to Watchers with fresh lists', async () => {
     const read = vi.spyOn(api, 'readWatcher').mockResolvedValue(GMAIL_WATCHER)
-    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({ problems: [], manifest: WATCHER, stepFiles: [], replacedWatchers: ['gmail-new-emails'] })
+    vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({ problems: [], manifest: WATCHER, stepFiles: [], otherProblems: [], replacedWatchers: ['gmail-new-emails'] })
     const create = vi.spyOn(api, 'createWorkflowFile').mockResolvedValue({ file: 'gmail-new-emails.yaml' })
     const { location, queryClient } = renderEditor(<WorkflowEditorPage />, '/workflows/new?copy=gmail-new-emails')
     const refresh = vi.spyOn(queryClient, 'invalidateQueries')

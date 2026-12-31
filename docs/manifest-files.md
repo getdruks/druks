@@ -631,8 +631,13 @@ edit a shared step or fix a YAML error.
 Druks checks the text with the installed files as you write, as
 `druks check manifest --no-lint` does. Select a problem to open its step.
 **YAML** shows each problem at its line or below the file. **Save** stays
-off until the check passes. Druks checks again before it writes the file. It
-refuses the save when the file changed after you opened it.
+off until your file is valid and breaks no valid file. Druks checks again before
+it writes the file. It refuses the save when the file changed after you opened it.
+
+A file that was not valid before does not stop a save or a delete, so you can
+correct the files one at a time. The editor lists the problems of the other files.
+Correct a file with the wrong shape before the files that name it. Druks does not
+start until each file is valid.
 
 The page saves Workflow and Step files, and a new Watcher file with `call`, not
 one with `run`. Local App, Service and Watcher files open for reading only: the
@@ -642,7 +647,7 @@ run has the name as its kind. A workflow with another name is a new workflow.
 Druks replaces the file in one step, so the folder never holds a part of a file.
 
 **Delete** on the page of a workflow deletes the file of that workflow. Druks
-refuses when another file of the folder names it, in a `uses` step or in
+refuses when another valid file of the folder names it, in a `uses` step or in
 `onWorkflowFinished`. The refusal names that file and the key.
 
 Druks loads a file when it starts. So a new workflow, an edit and a delete

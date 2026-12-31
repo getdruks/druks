@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from druks.durable.exceptions import FatalError
 from druks.exceptions import DruksError
 
@@ -5,7 +7,12 @@ from druks.exceptions import DruksError
 class ManifestError(DruksError):
     """One or more manifest files failed the check. The message has one line for each
     problem: the file, the key, and the reason. When the lint needs a tool that is not
-    installed, the message names the tool."""
+    installed, the message names the tool. ``other_refusals`` has the lines of the files
+    that were not valid before the change that the check refused."""
+
+    def __init__(self, message: str, other_refusals: Sequence[str] = ()) -> None:
+        super().__init__(message)
+        self.other_refusals = other_refusals
 
 
 class TableChangeError(DruksError):
