@@ -2594,6 +2594,35 @@ async def test_new_sandbox_restores_archive_and_drains_pending_messages(
     assert naming.args[0] == ["claude", "-p", NAMING_PROMPT.format(message="Find the issue")]
 
 
+@pytest.mark.parametrize(("user_name", "title"), [("", "Gate check"), ("Ana", None)])
+async def test_only_a_channel_chat_with_no_person_name_gets_a_title(
+    druks_db, conversation, thread_run, user_name, title
+):
+    conversation.user_name = user_name
+
+    await service.deliver_pending(druks_db, conversation)
+
+    assert conversation.title == title
+
+
+async def test_a_channel_chat_gets_its_title_from_the_first_message_with_text(
+    druks_db, conversation, thread_run, sandbox
+):
+    host, _ = sandbox
+    first = await conversation.get_unanswered_message(druks_db)
+    first.body = ""
+    await service.deliver_pending(druks_db, conversation)
+    host.exec.assert_not_awaited()
+
+    await conversation.create_message(druks_db, "Check the gate")
+    await service.deliver_pending(druks_db, conversation)
+
+    assert conversation.title == "Gate check"
+    host.exec.assert_awaited_once_with(
+        ["claude", "-p", NAMING_PROMPT.format(message="Check the gate")], timeout=30
+    )
+
+
 async def test_name_arrives_while_the_first_reply_runs(
     druks_db, conversation, sandbox, monkeypatch
 ):

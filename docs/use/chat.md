@@ -6,7 +6,9 @@ title: "Chat with an agent"
 2. To use a saved agent, select it in **Talk to**.
 3. Enter your message. Select **Send** or press Enter.
 
-The first message creates the conversation. Search by title or pin a chat to keep it at the top. [Chats opened by workflows](/use/workflows#where-results-go) join the list after you write in them. **Latest message** returns you to the newest reply.
+The first message creates the conversation. [Chats opened by workflows](/use/workflows#where-results-go) join the list after you write in them. **Latest message** returns you to the newest reply.
+
+Search by title, or pin a chat to keep it at the top. Each chat shows its channel, such as Web or Slack. To list one channel only, select it above the search. The search then looks in that channel. If the list has no match and a different channel has one, select **Search all channels**.
 
 **Queued** means the agent is busy with an earlier message. **Stop** cancels the current turn. Queued messages still run. **Send again** creates another message with the same text and file.
 

@@ -28,6 +28,7 @@ import { Fields } from '../druksui/Fields'
 import { useFieldState } from '../druksui/Form'
 import { HasTextFormContext, pageQueryKey } from '../druksui/pages'
 import { PageHeading } from '../components/PageHeading'
+import { CHANNELS, type ChannelSource } from '../lib/channels'
 import { refreshInbox, updatesQuery } from '../lib/inbox'
 import { useFormatters } from '../lib/preferences'
 import { calendarDaysSince } from '../lib/format'
@@ -54,6 +55,7 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
     const query = searchParams.toString()
     navigate(`${id ? `/chat/${id}` : '/chat/new'}${query ? `?${query}` : ''}`, { replace: true })
   }
+  const [selectedSource, setSelectedSource] = useState('')
   const [search, setSearch] = useState('')
   const [now, setNow] = useState(() => new Date())
   const [snapshot, setSnapshot] = useState<Conversation>()
@@ -85,9 +87,15 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
   const openConversation = list.data?.find((conversation) => conversation.id === conversationId)
   const shownConversation = openConversation
     ?? (snapshot && snapshot.id === conversationId && !snapshot.deletedAt ? snapshot : undefined)
-  const matches = [...list.data ?? []]
-    .filter((conversation) => conversationTitle(conversation).toLowerCase().includes(search.trim().toLowerCase()))
+  const sources = (Object.keys(CHANNELS) as ChannelSource[])
+    .filter((source) => list.data?.some((conversation) => conversation.source === source))
+  const channel = sources.find((source) => source === selectedSource)
+  if (selectedSource && !channel) setSelectedSource('')
+  const searchText = search.trim().toLowerCase()
+  const titleMatches = (list.data ?? [])
+    .filter((conversation) => conversationTitle(conversation).toLowerCase().includes(searchText))
     .sort(compareConversations)
+  const matches = channel ? titleMatches.filter((conversation) => conversation.source === channel) : titleMatches
   for (const conversation of matches) {
     const daysAgo = calendarDaysSince(new Date(conversation.lastMessageAt), format.timezone, now)
     let group: string
@@ -152,6 +160,10 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
       </div>}
       <aside className="chat-list druks-panel" aria-label="Conversations">
         <header className="chat-list-head">
+          <Select compact aria-label="Channel" value={channel ?? ''} onChange={(event) => setSelectedSource(event.target.value)}>
+            <option value="">All channels</option>
+            {sources.map((source) => <option key={source} value={source}>{CHANNELS[source].name}</option>)}
+          </Select>
           <label className="chat-search druks-field druks-field--compact">
             <Search size={15} aria-hidden="true" />
             <input type="search" aria-label="Search conversations" placeholder="Search conversations" value={search} onChange={(event) => setSearch(event.target.value)} />
@@ -167,9 +179,13 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
             <button className="druks-button druks-button--compact" onClick={() => void list.refetch()}>Try again</button>
           </div>}
           {list.isSuccess && list.data.length === 0 && <p className="chat-notice">Your conversations will appear here.</p>}
-          {list.isSuccess && list.data.length > 0 && matches.length === 0 && <div className="chat-notice" role="status">
+          {list.isSuccess && channel && titleMatches.length > 0 && matches.length === 0 && <div className="chat-notice" role="status">
+            <p>No matching {CHANNELS[channel].name} conversations.</p>
+            <Button size="compact" onClick={() => setSelectedSource('')}>Search all channels</Button>
+          </div>}
+          {list.isSuccess && list.data.length > 0 && titleMatches.length === 0 && <div className="chat-notice" role="status">
             <p>No matching conversations.</p>
-            <button className="druks-button druks-button--compact" onClick={() => setSearch('')}>Clear search</button>
+            <Button size="compact" onClick={() => setSearch('')}>Clear search</Button>
           </div>}
           {Array.from(groups, ([day, conversations]) => conversations.length > 0 && <section key={day} aria-label={day}>
             <h2 className="chat-day">{day}</h2>
@@ -179,11 +195,15 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
                 <time dateTime={conversation.lastMessageAt} title={format.absTime(conversation.lastMessageAt)}>
                   {format.absTimeCompact(conversation.lastMessageAt)}
                 </time>
-                {conversation.activeMessageId
-                  ? <span className="chat-list-status"><span className="chat-activity-dot" />{conversation.agentName ?? 'Agent'} is replying</span>
-                  : <span className="chat-list-status">{conversation.messageCount} {conversation.messageCount === 1 ? 'message' : 'messages'}
-                    {conversation.agentName && <> <span aria-hidden="true">/</span> {conversation.agentName}</>}
-                  </span>}
+                <span className="chat-list-status">
+                  <ChannelIcon source={conversation.source} size={14} />
+                  {conversation.activeMessageId
+                    ? <><span className="chat-activity-dot" />{conversation.agentName ?? 'Agent'} is replying</>
+                    : <span>
+                      {CHANNELS[conversation.source].name}
+                      {conversation.agentName && <> <span aria-hidden="true">/</span> {conversation.agentName}</>}
+                    </span>}
+                </span>
               </Link>
               <PinButton conversation={conversation} onPin={togglePinned} disabled={pin.isPending} />
             </div>)}
@@ -214,6 +234,11 @@ export function ChatPage({ id, account }: { id?: string; account: Account }) {
       />}
     </Page>
   )
+}
+
+function ChannelIcon({ source, size }: { source: ChannelSource; size: number }) {
+  const Icon = CHANNELS[source].icon
+  return <Icon size={size} aria-hidden="true" />
 }
 
 function PinButton({ conversation, onPin, disabled }: {
@@ -488,7 +513,9 @@ export function ConversationThread({ id, summary, onSnapshot, onPin, pinPending 
       <Link href="/chat" className="chat-back druks-button druks-button--compact druks-button--icon-only" aria-label="Back to conversations"><ArrowLeft size={16} /></Link>
       <div className="chat-thread-title">
         {id && <h3>{conversation ? conversationTitle(conversation) : 'Conversation'}</h3>}
-        {conversation && <p>{conversation.messageCount} {conversation.messageCount === 1 ? 'message' : 'messages'}
+        {conversation && <p>
+          <ChannelIcon source={conversation.source} size={12} />
+          {CHANNELS[conversation.source].name} <span aria-hidden="true">/</span> {conversation.messageCount} {conversation.messageCount === 1 ? 'message' : 'messages'}
           {conversation.agentName && <> <span aria-hidden="true">/</span> {conversation.agentName}</>}
           {lastReply && <> <span aria-hidden="true">/</span> last reply <time dateTime={lastReply.createdAt} title={format.absTime(lastReply.createdAt)}>{format.absTimeCompact(lastReply.createdAt)}</time></>}
         </p>}
