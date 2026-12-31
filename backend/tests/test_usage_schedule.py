@@ -10,6 +10,7 @@ from conftest import (
 )
 from druks.core.tasks import reap_usage_readings, refresh_usage
 from druks.db import db_session
+from druks.durable.models import AgentCall
 from druks.harnesses.datastructures import ParsedMetric, ParsedUsage
 from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.models import Base
@@ -161,6 +162,80 @@ async def test_finished_call_bypasses_exhausted_window(subscription, druks_db, w
     await druks_db.flush()
 
     assert await UsageScrape.is_due(druks_db, subscription, now=NOW + timedelta(minutes=1))
+
+
+@pytest.mark.parametrize(
+    ("changes", "is_refused"),
+    [
+        pytest.param({}, True, id="refused"),
+        pytest.param({"failure_code": "rate_limited"}, True, id="refused-as-a-rate-limit"),
+        pytest.param({"failure_code": "overloaded"}, False, id="another-failure"),
+        pytest.param({"model": "anthropic/claude-haiku"}, False, id="another-model"),
+        pytest.param({"finished_at": NOW - timedelta(minutes=61)}, False, id="an-hour-ago"),
+        pytest.param({"signed_in_at": NOW - timedelta(minutes=2)}, False, id="new-sign-in"),
+        pytest.param(
+            {
+                "signed_in_at": NOW - timedelta(minutes=2),
+                "finished_at": NOW - timedelta(minutes=1),
+            },
+            False,
+            id="scrape-of-the-old-sign-in",
+        ),
+        pytest.param({"resets_at": NOW - timedelta(minutes=1)}, False, id="limit-has-reset"),
+        pytest.param({"percent_left": 40}, False, id="scrape-shows-room"),
+    ],
+)
+async def test_a_usage_limit_refuses_the_next_call_of_its_model(
+    subscription, druks_db, monkeypatch, changes, is_refused
+) -> None:
+    monkeypatch.setattr(Base, "utc_now", lambda: NOW)
+    facts = {
+        "failure_code": "usage_limit",
+        "model": "anthropic/claude-opus",
+        "finished_at": NOW - timedelta(minutes=5),
+        "signed_in_at": NOW - timedelta(days=1),
+        "resets_at": NOW + timedelta(minutes=30),
+        "percent_left": 0,
+        **changes,
+    }
+    subscription.updated_at = facts["signed_in_at"]
+    call = await seed_call(
+        druks_db,
+        await seed_note_run(druks_db),
+        "summarize",
+        subscription_id=subscription.id,
+        status="failed",
+        model=facts["model"],
+    )
+    call.failure_code = facts["failure_code"]
+    call.finished_at = facts["finished_at"]
+    await _scrape(
+        subscription,
+        NOW - timedelta(minutes=4),
+        five=facts["percent_left"],
+        reset=facts["resets_at"],
+    )
+
+    refusal = await AgentCall.lookup_limit_refusal(druks_db, subscription, "anthropic/claude-opus")
+
+    assert bool(refusal) == is_refused
+
+
+async def test_a_call_that_ran_after_the_refusal_ends_it(
+    subscription, druks_db, monkeypatch
+) -> None:
+    monkeypatch.setattr(Base, "utc_now", lambda: NOW)
+    subscription.updated_at = NOW - timedelta(days=1)
+    run = await seed_note_run(druks_db)
+    for minutes, status, failure_code in [(5, "failed", "usage_limit"), (2, "succeeded", None)]:
+        call = await seed_call(
+            druks_db, run, "summarize", subscription_id=subscription.id, status=status
+        )
+        call.failure_code = failure_code
+        call.finished_at = NOW - timedelta(minutes=minutes)
+    await _scrape(subscription, NOW, five=0, reset=NOW + timedelta(minutes=30))
+
+    assert not await AgentCall.lookup_limit_refusal(druks_db, subscription, call.model)
 
 
 async def test_soonest_exhausted_reset_controls_polling(subscription) -> None:

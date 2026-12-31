@@ -73,6 +73,7 @@ from druks.durable.exceptions import AgentCallNotFound, ArtifactContentMissing
 from druks.durable.schemas import get_display_label
 from druks.events.models import Event
 from druks.harnesses.artifacts import normalize_token_usage
+from druks.harnesses.exceptions import HarnessRateLimitError, HarnessUsageLimitError
 from druks.models import Base, StoredSubject
 from druks.notifications.constants import CLOSE_WORKFLOW, REFRESH_STATUS_WORKFLOW
 from druks.redis import get_client
@@ -81,6 +82,7 @@ from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.signals import publish
 from druks.tracing import record_gate_wait
+from druks.usage.models import UsageScrape
 
 if TYPE_CHECKING:
     from druks.sandbox.datastructures import AgentResult
@@ -1612,6 +1614,37 @@ class AgentCall(Base, Uuid7Pk):
                 cls.status == AgentCallStatus.RUNNING.value,
             )
         )
+
+    @classmethod
+    async def lookup_limit_refusal(
+        cls, session: AsyncSession, subscription: VaultSecret, model: str
+    ) -> "AgentCall | None":
+        """The last call of ``model`` on the subscription, when a usage limit refused it and
+        the usage scrape shows that the limit has not reset. A new sign-in is free of the
+        refusals and the scrapes of the one before it. A refusal holds for one hour. The next
+        call then asks the provider again, because the person can have bought credits."""
+        now = cls.utc_now()
+        last_call = await session.scalar(
+            select(cls)
+            .where(
+                cls.subscription_id == subscription.id,
+                cls.model == model,
+                cls.finished_at > max(subscription.updated_at, now - timedelta(hours=1)),
+            )
+            .order_by(cls.finished_at.desc())
+            .limit(1)
+        )
+        if last_call and last_call.failure_code in (
+            HarnessRateLimitError.code,
+            HarnessUsageLimitError.code,
+        ):
+            scrape = await UsageScrape.latest_for(
+                session, subscription.audience_name, subscription.account_id
+            )
+            if scrape and scrape.scraped_at >= subscription.updated_at:
+                resets_at = scrape.get_limit_resets_at(model)
+                if resets_at and resets_at > now:
+                    return last_call
 
     @classmethod
     async def get_cost_for_run(cls, session: AsyncSession, run_id: str) -> float:

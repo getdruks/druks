@@ -47,6 +47,11 @@ class HarnessUsageLimitError(HarnessError):
     retry = Retry.QUOTA
 
 
+class HarnessKnownLimitError(HarnessUsageLimitError):
+    """The provider refused the last call of the model for a usage limit that has not
+    reset. Druks did not start this call, so no provider refused it."""
+
+
 class HarnessSpendLimitError(HarnessError):
     code = "spend_limit"
 

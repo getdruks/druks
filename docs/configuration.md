@@ -1481,6 +1481,16 @@ minute after that reset, and the run shows that time. For OpenAI, the provider's
 own answer decides: whether the account is allowed, and when a model is
 available again. A call that the provider refuses again waits in the same way.
 
+For one hour after such a refusal, each call of the same model on the same
+sign-in waits too, and starts no sandbox. It runs when the limit resets or when a
+new reading shows room. One hour after the refusal, a call asks the provider
+again, because you can have bought more usage. That call is a new call, or a call
+that waits in this way, at its next hourly reading. When the provider accepts a
+call of the model, each call that waits in this way runs at its next hourly
+reading. A call inside a step cannot wait, so it always asks the provider. So
+does a call of a run that has a warm sandbox, because the wait releases that
+sandbox.
+
 While a call waits, Druks reads the usage again each hour. Each reading gives
 the time again. When the time changes, the run shows the new time, and the call
 waits for it. The call runs at once when a reading shows no exhausted window

@@ -12,6 +12,7 @@ from druks.browser.models import BrowserProfile
 from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.models import Conversation, Message
 from druks.chat.workflows import RunTask
+from druks.durable.dbos_state import event_expression
 from druks.durable.enums import RunState
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.harnesses.providers import get_providers, provider_label
@@ -248,9 +249,9 @@ def select_workflow_updates(account: Account, names: list[str]) -> Select:
             current.c.subject_type,
             current.c.subject_id,
             current.c.subject_key,
-            AgentCall.model,
             AgentCall.last_error,
-            AgentCall.finished_at,
+            event_expression(Run.id, "phase_model").label("phase_model"),
+            event_expression(Run.id, "phase_started_at").label("phase_started_at"),
             unread.label("unread_notification"),
         )
         .select_from(Run)
@@ -283,9 +284,10 @@ async def list_workflow_updates(
     for row, subject in zip(rows, subjects, strict=True):
         run = row.Run
         if run.is_running:
-            state = {"at": row.finished_at or run.updated_at, "resumes_at": run.phase_ends_at}
-            if row.model:
-                state["provider"] = await provider_label(session, row.model.partition("/")[0])
+            state = {"at": row.phase_started_at or run.updated_at, "resumes_at": run.phase_ends_at}
+            if row.phase_model:
+                provider_id = row.phase_model.partition("/")[0]
+                state["provider"] = await provider_label(session, provider_id)
         else:
             state = {"at": run.updated_at, "failure": run.failure or row.last_error}
         updates.append(

@@ -133,6 +133,7 @@ from druks.harnesses.constants import (
 from druks.harnesses.exceptions import (
     HarnessError,
     HarnessInvalidOutputError,
+    HarnessKnownLimitError,
     HarnessRateLimitError,
     HarnessSandboxProvisioningError,
     HarnessUsageLimitError,
@@ -2963,6 +2964,25 @@ class Instruction:
             except BrowserProfileNeededError as error:
                 await workflow._wait_for_browser(error)
                 continue
+            except HarnessKnownLimitError:
+                # No provider refused this call, so the call after the wait reads of no
+                # failure.
+                wait = await DBOS.run_step_async(
+                    StepOptions(name=f"{checkpoint}.retry_wait"),
+                    _quota_wait,
+                    self,
+                    workflow.account_id,
+                    agent_id,
+                    is_refused=False,
+                )
+                await self._wait_out_quota(
+                    workflow=workflow,
+                    wait=wait,
+                    agent_id=agent_id,
+                    checkpoint=checkpoint,
+                    is_refused=False,
+                )
+                continue
             except HarnessError as error:
                 last_failure = str(error)
                 if error.retry is Retry.TRANSIENT:
@@ -3010,13 +3030,15 @@ class Instruction:
                 return result
 
     async def _wait_out_quota(
-        self, workflow, wait: dict, agent_id: str | None, checkpoint: str
+        self, workflow, wait: dict, agent_id: str | None, checkpoint: str, is_refused: bool = True
     ) -> bool:
         """Sleep until the usage limit that refused the call is over. Return whether a usage
         scrape said when that is. During the sleep, the run reads the usage again each hour,
         and when an account, a model, or a billing changes. The run tells each time that
         differs from the last one. The call runs at once when the limit is over, or when the
-        agent switched. ``checkpoint`` is the name of the checkpoint of the call."""
+        agent switched. ``checkpoint`` is the name of the checkpoint of the call.
+        ``is_refused`` says whether the provider refused this call. A call that waits for the
+        refusal of another call also runs when that refusal no longer stands."""
         told_time = None
         while wait["wait_seconds"] > 0:
             if wait["resumes_at"] and wait["resumes_at"] != told_time:
@@ -3051,6 +3073,7 @@ class Instruction:
                 workflow.account_id,
                 agent_id,
                 wait,
+                is_refused=is_refused,
             )
         if told_time and workflow.conversation_id:
             await _post_to_chat(
@@ -3132,6 +3155,19 @@ class Instruction:
             running_call = await AgentCall.lookup_running(
                 session, run_id=workflow_id, agent=self.id
             )
+            # A call inside a step cannot wait. A wait releases the warm sandbox of the
+            # run with the files in it, and a call on that sandbox starts none.
+            if (
+                config.subscription
+                and not running_call
+                and not _in_step.get()
+                and not workflow._host
+            ):
+                refusal = await AgentCall.lookup_limit_refusal(
+                    session, config.subscription, config.model
+                )
+                if refusal:
+                    raise HarnessKnownLimitError(refusal.last_error)
             # The workflow that asks its person for a browser profile.
             borrower = None
             if (
@@ -3720,14 +3756,17 @@ async def _quota_wait(
     account_id: str | None,
     agent_id: str | None,
     previous_wait: dict | None = None,
+    *,
+    is_refused: bool = True,
 ) -> dict:
     """How long a call that a usage limit refused waits before it runs again, and the time
     that the run tells for it. Each usage scrape of its subscription gives that time: one
     minute after the limit resets. ``previous_wait`` is the wait so far, when the run looks
     again during it. A scrape that shows no exhausted window that stops the model ends the
-    wait. With no time, the run looks again once, five minutes after the refusal. It runs
-    as a step of its own, so that a replay waits in the same way and does not poll the usage
-    again."""
+    wait. With no time, the run looks again once, five minutes after the refusal.
+    ``is_refused`` says whether the provider refused this call. A call that waits for the
+    refusal of another call waits only while that refusal stands. It runs as a step of its
+    own, so that a replay waits in the same way and does not poll the usage again."""
     now = datetime.now(UTC)
     async with step_session() as session:
         try:
@@ -3764,6 +3803,12 @@ async def _quota_wait(
                 scrape = await UsageScrape.latest_for(
                     session, provider_id=provider_id, account_id=config.charged_account_id
                 )
+            # The refusal stands no longer: a new scrape shows room, another call of the
+            # model ran after it, or it is one hour old. This call then asks the provider.
+            if not is_refused and not await AgentCall.lookup_limit_refusal(
+                session, config.subscription, config.model
+            ):
+                return {**wait, "wait_seconds": 0, "resumes_at": None, "looks_again_at": None}
             # A scrape that failed says nothing, so the wait so far holds.
             if scrape.parse_ok:
                 limit_resets_at = scrape.get_limit_resets_at(config.model)
@@ -3791,6 +3836,8 @@ async def _quota_wait(
         # A wake that changes nothing for this run does not end its five minutes.
         looks_again_at = previous_wait["looks_again_at"]
         wait_seconds = max(0, (looks_again_at - now).total_seconds())
+    if not previous_wait:
+        await set_run_phase("waiting_for_quota", model=wait["model"])
     return {
         **wait,
         "wait_seconds": wait_seconds,
