@@ -3540,26 +3540,16 @@ def list_shape_refusals(
     return refusals
 
 
-def check_manifests(
-    paths: list[Path], installation: Path | None = None, lint: bool = False
-) -> dict[Path, spec.Manifest]:
-    """Check the given manifest files together with the files of ``installation``, as
-    one installation, and return each file as the check read it. A given file
-    replaces an installed file with the same file name. The check reads every file
-    before it raises, so one ``ManifestError`` holds every refusal of every file. It
-    resolves the names and parses the scripts only when each file has the right
-    shape. With ``lint``, a finding of ruff or shellcheck in a script is a refusal
-    too."""
+def read_files(
+    paths: list[Path],
+) -> tuple[dict[Path, spec.Manifest], dict[Path, spec.Agent], list[str]]:
+    """The manifests and the agents that ``paths`` hold, by path. Then one line for each
+    refusal of a file that Druks cannot read or that has the wrong shape, which is in
+    neither."""
     refusals = []
-    installed = []
-    if installation:
-        if not installation.is_dir():
-            refusals.append(f"{installation}: The folder does not exist.")
-        given = {path.name for path in paths}
-        installed = [path for path in sorted(installation.glob("*.yaml")) if path.name not in given]
     manifests = {}
     agents = {}
-    for path in [*installed, *paths]:
+    for path in paths:
         try:
             if path.suffix == ".md":
                 agents[path] = parse_agent(path.read_text(encoding="utf-8"))
@@ -3586,6 +3576,58 @@ def check_manifests(
     refusals.extend(
         f"{file}: {refusal}" for file, refusal in list_agents_of_two_files(agents_by_file).items()
     )
+    return manifests, agents, refusals
+
+
+def find_refusals(paths: list[Path]) -> tuple[dict[Path, spec.Manifest], dict[str, list[str]]]:
+    """The manifests that ``paths`` hold as one installation. Then the refusals of each
+    file, by path. ``check_manifests`` resolves no name while one file has the wrong shape.
+    This resolves the names of the other files all the same."""
+    manifests, _, lines = read_files(paths)
+    lines += register_named_services(manifests)
+    manifests.update(read_service_watchers(manifests))
+    lines += Installation(manifests, lint=False).list_refusals()
+    refusals = {}
+    for line in lines:
+        refusals.setdefault(line.partition(": ")[0], []).append(line)
+    return manifests, refusals
+
+
+def compare_refusals(
+    paths: list[Path], paths_before: list[Path]
+) -> tuple[dict[Path, spec.Manifest], list[str], list[str]]:
+    """The manifests that ``paths`` hold after a change of the installation
+    ``paths_before``. Then the refusals of each file that had none before the change, and
+    the refusals of each file that had one. The two are apart by file and not by line:
+    the repair of one file can show the next problem of a file that names it."""
+    manifests, refusals = find_refusals(paths)
+    new, old = [], []
+    if refusals:
+        _, refusals_before = find_refusals(paths_before)
+        for file, lines in refusals.items():
+            (old if file in refusals_before else new).extend(lines)
+    return manifests, new, old
+
+
+def check_manifests(
+    paths: list[Path], installation: Path | None = None, lint: bool = False
+) -> dict[Path, spec.Manifest]:
+    """Check the given manifest files together with the files of ``installation``, as
+    one installation, and return each file as the check read it. A given file
+    replaces an installed file with the same file name. The check reads every file
+    before it raises, so one ``ManifestError`` holds every refusal of every file. It
+    resolves the names and parses the scripts only when each file has the right
+    shape. With ``lint``, a finding of ruff or shellcheck in a script is a refusal
+    too."""
+    refusals = []
+    installed = []
+    if installation:
+        if not installation.is_dir():
+            refusals.append(f"{installation}: The folder does not exist.")
+        given = {path.name for path in paths}
+        installed = [path for path in sorted(installation.glob("*.yaml")) if path.name not in given]
+    manifests, agents, unread = read_files([*installed, *paths])
+    refusals += unread
     if not refusals:
         refusals = register_named_services(manifests)
     if not refusals:

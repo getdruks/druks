@@ -1025,6 +1025,8 @@ export interface WorkflowFile {
 
 export interface WorkflowCheck {
   problems: { path: string | null, line: number | null, message: string }[]
+  // The problems of the files that were not valid before. They do not stop a save.
+  otherProblems: string[]
   manifest: (WorkflowManifest & { kind: 'Workflow' })
     | { kind: 'Step', name: string, description?: string }
     | { kind: 'Watcher', name: string, description?: string, run?: string }

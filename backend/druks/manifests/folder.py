@@ -254,45 +254,59 @@ def get_changed_at(file_name: str) -> datetime:
 
 async def check_workflow(
     text: str, file_name: str | None = None
-) -> spec.Workflow | spec.Step | spec.Watcher:
+) -> tuple[spec.Workflow | spec.Step | spec.Watcher, list[str]]:
     """The manifest that ``text`` declares, when ``text`` passes the check as the file
     ``file_name`` of the folder, or as a new file with no ``file_name``. A new file can be
     a Watcher file too, such as the copy of a watcher that comes with a service. The check is
     ``druks check manifest`` with no lint, on ``text`` together with the other files. It
     parses a script and runs none.
 
-    Raise ``ManifestError`` with one line for each refusal. A line of ``text`` starts
-    with its key, and a line of another file starts with the path of that file. The text
-    keeps the kind and the name of its file, because a run has the name as its kind."""
+    A file that was not valid before does not refuse ``text``, so that a person can correct
+    the files one at a time. The second value has each refusal of such a file, which starts
+    with the name of the file.
+
+    Raise ``ManifestError`` with one line for each refusal of ``text``, and of each valid
+    file that ``text`` breaks. A line of ``text`` starts with its key, and a line of
+    another file starts with the path of that file. The text keeps the kind and the name of
+    its file, because a run has the name as its kind."""
     folder = get_settings().manifests_dir
+    installed = sorted(folder.glob("*.yaml"))
     kind, name = get_identity(get_file(file_name).read_text()) if file_name else (None, None)
     if kind and kind not in ("Workflow", "Step"):
         raise ManifestError(f"kind: Druks cannot edit a {kind} file here. Change it on the server.")
     with tempfile.TemporaryDirectory() as staging:
-        # The check reads a given file in place of the installed file of its name. The
-        # name of a new file has no ``.yaml``, so it is in place of no installed file.
         given = Path(staging) / (file_name or "new")
         given.write_text(text, encoding="utf-8")
-        try:
-            # A new installation has no folder until its first workflow is saved.
-            installed = folder if folder.is_dir() else None
-            checked = await asyncio.to_thread(check.check_manifests, [given], installed)
-        except ManifestError as error:
-            raise ManifestError(str(error).replace(f"{given}: ", "")) from error
-    manifest = checked[given]
+        others = [path for path in installed if path.name != file_name]
+        # The check reads ``text`` last, so a name that two files give is a refusal of it.
+        manifests, refusals, other_refusals = await asyncio.to_thread(
+            check.compare_refusals, [*others, given], installed
+        )
+    other_refusals = [refusal.replace(f"{folder}/", "") for refusal in other_refusals]
+    if given not in manifests:
+        # The names that point to ``text`` point to nothing until it has the right shape.
+        refusals = [refusal for refusal in refusals if refusal.startswith(f"{given}: ")]
+    if refusals:
+        message = "\n".join(refusals).replace(f"{given}: ", "")
+        raise ManifestError(message, other_refusals)
+    manifest = manifests[given]
     kinds = ("Workflow", "Step") if file_name else ("Workflow", "Step", "Watcher")
     if manifest.kind not in kinds:
         raise ManifestError(
-            f"kind: Write a {' or '.join(kinds)} file. Install other files on the server."
+            f"kind: Write a {' or '.join(kinds)} file. Install other files on the server.",
+            other_refusals,
         )
     if kind and manifest.kind != kind:
-        raise ManifestError(f"kind: The file {file_name} has the kind '{kind}'. Keep this kind.")
+        raise ManifestError(
+            f"kind: The file {file_name} has the kind '{kind}'. Keep this kind.", other_refusals
+        )
     if name and manifest.name != name:
         raise ManifestError(
             f"name: The file {file_name} holds the {manifest.kind.lower()} '{name}'. "
-            f"Write 'name: {name}'."
+            f"Write 'name: {name}'.",
+            other_refusals,
         )
-    return manifest
+    return manifest, other_refusals
 
 
 def replace_name(text: str, name: str) -> str:
@@ -371,7 +385,7 @@ async def create_file(text: str) -> str:
     only an operator installs it."""
     folder = get_settings().manifests_dir
     async with lock(FOLDER_LOCK):
-        manifest = await check_workflow(text)
+        manifest, _ = await check_workflow(text)
         if manifest.kind == "Watcher" and manifest.run:
             raise ManifestError(
                 "run: Druks cannot save a watcher with 'run' here. Write the watcher with "
@@ -404,21 +418,17 @@ async def update_file(file_name: str, text: str, changed_at: datetime) -> None:
 
 
 async def remove_file(file_name: str) -> None:
-    """Remove the file ``file_name`` from the folder. Raise ``ManifestError`` when the
-    other files do not pass the check without it. An invalid file is removed with no
-    check, because the folder does not pass the check while it is there."""
+    """Remove the file ``file_name`` from the folder. Raise ``ManifestError`` when a file
+    that was valid is not valid without it."""
     folder = get_settings().manifests_dir
     async with lock(FOLDER_LOCK):
         path = get_file(file_name)
         kind, _ = get_identity(path.read_text())
         if kind and kind != "Workflow":
             raise ManifestError("kind: Delete only a Workflow file here.")
-        _, problems = await asyncio.to_thread(read_folder)
-        if file_name not in problems:
-            others = [
-                other
-                for other in sorted(folder.glob("*.yaml"))
-                if other != path and not other.is_symlink()
-            ]
-            await asyncio.to_thread(check.check_manifests, others)
+        installed = [other for other in sorted(folder.glob("*.yaml")) if not other.is_symlink()]
+        others = [other for other in installed if other != path]
+        _, refusals, _ = await asyncio.to_thread(check.compare_refusals, others, installed)
+        if refusals:
+            raise ManifestError("\n".join(refusals))
         path.unlink()

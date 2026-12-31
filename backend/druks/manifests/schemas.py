@@ -202,9 +202,11 @@ class WorkflowCheck(Schema):
     is the installation timezone, in which a schedule of the file runs.
     ``replaced_watchers`` names each watcher of a service that the file replaces,
     because the file has its name or its event. A file that is not valid has
-    none of them."""
+    none of them. ``other_problems`` has a line for each problem of the other files that
+    were not valid before. They do not stop a save, and Druks does not start with them."""
 
     problems: list[WorkflowProblem]
+    other_problems: list[str]
     manifest: dict | None
     step_files: list[str]
     timezone: str | None = None

@@ -62,6 +62,8 @@ kind: Step
 name: say-hello-once
 run: echo hello
 """
+# No workflow gives the input, so a workflow that uses the step is not valid.
+HELLO_WITH_INPUT = HELLO.replace("run:", "inputs:\n  - {name: who, type: text}\nrun:")
 MAILGUN = """\
 apiVersion: druks/v1
 kind: Service
@@ -1162,16 +1164,20 @@ async def test_the_check_marks_no_line_of_the_text_for_a_problem_of_another_file
     manifests, druks_db
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
-    (manifests / "scan-old-repos.yaml").write_text("steps: [\n")
+    (manifests / "nightly-sweep-repos.yaml").write_text(SWEEP)
+    (manifests / "say-hello-once.yaml").write_text(HELLO)
 
     async with read_page_as(admin) as client:
-        checked = (await client.post("/api/workflows/files/check", json={"text": SCAN})).json()
+        checked = (
+            await client.post(
+                "/api/workflows/files/check",
+                json={"text": HELLO_WITH_INPUT, "file": "say-hello-once.yaml"},
+            )
+        ).json()
 
-    assert [
-        problem["line"]
-        for problem in checked["problems"]
-        if "scan-old-repos.yaml" in problem["message"]
-    ] == [None]
+    [problem] = checked["problems"]
+    assert problem["message"].startswith("nightly-sweep-repos.yaml: steps.0.uses: ")
+    assert (problem["path"], problem["line"]) == (None, None)
 
 
 async def test_the_first_workflow_of_an_installation_passes_the_check(manifests, druks_db):
@@ -1449,3 +1455,151 @@ async def test_a_remove_takes_an_invalid_file_beside_another_invalid_file(
 
     assert removed.status_code == 204
     assert [path.name for path in manifests.iterdir()] == ["half-a-file.yaml"]
+
+
+@pytest.mark.parametrize("broken", ["steps:\n  - {name: scan, uses: write-crm}\n", "stops: []\n"])
+async def test_an_admin_corrects_two_invalid_files_one_after_the_other(
+    manifests, druks_db, tmp_path, broken
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    daily = SCAN.replace("osv-scan-deps", "daily-scan-deps")
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN.partition("steps:")[0] + broken)
+    (manifests / "daily-scan-deps.yaml").write_text(daily.partition("steps:")[0] + broken)
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        checked = await client.post(
+            "/api/workflows/files/check",
+            json={"text": SCAN, "file": "osv-scan-deps.yaml"},
+            headers=ADMIN,
+        )
+        first = await save_file(client, "osv-scan-deps.yaml", SCAN)
+        second = await save_file(client, "daily-scan-deps.yaml", daily)
+
+    assert checked.json()["problems"] == []
+    other_problems = checked.json()["otherProblems"]
+    assert {problem.partition(": ")[0] for problem in other_problems} == {"daily-scan-deps.yaml"}
+    assert (first.status_code, second.status_code) == (200, 200)
+
+
+async def test_an_admin_adds_a_missing_step_file_beside_another_invalid_file(
+    manifests, druks_db, tmp_path
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "nightly-sweep-repos.yaml").write_text(SWEEP)
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN.replace('run: "true"', "uses: write-crm"))
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        added = await client.post("/api/workflows/files", json={"text": HELLO}, headers=ADMIN)
+
+    assert added.status_code == 201
+    assert (manifests / "say-hello-once.yaml").read_text() == HELLO
+
+
+async def test_a_save_that_breaks_a_valid_file_is_refused_beside_an_invalid_file(
+    manifests, druks_db, tmp_path
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "nightly-sweep-repos.yaml").write_text(SWEEP)
+    (manifests / "say-hello-once.yaml").write_text(HELLO)
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN.replace("steps:", "stops:"))
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        refused = await save_file(client, "say-hello-once.yaml", HELLO_WITH_INPUT)
+
+    assert refused.status_code == 422
+    [refusal] = refused.json()["detail"].splitlines()
+    assert refusal.startswith("nightly-sweep-repos.yaml: steps.0.uses: ")
+    assert (manifests / "say-hello-once.yaml").read_text() == HELLO
+
+
+async def test_a_step_with_the_wrong_shape_has_no_problem_of_the_workflow_that_uses_it(
+    manifests, druks_db
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "nightly-sweep-repos.yaml").write_text(SWEEP)
+    (manifests / "say-hello-once.yaml").write_text(HELLO)
+
+    async with read_page_as(admin) as client:
+        checked = (
+            await client.post(
+                "/api/workflows/files/check",
+                json={"text": HELLO.replace("run:", "ran:"), "file": "say-hello-once.yaml"},
+            )
+        ).json()
+
+    assert [problem["path"] for problem in checked["problems"]] == ["ran"]
+
+
+async def test_the_check_names_the_invalid_file_that_the_text_points_to(manifests, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "say-hello-once.yaml").write_text(HELLO.replace("run:", "ran:"))
+
+    async with read_page_as(admin) as client:
+        checked = (await client.post("/api/workflows/files/check", json={"text": SWEEP})).json()
+
+    assert [problem["path"] for problem in checked["problems"]] == ["steps.0.uses"]
+    assert checked["otherProblems"][0].startswith("say-hello-once.yaml: ")
+
+
+async def test_a_text_with_another_name_keeps_the_problems_of_the_other_files(manifests, druks_db):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "nightly-sweep-repos.yaml").write_text(SWEEP)
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN)
+    (manifests / "say-hello-once.yaml").write_text(HELLO)
+    (manifests / "scan-copy.yaml").write_text(SCAN)
+    renamed = SWEEP.replace("nightly", "weekly")
+
+    async with read_page_as(admin) as client:
+        checked = (
+            await client.post(
+                "/api/workflows/files/check",
+                json={"text": renamed, "file": "nightly-sweep-repos.yaml"},
+            )
+        ).json()
+
+    assert [problem["path"] for problem in checked["problems"]] == ["name"]
+    assert checked["otherProblems"] == [
+        "scan-copy.yaml: name: The name 'osv-scan-deps' is taken by osv-scan-deps.yaml. An "
+        "installation has one part of each name. Give this one another name."
+    ]
+
+
+async def test_a_remove_beside_an_invalid_file_is_refused_only_when_it_breaks_a_valid_file(
+    manifests, druks_db, tmp_path
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN)
+    (manifests / "after-scan-deps.yaml").write_text(
+        SCAN.replace("osv-scan-deps", "after-scan-deps").replace(
+            "onDemand: true", "onWorkflowFinished: [osv-scan-deps]"
+        )
+    )
+    (manifests / "say-hello-once.yaml").write_text(HELLO.replace("run:", "ran:"))
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        refused = await client.delete("/api/workflows/files/osv-scan-deps.yaml", headers=ADMIN)
+        removed = await client.delete("/api/workflows/files/after-scan-deps.yaml", headers=ADMIN)
+
+    assert refused.status_code == 422
+    [refusal] = refused.json()["detail"].splitlines()
+    assert refusal.startswith("after-scan-deps.yaml: runs.onWorkflowFinished")
+    assert removed.status_code == 204
+
+
+async def test_a_remove_of_an_invalid_file_is_refused_when_a_valid_file_names_it(
+    manifests, druks_db, tmp_path
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "osv-scan-deps.yaml").write_text(SCAN.replace('run: "true"', "uses: write-crm"))
+    (manifests / "after-scan-deps.yaml").write_text(
+        SCAN.replace("osv-scan-deps", "after-scan-deps").replace(
+            "onDemand: true", "onWorkflowFinished: [osv-scan-deps]"
+        )
+    )
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        refused = await client.delete("/api/workflows/files/osv-scan-deps.yaml", headers=ADMIN)
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"].startswith("after-scan-deps.yaml: runs.onWorkflowFinished")
+    assert (manifests / "osv-scan-deps.yaml").exists()

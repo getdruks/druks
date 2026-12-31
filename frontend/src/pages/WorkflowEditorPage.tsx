@@ -137,6 +137,8 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
   const marks = checked && checked.text.split('\n').length === lineCount ? checked.result.problems : []
   const general = marks.filter(({ line }) => !line || line > lineCount)
   const badLines = new Set(problems.map(({ line }) => line))
+  // They stay while a person types too.
+  const otherProblems = checked?.result.otherProblems ?? []
   const kind = saved.data?.kind ?? preview?.kind ?? 'Workflow'
   const isReadOnly = Boolean(watcher) || (Boolean(file) && kind !== 'Workflow' && kind !== 'Step')
   const isStep = kind === 'Step'
@@ -218,7 +220,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
         if (!isCurrent) return
         setChecked({ text, result })
         if (result.manifest) setValid(result)
-      }, (caught: Error) => isCurrent && setChecked({ text, result: { problems: [{ line: null, path: null, message: caught.message }], manifest: null, stepFiles: [], replacedWatchers: [] } }))
+      }, (caught: Error) => isCurrent && setChecked({ text, result: { problems: [{ line: null, path: null, message: caught.message }], otherProblems: [], manifest: null, stepFiles: [], replacedWatchers: [] } }))
     }, 400)
     return () => {
       isCurrent = false
@@ -269,6 +271,10 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
       {(file || duplicate || watcherName) && saved.isPending && <p role="status">Loading the file…</p>}
       {saved.isError && !saved.data && <p className="mcp-error" role="alert">{saved.error.message}</p>}
       {isReady && isReadOnly && <div className="wf-file"><FileText text={text} /></div>}
+      {isReady && !isReadOnly && otherProblems.length > 0 && <section className="wf-problems" role="status">
+        <strong>Another file is not valid. It does not stop a save of this file, but Druks does not start until each file is valid.</strong>
+        <ul>{otherProblems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
+      </section>}
       {isReady && hasTabs && <nav className="druks-tabs wf-tabs" aria-label="Workflow editor">
         <Link className="druks-tab" href={tab('steps')} aria-current={!isYaml ? 'page' : undefined}>Steps</Link>
         <Link className="druks-tab" href={tab('yaml')} aria-current={isYaml ? 'page' : undefined}>YAML</Link>

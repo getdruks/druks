@@ -309,6 +309,8 @@ button.wf-chip { cursor: pointer; border: 1px solid var(--druks-color-border-def
 .wf-marked mark { background: var(--druks-color-selection-surface); color: inherit; }
 .wf-marked:focus-within i { position: absolute; height: 20px; border-left: 1px solid var(--druks-color-text-primary); }
 .wf-problems { display: grid; gap: 6px; margin: 12px 0 0; padding: 12px 16px; border-radius: var(--druks-radius-control); background: var(--druks-color-status-danger-surface); color: var(--druks-color-text-primary); font-size: 13px; line-height: 1.5; list-style: none; }
+.wf-problems strong { font-weight: 500; }
+.wf-problems ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .wf-reads { display: grid; gap: 18px; }
 .wf-reads section { display: grid; gap: 6px; }
 .wf-reads section > strong { font-size: 15px; font-weight: 500; }
