@@ -73,7 +73,7 @@ from druks.durable.exceptions import AgentCallNotFound, ArtifactContentMissing
 from druks.durable.schemas import get_display_label
 from druks.events.models import Event
 from druks.harnesses.artifacts import normalize_token_usage
-from druks.models import Base
+from druks.models import Base, StoredSubject
 from druks.notifications.constants import CLOSE_WORKFLOW, REFRESH_STATUS_WORKFLOW
 from druks.redis import get_client
 from druks.registry import get_workflow, iter_workflows
@@ -819,7 +819,8 @@ class Run(Base):
         account: Account | None,
     ) -> Select:
         """Current runs per kind and subject that ``account`` sees, as
-        ``is_visible_to`` says. The query ranks them before it filters by state."""
+        ``is_visible_to`` says. The query ranks them before it filters by state. It leaves
+        out a failure on a deleted row, because nobody can start that work again."""
         ranked_runs = cls._get_ranked_runs(
             workflows, account, include_subjectless=include_subjectless
         )
@@ -837,9 +838,30 @@ class Run(Base):
             .where(
                 visible_runs.c.rank == 1,
                 visible_runs.c.state.in_([run_state.value for run_state in states]),
+                ~sqlalchemy.and_(
+                    visible_runs.c.state.in_((RunState.FAILED, RunState.ORPHANED)),
+                    cls._is_on_deleted_row(visible_runs),
+                ),
             )
             .order_by(visible_runs.c.created_at.desc(), visible_runs.c.run_id.desc())
         )
+
+    @staticmethod
+    def _is_on_deleted_row(runs: sqlalchemy.Subquery) -> sqlalchemy.ColumnElement[bool]:
+        """Whether the row that a run of ``runs`` works on is deleted. A subject that is no
+        row, such as a pull request, is never deleted."""
+        run = runs.c
+        is_deleted = [
+            sqlalchemy.and_(
+                run.kind == workflow.kind,
+                run.subject_type == workflow.subject.subject_type,
+                run.subject_id.not_in(select(workflow.subject.id.cast(String))),
+            )
+            for workflow in iter_workflows()
+            if workflow.subject and issubclass(workflow.subject, StoredSubject)
+        ]
+        # A run with no subject gives NULL, which is not true.
+        return sqlalchemy.or_(sqlalchemy.false(), *is_deleted).is_(sqlalchemy.true())
 
     @classmethod
     def get_inbox_runs(cls, account: Account, workflows: Sequence[str]) -> sqlalchemy.Subquery:

@@ -343,6 +343,15 @@ async def test_a_failure_leaves_updates_with_its_row(manifests, declared_service
         assert (await client.get("/api/inbox/updates")).json() == []
 
 
+async def test_a_failure_leaves_updates_with_the_row_of_a_python_app(client, druks_db):
+    note = await Note.create(body="Launch notes")
+    failed = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="failed")
+    assert [item["run"] for item in updates(client)] == [failed.id]
+
+    await note.delete()
+    assert updates(client) == []
+
+
 async def test_a_quota_wait_leaves_updates_when_the_phase_changes(client, druks_db):
     run = await seed_run(druks_db, kind=Summarize.kind, subject=await Note.create(body="A note"))
     await seed_call(druks_db, run, "summarize", model="anthropic/claude", status="failed")

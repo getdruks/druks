@@ -227,25 +227,6 @@ def list_identities(runs: Sequence[Row]) -> dict[type[App], list[tuple[str, str]
     return identities
 
 
-async def list_deleted_rows(runs: Sequence[Row]) -> set[tuple[str, str, str]]:
-    """The app, the subject type and the id of each row of ``runs`` that does not exist. A
-    row that exists and that the caller cannot see is not one of them."""
-    deleted = set()
-    for app, identities in list_identities(runs).items():
-        for model in get_records_by_model(app):
-            ids = {
-                int(row_id)
-                for subject_type, row_id in identities
-                if subject_type == model.subject_type
-            }
-            if ids:
-                kept = await db_session().scalars(select(model.id).where(model.id.in_(ids)))
-                deleted |= {
-                    (app.name, model.subject_type, str(row_id)) for row_id in ids.difference(kept)
-                }
-    return deleted
-
-
 def has_row_page(work: CTE | Subquery, subject_types: Sequence[str]) -> ColumnElement[bool]:
     """Whether ``work`` is on a row with a page, a row of one of ``subject_types``. The
     dock and Overview both read it, so that they count the same questions."""
