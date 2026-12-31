@@ -1589,6 +1589,22 @@ workflows:
       - name: approve
         ask: [page, instagram_account, planned_at, text, caption, file, cover]
         approves: approval
+  - name: revise_copy
+    record: Copy
+    steps:
+      - name: greet
+        outputs:
+          - {name: greeting, type: text, value: Hello}
+      - name: draft
+        outputs:
+          - {name: text, value: "{{ workflow.greeting }} {{ workflow.note or 'all' }}"}
+      - name: review
+        ask: [page, instagram_account, planned_at, text, caption, file, cover]
+        approves: approval
+        requestChanges: draft
+      - name: sign
+        outputs:
+          - {name: caption, value: "{{ workflow.greeting }}"}
   - name: review_post
     record: Placement
     steps:
@@ -8368,6 +8384,29 @@ async def test_an_approval_gives_the_shell_the_account_of_the_row_to_draw(
         assert ask["editable_texts"][0]["value"] == text
     assert f"- **{label}**: studio\n- **Goes out**: 2027-01-05 09:00 UTC" in message["body"]
     assert message["body"].count("**First**") == 1
+
+
+async def test_a_question_that_draws_an_account_keeps_the_values_of_its_run(runtime):
+    async with session_scope(runtime.engine):
+        await install_service(
+            "facebook_pages", access_token="token", identity={"accounts": {"201": "studio"}}
+        )
+    revise = get_workflow("post_creatives.revise_copy")
+    row = await add_row(runtime.engine, revise.subject, code="revised", page="201")
+    run_id = await revise.start(subject=row)
+    run, first = await wait_for_the_ask(runtime.engine, run_id)
+    await answer_the_ask(runtime.engine, run_id, "request_changes", {}, note="Ana")
+    _, second = await wait_for_the_ask(runtime.engine, run_id, after=run.input_requested_at)
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    ended = await wait_for_the_end(runtime.engine, run_id)
+    async with session_scope(runtime.engine) as session:
+        signed = await session.get(revise.subject, row.id)
+        await service_registry.get("facebook_pages").disconnect(session)
+
+    texts = [ask["preview"]["values"]["text"] for ask in (first, second)]
+    assert texts == ["Hello all", "Hello Ana"]
+    assert (ended.state, ended.failure) == (RunState.FINISHED, None)
+    assert signed.read_value("caption") == "Hello"
 
 
 async def test_an_approval_shows_the_name_of_an_account_from_its_checkpoint(runtime, box):
