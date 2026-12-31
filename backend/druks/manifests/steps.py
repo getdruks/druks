@@ -1388,12 +1388,12 @@ def declare_step(
             fields |= {name: value for name, value in given.items() if name in column_names}
             for name, rows in given.items():
                 # An empty list is an answer: it removes the rows of a record with no key.
-                # ast-grep-ignore: rule-2
+                # ast-grep-ignore: truthiness
                 if name in lists and rows is not None:
                     listed_rows[name] = rows
         # The answer after a request for changes replaces the earlier one in full, and a null
         # leaves an earlier name out. False, 0 and an empty list are answers.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         left_out = [name for name in fallbacks if answer.get(name) is None]
         answer = {name: value for name, value in answer.items() if name not in left_out}
         fields = {name: value for name, value in fields.items() if name not in left_out}
@@ -1659,7 +1659,7 @@ def declare_step(
                         nested = service_answer.get(parent)
 
                         # The answer of a service is data of the service.
-                        # ast-grep-ignore: rule-3
+                        # ast-grep-ignore: isinstance-guards
                         if isinstance(nested, dict) and key in nested:
                             values[output.name] = nested[key]
                 try:
@@ -1730,7 +1730,7 @@ def declare_step(
         answered = {
             name: value
             for name, value in agent_answer.items()
-            # ast-grep-ignore: rule-2
+            # ast-grep-ignore: truthiness
             if value is not None or (name in file_outputs and name not in fallbacks)
         }
         # The template of a ``value`` output reads the new answer in place of the earlier one.
@@ -1826,7 +1826,7 @@ def declare_step(
                 template = get_template_from_text(expression, is_typed=True)
                 value = await template.render_async(**given)
                 # A step that 'when' or 'needs' skipped gives no value at all.
-                # ast-grep-ignore: rule-2 -- An empty list is a value: it starts no workflow.
+                # ast-grep-ignore: truthiness -- An empty list is a value: it starts no workflow.
                 if value is None or jinja2.is_undefined(value):
                     raise FatalError(
                         f"The step '{workflow_step.name}' of the workflow '{self.kind}' has "
@@ -1901,7 +1901,7 @@ def declare_step(
     async def run_called(self: Workflow, values: dict, fallbacks: dict) -> dict | None:
         listed = await getattr(self, f"{attribute}.read")(values)
         # An empty list gives an empty list for each output. A skipped step gives nothing.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if listed is None:
             return
         if not for_each:
@@ -2326,7 +2326,7 @@ def read_value(name: str, given: dict, link_names: set[str]):
     # field of the record that is no value of the run. A link input holds the key of a
     # row, so a name through a link reads the record.
     is_through_link = len(path) > 1 and path[0] in link_names
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     is_in_run = values.get(path[0]) is not None and not is_through_link
     value = values if is_in_run else given["record"]
     for part in path:
@@ -2386,7 +2386,7 @@ def get_asked(
                 for field in fields:
                     cell = row.get(field.name)
                     # False and 0 are values.
-                    # ast-grep-ignore: rule-2
+                    # ast-grep-ignore: truthiness
                     if cell is None:
                         cells.append("")
                     elif field.type in accounts:
@@ -2656,7 +2656,7 @@ async def list_finish_starts(self: Workflow, held: dict) -> list[dict]:
 
 def is_empty(value) -> bool:
     # False and 0 are values.
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     return value is None or value in ("", [])
 
 
@@ -3096,7 +3096,7 @@ async def list_tick_starts(
     # The Schedules page shows a tick to each person who can use the app. A row of a class
     # with an owner shows there by its id, not by its key, which is the login of its owner.
     # A SQL expression has no truth value.
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     is_owned = cls.subject.owner_id is not None
 
     def name(row) -> str:
@@ -3387,7 +3387,7 @@ async def save_rows(
                 changes = {name: value for name, value in row.items() if value != as_read.get(name)}
             for name in approvals:
                 # Only null can empty an approval. Even an empty object is a value.
-                # ast-grep-ignore: rule-2
+                # ast-grep-ignore: truthiness
                 if changes.get(name) is not None:
                     row_key = f" with the key '{row[key]}'" if key else ""
                     raise FatalError(
@@ -3454,7 +3454,7 @@ async def save_rows(
                 counts["added"] += 1
             for each in lists:
                 # An empty list is an answer: it removes the rows of a record with no key.
-                # ast-grep-ignore: rule-2
+                # ast-grep-ignore: truthiness
                 if row.get(each.name) is not None:
                     await save_rows(
                         session,

@@ -674,7 +674,7 @@ async def _park(
             # The step keeps its recorded name. A parked run then replays it.
             await _post_to_chat(workflow.workflow_id, name="chat.ask_admin", post=ask_for_answer)
     payload = await DBOS.recv_async(gate.name, timeout_seconds=ttl_seconds)
-    # ast-grep-ignore: rule-2 -- An empty reply is valid; None means the wait expired.
+    # ast-grep-ignore: truthiness -- An empty reply is valid; None means the wait expired.
     if payload is None:
         raise GateTimeout(gate.name)
     reply = gate.model_validate(payload)
@@ -1150,10 +1150,10 @@ async def _log_run_event(
         facts["failure"] = run.failure
     if run.failure_code:
         facts["failure_code"] = run.failure_code
-    # ast-grep-ignore: rule-3 -- A body can return a model, a dict, or any other value.
+    # ast-grep-ignore: isinstance-guards -- A body can return a model, a dict, or any other value.
     if isinstance(result, BaseModel):
         facts["result"] = result.model_dump(mode="json")
-    elif isinstance(result, dict):  # ast-grep-ignore: rule-3
+    elif isinstance(result, dict):  # ast-grep-ignore: isinstance-guards
         facts["result"] = result
     payload = {"run": run.id, "kind": run.kind, **facts}
     # The question is another event, so the answer keeps the approval that it asked for and
@@ -1800,7 +1800,7 @@ class Workflow:
         await set_run_phase(label)
         facts = await DBOS.recv_async(topic, timeout_seconds=ttl_seconds)
         await DBOS.set_event_async(_WAITING_ON_EVENT, value="")
-        # ast-grep-ignore: rule-2 -- Empty facts are an answer; None means the wait expired.
+        # ast-grep-ignore: truthiness -- Empty facts are an answer; None means the wait expired.
         if facts is None:
             raise WaitTimeout(topic)
         if failure := facts.get("failure"):
@@ -1818,7 +1818,7 @@ class Workflow:
         if until:
             answer = await DBOS.recv_async(until, timeout_seconds=seconds)
             await DBOS.set_event_async(_WAITING_ON_EVENT, value="")
-            # ast-grep-ignore: rule-2 -- An empty dict is an answer; None means no answer.
+            # ast-grep-ignore: truthiness -- An empty dict is an answer; None means no answer.
             return answer is not None
         await DBOS.sleep_async(seconds)
         return False
@@ -2242,13 +2242,13 @@ class Workflow:
         422. Druks checks the two schedule settings here and not against ``Settings``,
         because they are beside ``every``."""
         if cls.every and field in ("schedule", "schedule_enabled"):
-            # ast-grep-ignore: rule-2 -- None removes the override; an empty cron is invalid.
+            # ast-grep-ignore: truthiness -- None removes the override; an empty cron is invalid.
             if field == "schedule" and value is not None and not croniter.is_valid(str(value)):
                 raise ValueError(
                     f"Druks cannot read the cron expression {value!r}. Write a cron such as "
                     "'0 9 * * 1'."
                 )
-            # ast-grep-ignore: rule-2 -- None removes the override; False pauses the schedule.
+            # ast-grep-ignore: truthiness -- None removes the override; False pauses the schedule.
             if field == "schedule_enabled" and value is not None and not isinstance(value, bool):
                 raise ValueError(
                     f"schedule_enabled must be a bool, not {value!r}. Send true or false."
@@ -2257,7 +2257,7 @@ class Workflow:
             raise ValueError(
                 f"{cls.kind} has no setting {field!r}. Set a field that its Settings declares."
             )
-        # ast-grep-ignore: rule-2 -- None removes an override; false or empty values can set it.
+        # ast-grep-ignore: truthiness -- None removes an override; false or empty values can set it.
         elif value is not None:
             value = coerce_setting_value(cls.Settings, field=field, value=value)
             validate_setting_override(
@@ -3438,7 +3438,7 @@ class Instruction:
                 workspace_class = workflow.workspace_class
                 workspace = workspace_class(subject)
                 agent = await Agent.get(session, id=agent_id) if agent_id else None
-                # ast-grep-ignore: rule-2 -- An empty list keeps no service, and None keeps all.
+                # ast-grep-ignore: truthiness -- An empty list keeps no service, and None keeps all.
                 if agent_services is not None:
                     if not agent:
                         raise FatalError(
@@ -3457,7 +3457,7 @@ class Instruction:
                 elif agent:
                     agent_services = agent.services
                 has_mcp = self.include_mcp
-                # ast-grep-ignore: rule-2 -- None differs from False: it follows the saved agent.
+                # ast-grep-ignore: truthiness -- None uses the saved agent's setting.
                 if self.include_mcp is None:
                     # With no saved agent, the call would reach every registry server.
                     has_mcp = bool(agent)
@@ -3567,7 +3567,7 @@ class Instruction:
                 if agent:
                     # An agent with no skills gets none, not the whole catalog.
                     skills = await agent.list_enabled_skills(session)
-                # ast-grep-ignore: rule-2 -- An empty tuple gives no skill, and None gives all.
+                # ast-grep-ignore: truthiness -- An empty tuple gives no skill, and None gives all.
                 elif self.skills is not None:
                     enabled = {skill.name for skill in await Skill.list_enabled(session)}
                     if missing := [name for name in self.skills if name not in enabled]:
@@ -3763,7 +3763,7 @@ class Instruction:
                         {f"druks.usage.{name}": count for name, count in usage.items()}
                     )
                 # A call can cost nothing. Its cost is then 0.0.
-                # ast-grep-ignore: rule-2
+                # ast-grep-ignore: truthiness
                 if result.cost_usd is not None:
                     span.set_attribute("druks.cost_usd", result.cost_usd)
                 if result.error:

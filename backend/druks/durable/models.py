@@ -361,7 +361,7 @@ class Run(Base):
         )
         if kind:
             statement = statement.where(cls.kind == kind)
-        # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
+        # ast-grep-ignore: truthiness -- An empty list permits no workflow. None permits all.
         if workflows is not None:
             statement = statement.where(cls.kind.in_(workflows))
         if is_active:
@@ -654,7 +654,7 @@ class Run(Base):
         does not hide it. For successes, use the last finish.
         The newest start breaks ties, then the highest run id."""
         ranked_runs = cls.join_status()._get_ranked_runs(workflows, account)
-        # ast-grep-ignore: rule-2 -- An empty list selects no subjects. None selects all.
+        # ast-grep-ignore: truthiness -- An empty list selects no subjects. None selects all.
         if identities is not None:
             columns = ranked_runs.selected_columns
             subject = tuple_(columns.subject_app, columns.subject_type, columns.subject_id)
@@ -908,7 +908,7 @@ class Run(Base):
             )
             .label("rank"),
         )
-        # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
+        # ast-grep-ignore: truthiness -- An empty list permits no workflow. None permits all.
         if workflows is not None:
             ranked_runs = ranked_runs.where(cls.kind.in_(workflows))
         if not include_subjectless:
@@ -1134,7 +1134,7 @@ class Run(Base):
             workflow.kind
             for workflow in iter_workflows()
             # A SQL expression has no truth value.
-            # ast-grep-ignore: rule-2
+            # ast-grep-ignore: truthiness
             if workflow.subject and workflow.subject.owner_id is not None
         ]
 
@@ -1796,10 +1796,10 @@ class AgentCall(Base, Uuid7Pk):
         return list(await session.scalars(statement))
 
     async def record_cost(self, *, cost_usd: float | None, cost_metadata: dict | None) -> None:
-        # ast-grep-ignore: rule-2 -- Zero is a reported cost. None means the harness reported none.
+        # ast-grep-ignore: truthiness -- Zero is a cost. None means no cost report.
         if cost_usd is None and not cost_metadata:
             return
-        # ast-grep-ignore: rule-2 -- Zero must replace an earlier cost too.
+        # ast-grep-ignore: truthiness -- Zero must replace an earlier cost too.
         if cost_usd is not None:
             self.cost_usd = cost_usd
         if cost_metadata:

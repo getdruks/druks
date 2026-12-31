@@ -315,7 +315,7 @@ class Message(Base, Uuid7Pk):
                         {
                             key: value
                             for key, value in update.items()
-                            # ast-grep-ignore: rule-2
+                            # ast-grep-ignore: truthiness
                             if value is not None or key in ("rawInput", "rawOutput")
                         }
                     )
@@ -693,7 +693,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         conversation = cls(account_id=account_id, agent_id=agent_id)
         session.add(conversation)
         await session.flush()
-        # ast-grep-ignore: rule-2 -- A message with only a file has an empty body.
+        # ast-grep-ignore: truthiness -- A message with only a file has an empty body.
         if body is not None:
             await conversation.create_message(session, body)
         return conversation

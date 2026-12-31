@@ -137,7 +137,7 @@ def get_input(field: dict, prefix: str = "") -> cards.CardElement:
             )
         case "number":
             value = field["value"]
-            if value is not None:  # ast-grep-ignore: rule-2
+            if value is not None:  # ast-grep-ignore: truthiness
                 value = str(value).removesuffix(".0")
             return cards.TextInput(id=name, label=label, value=value)
         case "select" | "radio" | "multi_select":

@@ -507,7 +507,7 @@ class Form(PageBlock):
     @property
     def inputs(self) -> list[FormField]:
         """The fields that the form sends: each entry of ``fields`` but the facts."""
-        # ast-grep-ignore: rule-3 -- A fact among the fields has no key that names its kind.
+        # ast-grep-ignore: isinstance-guards -- Facts have no key for their kind.
         return [field for field in self.fields if not isinstance(field, Fact)]
 
     def to_markdown(self) -> str:
@@ -999,7 +999,7 @@ class Progress(PageBlock):
 
     @model_validator(mode="after")
     def _one_shape(self) -> "Progress":
-        # ast-grep-ignore: rule-2 -- Zero is a completed share. None means that none is given.
+        # ast-grep-ignore: truthiness -- Zero is a completed share. None means that none is given.
         if self.completed is None:
             return self
         if self.steps:
@@ -1018,7 +1018,7 @@ class Progress(PageBlock):
         if self.steps:
             steps = ((step.label, step.status.to_markdown()) for step in self.steps)
             return _join([self.label, _bullets(f"{label}: {status}" for label, status in steps)])
-        # ast-grep-ignore: rule-2 -- Zero is a completed share. None means that none is given.
+        # ast-grep-ignore: truthiness -- Zero is a completed share. None means that none is given.
         if self.completed is None:
             return f"{self.label}: still running"
         return f"{self.label}: {_number(self.completed)} of {_number(self.total)}"

@@ -169,7 +169,7 @@ async def list_usage_days(
         entry.setdefault("cost_unknown", 0)
         if call.live_status == AgentCallStatus.ABANDONED:
             entry["abandoned"] += 1
-        # ast-grep-ignore: rule-2 -- A cost of 0 is known; None means Druks knows none.
+        # ast-grep-ignore: truthiness -- A cost of 0 is known; None means Druks knows none.
         if call.cost_usd is None:
             entry["cost_unknown"] += 1
     for turn in await list_installation_turns(session, since=start, until=end):

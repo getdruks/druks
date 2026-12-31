@@ -286,7 +286,7 @@ class Entry(Part):
         ]
         for limit, value, is_read, reader in limits:
             # A limit of 0 is a limit, so only None means none.
-            # ast-grep-ignore: rule-2
+            # ast-grep-ignore: truthiness
             if value is not None and not is_read:
                 raise PydanticCustomError(
                     "unread_limit",
@@ -294,7 +294,7 @@ class Entry(Part):
                     "'{limit}'.",
                     {"name": self.name, "limit": limit, "reader": reader},
                 )
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
             raise PydanticCustomError(
                 "minimum_above_maximum",
@@ -1938,7 +1938,7 @@ class EventField(Part):
     @model_validator(mode="before")
     @classmethod
     def take_a_name(cls, field: object) -> object:
-        # ast-grep-ignore: rule-3 -- A file gives a field as a name or as an object.
+        # ast-grep-ignore: isinstance-guards -- A file gives a field as a name or as an object.
         return {"name": field} if isinstance(field, str) else field
 
     @field_validator("name")

@@ -87,11 +87,11 @@ def value_type(
         # Pydantic refuses a limit such as 1.5 on an int, so the int takes the whole
         # numbers inside the limits. A limit of 0 is a limit, so only None means none.
         minimum = entry.minimum
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if minimum is not None:
             minimum = math.ceil(minimum)
         maximum = entry.maximum
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if maximum is not None:
             maximum = math.floor(maximum)
         whole_limits = pydantic.Field(ge=minimum, le=maximum)

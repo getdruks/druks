@@ -209,7 +209,7 @@ async def _provider_usage(
     five_hour = [
         UsageHistoryPoint(t=point.scraped_at, pct=point.five_hour_percent_left)
         for point in history
-        # ast-grep-ignore: rule-2 -- Zero percent left is a sample; None means no reading.
+        # ast-grep-ignore: truthiness -- Zero percent left is a sample; None means no reading.
         if point.five_hour_percent_left is not None and point.scraped_at >= five_hour_cutoff
     ]
     week = [

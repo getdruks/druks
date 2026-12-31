@@ -284,14 +284,14 @@ class StoredSubject(Model):
         with one shows a row only to its owner, and a row with an empty owner only to a
         caller with no account."""
         # A SQL expression has no truth value.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         return type(self).owner_id is None or self.owner_id == (account and account.id)
 
     @is_visible_to.inplace.expression
     @classmethod
     def _is_visible_to(cls, account: "Account | None") -> ColumnElement[bool]:
         # A SQL expression has no truth value.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if cls.owner_id is not None:
             return cls.owner_id == (account and account.id)
         return true()
@@ -365,7 +365,7 @@ class StoredSubject(Model):
         from druks.durable.models import Run
 
         # An empty list counts no runs, so only None means the class's own app.
-        if workflows is None:  # ast-grep-ignore: rule-2
+        if workflows is None:  # ast-grep-ignore: truthiness
             workflows = cls._list_app_workflows()
         # The durable layer keys subjects by string, so the open ids come back as
         # text and cast to this table's integer key.

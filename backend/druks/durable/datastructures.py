@@ -60,7 +60,7 @@ class Subject:
         a subject with an empty owner, such as the sign-in of a service itself, only to a
         caller with no account."""
         # The class decides, and a class gives its ``owner_id`` as a property.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         return type(self).owner_id is None or self.owner_id == (account and account.id)
 
     async def list_related_subjects(
@@ -155,7 +155,7 @@ class Subject:
         is identity alone; a subject with rows of its own lists them with
         ``StoredSubject.list_open``."""
         # An empty list counts no runs, so only None means the class's own app.
-        if workflows is None:  # ast-grep-ignore: rule-2
+        if workflows is None:  # ast-grep-ignore: truthiness
             workflows = cls._list_app_workflows()
         open_ids = await db_session().scalars(
             Run.open_subject_ids(

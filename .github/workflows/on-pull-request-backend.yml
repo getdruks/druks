@@ -63,8 +63,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked --dev
-      - run: uv run ruff check backend druks-calls
-      - run: uv run ruff format --check backend druks-calls
+      - run: uv run ruff check backend druks-calls scripts
+      - run: uv run ruff format --check backend druks-calls scripts
       # The proof app is a standalone distribution that depends on druks. Druks never
       # depends on it, because it installs the way an author's app does.
       - run: uv pip install -e backend/tests/druks-field_notes
@@ -80,6 +80,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
+      - name: Check documentation
+        if: matrix.name == 'backend'
+        run: |
+          uv run pytest scripts/
+          uv run python scripts/check_docs.py
       - run: |
           version=$(sed -n 's/^playwright_version=//p' backend/druks/browser/sandboxes/browser.sh)
           npm install --prefix "$RUNNER_TEMP" --no-audit --no-fund "playwright@$version"

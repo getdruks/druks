@@ -20,7 +20,7 @@ def regex_search(value: object, pattern: str) -> str | None:
     if match := compile_pattern(pattern).search(_regex_text(value)):
         if groups := match.groups():
             # A group can match an empty text.
-            # ast-grep-ignore: rule-2
+            # ast-grep-ignore: truthiness
             return next((group for group in groups if group is not None), None)
         return match[0]
 

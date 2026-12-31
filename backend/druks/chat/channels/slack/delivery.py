@@ -115,7 +115,8 @@ def get_input(field: dict) -> dict:
                 element["initial_value"] = value
             if placeholder:
                 element["placeholder"] = {"type": "plain_text", "text": placeholder}
-        case {"field": "number", "value": value} if value is not None:  # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
+        case {"field": "number", "value": value} if value is not None:
             element["initial_value"] = str(value).removesuffix(".0")
         case {"field": "multi_select", "value": value}:
             element["options"] = options

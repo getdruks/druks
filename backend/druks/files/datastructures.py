@@ -171,7 +171,7 @@ class File:
             with await self._open() as source:
                 while chunk := await asyncio.to_thread(source.read, 64 * 1024):
                     yield chunk
-        # ast-grep-ignore: rule-3 -- A client gives the content whole or in parts.
+        # ast-grep-ignore: isinstance-guards -- A client gives the content whole or in parts.
         elif isinstance(self._content, bytes):
             yield self._content
         elif self._content:

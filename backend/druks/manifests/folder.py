@@ -244,7 +244,7 @@ class ManifestFile:
         for path in cls.list_paths():
             if path.name == file_name:
                 file = await cls.read(path)
-                # ast-grep-ignore: rule-2 -- An empty file has a text.
+                # ast-grep-ignore: truthiness -- An empty file has a text.
                 if file.text is None:
                     raise ManifestError("\n".join(file.problems))
                 return file

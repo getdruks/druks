@@ -69,7 +69,7 @@ async def list_sign_ins(
     return [
         sign_in
         for sign_in in sign_ins.values()
-        # ast-grep-ignore: rule-2 -- An empty list reaches nothing; None reaches all, as the Bot.
+        # ast-grep-ignore: truthiness -- None allows all services. An empty list allows none.
         if services is None or sign_in["name"] in services
     ]
 
@@ -81,7 +81,7 @@ async def list_connections(
     saved agent, only at the ``services`` that it lists."""
     connections = []
     for service in service_registry.all():
-        # ast-grep-ignore: rule-2 -- An empty list reaches nothing; None reaches all, as the Bot.
+        # ast-grep-ignore: truthiness -- None allows all services. An empty list allows none.
         is_listed = services is None or service.slug in services
         if service.host and is_listed and await service.has_sign_in(session):
             rows = await VaultSecret.list_account_connections(

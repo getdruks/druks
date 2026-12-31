@@ -254,7 +254,7 @@ class NotionClient(ServiceClient):
         minute_before = f"{datetime.now(UTC) - timedelta(minutes=1):%Y-%m-%dT%H:%M:00.000Z}"
         minute = position["minute"] if position else minute_before
         data_sources = await self.search({"filter": {"property": "object", "value": "data_source"}})
-        # ast-grep-ignore: rule-2 -- An empty ID fails as a wrong one does, not as no ID.
+        # ast-grep-ignore: truthiness -- An empty ID fails as a wrong one does, not as no ID.
         if database is not None:
             # The URL of a database holds its ID without dashes, and the API gives it with them.
             database = str(UUID(database))
@@ -328,7 +328,7 @@ class NotionClient(ServiceClient):
         minute_before = f"{datetime.now(UTC) - timedelta(minutes=1):%Y-%m-%dT%H:%M:00.000Z}"
         minute = position["minute"] if position else minute_before
         data_sources = await self.search({"filter": {"property": "object", "value": "data_source"}})
-        # ast-grep-ignore: rule-2 -- An empty ID fails as a wrong one does, not as no ID.
+        # ast-grep-ignore: truthiness -- An empty ID fails as a wrong one does, not as no ID.
         if database is not None:
             database = str(UUID(database))
             data_sources = [

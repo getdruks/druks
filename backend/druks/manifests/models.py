@@ -62,7 +62,7 @@ class Number(TypeDecorator):
 
     def process_result_value(self, value: Decimal | None, dialect: object) -> int | float | None:
         # Zero is a number of the column, so only None means that it is empty.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if value is None:
             return value
         return int(value) if value == value.to_integral_value() else float(value)
@@ -378,7 +378,7 @@ class RecordRow:
         With none, ``field`` is a field of the app, and this record starts its path."""
         holder = None
         # A table has no truth value.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if row is not None:
             holder = cls.record
         visited, last_field = field.find_count_path(holder, cls.records)

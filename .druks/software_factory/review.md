@@ -48,12 +48,13 @@ and in scope for review even on lines the diff leaves alone.
     answers in `contracts.py`, other dataclasses in `datastructures.py`, constants
     that more than one module reads in `constants.py`, errors in `exceptions.py`;
     none of them lives in a module of behaviour
-19. apply the documentation rules in `AGENTS.md`. Read the whole page and
-    search for the same rule elsewhere. Reject a second task, a repeated
-    explanation, a provider example in a shared guide or a claim without
-    evidence. Keep warnings before the action that needs them. Follow the
-    reader's path from the sidebar through the result. Flag any label or
-    next step that silently changes the reader, permissions or setup.
+19. apply the documentation rules in `AGENTS.md` even on code-only changes.
+    Follow the affected task from sidebar to result. Request changes
+    (high severity) for a second task on a page, a duplicate answer or page,
+    a procedure in an overview or directory, stale or unsupported claims,
+    broken examples or hidden changes of reader, permissions or setup.
+    Cite the text, name the page that owns the answer and give the smallest fix.
+    Length alone never blocks approval.
 20. when a provider has more than one service, what they share (the sign-in, the
     request, the error body, the errors) lives in the provider's package
     (`services/google/`), not in the package of the service that needed it first

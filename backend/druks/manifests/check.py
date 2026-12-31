@@ -2438,7 +2438,7 @@ class Installation:
                     fix = "Make the input optional"
                     if entry.name in agent_inputs:
                         reason = "An event gives an agent only through a line of 'inputs'"
-                        # ast-grep-ignore: rule-2
+                        # ast-grep-ignore: truthiness
                         if inputs is not None:
                             fix = f"Give '{entry.name}' a line in the 'inputs' of the event"
                     yield (
@@ -2455,7 +2455,7 @@ class Installation:
                     if first in agent_inputs:
                         reason = "An event gives an agent only through a line of 'inputs'"
                         fix = "Need a field of the record"
-                        # ast-grep-ignore: rule-2
+                        # ast-grep-ignore: truthiness
                         if inputs is not None:
                             fix = f"Give '{first}' a line in the 'inputs' of the event"
                     yield (
@@ -2813,7 +2813,7 @@ class Installation:
                     continue
                 declaration = None
 
-                # ast-grep-ignore: rule-3 -- A file gives an argument of any JSON type.
+                # ast-grep-ignore: isinstance-guards -- A file gives an argument of any JSON type.
                 if isinstance(value, str):
                     template = yield from check_template(
                         value, argument_key, records, [(record, values)]
@@ -3480,7 +3480,7 @@ class Installation:
         advice = "Watch another service." if is_watcher else "Call another service."
 
         if slug in self.key_or_sign_in_services:
-            # ast-grep-ignore: rule-2 -- False and an empty string are different defaults.
+            # ast-grep-ignore: truthiness -- False and an empty string are different defaults.
             if taken != ["connection"] or parameters["connection"].default is not None:
                 yield (
                     key,

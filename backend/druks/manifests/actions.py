@@ -263,7 +263,7 @@ def get_body_field(entry: BodyEntry, records: dict[str, spec.Record]) -> tuple:
     if not entry.is_required:
         python_type = take_empty_as_none(python_type)
     # A default of 0 or false is a default.
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     if not entry.is_required or entry.default is not None:
         # Pydantic does not convert a default, and the file gives a time as a text.
         default = pydantic.TypeAdapter(python_type).validate_json(json.dumps(entry.default))
@@ -838,7 +838,7 @@ def declare_start(
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason) from error
         # A start whose inputs are all empty gives no input, so it joins the run that waits.
         # A value of 0 or false is an input.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         filled = {name: value for name, value in inputs.items() if value is not None}
         checked = await check_repositories(filled, declarations)
         given = await check_sign_ins(session, checked, declarations)
@@ -1385,7 +1385,7 @@ async def check_granted_accounts(declarations: abc.Iterable[spec.Entry], values:
         service = services.get(declaration.type)
         given = values.get(declaration.name)
         # Null empties the field, and an empty text gives no account.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if service and given is not None:
             accounts = await service.list_granted_accounts()
             account_ids = [
@@ -1395,7 +1395,7 @@ async def check_granted_accounts(declarations: abc.Iterable[spec.Entry], values:
             refused = [
                 account_id
                 for account_id in account_ids
-                # ast-grep-ignore: rule-2
+                # ast-grep-ignore: truthiness
                 if account_id is not None and account_id not in accounts
             ]
             if refused:
@@ -1420,11 +1420,11 @@ async def check_agents(session: AsyncSession, record: spec.Record, row: dict) ->
     field_by_slug = {}
     for field in record.fields:
         # Null empties the field, and an empty text is the slug of no agent.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if field.type == "agent" and (value := row.get(field.name)) is not None:
             slugs = value if field.many else [value]
             # A ``forEach`` step gives null for a call that left the output out.
-            # ast-grep-ignore: rule-2
+            # ast-grep-ignore: truthiness
             field_by_slug |= {slug: field.name for slug in slugs if slug is not None}
     if field_by_slug:
         public_slugs = {agent.slug for agent in await Agent.list_public(session)}
@@ -1454,7 +1454,7 @@ async def get_link_columns(
     for link in [link for link in links if link.name in row]:
         row_id = None
         # An empty text is a key too, and it names no row.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if row[link.name] is not None:
             row_id = await get_linked_row_id(
                 session, module, records[link.type], link.name, row[link.name], guest=guest
