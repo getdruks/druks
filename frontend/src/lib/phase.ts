@@ -16,7 +16,7 @@ export function phaseLine(
 ): string | null {
   if (!phase || phase === 'agent_running') return null
   if (phase === 'waiting_for_quota' && endsAt) {
-    return `Waiting for the usage window, tries again at ${absTimeCompact(endsAt, timezone)}`
+    return `Waiting for the usage window, continues at ${absTimeCompact(endsAt, timezone)}`
   }
   return PHASE_LINES[phase] ?? phase
 }

@@ -50,6 +50,7 @@ from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import AnthropicProvider
 from druks.lessons.enums import LessonState
 from druks.lessons.models import Lesson
+from druks.models import Base
 from druks.notifications.models import Notification
 from druks.registry import service_registry
 from druks.sandbox import Sandbox
@@ -65,7 +66,7 @@ from druks.secrets.models import VaultSecret
 from druks.services import Resource, Service
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
-from druks.testing import make_settings, seed_run
+from druks.testing import make_settings, seed_call, seed_run
 from druks.usage.models import UsageScrape
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workspaces import Workspace
@@ -1958,6 +1959,144 @@ async def test_a_refused_call_waits_for_the_reset_that_a_new_scrape_gives(
         f"test.agent.{DUMMY_INSTRUCTION.id}.retry_wait",
         f"test.agent.{DUMMY_INSTRUCTION.id}",
     ]
+
+
+async def _refuse_a_call_of_another_run(monkeypatch, session, current_run, clock) -> None:
+    """The provider refused the call of another run five minutes ago, for a limit that
+    resets in twenty minutes. The clock of the test is then the clock of the rows too."""
+    now = clock.now.return_value
+    monkeypatch.setattr(Base, "utc_now", staticmethod(lambda: clock.now.return_value))
+    config = await get_config(
+        session, agent_name=DUMMY_INSTRUCTION.id, account_id=current_run.account_id
+    )
+    config.subscription.updated_at = now - timedelta(days=1)
+    call = await seed_call(
+        session,
+        await seed_run(session, kind=Summarize.kind),
+        "summarize",
+        status="failed",
+        model=config.model,
+        subscription_id=config.subscription.id,
+    )
+    call.failure_code = HarnessUsageLimitError.code
+    call.last_error = "You've hit your limit."
+    call.finished_at = now - timedelta(minutes=5)
+    await UsageScrape(
+        provider="anthropic",
+        account_id=current_run.account_id,
+        scraped_at=now - timedelta(minutes=4),
+        **_exhausted(now + timedelta(minutes=20)),
+    ).save(session)
+
+
+async def test_a_call_waits_with_no_sandbox_when_the_limit_just_refused_another_run(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    sandbox, clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [None],
+        now=now,
+        scrapes=[_exhausted(now + timedelta(minutes=20))],
+    )
+    await _refuse_a_call_of_another_run(monkeypatch, druks_db, current_run, clock)
+    set_run_phase = AsyncMock()
+    monkeypatch.setattr(workflows, "set_run_phase", set_run_phase)
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    current_run.sleep.assert_awaited_once_with(
+        21 * 60 + 30.0, label="waiting_for_quota", until="agents.quota"
+    )
+    # The call that ran is the only one, and it reads of no failed attempt.
+    [call] = await AgentCall.list_for_run(druks_db, "wf-9")
+    sandbox.run_agent.assert_awaited_once()
+    assert sandbox.run_agent.await_args.kwargs["prompt"] == "PROMPT:dummy/agent.md:repo=None"
+    set_run_phase.assert_any_await("waiting_for_quota", model=call.model)
+
+
+async def test_a_call_runs_at_once_when_a_new_scrape_shows_room_after_the_refusal(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    _sandbox, clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [None],
+        now=datetime(2026, 8, 1, 10, tzinfo=UTC),
+        scrapes=[{"five_hour_percent_left": 100}],
+    )
+    await _refuse_a_call_of_another_run(monkeypatch, druks_db, current_run, clock)
+    checkpoints, _sleep = _inline_agent_steps
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    current_run.sleep.assert_not_awaited()
+    assert [options["name"] for options in checkpoints] == [
+        f"test.agent.{DUMMY_INSTRUCTION.id}",
+        f"test.agent.{DUMMY_INSTRUCTION.id}.retry_wait",
+        f"test.agent.{DUMMY_INSTRUCTION.id}",
+    ]
+
+
+async def test_a_call_asks_the_provider_when_the_refusal_of_another_run_is_an_hour_old(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    now = datetime(2026, 8, 1, 10, tzinfo=UTC)
+    # The limit resets in three hours. The provider can accept a call before that, because
+    # the person can have bought more usage.
+    sandbox, clock = _patch_quota(
+        monkeypatch,
+        tmp_path,
+        current_run,
+        [None],
+        now=now,
+        scrapes=[_exhausted(now + timedelta(hours=3)), _exhausted(now + timedelta(hours=3))],
+    )
+    await _refuse_a_call_of_another_run(monkeypatch, druks_db, current_run, clock)
+    checkpoints, _sleep = _inline_agent_steps
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    # The run looks again after one hour. No call of the model ran in that hour.
+    slept = [awaited.args[0] for awaited in current_run.sleep.await_args_list]
+    assert slept == [60 * 60]
+    sandbox.run_agent.assert_awaited_once()
+    assert [options["name"] for options in checkpoints] == [
+        f"test.agent.{DUMMY_INSTRUCTION.id}",
+        f"test.agent.{DUMMY_INSTRUCTION.id}.retry_wait",
+        f"test.agent.{DUMMY_INSTRUCTION.id}.wait_remaining",
+        f"test.agent.{DUMMY_INSTRUCTION.id}",
+    ]
+
+
+async def test_a_call_in_a_step_runs_although_the_limit_refused_another_run(
+    druks_db, tmp_path, monkeypatch, current_run, in_step
+):
+    """A call in a step cannot wait, so a wait before it would fail the step."""
+    _sandbox, clock = _patch_quota(
+        monkeypatch, tmp_path, current_run, [None], now=datetime(2026, 8, 1, 10, tzinfo=UTC)
+    )
+    await _refuse_a_call_of_another_run(monkeypatch, druks_db, current_run, clock)
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+
+async def test_a_call_on_a_warm_sandbox_runs_although_the_limit_refused_another_run(
+    druks_db, tmp_path, monkeypatch, current_run, _inline_agent_steps
+):
+    """A wait before the call would release the sandbox with the files of the run in it."""
+    sandbox, clock = _patch_quota(
+        monkeypatch, tmp_path, current_run, [None], now=datetime(2026, 8, 1, 10, tzinfo=UTC)
+    )
+    await _refuse_a_call_of_another_run(monkeypatch, druks_db, current_run, clock)
+    current_run._host = sandbox
+
+    assert await DUMMY_INSTRUCTION() == DummyOutput(ok=True)
+
+    current_run.sleep.assert_not_awaited()
 
 
 async def test_a_refused_call_takes_no_new_scrape_when_one_is_under_a_minute_old(

@@ -129,13 +129,13 @@ describe('runSubLine', () => {
     vi.setSystemTime(new Date('2026-08-01T10:00:00Z'))
     try {
       expect(runSubLine(run(), 'waiting_for_quota', true, '2026-08-01T14:19:00Z', 'UTC')).toBe(
-        'Waiting for the usage window, tries again at 14:19',
+        'Waiting for the usage window, continues at 14:19',
       )
       expect(runSubLine(run(), 'waiting_for_quota', true, '2026-08-04T14:19:00Z', 'UTC')).toBe(
-        'Waiting for the usage window, tries again at Aug 4 14:19',
+        'Waiting for the usage window, continues at Aug 4 14:19',
       )
       expect(runSubLine(run(), 'waiting_for_quota', true, '2027-01-02T14:19:00Z', 'UTC')).toBe(
-        'Waiting for the usage window, tries again at Jan 2 14:19',
+        'Waiting for the usage window, continues at Jan 2 14:19',
       )
     } finally {
       vi.useRealTimers()

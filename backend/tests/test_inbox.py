@@ -354,9 +354,16 @@ async def test_a_failure_leaves_updates_with_the_row_of_a_python_app(client, dru
 
 async def test_a_quota_wait_leaves_updates_when_the_phase_changes(client, druks_db):
     run = await seed_run(druks_db, kind=Summarize.kind, subject=await Note.create(body="A note"))
-    await seed_call(druks_db, run, "summarize", model="anthropic/claude", status="failed")
+    # The provider refused no call of this run. Its last call used another provider.
+    await seed_call(druks_db, run, "summarize", model="openai/gpt-5.5")
+    started = Base.utc_now() - timedelta(minutes=5)
     resumes = Base.utc_now() + timedelta(hours=2)
-    for key, value in [("phase", "waiting_for_quota"), ("phase_ends_at", resumes.isoformat())]:
+    for key, value in [
+        ("phase", "waiting_for_quota"),
+        ("phase_model", "anthropic/claude"),
+        ("phase_started_at", started.isoformat()),
+        ("phase_ends_at", resumes.isoformat()),
+    ]:
         await druks_db.execute(
             workflow_events.insert().values(
                 workflow_uuid=run.id,
@@ -371,6 +378,7 @@ async def test_a_quota_wait_leaves_updates_when_the_phase_changes(client, druks_
 
     [item] = updates(client)
     assert item["provider"] == "Anthropic"
+    assert datetime.fromisoformat(item["at"]) == started
     assert datetime.fromisoformat(item["resumesAt"]) == resumes
     assert item["unreadNotification"] == notice.id
 
