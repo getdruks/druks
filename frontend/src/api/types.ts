@@ -849,6 +849,8 @@ export interface AccountCalls {
   arguments: Record<string, unknown>
   calls?: string[]
   context?: Block[]
+  /** What the question shows of each field that a call reads, by the name of the field. */
+  field_contexts?: Record<string, Block[]>
 }
 
 /** What a call sends for one account. ``account`` is the name of the account, ``values``

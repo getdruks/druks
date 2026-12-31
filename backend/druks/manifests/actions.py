@@ -484,7 +484,11 @@ def declare_edit(
         if record.fields_by_name[name].type == "file"
     ]
     sent_names = {f"{record.name}.{name}" for name in sent}
-    lists = {call["list"] for call in calls}
+    # A workflow makes the rows of a list again after the edit, from the accounts that the
+    # row holds. A list whose rows alone hold the accounts stays as it is.
+    remade = {call["list"] for call in calls} - {
+        call["list"] for call in calls if not call["accounts"]
+    }
     body = {}
     for entry in entries:
         python_type = python_types.value_type(entry.declaration, records)
@@ -519,9 +523,8 @@ def declare_edit(
                 )
                 if sent_names & changed.get((record.name, row_id), set()):
                     row = await steps.read_record(session, module, record, records, row_id)
-                    # A workflow makes the listed rows again after the edit.
                     await check_account_calls(
-                        calls, {name: value for name, value in row.items() if name not in lists}
+                        calls, {name: value for name, value in row.items() if name not in remade}
                     )
         except IntegrityError as error:
             # Only a row with the key of another row is for the person to correct.
@@ -580,9 +583,10 @@ def declare_previews(
     no such call has neither. The shell draws the answer, such as the post on each account.
 
     One route takes the values of the add form, before the row exists. It takes no file,
-    because the form stores a file only when the person sends it. The other route takes the
-    id of a row, and each text that a person changed in a question about the row, by the
-    name of its field. Neither route writes.
+    because the form stores a file only when the person sends it. A link of the form holds
+    the fields of its row, as a step reads it. The other route takes the id of a row, and
+    each text that a person changed in a question about the row, by the name of its field.
+    It refuses each other field. Neither route writes.
 
     Each call of the answer gives ``call``, ``account``, the name of its account,
     ``values``, what fills each other argument, with a file as a ``ui.FileSummary``, and
@@ -599,6 +603,18 @@ def declare_previews(
         if entry.declaration.type != "file"
     }
     body_model = python_types.create_model(f"preview_add_{name}", body, schemas.ManifestInput)
+    links = [
+        field
+        for field in record.fields
+        if field.type in records and not field.many and field.name in body
+    ]
+    texts = {
+        text: (str, None)
+        for field in record.fields
+        if field.type == "approval"
+        for text in record.get_editable_fields(field)
+    }
+    edits_model = python_types.create_model(f"preview_{name}", texts, schemas.Edit)
 
     async def get_previews(values: dict) -> list[dict]:
         services = registry.service_registry.list_granted_account_services()
@@ -620,19 +636,31 @@ def declare_previews(
         return to_jsonable_python(previews, by_alias=True)
 
     async def preview_add(
-        values: body_model, guest: str | None = Depends(require_guest_access(record))
+        values: body_model,
+        session: SessionDep,
+        guest: str | None = Depends(require_guest_access(record)),
     ) -> list[dict]:
-        return await get_previews(values.model_dump())
+        given = values.model_dump()
+        for link in links:
+            linked = records[link.type]
+            if given[link.name]:
+                linked_id = await get_linked_row_id(
+                    session, module, linked, link.name, given[link.name], guest=guest
+                )
+                given[link.name] = await steps.read_record(
+                    session, module, linked, records, linked_id
+                )
+        return await get_previews(given)
 
     async def preview(
         row_id: int,
-        edits: dict[str, str],
+        edits: edits_model,
         session: SessionDep,
         guest: str | None = Depends(require_guest_access(record)),
     ) -> list[dict]:
         await get_row(session, model, record, row_id, guest)
         row = await steps.read_record(session, module, record, records, row_id)
-        return await get_previews(row | edits)
+        return await get_previews(row | edits.model_dump(exclude_unset=True))
 
     router.add_api_route(
         f"/records/{name}/preview",

@@ -2902,6 +2902,7 @@ that the service does not take, for example. Druks does this when you add the
 row, when an edit changes the account or a file, and before an `ask` step
 with `approves` asks about the row. The add and the edit show the refusal of
 the client, and the row stays as it was. The `ask` step fails with the refusal.
+Druks fills and asks nothing for a service that is off.
 
 The same applies to a step on a row that the record lists, if the listed row
 has a link to the record. An example is a post that lists one row for each

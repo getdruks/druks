@@ -638,12 +638,23 @@ def declare_steps(
                                 for names in call["fields"].values()
                                 for name in names
                             }
-                            details = [each for each in other_values if each[0] not in sent]
+                            # A post shows the fields that its call reads. The shell
+                            # shows a field beside the posts when it draws no post that
+                            # reads the field, such as the text of a network that the
+                            # row has no account of.
+                            details = []
+                            field_contexts = {}
+                            for each in other_values:
+                                if each[0] not in sent:
+                                    details.append(each)
+                                elif shown_field := get_asked([each], shown, records, accounts)[1]:
+                                    field_contexts[each[0]] = shown_field
                             _, context = get_asked(details, shown, records, accounts)
                             request["account_calls"] = {
                                 "operation": actions.get_record_operation("preview", record),
                                 "arguments": {"row_id": row_id},
                                 "context": to_jsonable_python(context, by_alias=True),
+                                "field_contexts": to_jsonable_python(field_contexts, by_alias=True),
                             }
                     gate = AskReply
                     if workflow_step.request_changes:

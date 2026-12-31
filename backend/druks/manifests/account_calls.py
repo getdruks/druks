@@ -105,10 +105,11 @@ def list_read_fields(value, link: str | None) -> list[str]:
     return list(dict.fromkeys(fields))
 
 
-def get_client_type(call: str) -> type[ServiceClient]:
-    """The client that makes ``call``, ``<service>.<call>``."""
+def get_client_type(call: str) -> type[ServiceClient] | None:
+    """The client that makes ``call``, ``<service>.<call>``. A service that is off has none."""
     service = registry.service_registry.get(call.partition(".")[0])
-    return inspect.signature(service.get_client, eval_str=True).return_annotation
+    if service:
+        return inspect.signature(service.get_client, eval_str=True).return_annotation
 
 
 async def fill_account_calls(calls: list[dict], values: dict) -> list[dict]:
@@ -120,11 +121,15 @@ async def fill_account_calls(calls: list[dict], values: dict) -> list[dict]:
 
     A call on a listed row sends once for each row of the list that has an account. A row
     that lists none yet sends once for each account that the row itself holds, because a
-    workflow makes one row for each account after the add."""
+    workflow makes one row for each account after the add. A call of a service that is off
+    sends nothing, because its step cannot run."""
     now = TemplateTime.now(UTC)
     filled = []
     for call in calls:
-        method = getattr(get_client_type(call["call"]), call["call"].partition(".")[2])
+        client = get_client_type(call["call"])
+        if not client:
+            continue
+        method = getattr(client, call["call"].partition(".")[2])
         parameters = inspect.signature(method, eval_str=True).parameters
         rows = [values]
         if call["list"]:

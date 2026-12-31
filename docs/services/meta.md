@@ -163,8 +163,10 @@ has one tab for each account. The tab shows the post as the step sends it:
 Druks fills `text`, `file` and `cover` with the templates of the step. A
 template can thus choose between two fields or add a link, and the tab shows
 the result. The tab shows the exact text without Markdown formatting. The
-other values of the question stay beside the post. When you edit a text that
-the post reads, the post changes after you stop typing.
+other values of the question stay beside the post. So does a value that the
+post of no account reads, such as a text for Instagram when the row has only
+a Facebook Page. When you edit a text that the post reads, the post changes
+after you stop typing. Approve waits until the question shows the posts.
 
 The add form of the record shows the same tabs, one for each account that
 you pick, and fills them from the values of the form. A value that only a
