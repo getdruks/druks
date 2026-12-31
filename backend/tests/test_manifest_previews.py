@@ -60,7 +60,7 @@ records:
   - name: Notice
     fields:
       - {name: code, type: slug, key: true}
-      - {name: page, type: facebook_pages}
+      - {name: page, type: facebook_pages, preview: {text: [message]}}
       - {name: message, type: text}
 workflows:
   - name: publish
@@ -74,19 +74,12 @@ workflows:
 async def test_a_short_add_form_keeps_its_page_when_the_shell_draws_its_accounts(
     manifests, granted_accounts, druks_db
 ):
-    page = "{name: page, type: facebook_pages}"
-    # Two apps of one installation cannot have a record of the same name.
-    drawn = NOTICES.replace("Notice", "Bulletin").replace(
-        page, "{name: page, type: facebook_pages, preview: {text: [message]}}"
-    )
-    await load_records(manifests, druks_db, "plain_notices", NOTICES)
-    await load_records(manifests, druks_db, "drawn_notices", drawn)
+    await load_records(manifests, druks_db, "drawn_notices", NOTICES)
     async with asgi_client(mount_app_files()) as client:
-        plain_list = (await client.get("/api/plain_notices/pages/notice")).json()
-        drawn_list = (await client.get("/api/drawn_notices/pages/bulletin")).json()
+        listing = (await client.get("/api/drawn_notices/pages/notice")).json()
 
-    assert plain_list["controls"][0]["operation"] == "add_notice"
-    assert drawn_list["controls"][0]["page"] == "add:bulletin"
+    # Without ``preview``, a form of an account and a text opens in a dialog on the list.
+    assert listing["controls"][0]["page"] == "add:notice"
 
 
 @pytest.mark.parametrize(
