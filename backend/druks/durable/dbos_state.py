@@ -1,5 +1,6 @@
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import column_property, registry
 
 from druks.durable.enums import RunState
 
@@ -48,13 +49,89 @@ workflow_events = sa.Table(
 )
 
 
+# The class has a registry of its own. An alias sets up every model of its registry, and
+# Run makes one before all the models of Druks are loaded.
+@registry().mapped
+class WorkflowStatus:
+    """The row that DBOS keeps for a run, and what Druks reads from it."""
+
+    __table__ = workflow_status
+
+    # The attributes that Workflow.start() recorded when the run started.
+    subject_type = column_property(workflow_status.c.attributes["subject_type"].as_string())
+    subject_id = column_property(workflow_status.c.attributes["subject_id"].as_string())
+    subject_key = column_property(workflow_status.c.attributes["subject_key"].as_string())
+    # DBOS stamps updated_at in epoch milliseconds; convert so it compares
+    # against our timestamptz columns.
+    written_at = column_property(sa.func.to_timestamp(workflow_status.c.updated_at / 1000.0))
+    # Whether DBOS took the run from the queue of its subject, and the run has not
+    # finished, also while it is parked. Only a workflow whose runs wait in line uses that
+    # queue. Its dequeued run speaks for the subject over a newer run that waits. Without
+    # the coalesce a NULL status gives NULL, which sorts before a dequeued run.
+    is_dequeued = column_property(
+        sa.func.coalesce(
+            workflow_status.c.queue_partition_key.is_not(None)
+            & (workflow_status.c.status == "PENDING"),
+            False,
+        )
+    )
+
+    @classmethod
+    def get_run_state(cls, input_gate: sa.ColumnElement) -> sa.ColumnElement:
+        # The run's state IS the DBOS workflow's, projected onto our vocabulary; the
+        # one fact DBOS can't know — parked on a gate — splits PENDING. A NULL status
+        # means enqueued, not yet running: scheduled. ELSE keeps a future DBOS status
+        # from crashing reads; it reads as running until mapped.
+        status = cls.status
+        return sa.case(
+            # A run's row commits with or after its workflow's, so a missing workflow row
+            # is deleted for good (DBOS system tables wiped): the run will never start.
+            (cls.workflow_uuid.is_(None), RunState.ORPHANED.value),
+            (status.is_(None) | status.in_(("ENQUEUED", "DELAYED")), RunState.SCHEDULED.value),
+            ((status == "PENDING") & input_gate.is_not(None), RunState.PARKED.value),
+            (status == "PENDING", RunState.RUNNING.value),
+            (status == "SUCCESS", RunState.FINISHED.value),
+            (status.in_(("ERROR", "MAX_RECOVERY_ATTEMPTS_EXCEEDED")), RunState.FAILED.value),
+            (status == "CANCELLED", RunState.CANCELLED.value),
+            else_=RunState.RUNNING.value,
+        )
+
+    @classmethod
+    def get_started_by(cls, schedule_id: sa.ColumnElement) -> sa.ColumnElement:
+        """What started the run: a schedule, a watcher, a webhook or a workflow. NULL when a
+        person did, and for a run that a cron's dispatch() or a row's timer started, which
+        only an app has. It does not decide the logins of the browser of a run. The mark of a
+        run that no person stands behind decides them. A start sets the mark when nothing
+        names an account, so the run falls back to the default account. A run copies the mark
+        of the run that started it, and a retry keeps it."""
+        # DBOS gives the run of Run now an id that starts this way.
+        is_run_now = sa.func.starts_with(
+            cls.workflow_uuid, "sched-" + cls.schedule_name + "-trigger-"
+        )
+        return sa.case(
+            # A person starts both. A retry copies the attributes of the first run.
+            (cls.forked_from.is_not(None) | is_run_now, None),
+            (cls.schedule_name.is_not(None) | schedule_id.is_not(None), "schedule"),
+            else_=cls.attributes["started_by"].as_string(),
+        )
+
+    @classmethod
+    def select_for_run(cls, run_id: sa.ColumnElement, value: sa.ColumnElement) -> sa.ScalarSelect:
+        """``value`` from the row of the run ``run_id``, as a subquery."""
+        return (
+            sa.select(value)
+            .where(cls.workflow_uuid == run_id)
+            .correlate_except(cls)
+            .scalar_subquery()
+        )
+
+
 def subject_filter(
     run_id: sa.ColumnElement, subject_type: str, subject_id: str
 ) -> sa.ColumnElement:
     # "This run is about that subject" — the predicate every runs-for-a-subject
     # query composes, reading the attributes stamped at start(). A fresh alias
-    # per call keeps it independent of the state/updated_at subqueries, which
-    # claim the bare workflow_status table via correlate_except.
+    # per call keeps it apart from a workflow_status that the query itself joins.
     subject_workflow = workflow_status.alias()
     return (
         sa.select(subject_workflow.c.workflow_uuid)
@@ -62,22 +139,6 @@ def subject_filter(
             subject_workflow.c.workflow_uuid == run_id,
             subject_workflow.c.attributes["subject_type"].as_string() == subject_type,
             subject_workflow.c.attributes["subject_id"].as_string() == subject_id,
-        )
-        .exists()
-    )
-
-
-def is_dequeued(run_id: sa.ColumnElement) -> sa.ColumnElement:
-    """Whether DBOS took the run from the queue of its subject, and the run has not
-    finished, also while it is parked. Only a workflow whose runs wait in line uses that
-    queue. Its dequeued run speaks for the subject over a newer run that waits."""
-    dequeued = workflow_status.alias()
-    return (
-        sa.select(dequeued.c.workflow_uuid)
-        .where(
-            dequeued.c.workflow_uuid == run_id,
-            dequeued.c.queue_partition_key.is_not(None),
-            dequeued.c.status == "PENDING",
         )
         .exists()
     )
@@ -118,49 +179,6 @@ def latest_invocations(schedule_names: list[str], limit: int) -> sa.Select:
     )
 
 
-def state_expression(run_id: sa.ColumnElement, input_gate: sa.ColumnElement) -> sa.ColumnElement:
-    # The run's state IS the DBOS workflow's, projected onto our vocabulary; the
-    # one fact DBOS can't know — parked on a gate — splits PENDING. A NULL status
-    # means enqueued, not yet running: scheduled. ELSE keeps a future DBOS status
-    # from crashing reads; it reads as running until mapped.
-    status = workflow_status.c.status
-    mapped = (
-        sa.select(
-            sa.case(
-                (
-                    status.is_(None) | status.in_(("ENQUEUED", "DELAYED")),
-                    RunState.SCHEDULED.value,
-                ),
-                ((status == "PENDING") & input_gate.is_not(None), RunState.PARKED.value),
-                (status == "PENDING", RunState.RUNNING.value),
-                (status == "SUCCESS", RunState.FINISHED.value),
-                (
-                    status.in_(("ERROR", "MAX_RECOVERY_ATTEMPTS_EXCEEDED")),
-                    RunState.FAILED.value,
-                ),
-                (status == "CANCELLED", RunState.CANCELLED.value),
-                else_=RunState.RUNNING.value,
-            )
-        )
-        .where(workflow_status.c.workflow_uuid == run_id)
-        .correlate_except(workflow_status)
-        .scalar_subquery()
-    )
-    # A run's row commits with or after its workflow's, so a missing workflow row
-    # is deleted for good (DBOS system tables wiped): the run will never start.
-    return sa.func.coalesce(mapped, RunState.ORPHANED.value)
-
-
-def subject_attribute_expression(run_id: sa.ColumnElement, name: str) -> sa.ColumnElement:
-    """The attribute ``name`` that Workflow.start() recorded when this run started."""
-    return (
-        sa.select(workflow_status.c.attributes[name].as_string())
-        .where(workflow_status.c.workflow_uuid == run_id)
-        .correlate_except(workflow_status)
-        .scalar_subquery()
-    )
-
-
 def event_expression(run_id: sa.ColumnElement, key: str) -> sa.ColumnElement:
     """The text of the event ``key`` that this run set as portable JSON."""
     # SQL cannot read DBOS's default pickle, so the read skips a pickled value.
@@ -179,43 +197,6 @@ def event_expression(run_id: sa.ColumnElement, key: str) -> sa.ColumnElement:
     )
 
 
-def retry_from_expression(run_id: sa.ColumnElement) -> sa.ColumnElement:
-    """The run this one was retried from; DBOS records it when it forks."""
-    return (
-        sa.select(workflow_status.c.forked_from)
-        .where(workflow_status.c.workflow_uuid == run_id)
-        .correlate_except(workflow_status)
-        .scalar_subquery()
-    )
-
-
-def started_by_expression(
-    run_id: sa.ColumnElement, schedule_id: sa.ColumnElement
-) -> sa.ColumnElement:
-    """What started this run: a schedule, a watcher, a webhook or a workflow. NULL when a
-    person did, and for a run that a cron's dispatch() or a row's timer started, which only
-    an app has. It does not decide the logins of the browser of a run. The mark of a run
-    that no person stands behind decides them. A start sets the mark when nothing names an
-    account, so the run falls back to the default account. A run copies the mark of the
-    run that started it, and a retry keeps it."""
-    run = workflow_status.c
-    # DBOS gives the run of Run now an id that starts this way.
-    is_run_now = sa.func.starts_with(run_id, "sched-" + run.schedule_name + "-trigger-")
-    return (
-        sa.select(
-            sa.case(
-                # A person starts both. A retry copies the attributes of the first run.
-                (run.forked_from.is_not(None) | is_run_now, None),
-                (run.schedule_name.is_not(None) | schedule_id.is_not(None), "schedule"),
-                else_=run.attributes["started_by"].as_string(),
-            )
-        )
-        .where(run.workflow_uuid == run_id)
-        .correlate_except(workflow_status)
-        .scalar_subquery()
-    )
-
-
 def retry_chain(run_id: str) -> sa.Select:
     """The run's id and the id of every run it was forked from, back to the first."""
     chain = sa.select(sa.literal(run_id, sa.String).label("run_id")).cte(recursive=True)
@@ -226,14 +207,3 @@ def retry_chain(run_id: str) -> sa.Select:
         )
     )
     return sa.select(chain.c.run_id)
-
-
-def updated_at_expression(run_id: sa.ColumnElement) -> sa.ColumnElement:
-    # DBOS stamps updated_at in epoch milliseconds; convert so it compares
-    # against our timestamptz columns.
-    return (
-        sa.select(sa.func.to_timestamp(workflow_status.c.updated_at / 1000.0))
-        .where(workflow_status.c.workflow_uuid == run_id)
-        .correlate_except(workflow_status)
-        .scalar_subquery()
-    )

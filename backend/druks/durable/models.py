@@ -48,16 +48,11 @@ from druks.durable.constants import (
     TASK_QUEUE,
 )
 from druks.durable.dbos_state import (
+    WorkflowStatus,
     event_expression,
-    is_dequeued,
     operation_outputs,
     retry_chain,
-    retry_from_expression,
-    started_by_expression,
-    state_expression,
-    subject_attribute_expression,
     subject_filter,
-    updated_at_expression,
     workflow_status,
 )
 from druks.durable.engine import _step_engine, enqueue_in_transaction
@@ -87,6 +82,11 @@ from druks.usage.models import UsageScrape
 if TYPE_CHECKING:
     from druks.sandbox.datastructures import AgentResult
     from druks.workflows import Workflow
+
+
+# A run reads each value of its DBOS row with a subquery on this alias. On the bare table,
+# SQLAlchemy takes the subquery for a part of the join of Run.join_status().
+_run_status = aliased(WorkflowStatus)
 
 
 class Run(Base):
@@ -126,13 +126,37 @@ class Run(Base):
     # SELECT (session.get() on a not-yet-loaded instance included) computes it
     # fresh. An already-loaded instance keeps what it read until its session expires it.
     # Read-only. An operator ends a run through cancel().
-    state: Mapped[str] = column_property(state_expression(id, input_gate))
+    state: Mapped[str] = column_property(
+        # The subquery of a run with no workflow row gives no value.
+        func.coalesce(
+            _run_status.select_for_run(id, _run_status.get_run_state(input_gate)),
+            RunState.ORPHANED.value,
+        ).label("state")
+    )
     # How the subject showed itself when this run started. Each SELECT of the row reads
     # it. Every event that the run writes then names it without a second lookup.
     subject_key: Mapped[str | None] = column_property(
-        subject_attribute_expression(id, "subject_key")
+        _run_status.select_for_run(id, _run_status.subject_key).label("subject_key")
     )
-    retry_from: Mapped[str | None] = column_property(retry_from_expression(id))
+    # Only queries use these three, so a load of a run leaves them out.
+    subject_type: Mapped[str | None] = column_property(
+        _run_status.select_for_run(id, _run_status.subject_type).label("subject_type"),
+        deferred=True,
+    )
+    subject_id: Mapped[str | None] = column_property(
+        _run_status.select_for_run(id, _run_status.subject_id).label("subject_id"),
+        deferred=True,
+    )
+    is_dequeued: Mapped[bool] = column_property(
+        func.coalesce(
+            _run_status.select_for_run(id, _run_status.is_dequeued), sqlalchemy.false()
+        ).label("is_dequeued"),
+        deferred=True,
+    )
+    # The run this one was retried from; DBOS records it when it forks.
+    retry_from: Mapped[str | None] = column_property(
+        _run_status.select_for_run(id, _run_status.forked_from)
+    )
     # The step that the run last pushed with set_run_phase, and when a timed one ends.
     # A run keeps its last phase after it stops running.
     phase: Mapped[str | None] = column_property(event_expression(id, "phase"))
@@ -156,18 +180,53 @@ class Run(Base):
     # Stopping a schedule must not erase the origin of its runs.
     schedule_id: Mapped[str | None] = mapped_column(default=None)
     schedule_item: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
-    started_by: Mapped[str | None] = column_property(started_by_expression(id, schedule_id))
+    started_by: Mapped[str | None] = column_property(
+        _run_status.select_for_run(id, _run_status.get_started_by(schedule_id))
+    )
     # The run's agent calls in execution order. Druks never lazy-loads them. The reads
     # that hand a row to the status or the timeline eager-load them in one query.
     agent_calls: Mapped[list["AgentCall"]] = relationship(
         back_populates="run", order_by="AgentCall.created_at, AgentCall.id", lazy="raise"
     )
 
-    # When the run last changed — the newest of creation, the parked ask, and
-    # DBOS's status write.
+    @staticmethod
+    def _get_last_change(
+        created_at: sqlalchemy.ColumnElement,
+        input_requested_at: sqlalchemy.ColumnElement,
+        written_at: sqlalchemy.ColumnElement,
+    ) -> sqlalchemy.ColumnElement:
+        """When a run last changed: the newest of its creation, its parked ask and the
+        status write of DBOS."""
+        return func.greatest(created_at, input_requested_at, written_at).label("updated_at")
+
     updated_at: Mapped[datetime] = column_property(
-        func.greatest(created_at, input_requested_at, updated_at_expression(id))
+        _get_last_change(
+            created_at, input_requested_at, _run_status.select_for_run(id, _run_status.written_at)
+        )
     )
+
+    @classmethod
+    def join_status(cls) -> "type[Run]":
+        """``Run`` for a query of many runs. It reads the DBOS row of each run once, with a
+        join, and takes the values below from that row. On ``Run`` itself each value is a
+        subquery of its own."""
+        runs = (
+            select(
+                cls.__table__,
+                WorkflowStatus.subject_type.label("subject_type"),
+                WorkflowStatus.subject_id.label("subject_id"),
+                WorkflowStatus.subject_key.label("subject_key"),
+                WorkflowStatus.is_dequeued.label("is_dequeued"),
+                WorkflowStatus.get_run_state(cls.input_gate).label("state"),
+                cls._get_last_change(
+                    cls.created_at, cls.input_requested_at, WorkflowStatus.written_at
+                ),
+            )
+            # An orphaned run has no row.
+            .outerjoin_from(cls, WorkflowStatus, WorkflowStatus.workflow_uuid == cls.id)
+            .subquery()
+        )
+        return aliased(cls, runs, adapt_on_names=True)
 
     @property
     def is_active(self) -> bool:
@@ -488,7 +547,7 @@ class Run(Base):
         statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_type, subject_id))
-            .order_by(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc())
+            .order_by(cls.is_dequeued.desc(), cls.created_at.desc(), cls.id.desc())
             .limit(1)
             .options(selectinload(cls.agent_calls))
         )
@@ -562,7 +621,7 @@ class Run(Base):
         still has to look at a failure, so the cancellation of another workflow
         does not hide it. For successes, use the last finish.
         The newest start breaks ties, then the highest run id."""
-        ranked_runs = cls._get_ranked_runs(workflows, account)
+        ranked_runs = cls.join_status()._get_ranked_runs(workflows, account)
         # ast-grep-ignore: rule-2 -- An empty list selects no subjects. None selects all.
         if identities is not None:
             columns = ranked_runs.selected_columns
@@ -770,45 +829,35 @@ class Run(Base):
         waits for an answer. Otherwise the newest start ranks first. The
         highest run id breaks ties. Each run without a subject ranks on its own."""
         needs_answer = cls.needs_answer_from(account) if account else sqlalchemy.false()
-        state = state_expression(cls.id, cls.input_gate).label("state")
-        attributes = workflow_status.c.attributes
-        subject_type = attributes["subject_type"].as_string().label("subject_type")
-        subject_id = attributes["subject_id"].as_string().label("subject_id")
-        subject_key = attributes["subject_key"].as_string().label("subject_key")
         ranked_runs = select(
-            subject_type,
-            subject_id,
-            subject_key,
+            cls.subject_type,
+            cls.subject_id,
+            cls.subject_key,
             needs_answer.label("needs_answer"),
             cls.id.label("run_id"),
             cls.kind,
             cls.account_id,
             cls.failure,
             cls.created_at,
-            cls.updated_at.label("updated_at"),
+            cls.updated_at,
             cls.input_requested_at,
             func.left(cls.input_request["label"].as_string(), 240).label("request_label"),
             cls.input_request["presentation"].as_string().label("presentation"),
             cls.input_request["url"].as_string().label("request_url"),
             cls.input_request["approver"].as_string().label("approver"),
-            state,
+            cls.state,
             func.row_number()
             .over(
-                partition_by=(cls.kind, subject_type, func.coalesce(subject_id, cls.id)),
-                order_by=(is_dequeued(cls.id).desc(), cls.created_at.desc(), cls.id.desc()),
+                partition_by=(cls.kind, cls.subject_type, func.coalesce(cls.subject_id, cls.id)),
+                order_by=(cls.is_dequeued.desc(), cls.created_at.desc(), cls.id.desc()),
             )
             .label("rank"),
-        ).join_from(
-            cls,
-            workflow_status,
-            workflow_status.c.workflow_uuid == cls.id,
-            isouter=include_subjectless,
         )
         # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
         if workflows is not None:
             ranked_runs = ranked_runs.where(cls.kind.in_(workflows))
         if not include_subjectless:
-            ranked_runs = ranked_runs.where(subject_id.is_not(None))
+            ranked_runs = ranked_runs.where(cls.subject_id.is_not(None))
         return ranked_runs
 
     @classmethod
@@ -823,10 +872,11 @@ class Run(Base):
         """Current runs per kind and subject that ``account`` sees, as
         ``is_visible_to`` says. The query ranks them before it filters by state. It leaves
         out a failure on a deleted row, because nobody can start that work again."""
-        ranked_runs = cls._get_ranked_runs(
+        runs = cls.join_status()
+        ranked_runs = runs._get_ranked_runs(
             workflows, account, include_subjectless=include_subjectless
         )
-        visible_runs = ranked_runs.where(cls.is_visible_to(account)).subquery()
+        visible_runs = ranked_runs.where(runs.is_visible_to(account)).subquery()
         latest_call_id = (
             select(AgentCall.id)
             .where(AgentCall.run_id == visible_runs.c.run_id)
@@ -1067,7 +1117,6 @@ class Run(Base):
         # A watcher can poll a card and the sign-in of a person under the same kind. Only
         # that person sees the poll of the sign-in.
         watcher_kinds = [workflow.kind for workflow in iter_workflows() if workflow.watcher]
-        subject_type = subject_attribute_expression(cls.id, "subject_type")
 
         is_from_private_agent = (
             select(Conversation.id)
@@ -1085,7 +1134,7 @@ class Run(Base):
                 cls.kind.not_in(personal_kinds),
                 sqlalchemy.or_(
                     cls.kind.not_in(watcher_kinds),
-                    subject_type.is_distinct_from(Connection.subject_type),
+                    cls.subject_type.is_distinct_from(Connection.subject_type),
                 ),
                 sqlalchemy.or_(cls.kind != RunTask.kind, sqlalchemy.not_(is_from_private_agent)),
             ),
@@ -1246,7 +1295,7 @@ class Run(Base):
                     Run.state.in_(ACTIVE_STATES),
                     # Another start can join the run of a subject, so only a run with no
                     # subject stops.
-                    subject_attribute_expression(Run.id, "subject_type").is_(None),
+                    Run.subject_type.is_(None),
                 )
                 .execution_options(populate_existing=True)
             )
