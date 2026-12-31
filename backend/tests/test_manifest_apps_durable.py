@@ -2238,7 +2238,9 @@ async def add_row(engine, model, **values):
 async def list_ended_runs(runtime, kind, row) -> list[Run]:
     """The runs of the workflow ``kind`` on ``row``, each once it ended."""
     async with get_session(runtime.engine) as session:
-        runs = await Run.list_for_subject(session, row.subject_type, str(row.id), kind=kind)
+        runs = await Run.list_for_subject(
+            session, row.identity["app"], row.subject_type, str(row.id), kind=kind
+        )
     return [await wait_for_the_end(runtime.engine, run.id) for run in runs]
 
 
@@ -4021,7 +4023,11 @@ async def test_activity_follows_lists_in_both_directions_without_siblings(runtim
 
     lines = await list_activity(post)
     assert [line.get("row", {}).get("label") for line in lines] == ["Copy", None, "News"]
-    assert lines[0]["row"]["subject"] == {"subjectType": "peer", "subjectId": str(copy.id)}
+    assert lines[0]["row"]["subject"] == {
+        "subjectApp": "run_peers",
+        "subjectType": "peer",
+        "subjectId": str(copy.id),
+    }
     assert [line["row"]["label"] for line in (await list_activity(copy))[1:]] == ["Launch", "News"]
 
 
@@ -6911,7 +6917,7 @@ async def list_triage_runs(runtime, sign_in) -> list[Run]:
     """The runs of ``triage`` on the sign-in ``sign_in``, each once it ended."""
     async with get_session(runtime.engine) as session:
         runs = await Run.list_for_subject(
-            session, Connection.subject_type, sign_in, kind=TRIAGE_MAIL
+            session, "core", Connection.subject_type, sign_in, kind=TRIAGE_MAIL
         )
     return [await wait_for_the_end(runtime.engine, run.id) for run in runs]
 
@@ -7300,7 +7306,7 @@ async def test_each_item_of_a_sign_in_starts_a_run_about_the_item_that_waits_for
     }
     async with get_session(runtime.engine) as session:
         [first] = await Run.list_for_subject(
-            session, Connection.subject_type, f"{sign_in}/m1", kind="file_bills.file_mail"
+            session, "core", Connection.subject_type, f"{sign_in}/m1", kind="file_bills.file_mail"
         )
         assert first.subject_key == "First bill"
         for account in (ana, ben):
@@ -7338,7 +7344,11 @@ async def test_two_items_that_give_the_same_subject_go_in_order(runtime, box, in
     assert [run.state for run in runs] == [RunState.FINISHED] * 2
     async with get_session(runtime.engine) as session:
         on_sender = await Run.list_for_subject(
-            session, Connection.subject_type, f"{sign_in}/a@example.com", kind="thread-new-mail"
+            session,
+            "core",
+            Connection.subject_type,
+            f"{sign_in}/a@example.com",
+            kind="thread-new-mail",
         )
     assert {run.id for run in on_sender} == {run.id for run in runs}
     assert most == [1, 1]

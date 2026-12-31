@@ -4355,7 +4355,7 @@ def test_the_check_refuses_a_uses_step_when_nothing_gives_a_required_input(tmp_p
     ]
 
 
-def test_the_check_refuses_a_record_name_that_another_app_file_has_taken(tmp_path):
+def test_the_check_accepts_a_record_name_that_another_app_file_has(tmp_path):
     paths = write_installation(tmp_path)
     rivals = tmp_path / "rivals.yaml"
     rivals.write_text(
@@ -4363,13 +4363,32 @@ def test_the_check_refuses_a_record_name_that_another_app_file_has_taken(tmp_pat
         "records:\n  - name: Peer\n    fields:\n      - name: title\n        type: text\n"
     )
 
+    manifests = check_manifests([*paths, rivals])
+
+    holders = [
+        path.name
+        for path, manifest in manifests.items()
+        if manifest.kind == "App" and "Peer" in [record.name for record in manifest.records]
+    ]
+    assert holders == ["peer-tracker.yaml", "rivals.yaml"]
+
+
+def test_the_check_refuses_two_records_of_a_file_with_one_name_in_snake_case(tmp_path):
+    rivals = tmp_path / "rivals.yaml"
+    rivals.write_text(
+        "apiVersion: druks/v1\nkind: App\nname: rivals\n"
+        "records:\n"
+        "  - {name: LeadNote, fields: [{name: title, type: text}]}\n"
+        "  - {name: Lead_Note, fields: [{name: title, type: text}]}\n"
+    )
+
     with pytest.raises(ManifestError) as refused:
-        check_manifests([*paths, rivals])
+        check_manifests([rivals])
 
     assert str(refused.value) == (
-        f"{rivals}: records.0.name: The record name 'Peer' is taken by a record of "
-        f"{tmp_path / 'peer-tracker.yaml'}. An installation has one record of each name, "
-        "because the name is the type of its runs. Give this record another name."
+        f"{rivals}: records.1.name: The record name 'Lead_Note' is taken by another record "
+        "of this file. A file has one record of each name, because 'lead_note' is the type "
+        "of its runs and the name of its table. Give this record another name."
     )
 
 

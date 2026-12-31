@@ -261,7 +261,7 @@ describe('a subject link', () => {
         page: '',
         arguments: {},
         url: '',
-        subject: { subjectType: 'note', subjectId: '7' },
+        subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
       },
     ])
 

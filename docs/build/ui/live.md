@@ -37,7 +37,7 @@ The dashboard opens the corresponding event stream and reconnects automatically.
 | `follows=watched` | `GET /api/<app>/<subject type>/<subject id>/stream` |
 | `follows=Peer` | `GET /api/<app>/<subject type>/stream` |
 
-Druks serializes the instance as `{"subjectType": "peer", "subjectId": "7"}`. For the class, `subjectId` is empty.
+Druks serializes the instance as `{"subjectApp": "night_watch", "subjectType": "peer", "subjectId": "7"}`. For the class, `subjectId` is empty.
 
 ## When you return to a page
 

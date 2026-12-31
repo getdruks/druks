@@ -91,6 +91,7 @@ async def _seed_run(
     session,
     *,
     subject_id,
+    subject_app="faketest",
     subject_type="thing",
     kind=Flow.kind,
     state="running",
@@ -110,8 +111,17 @@ async def _seed_run(
     )
     session.add(run)
     await session.flush()
-    await seed_dbos_status(session, run.id, state, subject={"type": subject_type, "id": subject_id})
+    await seed_dbos_status(
+        session, run.id, state, subject={"app": subject_app, "type": subject_type, "id": subject_id}
+    )
     return run
+
+
+async def _seed_pull_request_run(session, **run):
+    # Software Factory defines PullRequest, whichever app runs the workflow.
+    return await _seed_run(
+        session, subject_app="software_factory", subject_type="pull_request", **run
+    )
 
 
 async def _seed_call(session, run, *, agent, status="succeeded"):
@@ -245,7 +255,7 @@ async def test_a_success_clears_only_its_own_workflows_failure(druks_db):
         )
 
     statuses = await get_subject_statuses(
-        druks_db, "thing", ["1", "2"], workflows=[Flow, Survey, PullRequestReview]
+        druks_db, "faketest", "thing", ["1", "2"], workflows=[Flow, Survey, PullRequestReview]
     )
 
     assert statuses["1"].run == failure.id
@@ -339,7 +349,9 @@ async def test_the_board_status_read_answers_for_every_id_it_is_given(druks_db):
     # a subject with no run at all included.
     live = await _seed_run(druks_db, subject_id="1", state="running")
 
-    statuses = await get_subject_statuses(druks_db, "thing", ["1", "2"], workflows=[Flow])
+    statuses = await get_subject_statuses(
+        druks_db, "faketest", "thing", ["1", "2"], workflows=[Flow]
+    )
 
     assert set(statuses) == {"1", "2"}
     assert statuses["1"].run == live.id
@@ -352,12 +364,14 @@ async def test_one_status_read_answers_for_subjects_of_every_type(druks_db):
     ticket = await _seed_run(druks_db, subject_type="ticket", subject_id="1", state="parked")
 
     statuses = await get_statuses_for_subjects(
-        druks_db, [("ticket", "1"), ("thing", "1"), ("thing", "2")], workflows=[Flow]
+        druks_db,
+        [("faketest", "ticket", "1"), ("faketest", "thing", "1"), ("faketest", "thing", "2")],
+        workflows=[Flow],
     )
 
-    assert statuses[("ticket", "1")].run == ticket.id
-    assert statuses[("thing", "1")].run == thing.id
-    assert statuses[("thing", "2")].run is None
+    assert statuses[("faketest", "ticket", "1")].run == ticket.id
+    assert statuses[("faketest", "thing", "1")].run == thing.id
+    assert statuses[("faketest", "thing", "2")].run is None
 
 
 async def test_a_system_call_has_no_caller_even_with_a_default_account(druks_db):
@@ -375,7 +389,7 @@ async def test_a_status_read_uses_the_given_account_without_loading_it_again(dru
 
     async with record_queries(druks_db) as queries:
         await get_statuses_for_subjects(
-            druks_db, [("thing", "1")], workflows=[Flow], account=account
+            druks_db, [("faketest", "thing", "1")], workflows=[Flow], account=account
         )
 
     assert len([query for query in queries if query.startswith("SELECT")]) == 1
@@ -424,21 +438,13 @@ async def test_a_board_on_a_shared_subject_type_shows_only_its_own_apps_runs(dru
     # PullRequest belongs to software_factory. Its reviews keep "o/r#2" open and fail
     # on "o/r#1", where _ThingApp's own run is still running. Only _ThingApp works on
     # "o/r#3".
-    await _seed_run(druks_db, subject_type="pull_request", subject_id="o/r#1", state="running")
-    await _seed_run(druks_db, subject_type="pull_request", subject_id="o/r#3", state="running")
-    await _seed_run(
-        druks_db,
-        subject_type="pull_request",
-        subject_id="o/r#1",
-        kind=PullRequestReview.kind,
-        state="failed",
+    await _seed_pull_request_run(druks_db, subject_id="o/r#1", state="running")
+    await _seed_pull_request_run(druks_db, subject_id="o/r#3", state="running")
+    await _seed_pull_request_run(
+        druks_db, subject_id="o/r#1", kind=PullRequestReview.kind, state="failed"
     )
-    await _seed_run(
-        druks_db,
-        subject_type="pull_request",
-        subject_id="o/r#2",
-        kind=PullRequestReview.kind,
-        state="failed",
+    await _seed_pull_request_run(
+        druks_db, subject_id="o/r#2", kind=PullRequestReview.kind, state="failed"
     )
 
     assert sorted(await _board_rows(_ThingApp, druks_db)) == [
@@ -454,15 +460,11 @@ async def test_a_board_on_a_shared_subject_type_shows_only_its_own_apps_runs(dru
 async def test_a_subject_class_reads_only_its_own_apps_runs(druks_db):
     # What an app's own page code reads. Software Factory's review failed on "o/r#1",
     # and another app's newer run works on it and on "o/r#3".
-    review = await _seed_run(
-        druks_db,
-        subject_type="pull_request",
-        subject_id="o/r#1",
-        kind=PullRequestReview.kind,
-        state="failed",
+    review = await _seed_pull_request_run(
+        druks_db, subject_id="o/r#1", kind=PullRequestReview.kind, state="failed"
     )
-    await _seed_run(druks_db, subject_type="pull_request", subject_id="o/r#1", state="running")
-    await _seed_run(druks_db, subject_type="pull_request", subject_id="o/r#3", state="running")
+    await _seed_pull_request_run(druks_db, subject_id="o/r#1", state="running")
+    await _seed_pull_request_run(druks_db, subject_id="o/r#3", state="running")
 
     statuses = await PullRequest.get_statuses(["o/r#1", "o/r#3"])
 
@@ -474,7 +476,7 @@ async def test_a_subject_class_reads_only_its_own_apps_runs(druks_db):
 async def test_a_subject_class_reads_the_status_as_the_caller_sees_it(druks_db):
     # The person whose run failed can start it again, on a page and in each read.
     failed = await _seed_run(druks_db, subject_id="1", state="failed")
-    thing = ("thing", "1")
+    thing = ("faketest", "thing", "1")
 
     account = await druks_db.get(Account, failed.account_id)
     token = current_account_id.set(account.id)
@@ -512,7 +514,9 @@ async def test_a_failure_gives_the_status_until_its_own_workflow_succeeds(druks_
     [cancelled, _] = await seed(5, (Flow.kind, "cancelled"), (Survey.kind, "finished"))
 
     tickets = [f"o/r#{number}" for number in range(1, 6)]
-    statuses = await get_subject_statuses(druks_db, "ticket", tickets, workflows=[Flow, Survey])
+    statuses = await get_subject_statuses(
+        druks_db, "faketest", "ticket", tickets, workflows=[Flow, Survey]
+    )
     open_tickets = await Ticket.list_open(workflows=[Flow, Survey])
 
     assert [statuses[ticket].run for ticket in tickets] == [

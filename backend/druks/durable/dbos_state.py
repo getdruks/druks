@@ -58,6 +58,7 @@ class WorkflowStatus:
     __table__ = workflow_status
 
     # The attributes that Workflow.start() recorded when the run started.
+    subject_app = column_property(workflow_status.c.attributes["subject_app"].as_string())
     subject_type = column_property(workflow_status.c.attributes["subject_type"].as_string())
     subject_id = column_property(workflow_status.c.attributes["subject_id"].as_string())
     subject_key = column_property(workflow_status.c.attributes["subject_key"].as_string())
@@ -127,7 +128,7 @@ class WorkflowStatus:
 
 
 def subject_filter(
-    run_id: sa.ColumnElement, subject_type: str, subject_id: str
+    run_id: sa.ColumnElement, subject_app: str, subject_type: str, subject_id: str
 ) -> sa.ColumnElement:
     # "This run is about that subject" — the predicate every runs-for-a-subject
     # query composes, reading the attributes stamped at start(). A fresh alias
@@ -137,6 +138,7 @@ def subject_filter(
         sa.select(subject_workflow.c.workflow_uuid)
         .where(
             subject_workflow.c.workflow_uuid == run_id,
+            subject_workflow.c.attributes["subject_app"].as_string() == subject_app,
             subject_workflow.c.attributes["subject_type"].as_string() == subject_type,
             subject_workflow.c.attributes["subject_id"].as_string() == subject_id,
         )

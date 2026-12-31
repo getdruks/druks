@@ -512,6 +512,7 @@ async def seed_dbos_status(
     attributes = None
     if subject:
         attributes = {
+            "subject_app": subject["app"],
             "subject_type": subject["type"],
             "subject_id": str(subject["id"]),
             # start() always stamps a key; an identity dict without one is named

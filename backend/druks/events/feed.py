@@ -17,6 +17,8 @@ class FeedItem(Schema):
     # milestone an app recorded ("merged"). The words are the client's.
     topic: str = Field(validation_alias="type")
     app: str | None = None
+    # The app that defines the subject, which can be another app than ``app``.
+    subject_app: str | None = None
     subject_type: str | None = None
     subject_id: str | None = None
     subject_key: str | None = None

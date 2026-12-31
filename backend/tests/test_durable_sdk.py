@@ -1133,6 +1133,7 @@ async def test_subject_gate_parks_unchanged(runtime):
             )
         ).scalar_one()
     assert attributes == {
+        "subject_app": "durable_sdk",
         "subject_type": "widget",
         "subject_id": "636363",
         "subject_key": "W-636363",
@@ -1964,7 +1965,7 @@ async def test_a_run_hydrates_the_subject_row_it_was_started_for(runtime):
         widget = Widget()
         db_session().add(widget)
         await db_session().flush()
-        assert widget.identity == {"type": "widget", "id": widget.id}
+        assert widget.identity == {"app": "durable_sdk", "type": "widget", "id": widget.id}
 
         run = runtime.SubjectFlow()
         run._subject = widget.identity
@@ -2684,14 +2685,22 @@ def _get_spans(runtime, workflow_id: str) -> list[ReadableSpan]:
         (
             {"subject": Widget},
             Widget(id=4242),
-            {"druks.subject_type": "widget", "druks.subject_id": "4242"},
+            {
+                "druks.subject_app": "durable_sdk",
+                "druks.subject_type": "widget",
+                "druks.subject_id": "4242",
+            },
             False,
         ),
         ({}, None, {}, False),
         (
             {"subject": Widget},
             Widget(id=4242),
-            {"druks.subject_type": "widget", "druks.subject_id": "4242"},
+            {
+                "druks.subject_app": "durable_sdk",
+                "druks.subject_type": "widget",
+                "druks.subject_id": "4242",
+            },
             True,
         ),
     ],

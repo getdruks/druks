@@ -27,14 +27,14 @@ describe('SubjectActivity', () => {
   it('shows the lines in the order Druks ordered them, with the mark, note, links and local time', () => {
     renderBlocks([{
       block: 'subject_activity',
-      subject: { subjectType: 'note', subjectId: '7' },
+      subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
       limit: 3,
       lines: [
         { when: '2026-12-17T09:04:00Z', mark: 'failure', text: 'No paper.' },
         {
           when: '2026-12-17T10:03:00+01:00', mark: 'app', workflow: 'Print',
           text: 'Sent to the [printer](https://example.com/printer).',
-          row: { block: 'link', label: 'Draft', page: '', url: '', arguments: {}, subject: { subjectType: 'copy', subjectId: '8' } },
+          row: { block: 'link', label: 'Draft', page: '', url: '', arguments: {}, subject: { subjectApp: 'field_notes', subjectType: 'copy', subjectId: '8' } },
         },
         {
           when: '2026-12-16T11:20:00Z', mark: 'person',
@@ -54,14 +54,14 @@ describe('SubjectActivity', () => {
 
   it('says so when nothing happened yet', () => {
     renderBlocks([{
-      block: 'subject_activity', subject: { subjectType: 'note', subjectId: '7' }, limit: 100, lines: [],
+      block: 'subject_activity', subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' }, limit: 100, lines: [],
     }])
 
     expect(screen.getByText('Nothing happened yet.')).toBeTruthy()
   })
 
   it('shows nothing for a stored block, which has no lines', () => {
-    renderBlocks([{ block: 'subject_activity', subject: { subjectType: 'note', subjectId: '7' }, limit: 100 }])
+    renderBlocks([{ block: 'subject_activity', subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' }, limit: 100 }])
 
     expect(screen.queryByText('Nothing happened yet.')).toBeNull()
   })
@@ -79,7 +79,7 @@ describe('Timeline', () => {
             when: '2026-08-29T10:00:00Z', title: 'Run finished', description: 'Report needs you', status: DONE, link: null,
             descriptionLink: {
               block: 'link', label: '', page: '', url: '', arguments: {},
-              subject: { subjectType: 'report', subjectId: '4' },
+              subject: { subjectApp: 'field_notes', subjectType: 'report', subjectId: '4' },
             },
           },
         ],

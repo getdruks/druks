@@ -41,8 +41,9 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
     descends into dicts (``subject__type="build"``); a ``Gate`` class stands for
     its ``name``. ``workflow=Build`` narrows to that workflow and to the subject
     that workflow declares, handing the body that subject; ``subject=WorkItem``
-    on its own narrows to any workflow about one. A non-matching publication
-    skips the subscriber, so the body starts at the real work."""
+    on its own narrows to any workflow about one. A subject class matches on the app
+    that defines it and on its type, so the ``WorkItem`` of another app does not match. A
+    non-matching publication skips the subscriber, so the body starts at the real work."""
 
     def register(fn: Subscriber) -> Subscriber:
         # Lazy import: druks.workflows imports this module.
@@ -75,6 +76,7 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
                     f"{fn.__name__}() filters on subject={subject_class!r}, which is not a "
                     "Subject or StoredSubject subclass."
                 )
+            filters["subject__app"] = subject_class.subject_app
             filters["subject__type"] = subject_class.subject_type
         matches = {}
         for lookup, expected in filters.items():

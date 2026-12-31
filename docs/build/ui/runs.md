@@ -51,7 +51,7 @@ Otherwise the label is blank. Use `ui.SubjectStatus(lead, default="Idle")` for a
 
 ## Read current status
 
-`subjects()` lists the `(subject_type, subject_id)` pairs from all nested `SubjectStatus` and `GateControls` blocks. Druks reads them together.
+`subjects()` lists the `(subject_app, subject_type, subject_id)` identities from all nested `SubjectStatus` and `GateControls` blocks. Druks reads them together.
 
 For [reviews](/build/python/gates), Druks resolves `SubjectStatus` and [`SubjectActivity`](/build/ui/activity) when the dashboard, `get_gate` or a chat agent reads the request. The stored request and Activity entry contain no live status.
 

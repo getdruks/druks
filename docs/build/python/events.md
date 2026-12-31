@@ -81,9 +81,11 @@ title. It does not search current subjects, failure text, or artifacts.
 
 The feed exposes one `payload` dictionary with the stored fact names, including
 app-owned facts. The envelope supplies `id`, `seq`, `at`, `topic`, `app`,
-`subjectType`, `subjectId`, and `subjectKey`. The dashboard supplies readable
-activity labels. For example, it shows `gist.prepared` as "Gist prepared". Keep
-UI wording out of the event identity.
+`subjectApp`, `subjectType`, `subjectId`, and `subjectKey`. `app` recorded the
+event. `subjectApp` defines the subject. They differ when a workflow runs on a
+subject of another app. The dashboard supplies readable activity labels. For
+example, it shows `gist.prepared` as "Gist prepared". Keep UI wording out of the
+event identity.
 
 A gate request and its reply retain the same run, gate, and request-time
 identity. A result retains its artifact identity. These references describe the

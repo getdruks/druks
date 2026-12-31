@@ -58,10 +58,10 @@ class Page(Schema):
         in the order the page holds them."""
         return iter_parts([self], *kinds)
 
-    def subjects(self) -> list[tuple[str, str]]:
-        """The ``(subject_type, subject_id)`` of every status and gate on the page,
-        however deep. A read gets where the work on each of them stands."""
+    def subjects(self) -> list[tuple[str, str, str]]:
+        """The ``(subject_app, subject_type, subject_id)`` of every status and gate on the
+        page, however deep. A read gets where the work on each of them stands."""
         return [
-            (part.subject.subject_type, part.subject.subject_id)
+            (part.subject.subject_app, part.subject.subject_type, part.subject.subject_id)
             for part in self.iter_parts(SubjectStatus, GateControls)
         ]

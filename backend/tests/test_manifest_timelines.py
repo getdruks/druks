@@ -62,13 +62,21 @@ async def test_the_timeline_shows_each_note_in_full_oldest_first(
             text,
             "Ana",
             "2026-12-04T10:00:00Z",
-            {"subjectType": "lead_note", "subjectId": str(request_id)},
+            {
+                "subjectApp": "note_timeline",
+                "subjectType": "lead_note",
+                "subjectId": str(request_id),
+            },
         ),
         (
             "Sent.",
             "Bo",
             "2026-12-04T11:00:00Z",
-            {"subjectType": "lead_note", "subjectId": str(reply_id)},
+            {
+                "subjectApp": "note_timeline",
+                "subjectType": "lead_note",
+                "subjectId": str(reply_id),
+            },
         ),
     ]
 

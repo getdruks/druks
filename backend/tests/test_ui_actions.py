@@ -497,7 +497,7 @@ def test_a_section_action_belongs_to_its_region():
             Section(
                 name="decision",
                 controls=[action],
-                follows={"subject_type": "note", "subject_id": "1"},
+                follows={"subject_app": "field_notes", "subject_type": "note", "subject_id": "1"},
             )
         ],
     )

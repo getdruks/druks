@@ -48,7 +48,7 @@ function mount() {
 afterEach(() => { cleanup(); vi.resetAllMocks() })
 
 it('opens a run about a work item on the work item page with the run selected', async () => {
-  getRun.mockResolvedValue({ ...failed, subject: { type: 'note', id: '7' } })
+  getRun.mockResolvedValue({ ...failed, subject: { app: 'field_notes', type: 'note', id: '7' } })
   const location = mount()
   await waitFor(() => expect(location.history.at(-1)).toBe('/run_page_notes/notes/7?run=run-1'))
   expect(location.history).toHaveLength(1)

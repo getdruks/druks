@@ -142,7 +142,11 @@ class Run(Base):
     subject_key: Mapped[str | None] = column_property(
         _run_status.select_for_run(id, _run_status.subject_key).label("subject_key")
     )
-    # Only queries use these three, so a load of a run leaves them out.
+    # Only queries use these four, so a load of a run leaves them out.
+    subject_app: Mapped[str | None] = column_property(
+        _run_status.select_for_run(id, _run_status.subject_app).label("subject_app"),
+        deferred=True,
+    )
     subject_type: Mapped[str | None] = column_property(
         _run_status.select_for_run(id, _run_status.subject_type).label("subject_type"),
         deferred=True,
@@ -217,6 +221,7 @@ class Run(Base):
         runs = (
             select(
                 cls.__table__,
+                WorkflowStatus.subject_app.label("subject_app"),
                 WorkflowStatus.subject_type.label("subject_type"),
                 WorkflowStatus.subject_id.label("subject_id"),
                 WorkflowStatus.subject_key.label("subject_key"),
@@ -319,6 +324,7 @@ class Run(Base):
     async def list_for_subject(
         cls,
         session: AsyncSession,
+        subject_app: str,
         subject_type: str,
         subject_id: str,
         kind: str | None = None,
@@ -338,7 +344,7 @@ class Run(Base):
         # wait, and ``limit`` to the newest runs.
         statement = (
             select(cls)
-            .where(subject_filter(cls.id, subject_type, subject_id))
+            .where(subject_filter(cls.id, subject_app, subject_type, subject_id))
             .order_by(cls.created_at.desc(), cls.id.desc())
         )
         if kind:
@@ -486,6 +492,7 @@ class Run(Base):
                 answer_id.label("id"),
                 cls.id.label("run"),
                 cls.kind,
+                question.subject_app,
                 question.subject_type,
                 question.subject_id,
                 question.subject_key,
@@ -536,6 +543,7 @@ class Run(Base):
     async def get_latest_for_subject(
         cls,
         session: AsyncSession,
+        subject_app: str,
         subject_type: str,
         subject_id: str,
         kind: str | None = None,
@@ -550,7 +558,7 @@ class Run(Base):
         run parked on that gate, and ``state`` to the runs in that state."""
         statement = (
             select(cls)
-            .where(subject_filter(cls.id, subject_type, subject_id))
+            .where(subject_filter(cls.id, subject_app, subject_type, subject_id))
             .order_by(cls.is_dequeued.desc(), cls.created_at.desc(), cls.id.desc())
             .limit(1)
             .options(selectinload(cls.agent_calls))
@@ -567,24 +575,32 @@ class Run(Base):
     async def get_status_runs_for_subjects(
         cls,
         session: AsyncSession,
-        identities: list[tuple[str, str]],
+        identities: list[tuple[str, str, str]],
         *,
         workflows: Sequence[str],
         account: Account | None,
-    ) -> dict[tuple[str, str], "Run"]:
+    ) -> dict[tuple[str, str, str], "Run"]:
         """The status run of each subject among ``workflows``, keyed by its
-        ``(subject_type, subject_id)``. Agent calls come with it. The status read
-        needs the latest agent of every running row.
+        ``(subject_app, subject_type, subject_id)``. Agent calls come with it. The status
+        read needs the latest agent of every running row.
 
         ``get_status_runs`` picks the run that gives the subject its status."""
         status_runs = cls.get_status_runs(workflows, account, identities=identities)
+        identity = (
+            status_runs.c.subject_app,
+            status_runs.c.subject_type,
+            status_runs.c.subject_id,
+        )
         statement = (
-            select(status_runs.c.subject_type, status_runs.c.subject_id, cls)
+            select(*identity, cls)
             .join_from(cls, status_runs, status_runs.c.run_id == cls.id)
             .options(selectinload(cls.agent_calls))
         )
         rows = await session.execute(statement)
-        return {(found_type, found_id): run for found_type, found_id, run in rows}
+        return {
+            (subject_app, subject_type, subject_id): run
+            for subject_app, subject_type, subject_id, run in rows
+        }
 
     @classmethod
     async def list_retryable_ids(
@@ -612,7 +628,7 @@ class Run(Base):
         workflows: Sequence[str],
         account: Account | None,
         *,
-        identities: Sequence[tuple[str, str]] | None = None,
+        identities: Sequence[tuple[str, str, str]] | None = None,
     ) -> sqlalchemy.Subquery:
         """The status run of each subject: the run that gives it its status across workflows.
         A person who sees the row sees its status even when they cannot
@@ -629,11 +645,11 @@ class Run(Base):
         # ast-grep-ignore: rule-2 -- An empty list selects no subjects. None selects all.
         if identities is not None:
             columns = ranked_runs.selected_columns
-            subject = tuple_(columns.subject_type, columns.subject_id)
+            subject = tuple_(columns.subject_app, columns.subject_type, columns.subject_id)
             ranked_runs = ranked_runs.where(subject.in_(identities))
         runs = ranked_runs.subquery()
         run = runs.c
-        identity = (run.subject_type, run.subject_id)
+        identity = (run.subject_app, run.subject_type, run.subject_id)
         priority = sqlalchemy.case(
             (run.needs_answer, 0),
             (run.state == RunState.PARKED, 1),
@@ -815,9 +831,12 @@ class Run(Base):
         return step_changed_runs
 
     @classmethod
-    def open_subject_ids(cls, subject_type: str, *, workflows: Sequence[str]) -> Select:
-        """The subjects of ``subject_type`` whose status run among ``workflows`` has not
-        handed off, that run's most recent first — a subquery their own read composes.
+    def open_subject_ids(
+        cls, subject_app: str, subject_type: str, *, workflows: Sequence[str]
+    ) -> Select:
+        """The subjects of ``subject_type``, which ``subject_app`` defines, whose status run
+        among ``workflows`` has not handed off, that run's most recent first — a subquery
+        their own read composes.
         ``get_status_runs`` picks the run, so a subject is open when its status is.
         Cancelled work is not open: the person who cancelled it does not want it back in
         the list."""
@@ -825,6 +844,7 @@ class Run(Base):
         return (
             select(status_runs.c.subject_id)
             .where(
+                status_runs.c.subject_app == subject_app,
                 status_runs.c.subject_type == subject_type,
                 status_runs.c.state.in_([run_state.value for run_state in OPEN_STATES]),
             )
@@ -847,6 +867,7 @@ class Run(Base):
         highest run id breaks ties. Each run without a subject ranks on its own."""
         needs_answer = cls.needs_answer_from(account) if account else sqlalchemy.false()
         ranked_runs = select(
+            cls.subject_app,
             cls.subject_type,
             cls.subject_id,
             cls.subject_key,
@@ -865,7 +886,12 @@ class Run(Base):
             cls.state,
             func.row_number()
             .over(
-                partition_by=(cls.kind, cls.subject_type, func.coalesce(cls.subject_id, cls.id)),
+                partition_by=(
+                    cls.kind,
+                    cls.subject_app,
+                    cls.subject_type,
+                    func.coalesce(cls.subject_id, cls.id),
+                ),
                 order_by=(cls.is_dequeued.desc(), cls.created_at.desc(), cls.id.desc()),
             )
             .label("rank"),
@@ -1201,14 +1227,18 @@ class Run(Base):
         )
         return True
 
-    async def get_subject(self) -> dict[str, str] | None:
+    async def get_subject(self) -> dict[str, str | None] | None:
         # Workflow.start() stamps it. A run with no subject has none, and its attributes
         # can still hold its depth.
         attributes = await self.session.scalar(
             select(workflow_status.c.attributes).where(workflow_status.c.workflow_uuid == self.id)
         )
         if attributes and "subject_type" in attributes:
-            return {"type": attributes["subject_type"], "id": attributes["subject_id"]}
+            return {
+                "app": attributes["subject_app"],
+                "type": attributes["subject_type"],
+                "id": attributes["subject_id"],
+            }
         return
 
     async def get_step_change(self) -> dbos_error.DBOSUnexpectedStepError | None:
@@ -1735,11 +1765,11 @@ class AgentCall(Base, Uuid7Pk):
 
     @classmethod
     async def list_for_subject(
-        cls, session: AsyncSession, subject_type: str, subject_id: str
+        cls, session: AsyncSession, subject_app: str, subject_type: str, subject_id: str
     ) -> list["AgentCall"]:
         statement = (
             select(cls)
-            .where(subject_filter(cls.run_id, subject_type, subject_id))
+            .where(subject_filter(cls.run_id, subject_app, subject_type, subject_id))
             .order_by(cls.created_at, cls.id)
         )
         return list(await session.scalars(statement))

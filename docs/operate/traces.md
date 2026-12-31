@@ -23,7 +23,7 @@ Search for `druks.run_id` or the `trace_id` from [JSON logs](/operate/logs). A [
 
 | Span | Fields |
 | --- | --- |
-| Workflow execution | Workflow name, `druks.app`, `druks.run_id`, optional `druks.subject_type` and `druks.subject_id` |
+| Workflow execution | Workflow name, `druks.app`, `druks.run_id`, optional `druks.subject_app`, `druks.subject_type` and `druks.subject_id` |
 | Durable step | Child of the workflow span. Includes time spent waiting for sandbox work. |
 | `gate_wait <gate>` | `druks.gate`, `druks.run_id`. A timeout or cancellation marks an error. |
 | `agent_call <agent>` | `druks.agent`, `druks.run_id`, `druks.harness`, `druks.model`, and when available, `druks.usage.*` and `druks.cost_usd` |

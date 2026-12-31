@@ -39,6 +39,7 @@ from druks.ui import (
     TextValue,
     TimeValue,
 )
+from druks_field_notes.models import Note
 from pydantic import ValidationError
 
 AT = datetime(2026, 8, 29, 9, 14, 2, tzinfo=UTC)
@@ -551,10 +552,18 @@ def test_a_stack_from_a_context_holds_its_blocks_and_none_for_text():
     assert Stack.from_context([{"block": "divider"}]).blocks == [Divider()]
 
 
+def test_a_subject_and_its_class_give_follows_the_app_that_defines_them():
+    watched = Page("Notes", follows=Note).follows
+    shown = SubjectStatus(Note(id=7)).subject
+
+    assert watched == Follows(subject_app="field_notes", subject_type="note")
+    assert shown == Follows(subject_app="field_notes", subject_type="note", subject_id="7")
+
+
 def test_a_block_and_a_page_list_the_subjects_of_their_statuses_and_gates():
-    note = Follows(subject_type="note", subject_id="7")
-    other = Follows(subject_type="note", subject_id="8")
+    note = Follows(subject_app="field_notes", subject_type="note", subject_id="7")
+    other = Follows(subject_app="notebook", subject_type="note", subject_id="7")
     stack = Stack([Facts([Fact("Work", SubjectStatus(note))]), GateControls(other)])
 
-    assert stack.subjects() == [("note", "7"), ("note", "8")]
+    assert stack.subjects() == [("field_notes", "note", "7"), ("notebook", "note", "7")]
     assert Page("Notes", blocks=[stack], follows=other).subjects() == stack.subjects()

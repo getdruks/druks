@@ -34,8 +34,9 @@ class RetryRunResponse(Schema):
 
 
 class RunDetailResponse(Schema):
-    # The run's work item; None for a run about no work item.
-    subject: dict[str, str] | None
+    # The run's work item; None for a run about no work item. Its ``app`` is None when
+    # no app defines the work item.
+    subject: dict[str, str | None] | None
     run: RunResponse
     # The renderable outputs of the run's calls, oldest call first.
     documents: list[ArtifactDescriptor]
@@ -94,6 +95,10 @@ class OpenWorkflowResponse(Schema):
 
 
 class OpenSubjectResponse(Schema):
+    subject_app: str | None = Field(
+        description="The app that defines the subject. Two apps can each have a subject "
+        "of one type and id. Null when no app defines the subject."
+    )
     subject_type: str
     subject_id: str
     subject_key: str

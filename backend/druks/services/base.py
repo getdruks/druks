@@ -73,6 +73,9 @@ class Connection(Subject):
     names by its key. The id is then ``<id of the vault row>/<key>``, and Druks saves
     nothing of the item."""
 
+    # No app package holds this module, so the class names the app that defines it.
+    subject_app: ClassVar[str] = "core"
+
     service: "type[Service]"
     row: VaultSecret
     item: str | None

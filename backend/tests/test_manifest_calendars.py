@@ -99,7 +99,11 @@ async def test_each_follow_up_has_the_title_and_link_of_its_lead(
     for company in ["Acme", "Shop"]:
         values = {"code": company.lower(), "company": company, "follow_up_at": FOLLOW_UP}
         lead = await add_row(druks_db, records.Lead, values)
-        leads[company] = {"subjectType": "lead", "subjectId": str(lead)}
+        leads[company] = {
+            "subjectApp": "lead_links",
+            "subjectType": "lead",
+            "subjectId": str(lead),
+        }
 
     async with asgi_client(mount_app_files()) as client:
         calendar = await get_december_calendar(client, "lead_links")

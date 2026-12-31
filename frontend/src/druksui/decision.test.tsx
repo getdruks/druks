@@ -23,7 +23,7 @@ const parkedAt = '2026-09-06T00:00:00.123456Z'
 const run = 'run%?#é'
 const gateControls = (id: string): Extract<Block, { block: 'gate_controls' }> => ({
   block: 'gate_controls',
-  subject: { subjectType: 'note', subjectId: 'a' },
+  subject: { subjectApp: 'notes', subjectType: 'note', subjectId: 'a' },
   status: {
     state: 'parked',
     run: id,
@@ -115,7 +115,7 @@ it.each<{ blocks: Block[] }>([
 it('does not report an answered decision as unavailable when its region rereads', async () => {
   const decision = (blocks: Block[]): Block => ({
     block: 'section', title: 'Decision', name: 'decision', controls: [],
-    follows: { subjectType: 'note', subjectId: 'a' }, blocks,
+    follows: { subjectApp: 'notes', subjectType: 'note', subjectId: 'a' }, blocks,
   })
   vi.mocked(api.getGate).mockResolvedValue(gate)
   vi.mocked(api.answerGate).mockImplementation(async () => {
@@ -143,7 +143,7 @@ it('does not report an answered decision as unavailable when its region rereads'
 it('does not report a decision as unavailable when its region rereads before the reply to the answer', async () => {
   const decision = (blocks: Block[]): Block => ({
     block: 'section', title: 'Decision', name: 'decision', controls: [],
-    follows: { subjectType: 'note', subjectId: 'a' }, blocks,
+    follows: { subjectApp: 'notes', subjectType: 'note', subjectId: 'a' }, blocks,
   })
   let reply!: () => void
   const replied = new Promise<void>((resolve) => {
@@ -174,7 +174,7 @@ it('does not report a decision as unavailable when its region rereads before the
 it('shows the next question of the row after an answer', async () => {
   const decision = (id: string): Block => ({
     block: 'section', title: 'Decision', name: 'decision', controls: [],
-    follows: { subjectType: 'note', subjectId: 'a' }, blocks: [gateControls(id)],
+    follows: { subjectApp: 'notes', subjectType: 'note', subjectId: 'a' }, blocks: [gateControls(id)],
   })
   vi.mocked(api.getGate).mockResolvedValue(gate)
   vi.mocked(api.answerGate).mockImplementation(async () => {
@@ -202,7 +202,7 @@ it('keeps direct app visits actionable', async () => {
 })
 
 const questionLinks: Link[] = ['post', 'reply'].map((subjectType) => ({
-  block: 'link', label: '', page: '', arguments: {}, url: '', subject: { subjectType, subjectId: '1' },
+  block: 'link', label: '', page: '', arguments: {}, url: '', subject: { subjectApp: 'posts', subjectType, subjectId: '1' },
 }))
 
 const answeredPage: PageSnapshot = {
@@ -211,7 +211,7 @@ const answeredPage: PageSnapshot = {
 }
 
 function rowPage(subjectType: string, rows = questionLinks): PageSnapshot {
-  const subject = { subjectType, subjectId: '1' }
+  const subject = { subjectApp: 'posts', subjectType, subjectId: '1' }
   const controls = { ...gateControls(subjectType), subject }
   return {
     title: subjectType === 'post' ? 'Launch video' : 'Dana',
@@ -253,7 +253,7 @@ function openRow(
     return { ...page, blocks: [...page.blocks, editForm] }
   })
   vi.mocked(api.getRun).mockImplementation(async (id) => ({
-    subject: { type: id, id: '1' },
+    subject: { app: 'posts', type: id, id: '1' },
     run: {
       id, app: 'posts', kind: 'posts.review', label: 'Review', retryFrom: null, state: 'parked', gate: 'ask',
       createdAt: parkedAt, updatedAt: parkedAt, accountUsername: 'op', agentCalls: [],

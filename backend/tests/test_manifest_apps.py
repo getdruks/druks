@@ -25,6 +25,7 @@ from druks.agents.models import Agent
 from druks.agents.routes import router as agents_router
 from druks.api import artifacts, runs, subjects
 from druks.apps import loader
+from druks.apps.exceptions import AppSubjectContractError
 from druks.browser import BrowserClient
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
 from druks.chat.constants import CONVERSATION_HEADER
@@ -84,6 +85,7 @@ from druks.services.github.exceptions import GitHubAppNotInstalledError
 from druks.settings import Settings, configure_settings
 from druks.teams.models import Team
 from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_call, seed_run
+from druks_field_notes.models import Note
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from githubkit.exception import RequestFailed
@@ -390,7 +392,7 @@ async def test_a_field_takes_the_name_of_an_attribute_of_a_record_of_druks(
 
     assert {name: row[name] for name in values} == values
     assert feature["peer_id"] == "the peer"
-    assert peer.identity == {"type": "peer", "id": peer_id}
+    assert peer.identity == {"app": "attribute_names", "type": "peer", "id": peer_id}
     assert peer.get_summary().key == "getdruks/druks"
 
 
@@ -1525,26 +1527,67 @@ def test_an_instruction_with_skills_and_no_prompt_follows_its_skills(manifests):
     )
 
 
-def test_a_record_cannot_take_the_name_of_a_subject_of_an_installed_python_app(manifests):
-    path = manifests / "notebook.yaml"
-    path.write_text(
-        APP_FILE.replace("peer_tracker", "notebook")
-        + textwrap.dedent("""
-            records:
-              - name: Note
-                fields:
-                  - name: title
-                    type: text
-                    key: true
+NOTE_RECORD = """
+records:
+  - name: Note
+    fields:
+      - {name: title, type: text, key: true, editable: true}
+"""
+
+
+async def test_a_record_can_take_the_name_of_a_subject_of_an_installed_python_app(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "notebook", NOTE_RECORD)
+    row_id = await add_row(druks_db, records.Note, {"title": "Draft"})
+    row = await druks_db.get(records.Note, row_id)
+    note = await Note.create(body="Fan noise on rack 3.")
+
+    assert (records.Note.__tablename__, Note.__tablename__) == ("notebook_note", "field_notes_note")
+    assert row.identity == {"app": "notebook", "type": "note", "id": row_id}
+    assert note.identity == {"app": "field_notes", "type": "note", "id": note.id}
+
+
+def test_an_app_cannot_serve_its_record_and_a_subject_of_another_app_with_the_same_type(
+    manifests, tmp_path, monkeypatch
+):
+    package = tmp_path / "notebook_code"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "workflows.py").write_text(
+        textwrap.dedent("""
+            from druks.workflows import Workflow
+            from druks_field_notes.models import Note
+
+
+            class File(Workflow):
+                subject = Note
+
+                async def run(self) -> None:
+                    pass
         """)
     )
+    monkeypatch.syspath_prepend(tmp_path)
+    (manifests / "notebook.yaml").write_text(
+        APP_FILE.replace("peer_tracker", "notebook_pages")
+        + NOTE_RECORD
+        + f"python: {package.name}\n"
+    )
+    loader.load_installed_apps()
+    app = get_app("notebook_pages")
 
-    with pytest.raises(ManifestError) as refused:
-        loader.load_installed_apps()
+    try:
+        app.discover()
+        with pytest.raises(AppSubjectContractError) as refused:
+            app.subjects_by_type()
+    finally:
+        for module in [module for module in sys.modules if module.startswith(package.name)]:
+            del sys.modules[module]
 
     assert str(refused.value) == (
-        f"{path}: records.0.name: The Python app 'field_notes' has a subject of the type "
-        "'note'. A record cannot take that name. Give the record another name."
+        "app 'notebook_pages' serves two subjects of the type 'note': Note of "
+        "druks_field_notes.models and notebook_pages_Note of notebook_code.manifest. An app "
+        "serves one subject of each type. Rename one class, or use one class for both."
     )
 
 
@@ -3403,7 +3446,11 @@ async def test_home_lists_the_callers_rows_or_opens_their_only_row(
 
     _, rows = read_table(page, "mailbox")
     assert [cells[0][0] for cells in rows] == ["work@example.com", "bo@example.com"]
-    assert own["redirect"]["subject"] == {"subjectType": "mailbox", "subjectId": str(row.id)}
+    assert own["redirect"]["subject"] == {
+        "subjectApp": "mail_counts",
+        "subjectType": "mailbox",
+        "subjectId": str(row.id),
+    }
 
 
 async def test_only_the_owner_reads_and_acts_on_a_run_on_a_row_with_a_sign_in(
@@ -4863,7 +4910,11 @@ async def test_the_nearest_list_page_starts_the_path_of_a_row_and_its_copy(
     [posts] = page["parents"]
     assert (posts["label"], posts["page"]) == ("Posts", "list:post")
     assert [link["label"] for link in child["parents"]] == ["Posts", "Launch video"]
-    assert child["parents"][1]["subject"] == {"subjectType": "post", "subjectId": str(post)}
+    assert child["parents"][1]["subject"] == {
+        "subjectApp": "copy_path",
+        "subjectType": "post",
+        "subjectId": str(post),
+    }
     [remove] = page["controls"]
     assert remove["link"] == posts
     # A copy has no list page, so its Remove opens the app home.
@@ -5053,7 +5104,11 @@ async def test_add_opens_a_page_and_returns_to_the_list_with_the_first_row(
     assert added.json()["message"] == "**Launch** added."
     _, [row] = read_table(page, "article")
     assert row[0] == ("Launch", "article", post_id)
-    assert home_after_add["redirect"]["subject"] == {"subjectType": "article", "subjectId": post_id}
+    assert home_after_add["redirect"]["subject"] == {
+        "subjectApp": "post_new",
+        "subjectType": "article",
+        "subjectId": post_id,
+    }
     assert post["title"] == "Launch"
 
 
@@ -5072,7 +5127,11 @@ async def test_remove_returns_home_to_the_row_that_stays(manifests, declared_ser
     _, rows = read_table(home, "article")
     assert len(rows) == 2
     assert remove["link"]["url"] == "/post_pair"
-    assert after["redirect"]["subject"] == {"subjectType": "article", "subjectId": str(first)}
+    assert after["redirect"]["subject"] == {
+        "subjectApp": "post_pair",
+        "subjectType": "article",
+        "subjectId": str(first),
+    }
 
 
 async def test_an_add_keeps_the_title_with_the_key_it_makes(manifests, declared_services, druks_db):
@@ -5356,7 +5415,11 @@ async def test_a_select_shows_the_title_sends_the_stored_key_and_opens_the_chose
         "launch",
     )
     # While nobody edits, the shell shows the chosen option as this link.
-    assert option["link"]["subject"] == {"subjectType": "article", "subjectId": str(post)}
+    assert option["link"]["subject"] == {
+        "subjectApp": "post_select",
+        "subjectType": "article",
+        "subjectId": str(post),
+    }
 
 
 async def test_a_move_that_would_duplicate_a_name_does_not_report_the_hidden_key(
@@ -5895,7 +5958,11 @@ async def test_the_owner_tab_keeps_its_add_form_with_the_owner_link(
 
     listed = next(section for section in page["blocks"] if section["name"] == "list_peers")
     # A run on a peer moves the status in the list, so the list follows each peer.
-    assert listed["follows"] == {"subjectType": "peer", "subjectId": ""}
+    assert listed["follows"] == {
+        "subjectApp": "listed_peers",
+        "subjectType": "peer",
+        "subjectId": "",
+    }
     table, form = listed["blocks"]
     assert (table["title"], read_cells(table)[0][0]) == ("Peers", ("acme/site", str(peer)))
     assert (form["title"], [field["name"] for field in form["fields"]]) == ("Add peer", ["repo"])
@@ -6093,7 +6160,9 @@ async def test_a_subject_link_opens_the_generated_page_for_its_row(
     app = get_app("row_links")
 
     pages = {page.name: page for page in app.pages()}
-    link = ui.Link("Druks", subject=ui.Follows(subject_type="peer", subject_id="7"))
+    link = ui.Link(
+        "Druks", subject=ui.Follows(subject_app="row_links", subject_type="peer", subject_id="7")
+    )
 
     assert {name: page.route for name, page in pages.items()} == {
         "app:overview": "/",
@@ -6405,7 +6474,7 @@ async def test_overview_orders_questions_with_and_without_row_pages_by_wait(
     await seed_question(
         druks_db, "shelf_review.read_book", await druks_db.get(records.Book, book), ana
     )
-    loan = SimpleNamespace(identity={"type": "loan", "id": "7"}, key="ana")
+    loan = SimpleNamespace(identity={"app": "shelf_review", "type": "loan", "id": "7"}, key="ana")
     question = await seed_question(druks_db, "shelf_review.count_shelves", loan, ana)
     question.input_requested_at = datetime(2026, 1, 1, tzinfo=UTC)
     await druks_db.flush()
@@ -6624,8 +6693,8 @@ async def test_the_row_links_to_the_callers_questions_in_overview_order(
     [table] = overview["blocks"][0]["blocks"]
     assert page["questionLinks"] == [row["cells"][-1]["link"] for row in table["rows"]]
     assert [link["subject"] for link in page["questionLinks"]] == [
-        {"subjectType": "product", "subjectId": str(product_id)},
-        {"subjectType": "peer", "subjectId": str(peer_id)},
+        {"subjectApp": "peer_questions", "subjectType": "product", "subjectId": str(product_id)},
+        {"subjectApp": "peer_questions", "subjectType": "peer", "subjectId": str(peer_id)},
     ]
 
 
@@ -6651,7 +6720,11 @@ async def test_a_row_lists_its_question_only_for_the_person_who_is_asked(
     assert controls["status"]["run"] == question.id
     assert controls["status"]["gate"] == "ask"
     [link] = bo_page["questionLinks"]
-    assert link["subject"] == {"subjectType": "product", "subjectId": str(product_id)}
+    assert link["subject"] == {
+        "subjectApp": "product_questions",
+        "subjectType": "product",
+        "subjectId": str(product_id),
+    }
 
 
 async def test_the_row_header_and_gate_show_the_failed_workflow(

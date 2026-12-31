@@ -319,10 +319,13 @@ class App:
 
     @classmethod
     async def get_statuses_for_subjects(
-        cls, session: AsyncSession, identities: list[tuple[str, str]], account: "Account | None"
-    ) -> "dict[tuple[str, str], SubjectStatus]":
-        """Where the work on each ``(subject_type, subject_id)`` stands, from the runs
-        of this app alone."""
+        cls,
+        session: AsyncSession,
+        identities: list[tuple[str, str, str]],
+        account: "Account | None",
+    ) -> "dict[tuple[str, str, str], SubjectStatus]":
+        """Where the work on each ``(subject_app, subject_type, subject_id)`` stands, from
+        the runs of this app alone."""
         from druks.durable import reads
 
         return await reads.get_statuses_for_subjects(
@@ -343,7 +346,8 @@ class App:
         # Two blocks can show one subject with two limits. One read serves the longer one.
         limits = {}
         for block in iter_parts(shown.blocks, ui.SubjectActivity):
-            identity = (block.subject.subject_type, block.subject.subject_id)
+            subject = block.subject
+            identity = (subject.subject_app, subject.subject_type, subject.subject_id)
             limits[identity] = max(limits.get(identity, 0), block.limit)
         return {
             "statuses": await cls.get_statuses_for_subjects(session, shown.subjects(), account),
@@ -394,6 +398,28 @@ class App:
                     f"list_summaries() on {subject_class.__name__}."
                 )
         return sorted(declared, key=lambda subject_class: subject_class.subject_type)
+
+    @classmethod
+    def subjects_by_type(cls) -> "dict[str, type[Subject] | type[StoredSubject]]":
+        """The subject class of each type that this app serves: the subjects that its
+        workflows declare and the subjects that its pages open, which include each record
+        with a page of an App file. Raises ``AppSubjectContractError`` when two classes
+        have one type. The type is the route of a subject in the app, so only one of
+        them can have it."""
+        declared = [workflow.subject for workflow in cls.workflows.all() if workflow.subject]
+        opened = [page.subject for page in cls.page_routes.all() if page.subject]
+        served = {}
+        for subject_class in [*declared, *opened]:
+            other = served.setdefault(subject_class.subject_type, subject_class)
+            if other is not subject_class:
+                raise AppSubjectContractError(
+                    f"app {cls.name!r} serves two subjects of the type "
+                    f"{subject_class.subject_type!r}: {other.__name__} of {other.__module__} "
+                    f"and {subject_class.__name__} of {subject_class.__module__}. An app "
+                    "serves one subject of each type. Rename one class, or use one class "
+                    "for both."
+                )
+        return served
 
     @classmethod
     def pages(cls) -> "list[PageRoute]":
@@ -659,7 +685,11 @@ class App:
             ]
             rows = []
             for summary, fact in zip(summaries, facts, strict=True):
-                subject = ui.Follows(subject_type=subject_type, subject_id=str(summary.id))
+                subject = ui.Follows(
+                    subject_app=subject_class.subject_app,
+                    subject_type=subject_type,
+                    subject_id=str(summary.id),
+                )
                 rows.append(
                     ui.TableRow(
                         [
@@ -705,7 +735,7 @@ class App:
 
         from druks.accounts.models import Account
         from druks.db import db_session
-        from druks.ui import Action, EmptyState, Link, Page
+        from druks.ui import Action, EmptyState, Follows, Link, Page
 
         controls = []
         if back and back is not declaration:
@@ -730,6 +760,9 @@ class App:
             try:
                 for action in page.iter_parts(Action):
                     action.check_operation(cls.name, operations)
+                subjects = cls.subjects_by_type()
+                for follows in page.iter_parts(Follows):
+                    follows.check_subject(cls.name, subjects)
             except ValueError as error:
                 raise PageContractError(cls.name, declaration.name, str(error)) from error
             session = db_session()
@@ -825,6 +858,7 @@ class App:
             summaries = await cls._list_summaries(subject_class, account)
             statuses = await reads.get_subject_statuses(
                 session,
+                subject_class.subject_app,
                 subject_type,
                 [summary.id for summary in summaries],
                 workflows=cls.workflows.all(),
@@ -844,6 +878,7 @@ class App:
             if subject and subject.is_visible_to(account):
                 return await reads.get_subject_response(
                     session,
+                    subject_class.subject_app,
                     subject_type,
                     subject_id,
                     summary=subject.get_summary(),

@@ -41,7 +41,12 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
     current = Run.get_inbox_runs(account, list(owners))
     owner = case(owners, value=current.c.kind) if owners else null()
     waiting = (
-        select(owner.label("app"), current.c.subject_type, current.c.subject_id)
+        select(
+            owner.label("app"),
+            current.c.subject_app,
+            current.c.subject_type,
+            current.c.subject_id,
+        )
         .where(current.c.state == RunState.PARKED)
         .cte()
     )
@@ -101,6 +106,7 @@ async def list_workflow_questions(
             func.coalesce(current.c.request_label, "Review: " + Artifact.title, "Review").label(
                 "question"
             ),
+            current.c.subject_app,
             current.c.subject_type,
             current.c.subject_id,
             current.c.subject_key,
@@ -258,6 +264,7 @@ def select_workflow_updates(account: Account, names: list[str]) -> Select:
         select(
             Run,
             current.c.kind,
+            current.c.subject_app,
             current.c.subject_type,
             current.c.subject_id,
             current.c.subject_key,

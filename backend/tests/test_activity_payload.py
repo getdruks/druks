@@ -33,6 +33,7 @@ async def test_recorded_names_and_facts_survive_rename_and_deletion(druks_db, dr
         "at",
         "topic",
         "app",
+        "subjectApp",
         "subjectType",
         "subjectId",
         "subjectKey",

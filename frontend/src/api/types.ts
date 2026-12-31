@@ -35,6 +35,7 @@ interface WorkflowQuestion {
   askedAt: string
   unreadNotification: string | null
   title: string
+  subjectApp: string | null
   subjectType: string | null
   subjectId: string | null
   subjectLabel: string | null
@@ -90,6 +91,7 @@ export interface WorkflowUpdate {
   startedBy: string | null
   app: string | null
   title: string
+  subjectApp: string | null
   subjectType: string | null
   subjectId: string | null
   subjectLabel: string | null
@@ -396,7 +398,7 @@ export interface AgentLesson {
 
 // One run with its app and its subject. ``subject`` is null for a run about no subject.
 export interface RunDetail {
-  subject: { type: string; id: string } | null
+  subject: { app: string | null; type: string; id: string } | null
   run: RunSummary
   documents: ArtifactDescriptor[]
   // The text answers of the run's steps, by name. Only a run of a manifest file has them.
@@ -837,8 +839,10 @@ export type Block =
 
 // The subject that a page or a named region watches. The shell streams it. It
 // rereads the page on each snapshot of the stream. An empty ``subjectId`` watches
-// every subject of the type, through the board stream.
+// every subject of the type, through the board stream. ``subjectApp`` is the app that
+// defines the subject, because two apps can each have a subject of one type and id.
 export interface Follows {
+  subjectApp: string
   subjectType: string
   subjectId: string
 }
@@ -1707,6 +1711,7 @@ export interface FeedItem {
   // recorded, such as "merged". This client writes the words in lib/feed.
   topic: string
   app?: string | null
+  subjectApp?: string | null
   subjectType?: string | null
   subjectId?: string | null
   subjectKey?: string | null

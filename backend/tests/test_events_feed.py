@@ -1,6 +1,7 @@
 from unittest.mock import AsyncMock, Mock
 
 from druks.accounts.models import Account
+from druks.apps import App
 from druks.events.models import Event
 from druks.events.routes import stream_feed
 from druks.models import StoredSubject
@@ -8,6 +9,12 @@ from druks.teams.models import Team
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
 from sqlalchemy import select
+
+
+class _StockApp(App):
+    name = "faketest_stock"
+    # Its subjects are declared in this module, so the app defines them.
+    package = __name__
 
 
 class Crate(StoredSubject):
@@ -56,7 +63,7 @@ async def test_every_subject_shows_itself(druks_db, druks_client):
     crate, pallet = Crate(id=7), Pallet(id=7)
     druks_db.add_all([crate, pallet])
     await druks_db.flush()
-    assert crate.identity == {"type": "crate", "id": 7}
+    assert crate.identity == {"app": "faketest_stock", "type": "crate", "id": 7}
     for subject in (crate, pallet):
         await Event.emit(
             druks_db,
@@ -71,6 +78,11 @@ async def test_every_subject_shows_itself(druks_db, druks_client):
     items = (await druks_client.get("/api/events", params={"app": "field_notes"})).json()["items"]
     by_type = {row["subjectType"]: row for row in items}
 
+    # The app that wrote the event is not the app that defines its subject.
+    assert (by_type["crate"]["app"], by_type["crate"]["subjectApp"]) == (
+        "field_notes",
+        "faketest_stock",
+    )
     assert by_type["crate"]["subjectKey"] == "CRATE-7"
     assert by_type["pallet"]["subjectKey"] == "pallet 7"
 

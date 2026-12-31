@@ -153,7 +153,7 @@ describe('InAppReview', () => {
             label: 'Work',
             value: {
               value: 'subject_status',
-              subject: { subjectType: 'note', subjectId: '7' },
+              subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
               working: 'summarizing',
               default: '',
               status: {

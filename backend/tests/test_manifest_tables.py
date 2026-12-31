@@ -190,10 +190,10 @@ async def test_calls_group_by_lead_title_then_sort_by_minutes(
     assert [row["cells"][1]["number"] for row in table["rows"]] == [4, 2, 3, 6, 8]
     *groups, missing = [row["group"] for row in table["rows"]]
     assert [(head["text"], head["link"]["subject"]) for head in groups] == [
-        ("Apex", {"subjectType": "lead", "subjectId": str(apex)}),
-        ("Apex", {"subjectType": "lead", "subjectId": str(apex)}),
-        ("Apex", {"subjectType": "lead", "subjectId": str(other)}),
-        ("Zed", {"subjectType": "lead", "subjectId": str(zed)}),
+        ("Apex", {"subjectApp": "call_groups", "subjectType": "lead", "subjectId": str(apex)}),
+        ("Apex", {"subjectApp": "call_groups", "subjectType": "lead", "subjectId": str(apex)}),
+        ("Apex", {"subjectApp": "call_groups", "subjectType": "lead", "subjectId": str(other)}),
+        ("Zed", {"subjectApp": "call_groups", "subjectType": "lead", "subjectId": str(zed)}),
     ]
     assert missing == "No value for Lead"
 
@@ -845,7 +845,11 @@ async def test_only_visible_contacts_give_chips_and_path_values(
 
     _, [chip], times = table["rows"][0]["cells"]
     assert chip["text"] == "Ana"
-    assert chip["link"]["subject"] == {"subjectType": "contact", "subjectId": str(visible)}
+    assert chip["link"]["subject"] == {
+        "subjectApp": "lead_access",
+        "subjectType": "contact",
+        "subjectId": str(visible),
+    }
     assert times["text"] == ""
 
 

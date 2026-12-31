@@ -68,7 +68,7 @@ const CATALOG: Block[] = [
   },
   {
     block: 'gate_controls',
-    subject: { subjectType: 'note', subjectId: '7' },
+    subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
     status: {
       state: 'parked',
       run: 'run-6f0a',

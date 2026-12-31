@@ -185,8 +185,8 @@ async def test_review_request_returns_the_run_id_start_hands_back(
     assert [response.status_code for response in responses] == [202, 202]
     assert [response.json() for response in responses] == [live_run_id, live_run_id]
     assert [call["subject"].identity for call in starts] == [
-        {"type": "pull_request", "id": "acme/app#7"},
-        {"type": "pull_request", "id": "acme/app#7"},
+        {"app": "software_factory", "type": "pull_request", "id": "acme/app#7"},
+        {"app": "software_factory", "type": "pull_request", "id": "acme/app#7"},
     ]
     assert {call["account_id"] for call in starts} == {account.id}
     assert {call["note"] for call in starts} == {"Mind the upgrade path."}
@@ -544,6 +544,7 @@ async def test_list_open_subjects_returns_newest_open_work_and_latest_calls(
         .where(workflow_status.c.workflow_uuid == newest.id)
         .values(
             attributes={
+                "subject_app": "field_notes",
                 "subject_type": failed_note.subject_type,
                 "subject_id": str(failed_note.id),
                 "subject_key": subject_key,
@@ -562,6 +563,7 @@ async def test_list_open_subjects_returns_newest_open_work_and_latest_calls(
     subjects = {subject["subjectId"]: subject for subject in body["subjects"]}
     assert set(subjects) == {str(failed_note.id), str(callless_note.id)}
     assert subjects[str(failed_note.id)] == {
+        "subjectApp": "field_notes",
         "subjectType": failed_note.subject_type,
         "subjectId": str(failed_note.id),
         "subjectKey": subject_key,

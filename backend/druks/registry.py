@@ -213,6 +213,26 @@ def get_app_name(module: str) -> str:
     return get_app_by_module(module).name
 
 
+class _SubjectApp:
+    """``subject_app`` of a subject class and of each subject: the name of the app that
+    defines the class, which is not always the app whose workflow runs on it. Raises
+    ``WorkflowError`` for a class outside every app package."""
+
+    def __get__(self, subject: object, subject_class: type) -> str:
+        # The durable package imports this module.
+        from druks.durable.exceptions import WorkflowError  # noqa: PLC0415
+
+        # Each read looks the app up: a class can come before the App class of its package.
+        try:
+            return get_app_name(subject_class.__module__)
+        except LookupError:
+            raise WorkflowError(
+                f"{subject_class.__module__} declares subject {subject_class.__name__} outside "
+                "every app package. Declare it in a module of the app's package, and "
+                "import that module after the App class."
+            ) from None
+
+
 def _find(registry: str, name: str):
     # A durable name starts with the name of the app that declares it.
     if app := _app_classes.get(name.rpartition(".")[0]):

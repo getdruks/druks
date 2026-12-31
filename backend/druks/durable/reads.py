@@ -63,30 +63,35 @@ async def get_agent_call_files(session: AsyncSession, call_id: str) -> AgentCall
 
 
 async def list_subject_timeline(
-    session: AsyncSession, subject_type: str, subject_id: str
+    session: AsyncSession, subject_app: str, subject_type: str, subject_id: str
 ) -> list[RunResponse]:
     # The subject's whole timeline: every run about it, oldest first, each
     # with its agent calls.
-    runs = await Run.list_for_subject(session, subject_type, subject_id, include_calls=True)
+    runs = await Run.list_for_subject(
+        session, subject_app, subject_type, subject_id, include_calls=True
+    )
     return await _timeline(runs)
 
 
 async def get_subject_status(
     session: AsyncSession,
+    subject_app: str,
     subject_type: str,
     subject_id: str,
     *,
     workflows: "Sequence[type[Workflow]]",
     account: Account | None = None,
 ) -> SubjectStatus:
+    identity = (subject_app, subject_type, subject_id)
     statuses = await get_statuses_for_subjects(
-        session, [(subject_type, subject_id)], workflows=workflows, account=account
+        session, [identity], workflows=workflows, account=account
     )
-    return statuses[(subject_type, subject_id)]
+    return statuses[identity]
 
 
 async def get_subject_statuses(
     session: AsyncSession,
+    subject_app: str,
     subject_type: str,
     subject_ids: list[str],
     *,
@@ -97,21 +102,23 @@ async def get_subject_statuses(
     status runs for the whole page."""
     statuses = await get_statuses_for_subjects(
         session,
-        [(subject_type, subject_id) for subject_id in subject_ids],
+        [(subject_app, subject_type, subject_id) for subject_id in subject_ids],
         workflows=workflows,
         account=account,
     )
-    return {subject_id: statuses[(subject_type, subject_id)] for subject_id in subject_ids}
+    return {
+        subject_id: statuses[(subject_app, subject_type, subject_id)] for subject_id in subject_ids
+    }
 
 
 async def get_statuses_for_subjects(
     session: AsyncSession,
-    identities: list[tuple[str, str]],
+    identities: list[tuple[str, str, str]],
     *,
     workflows: "Sequence[type[Workflow]]",
     account: Account | None = None,
-) -> dict[tuple[str, str], SubjectStatus]:
-    """The status of each ``(subject_type, subject_id)`` from the runs of
+) -> dict[tuple[str, str, str], SubjectStatus]:
+    """The status of each ``(subject_app, subject_type, subject_id)`` from the runs of
     ``workflows``, keyed by it — one read of the status runs for subjects of any type.
     ``account`` is the caller. Their question comes first. A person who can see a
     failed run and use its workflow can retry it."""
@@ -126,6 +133,7 @@ async def get_statuses_for_subjects(
 
 async def get_subject_response(
     session: AsyncSession,
+    subject_app: str,
     subject_type: str,
     subject_id: str,
     *,
@@ -133,16 +141,15 @@ async def get_subject_response(
     workflows: Sequence[str],
     account: Account,
 ) -> SubjectResponse:
-    runs = await Run.list_for_subject(
-        session, subject_type, subject_id, workflows=workflows, include_calls=True
-    )
+    identity = (subject_app, subject_type, subject_id)
+    runs = await Run.list_for_subject(session, *identity, workflows=workflows, include_calls=True)
     status_runs = await Run.get_status_runs_for_subjects(
-        session, [(subject_type, subject_id)], workflows=workflows, account=account
+        session, [identity], workflows=workflows, account=account
     )
     retryable_run_ids = await Run.list_retryable_ids(session, status_runs.values(), account)
     return SubjectResponse(
         summary=summary,
-        status=_status(status_runs.get((subject_type, subject_id)), retryable_run_ids),
+        status=_status(status_runs.get(identity), retryable_run_ids),
         timeline=await _timeline(runs),
     )
 

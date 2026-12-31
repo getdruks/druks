@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import ClassVar
 
 import pydantic
 
@@ -40,6 +41,9 @@ class WatchedCard(Subject):
     to, or one whose card holds a key in place of a sign-in client. Its
     id is the slug of the service, because a service with no card yet has no vault row,
     and its run must still start and fail."""
+
+    # No app package holds this module, so the class names the app that defines it.
+    subject_app: ClassVar[str] = "core"
 
     @property
     def service(self) -> type[Service]:

@@ -30,7 +30,7 @@ _STORED_ASK = {
     ],
     "reply_fields": ["action", "answers", "note"],
 }
-_NOTE = ui.Follows(subject_type="note", subject_id="7")
+_NOTE = ui.Follows(subject_app="field_notes", subject_type="note", subject_id="7")
 
 
 @pytest.fixture(params=["gate", "review"])
@@ -195,7 +195,11 @@ async def test_an_app_cannot_name_who_answered_a_gate(druks_db):
                             "label": "Work",
                             "value": {
                                 "value": "subject_status",
-                                "subject": {"subjectType": "note", "subjectId": "7"},
+                                "subject": {
+                                    "subjectApp": "field_notes",
+                                    "subjectType": "note",
+                                    "subjectId": "7",
+                                },
                                 "working": "Working",
                                 "default": "",
                             },

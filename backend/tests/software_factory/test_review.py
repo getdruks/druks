@@ -46,7 +46,11 @@ def test_a_pull_requests_identity_is_its_handle():
     # lookup all at once — normalising or rearranging it splits one review in two.
     pull_request = PullRequest(id="acme/app#7")
 
-    assert pull_request.identity == {"type": "pull_request", "id": "acme/app#7"}
+    assert pull_request.identity == {
+        "app": "software_factory",
+        "type": "pull_request",
+        "id": "acme/app#7",
+    }
     assert (pull_request.repo, pull_request.number) == ("acme/app", 7)
     assert pull_request.key == "acme/app#7"
 
