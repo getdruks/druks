@@ -19,6 +19,7 @@ class MetaOauth(Service):
 
     abstract = True
     webhook_secret_stored_in = "client_secret"
+    preview_inputs = {"text": ("text", "markdown"), "file": ("file",), "cover": ("file",)}
 
     class Authentication(auth.Authentication):
         oauth = auth.Oauth(

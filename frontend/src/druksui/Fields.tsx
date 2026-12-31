@@ -12,7 +12,7 @@ import { FoldedText } from './FoldedText'
 import { LinkControl } from './LinkControl'
 import { MarkdownEditor } from './MarkdownEditor'
 import { isOutbound, PagesContext } from './pages'
-import { PostCard } from './PostTabs'
+import { PreviewCard } from './PreviewTabs'
 import { FileLink, Files, fileSize, Image, Video } from './RunBlocks'
 
 type FieldLayout = Extract<Block, { block: 'form' }>['layout'] | 'add'
@@ -38,7 +38,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   const { fields, layout, title } = props
   const isInPlace = layout === 'inplace'
   const isAdd = props.layout === 'add'
-  const { accountCalls } = useContext(PagesContext)
+  const { previews } = useContext(PagesContext)
   const controls: ReactNode[] = []
   const sharedEntries: ReactNode[] = []
   let sharedIndex = -1
@@ -148,7 +148,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
           {title && <h3 className="dui-card-title" id={form}>{title}</h3>}
           {controls}
         </section>
-        {accountCalls && <PostCard source={accountCalls} values={props.values} />}
+        {previews && <PreviewCard previews={previews} fields={fields} values={props.values} />}
       </>
     )
   }

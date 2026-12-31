@@ -151,32 +151,48 @@ The client calls version `v27.0` of the Graph API.
 
 ## Preview a post before approval
 
-A step publishes a post for an account when it calls
-`facebook_pages.publish_post` or `instagram.publish_post` and its `account`
-only reads a field with the type of the service, as in
-`account: "{{ record.page }}"`. The step can work on the record itself, or on
-a row that the record lists and that has a link to the record. See
-[a step that calls a client](/manifest-files#a-step-that-calls-a-client).
+Druks can draw a post of a Facebook Page and of an Instagram account. The
+drawing takes three inputs: `text`, a `text` or `markdown` field, and `file`
+and `cover`, each a `file` field. Put
+[`preview`](/manifest-files#a-preview-of-each-account) on the field that holds
+the Pages or the Instagram accounts, and name the fields of the record that
+fill each input.
 
-When an `ask` step with `approves` asks about such a record, the question
-has one tab for each account. The tab shows the post as the step sends it:
-Druks fills `text`, `file` and `cover` with the templates of the step. A
-template can thus choose between two fields or add a link, and the tab shows
-the result. The tab shows the exact text without Markdown formatting. The
-other values of the question stay beside the post. So does a value that the
-post of no account reads, such as a text for Instagram when the row has only
-a Facebook Page. When you edit a text that the post reads, the post changes
-after you stop typing. Approve waits until the question shows the posts.
+```yaml
+- name: pages
+  type: facebook_pages
+  many: true
+  preview: {text: [text], file: [file], cover: [cover]}
+- name: profiles
+  type: instagram
+  many: true
+  preview: {text: [instagram_text, text], file: [file], cover: [cover]}
+```
 
-The add form of the record shows the same tabs, one for each account that
-you pick, and fills them from the values of the form. A value that only a
-later step gives, such as the key of the row of an account, is empty there.
-The tabs show no time, because a step can publish later than a time that the
-row holds.
+Here a post on Instagram shows `instagram_text` when the row has one, and
+`text` when it has none.
 
-Druks asks the client about the file and the cover of each account when you
-add a post, when you change an account, the file or the cover, and before it
-asks you to approve the post. Only a video takes a cover.
+The add form and the question of an approval then have one tab for each
+account. The tab shows the exact text without Markdown formatting, and the
+picture or the video. Only a video shows its cover. The tab shows no time,
+because a step can publish later than a time that the row holds.
+
+The tab shows the fields that you name, not what your publish step sends.
+Give the step the same fields in `with`. A text that only the step adds, such
+as a link with a tag, is not in the tab. Keep such a text in a field of its
+own and include the field in `ask`, so that the question shows it beside the
+post.
+
+Instagram takes only a JPEG picture or an MP4 or MOV video. To end a run
+before the question when the file is of another type, write a step with
+`fail`:
+
+```yaml
+- name: require_instagram_file
+  needs: [profiles, file]
+  when: "{{ record.file.content_type not in ['image/jpeg', 'video/mp4', 'video/quicktime'] }}"
+  fail: "Instagram takes a JPEG picture or an MP4 or MOV video. Replace the file."
+```
 
 ## Instagram
 

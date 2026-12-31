@@ -15,7 +15,6 @@ from dbos import EnqueueOptions
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from githubkit.exception import RequestError, RequestFailed
 from psycopg.errors import UniqueViolation
-from pydantic_core import to_jsonable_python
 from sqlalchemy import (
     ColumnElement,
     FromClause,
@@ -47,7 +46,6 @@ from druks.chat.models import Conversation
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.schemas import WorkflowStart
-from druks.exceptions import DruksError
 from druks.files import File
 from druks.files.models import FileRecord
 from druks.services.constants import NO_SIGN_IN_CLIENT
@@ -57,7 +55,7 @@ from druks.services.github.exceptions import RepositoryNotFoundError
 from druks.signals import following_event
 from druks.workflows import Workflow
 
-from . import account_calls, constants, python_types, schemas, spec, steps
+from . import constants, python_types, schemas, spec, steps
 from .contracts import StoredFile
 from .datastructures import BodyEntry
 from .exceptions import StartRefusedError
@@ -145,7 +143,6 @@ def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
             declare_add(router, app, record, manifest, records)
         if "edit" in actions:
             declare_edit(router, app, record, manifest, records)
-        declare_previews(router, app, record, manifest, records)
         if "remove" in actions:
             declare_remove(router, app, record, manifest, records)
         declare_list(router, app, record, records)
@@ -288,8 +285,7 @@ def take_empty_as_none(python_type):
 
 
 def get_record_operation(action: str, record: spec.Record) -> str:
-    """The id of the operation ``action`` (add, edit, remove, list, preview or
-    preview_add) of ``record``."""
+    """The id of the operation ``action`` (add, edit, remove or list) of ``record``."""
     return f"{action}_{models.snake_name(record.name)}"
 
 
@@ -352,7 +348,6 @@ def declare_add(
     ]
     fields = record.fields_by_name
     entries = list_add_entries(record, manifest, records)
-    calls = account_calls.list_account_calls(record, manifest.workflows, records)
     declarations = {entry.name: entry.declaration for entry in entries}
     body = {entry.name: get_body_field(entry, records) for entry in entries}
     body_model = python_types.create_model(
@@ -382,7 +377,6 @@ def declare_add(
         row |= await get_link_columns(session, module, table, links, records, row, guest=guest)
         row |= await get_user_columns(session, app, record, row)
         row |= await get_file_columns(session, app, record, row)
-        await check_account_calls(calls, row)
         try:
             async with session.begin_nested():
                 row_id = await session.scalar(insert(table).values(row).returning(table.c.id))
@@ -472,23 +466,6 @@ def declare_edit(
     module = sys.modules[f"{app.package}.manifest"]
     model = getattr(module, record.name)
     entries = list_edit_entries(record, records)
-    calls = account_calls.list_account_calls(record, manifest.workflows, records)
-    # Only a new account or a new file gets the check of the client. A person can thus
-    # correct the text of a row that already holds a file that the client refuses.
-    sent = [field.name for call in calls for field in call["accounts"]]
-    sent += [
-        name
-        for call in calls
-        for names in call["fields"].values()
-        for name in names
-        if record.fields_by_name[name].type == "file"
-    ]
-    sent_names = {f"{record.name}.{name}" for name in sent}
-    # A workflow makes the rows of a list again after the edit, from the accounts that the
-    # row holds. A list whose rows alone hold the accounts stays as it is.
-    remade = {call["list"] for call in calls} - {
-        call["list"] for call in calls if not call["accounts"]
-    }
     body = {}
     for entry in entries:
         python_type = python_types.value_type(entry.declaration, records)
@@ -521,11 +498,6 @@ def declare_edit(
                     values=given,
                     guest=guest,
                 )
-                if sent_names & changed.get((record.name, row_id), set()):
-                    row = await steps.read_record(session, module, record, records, row_id)
-                    await check_account_calls(
-                        calls, {name: value for name, value in row.items() if name not in remade}
-                    )
         except IntegrityError as error:
             # Only a row with the key of another row is for the person to correct.
             if error.orig.sqlstate != UniqueViolation.sqlstate:
@@ -568,111 +540,6 @@ def declare_edit(
         methods=["PATCH"],
         operation_id=get_record_operation("edit", record),
         tags=["agent"],
-    )
-
-
-def declare_previews(
-    router: APIRouter,
-    app: type[App],
-    record: spec.Record,
-    manifest: spec.App,
-    records: dict[str, spec.Record],
-) -> None:
-    """Declare on ``router`` the two routes that give what each call for an account sends
-    for a row of ``record``, as ``account_calls.fill_account_calls`` says. A record with
-    no such call has neither. The shell draws the answer, such as the post on each account.
-
-    One route takes the values of the add form, before the row exists. It takes no file,
-    because the form stores a file only when the person sends it. A link of the form holds
-    the fields of its row, as a step reads it. The other route takes the id of a row, and
-    each text that a person changed in a question about the row, by the name of its field.
-    It refuses each other field. Neither route writes.
-
-    Each call of the answer gives ``call``, ``account``, the name of its account,
-    ``values``, what fills each other argument, with a file as a ``ui.FileSummary``, and
-    ``fields``, the fields of the record that each argument reads."""
-    calls = account_calls.list_account_calls(record, manifest.workflows, records)
-    if not calls:
-        return
-    module = sys.modules[f"{app.package}.manifest"]
-    model = getattr(module, record.name)
-    name = models.snake_name(record.name)
-    body = {
-        entry.name: (take_empty_as_none(python_types.value_type(entry.declaration, records)), None)
-        for entry in list_add_entries(record, manifest, records)
-        if entry.declaration.type != "file"
-    }
-    body_model = python_types.create_model(f"preview_add_{name}", body, schemas.ManifestInput)
-    links = [
-        field
-        for field in record.fields
-        if field.type in records and not field.many and field.name in body
-    ]
-    texts = {
-        text: (str, None)
-        for field in record.fields
-        if field.type == "approval"
-        for text in record.get_editable_fields(field)
-    }
-    edits_model = python_types.create_model(f"preview_{name}", texts, schemas.Edit)
-
-    async def get_previews(values: dict) -> list[dict]:
-        services = registry.service_registry.list_granted_account_services()
-        names = {}
-        previews = []
-        for sent in await account_calls.fill_account_calls(calls, values):
-            slug = sent["call"].partition(".")[0]
-            if slug not in names:
-                names[slug] = await services[slug].list_granted_accounts()
-            previews.append(
-                {
-                    "call": sent["call"],
-                    # An account that the install no longer has shows its ID.
-                    "account": names[slug].get(sent["account"]) or sent["account"],
-                    "values": sent["arguments"],
-                    "fields": sent["fields"],
-                }
-            )
-        return to_jsonable_python(previews, by_alias=True)
-
-    async def preview_add(
-        values: body_model,
-        session: SessionDep,
-        guest: str | None = Depends(require_guest_access(record)),
-    ) -> list[dict]:
-        given = values.model_dump()
-        for link in links:
-            linked = records[link.type]
-            if given[link.name]:
-                linked_id = await get_linked_row_id(
-                    session, module, linked, link.name, given[link.name], guest=guest
-                )
-                given[link.name] = await steps.read_record(
-                    session, module, linked, records, linked_id
-                )
-        return await get_previews(given)
-
-    async def preview(
-        row_id: int,
-        edits: edits_model,
-        session: SessionDep,
-        guest: str | None = Depends(require_guest_access(record)),
-    ) -> list[dict]:
-        await get_row(session, model, record, row_id, guest)
-        row = await steps.read_record(session, module, record, records, row_id)
-        return await get_previews(row | edits.model_dump(exclude_unset=True))
-
-    router.add_api_route(
-        f"/records/{name}/preview",
-        preview_add,
-        methods=["POST"],
-        operation_id=get_record_operation("preview_add", record),
-    )
-    router.add_api_route(
-        f"/records/{name}/{{row_id}}/preview",
-        preview,
-        methods=["POST"],
-        operation_id=get_record_operation("preview", record),
     )
 
 
@@ -1660,15 +1527,6 @@ async def get_user(
             "or give another user.",
         )
     return account
-
-
-async def check_account_calls(calls: list[dict], values: dict) -> None:
-    """Refuse with a 422 what a call of ``calls`` cannot send for the row with ``values``,
-    as ``account_calls.check_account_calls`` says."""
-    try:
-        await account_calls.check_account_calls(calls, values)
-    except DruksError as error:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
 
 
 async def get_file(session: AsyncSession, app: type[App], name: str, file_id: str) -> File:

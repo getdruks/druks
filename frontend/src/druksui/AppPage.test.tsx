@@ -32,10 +32,7 @@ const ROSTER = [
     hasFrontend: false,
     hasAppFile: false,
     navigation: [['/field_notes', 'notes']],
-    operations: [
-      { id: 'write_note', method: 'POST', path: '/api/field_notes/notes' },
-      { id: 'preview_note', method: 'POST', path: '/api/field_notes/notes/preview' },
-    ],
+    operations: [{ id: 'write_note', method: 'POST', path: '/api/field_notes/notes' }],
     pages: [
       {
         name: 'notes',
@@ -199,28 +196,33 @@ describe('the header of a page with an in-place form', () => {
   })
 })
 
-describe('the post preview on an add page', () => {
+describe('the preview on an add page', () => {
   const field = { helpText: '', isRequired: false }
-  const fields = { text: ['body'], file: ['clip'], cover: ['poster'] }
-  const facebook = {
-    call: 'facebook_pages.publish_post', account: 'Druks', fields,
-    values: { text: 'One price\n\n', file: null, cover: null },
-  }
-  const instagram = { ...facebook, call: 'instagram.publish_post', account: 'druks.ai' }
+  const inputs = { text: ['story', 'body'], file: ['clip'], cover: ['poster'] }
+  const textArea = { ...field, field: 'text_area' as const, value: '', placeholder: '', rows: 4 }
   const page = {
     ...NOTES,
     title: 'Add post',
-    accountCalls: {
-      operation: 'preview_note',
-      arguments: {},
-      calls: ['facebook_pages.publish_post', 'facebook_pages.send_private_reply', 'instagram.publish_post'],
-    },
+    previews: [
+      { service: 'facebook_pages', field: 'pages', inputs: { ...inputs, text: ['body'] } },
+      { service: 'whatsapp', field: 'numbers', inputs },
+      { service: 'instagram', field: 'profiles', inputs },
+    ],
     blocks: [{
       block: 'form', title: '', description: '', submit: 'button', layout: 'inplace', extraActions: [],
       fields: [
-        { ...field, field: 'text_area', label: 'Text', name: 'body', value: '', placeholder: '', rows: 4 },
+        { ...textArea, label: 'Text', name: 'body' },
+        { ...textArea, label: 'Text for Instagram', name: 'story' },
         { ...field, field: 'upload', label: 'File', name: 'clip', accept: '' },
         { ...field, field: 'upload', label: 'Cover', name: 'poster', accept: '' },
+        {
+          ...field, field: 'multi_select', label: 'Pages', name: 'pages', value: [],
+          options: [{ value: '101', label: 'Druks' }],
+        },
+        {
+          ...field, field: 'multi_select', label: 'Profiles', name: 'profiles', value: [],
+          options: [{ value: '201', label: 'druks.ai' }],
+        },
       ],
       action: {
         block: 'action', label: 'Add post', operation: 'write_note', arguments: {}, fields: [],
@@ -230,62 +232,59 @@ describe('the post preview on an add page', () => {
     }],
   } satisfies PageSnapshot
 
+  async function openWithBothAccounts() {
+    const rendered = renderAt('/field_notes/notes/new', 'new_note', page)
+    fireEvent.click(await screen.findByLabelText('Druks'))
+    fireEvent.click(screen.getByLabelText('druks.ai'))
+    return rendered
+  }
+
   afterEach(() => {
     vi.unstubAllGlobals()
     callOperation.mockReset()
   })
 
-  it('asks for an account until Druks gives a post', async () => {
-    callOperation.mockResolvedValue([])
+  it('asks for an account until the person picks one', async () => {
     renderAt('/field_notes/notes/new', 'new_note', page)
-    await screen.findByText('Pick an account to see the post.')
+    await screen.findByText('Pick an account to see its preview.')
     expect(screen.queryByRole('tablist')).toBeNull()
   })
 
-  it('shows no preview when the shell draws none of the calls', async () => {
-    renderAt('/field_notes/notes/new', 'new_note', {
-      ...page,
-      accountCalls: { ...page.accountCalls, calls: ['facebook_pages.send_private_reply'] },
-    })
+  it('shows no preview when the shell has no drawing of the service', async () => {
+    renderAt('/field_notes/notes/new', 'new_note', { ...page, previews: [page.previews[1]!] })
     await screen.findByLabelText('Text')
     expect(screen.queryByText('Preview')).toBeNull()
-    expect(callOperation).not.toHaveBeenCalled()
   })
 
-  it('sends the values of the form and draws the post that Druks fills for each account', async () => {
-    callOperation.mockResolvedValue([facebook, instagram])
-    renderAt('/field_notes/notes/new', 'new_note', page)
-    fireEvent.change(await screen.findByLabelText('Text'), { target: { value: 'One price' } })
+  it('draws each picked account from the form, with the first of its texts that is filled', async () => {
+    await openWithBothAccounts()
+    fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'One price' } })
 
-    await waitFor(() => expect(callOperation).toHaveBeenLastCalledWith(
-      'POST', '/api/field_notes/notes/preview', expect.objectContaining({ body: 'One price' }),
-    ))
-    expect((await screen.findAllByRole('tab')).map((tab) => tab.textContent)).toEqual([
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
       'Facebook · Druks', 'Instagram · druks.ai',
     ])
     expect(within(screen.getByRole('article')).getByText('One price')).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Instagram · druks.ai' }))
+    expect(screen.getByRole('article').textContent).toContain('One price')
+    fireEvent.change(screen.getByLabelText('Text for Instagram'), { target: { value: 'Our story' } })
+    expect(screen.getByRole('article').textContent).toContain('Our story')
+    expect(screen.getByRole('article').textContent).not.toContain('One price')
+    // The browser draws the accounts. It asks Druks nothing.
+    expect(callOperation).not.toHaveBeenCalled()
   })
 
-  it('keeps the open account while Druks gives its post, then opens the first', async () => {
-    callOperation.mockResolvedValue([facebook, instagram])
-    renderAt('/field_notes/notes/new', 'new_note', page)
-    fireEvent.click(await screen.findByRole('tab', { name: 'Instagram · druks.ai' }))
-    fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'One price' } })
-    await waitFor(() => expect(callOperation).toHaveBeenLastCalledWith(
-      'POST', '/api/field_notes/notes/preview', expect.objectContaining({ body: 'One price' }),
-    ))
+  it('keeps the open account when the person removes another one', async () => {
+    await openWithBothAccounts()
+    fireEvent.click(screen.getByRole('tab', { name: 'Instagram · druks.ai' }))
+
+    fireEvent.click(screen.getByLabelText('Druks'))
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
     expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Instagram · druks.ai')
-
-    callOperation.mockResolvedValue([facebook])
-    fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'Two prices' } })
-    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(1))
-    expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Facebook · Druks')
   })
 
-  it('moves focus and changes the network with the arrow keys', async () => {
-    callOperation.mockResolvedValue([facebook, instagram])
-    renderAt('/field_notes/notes/new', 'new_note', page)
-    const facebookTab = await screen.findByRole('tab', { name: 'Facebook · Druks' })
+  it('moves focus and changes the account with the arrow keys', async () => {
+    await openWithBothAccounts()
+    const facebookTab = screen.getByRole('tab', { name: 'Facebook · Druks' })
     const instagramTab = screen.getByRole('tab', { name: 'Instagram · druks.ai' })
     facebookTab.focus()
     fireEvent.keyDown(facebookTab, { key: 'ArrowRight' })
@@ -302,21 +301,18 @@ describe('the post preview on an add page', () => {
       static createObjectURL = vi.fn((file: File) => `blob:${file.name}`)
       static revokeObjectURL = vi.fn()
     })
-    callOperation.mockResolvedValue([facebook])
     const { unmount } = renderAt('/field_notes/notes/new', 'new_note', page)
-    const preview = within(await screen.findByRole('article'))
+    fireEvent.click(await screen.findByLabelText('Druks'))
     const cover = new File(['cover'], 'cover.jpg', { type: 'image/jpeg' })
     const picture = new File(['photo'], 'photo.jpg', { type: 'image/jpeg' })
     const video = new File(['clip'], 'clip.mp4', { type: 'video/mp4' })
     fireEvent.change(screen.getByLabelText('Cover'), { target: { files: [cover] } })
-    expect(preview.queryByRole('img')).toBeNull()
+    expect(within(screen.getByRole('article')).queryByRole('img')).toBeNull()
     fireEvent.change(screen.getByLabelText('File'), { target: { files: [picture] } })
-    expect(preview.getByRole('img').getAttribute('src')).toBe('blob:photo.jpg')
-    // Druks holds no picked file, so the shell does not send it.
-    await waitFor(() => expect(callOperation.mock.lastCall?.[2]).not.toHaveProperty('clip'))
+    expect(within(screen.getByRole('article')).getByRole('img').getAttribute('src')).toBe('blob:photo.jpg')
     fireEvent.change(screen.getByLabelText('File'), { target: { files: [video] } })
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:photo.jpg')
-    const movie = preview.getByLabelText('clip.mp4')
+    const movie = within(screen.getByRole('article')).getByLabelText('clip.mp4')
     expect(movie.getAttribute('src')).toBe('blob:clip.mp4')
     expect(movie.getAttribute('poster')).toBe('blob:cover.jpg')
     unmount()

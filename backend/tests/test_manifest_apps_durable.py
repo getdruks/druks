@@ -1567,8 +1567,13 @@ records:
   - name: Copy
     fields:
       - {name: code, type: slug, key: true}
-      - {name: page, type: facebook_pages, label: Facebook Page}
-      - {name: instagram_account, type: instagram}
+      - name: page
+        type: facebook_pages
+        label: Facebook Page
+        preview: {text: [text], file: [file], cover: [cover]}
+      - name: instagram_account
+        type: instagram
+        preview: {text: [caption, text], file: [file], cover: [cover]}
       - {name: text, type: markdown, editable: true}
       - {name: caption, type: markdown}
       - {name: planned_at, type: time, label: Goes out}
@@ -1584,25 +1589,6 @@ workflows:
       - name: approve
         ask: [page, instagram_account, planned_at, text, caption, file, cover]
         approves: approval
-  - name: publish_copy
-    record: Copy
-    steps:
-      - name: on_facebook
-        needs: [page, approval]
-        call: facebook_pages.publish_post
-        with:
-          account: "{{ record.page }}"
-          text: "{{ record.text }}"
-          file: "{{ record.file }}"
-          cover: "{{ record.cover }}"
-      - name: on_instagram
-        needs: [instagram_account, approval]
-        call: instagram.publish_post
-        with:
-          account: "{{ record.instagram_account }}"
-          text: "{{ record.caption }}"
-          file: "{{ record.file }}"
-          cover: "{{ record.cover }}"
   - name: review_post
     record: Placement
     steps:
@@ -4222,7 +4208,7 @@ async def test_an_answer_without_a_row_names_the_workflow(runtime, box):
 
 async def test_a_covered_text_without_editable_stays_read_only(runtime, box):
     _, run, ask = await review_memo(runtime, box, "read only")
-    assert "account_calls" not in ask
+    assert "preview" not in ask
     assert ask["context"] == [{"block": "text", "text": "read only"}]
     with pytest.raises(InvalidChoiceError, match="title"):
         await answer_the_ask(runtime.engine, run.id, "continue", {}, edits={"title": "New"})
@@ -8324,7 +8310,7 @@ async def test_continue_approves_the_values_of_the_ask_and_lets_the_workflow_sta
         ("instagram", "instagram_account", "caption", "Instagram account"),
     ],
 )
-async def test_an_approval_shows_the_post_for_the_account_of_the_row(
+async def test_an_approval_gives_the_shell_the_account_of_the_row_to_draw(
     runtime, service, account_field, text_field, label
 ):
     async with session_scope(runtime.engine):
@@ -8354,17 +8340,26 @@ async def test_an_approval_shows_the_post_for_the_account_of_the_row(
     await wait_for_the_end(runtime.engine, run_id)
 
     facts, *body, movie, picture = ask["context"]
-    # The posts show the text and the files, so their context keeps only the other values.
-    # The shell shows a field beside the posts when no post that it draws reads the field.
-    field_contexts = {"file": [movie], "cover": [picture]}
-    if text_field == "caption":
-        field_contexts["caption"] = body
-    assert ask["account_calls"] == {
-        "operation": "preview_copy",
-        "arguments": {"row_id": row.id},
-        "context": [facts],
-        "field_contexts": field_contexts,
+    preview = ask["preview"]
+    assert preview["accounts"] == [
+        {
+            "service": service,
+            "account": "studio",
+            "fields": {"text": text_field, "file": "file", "cover": "cover"},
+        }
+    ]
+    assert set(preview["values"]) == {text_field, "file", "cover"}
+    assert preview["values"][text_field] == text
+    assert preview["values"]["file"] == {
+        "id": video.id,
+        "name": "clip.mp4",
+        "contentType": "video/mp4",
+        "size": 5,
+        "url": video.url,
     }
+    assert preview["values"]["cover"]["url"] == cover.url
+    # The drawing shows the text and the files, so the context beside it keeps the rest.
+    assert preview["context"] == [facts]
     assert movie["url"] == video.url
     assert picture["url"] == cover.url
     if text_field == "caption":
@@ -8373,34 +8368,6 @@ async def test_an_approval_shows_the_post_for_the_account_of_the_row(
         assert ask["editable_texts"][0]["value"] == text
     assert f"- **{label}**: studio\n- **Goes out**: 2027-01-05 09:00 UTC" in message["body"]
     assert message["body"].count("**First**") == 1
-
-
-async def test_an_approval_fails_before_it_asks_when_one_network_refuses_the_file(runtime):
-    async with session_scope(runtime.engine):
-        await install_service(
-            "instagram", access_token="token", identity={"accounts": {"201": "studio"}}
-        )
-    review = get_workflow("post_creatives.approve_copy")
-    row = await add_row(
-        runtime.engine,
-        review.subject,
-        code="shop",
-        page="301",
-        text="Open today",
-        instagram_account="201",
-        caption="Open today",
-        file=await store_file(runtime, "shop.png"),
-    )
-    run = await wait_for_the_end(runtime.engine, await review.start(subject=row))
-    async with session_scope(runtime.engine) as session:
-        await service_registry.get("instagram").disconnect(session)
-
-    assert run.state == RunState.FAILED
-    assert run.failure == (
-        "The step 'approve' cannot ask for approval. The file has type 'image/png'. "
-        "Give Instagram a picture (image/jpeg) or a video (MP4 or MOV)."
-    )
-    assert not await list_asked(runtime.engine, run.id, 0)
 
 
 async def test_an_approval_shows_the_name_of_an_account_from_its_checkpoint(runtime, box):

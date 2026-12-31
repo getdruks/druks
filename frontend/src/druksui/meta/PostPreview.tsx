@@ -1,7 +1,7 @@
 import { useRef, type ReactNode } from 'react'
 
 import { usePickedFile } from '../../lib/usePickedFile'
-import type { PostFile, PostProps } from '../posts'
+import type { PostFile } from './posts'
 import './PostPreview.css'
 
 /** The frame of a post: who posts it, and a note on what the network can draw another way. */
@@ -29,7 +29,7 @@ export function PostPreview({ network, account, audience, note, children }: {
   )
 }
 
-export function PostMedia({ file, cover }: Pick<PostProps, 'file' | 'cover'>) {
+export function PostMedia({ file, cover }: { file: PostFile | null; cover: PostFile | null }) {
   if (!file) return null
   const contentType = file instanceof File ? file.type : file.contentType
   return contentType.startsWith('video/') ? <PostVideo file={file} cover={cover} /> : <PostImage file={file} />

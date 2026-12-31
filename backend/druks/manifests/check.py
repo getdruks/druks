@@ -1582,6 +1582,35 @@ class Installation:
                         f"'{name}' is no plain field of '{record.name}'. "
                         "Name a plain field or a file of that record.",
                     )
+        if field.preview:
+            service = self.granted_account_services.get(field.type)
+            inputs = service.preview_inputs if service else {}
+            stored = {each.name: each for each in record.stored_fields}
+
+            if not inputs:
+                yield (
+                    f"{key}.preview",
+                    f"The shell has no drawing of what '{field.name}' holds. Put 'preview' "
+                    "on a field that holds accounts of a service with a drawing, or remove it.",
+                )
+            for part, names in field.preview.items():
+                types = inputs.get(part, ())
+
+                if inputs and not types:
+                    yield (
+                        f"{key}.preview.{part}",
+                        f"The drawing of '{field.type}' takes {', '.join(inputs)}. "
+                        f"Remove '{part}'.",
+                    )
+                for name in names if types else []:
+                    named = stored.get(name)
+
+                    if not named or named.many or (named.type or "text") not in types:
+                        yield (
+                            f"{key}.preview.{part}",
+                            f"'{name}' is no {' or '.join(types)} field of '{record.name}'. "
+                            "Name a single field of that type.",
+                        )
         if not field.is_counted and len(field.name) > constants.LONGEST_NAME:
             yield (
                 f"{key}.name",

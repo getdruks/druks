@@ -310,9 +310,9 @@ export interface InputRequest {
   approves?: string | null
   /** Each text of an approval that the person can change before Approve, by its field. */
   editable_texts?: { name: string; label: string; type: 'text' | 'markdown'; max_length: number; value: string }[]
-  /** Where the shell reads what each call for an account sends with the values of an
-   * approval. Its ``context`` is the question without the values that the calls send. */
-  account_calls?: AccountCalls
+  /** The accounts of the question that the shell draws, with ``values``, what the row
+   * holds of each field that a drawing shows, and ``context``, the question without them. */
+  preview?: { accounts: AccountPreview[]; values: Record<string, unknown>; context: Block[] }
   controls?: AskControl[]
   questions?: AskQuestion[]
   artifact_id?: string | null
@@ -841,31 +841,27 @@ export interface Follows {
   subjectId: string
 }
 
-/** Where the shell reads what each call for an account of a row sends: ``operation``,
- * which takes ``arguments`` and the values of a form. An add page gives ``calls``, each
- * call that the operation answers for. A question gives ``context``. */
-export interface AccountCalls {
-  operation: string
-  arguments: Record<string, unknown>
-  calls?: string[]
-  context?: Block[]
-  /** What the question shows of each field that a call reads, by the name of the field. */
-  field_contexts?: Record<string, Block[]>
+/** A field of an add form whose accounts the shell draws as their service shows them,
+ * such as a post. ``inputs`` holds the fields of the form that fill each input of the
+ * drawing: the first one with a value. */
+export interface FormPreview {
+  service: string
+  field: string
+  inputs: Record<string, string[]>
 }
 
-/** What a call sends for one account. ``account`` is the name of the account, ``values``
- * holds what fills each other argument, and ``fields`` the fields that each one reads. */
-export interface AccountCall {
-  call: string
+/** One account that the shell draws. ``account`` is its name, and ``fields`` holds the
+ * field that fills each input of the drawing. */
+export interface AccountPreview {
+  service: string
   account: string
-  values: Record<string, unknown>
-  fields: Record<string, string[]>
+  fields: Record<string, string>
 }
 
 // What a page function returned at one moment. It is the ``Page`` of the contract.
 export interface PageSnapshot {
   title: string
-  accountCalls?: AccountCalls
+  previews?: FormPreview[]
   redirect?: Link
   isRefreshedWithDock?: boolean
   status?: SubjectStatusValue | null

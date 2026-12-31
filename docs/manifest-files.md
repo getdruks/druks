@@ -1319,9 +1319,9 @@ Only an `ask` step takes `approves`. It names an
 [approval field](#an-approval-in-a-row) of the record. Include each field
 that the approval covers in `ask`. Druks groups consecutive plain values
 in a list of facts with the field labels. For a single `time`, the page
-shows the day and the hour in your time zone. A question about a post can
-show a [preview of the post](services/meta.md#preview-a-post-before-approval)
-on each account.
+shows the day and the hour in your time zone. A question that names a field
+with [`preview`](#a-preview-of-each-account) shows each account of the field
+as its service shows it.
 The question reads Approve in place of Continue, and Reject in place of Stop.
 
 The person who answers can change a text of the question before Approve. Such
@@ -2141,9 +2141,8 @@ If the record has an add form, the list header has a button such as
 **Add peer**. Druks opens a dialog on the list for short inputs, including
 groups of checkboxes. Druks opens a separate page if the form asks for a file,
 Markdown, a list with one value per line, rows or a sign-in.
-A form with an account that a step calls, such as the account of a
-[post](services/meta.md#preview-a-post-before-approval), always opens on a
-separate page.
+A form of a record that has a field with
+[`preview`](#a-preview-of-each-account) always opens on a separate page.
 
 On a separate page, Druks shows the fields in body order in
 [one card](druks-ui.md#form). Short fields can share a line.
@@ -2552,6 +2551,34 @@ A save and a start take the ID of an account or its name, with no case, and
 keep the ID. So a step can give the name that a person wrote in another tool.
 They refuse each other value, and a name that two accounts have.
 
+#### A preview of each account
+
+Druks can draw an account of some services as the service shows it, such as a
+post. The page of the service in [Services](services.md) names the inputs of
+its drawing. Put `preview` on the field that holds the accounts. For each
+input, list the fields of the same record that can fill it. The first field
+with a value fills the input.
+
+```yaml
+- name: profiles
+  type: instagram
+  many: true
+  preview: {text: [caption, text], file: [file]}
+```
+
+The add form of the record then shows one tab for each account that you
+select. The tab changes while you fill the form. A question of an `ask` step
+that names the field shows the same tabs, with the values of the row. The
+other values of the question stay beside the tabs. When the person who answers
+can change the text that a tab shows, **Edit the text** is under that tab.
+
+The browser draws the tabs from these fields. Druks does not read the steps
+of your workflows for them. Give the step that sends the values to the service
+the same fields in `with`. To refuse a value that the service does not take,
+write a step with `fail` before the question, as
+[Install an App file](#install-an-app-file) shows under "A condition and a
+failure".
+
 ### A row that holds a sign-in
 
 A field typed with a service that people sign in to holds one person's
@@ -2901,21 +2928,6 @@ Druks checks each argument against the type that the client declares. If a
 value does not fit, the step fails before the call. The failure names the
 argument, its value and the type that the call takes. The
 [check of one step](#try-one-step) does the same with the sample.
-
-A step calls a service for an account when one value in `with` only reads a
-field with the type of the service, as in `account: "{{ record.page }}"`.
-Druks then fills the other values in `with` before the step runs, and asks
-the client whether it can send them. A client can refuse a file of a type
-that the service does not take, for example. Druks does this when you add the
-row, when an edit changes the account or a file, and before an `ask` step
-with `approves` asks about the row. The add and the edit show the refusal of
-the client, and the row stays as it was. The `ask` step fails with the refusal.
-Druks fills and asks nothing for a service that is off.
-
-The same applies to a step on a row that the record lists, if the listed row
-has a link to the record. An example is a post that lists one row for each
-account. Before a workflow makes these rows, Druks fills the values once for
-each account that the record itself holds in a field of the same service.
 
 When the call gives an object, each output without a `value` takes the key
 with its own name. Use `from` to take another key. This example saves
