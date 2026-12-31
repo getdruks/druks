@@ -1,13 +1,14 @@
 import type { PlanEntry, SessionNotification, SessionUpdate, ToolCall } from '@agentclientprotocol/sdk'
 
 import type { Account, Block, Field, FileSummary, MessageState } from '../api/types'
+import type { ChannelSource } from '../lib/channels'
 
 export interface ConversationSummary {
   id: string
   title: string | null
   isPinned: boolean
   kind: 'default' | 'workflow' | 'schedule' | 'onboarding' | 'preview'
-  source: 'web' | 'whatsapp' | 'slack' | 'msteams' | 'github'
+  source: ChannelSource
   userId: string | null
   userName: string
   createdAt: string

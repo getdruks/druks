@@ -962,7 +962,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                     lesson_ids=[lesson.id for lesson in lessons],
                 )
                 if turn:
-                    if not conversation.connection and not conversation.title:
+                    if not (conversation.title or conversation.user_name) and message.body.strip():
                         naming_prompt = constants.NAMING_PROMPT.format(message=message.body[:2000])
                         naming = asyncio.create_task(
                             host.exec(
@@ -1325,7 +1325,7 @@ async def follow_turn(
     bridge: Bridge,
     naming: asyncio.Task | None = None,
 ) -> None:
-    """Stream the turn's events until the agent settles, then save the reply. A new web
+    """Stream the turn's events until the agent settles, then save the reply. The
     conversation gets its name as soon as the harness's naming call answers. The channel
     shows that the agent works until the turn ends, however it ends."""
     redis = get_client()

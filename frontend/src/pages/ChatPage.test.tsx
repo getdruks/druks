@@ -248,6 +248,53 @@ describe('Chat page', () => {
     expect(chatApi.send).not.toHaveBeenCalled()
   })
 
+  it('searches the selected channel and can show matches elsewhere without closing the chat', async () => {
+    const web = { ...conversation, isPinned: true }
+    const slack: Conversation = { ...conversation, id: '01995a3c-0000-7000-8000-000000000002', source: 'slack', title: 'Review the gate', activeMessageId: null }
+    vi.mocked(chatApi.list).mockResolvedValue([slack, web])
+    vi.mocked(chatApi.get).mockResolvedValue(web)
+    mount()
+    await connected()
+    const list = within(screen.getByRole('complementary', { name: 'Conversations' }))
+    const picker = list.getByRole('combobox', { name: 'Channel' })
+    expect(within(picker).getAllByRole('option').map((option) => option.textContent)).toEqual(['All channels', 'Web', 'Slack'])
+    expect(picker).toHaveProperty('value', '')
+
+    fireEvent.change(picker, { target: { value: 'slack' } })
+    expect(list.queryByRole('heading', { name: 'Pinned' })).toBeNull()
+    expect(list.queryByRole('link', { name: /Check the active runs/ })).toBeNull()
+    expect(list.getByRole('link', { name: /Review the gate/ }).textContent).toContain('Slack')
+    expect(screen.getByRole('heading', { name: web.title! })).toBeTruthy()
+
+    const search = list.getByRole('searchbox')
+    fireEvent.change(search, { target: { value: 'no title matches' } })
+    expect(list.getByText('No matching conversations.')).toBeTruthy()
+    expect(list.queryByRole('button', { name: 'Search all channels' })).toBeNull()
+    fireEvent.change(search, { target: { value: 'active' } })
+    expect(list.getByText('No matching Slack conversations.')).toBeTruthy()
+    fireEvent.click(list.getByRole('button', { name: 'Search all channels' }))
+    expect(picker).toHaveProperty('value', '')
+    expect(search).toHaveProperty('value', 'active')
+    expect(list.getByRole('link', { name: /Check the active runs/ })).toBeTruthy()
+    expect(list.queryByRole('link', { name: /Review the gate/ })).toBeNull()
+  })
+
+  it('shows all channels again when the last chat of the picked channel leaves', async () => {
+    const slack: Conversation = { ...conversation, id: '01995a3c-0000-7000-8000-000000000002', source: 'slack', title: 'Review the gate' }
+    vi.mocked(chatApi.list).mockResolvedValue([conversation, slack])
+    const client = mount('/chat')
+    await screen.findByRole('link', { name: /Review the gate/ })
+    const picker = screen.getByRole('combobox', { name: 'Channel' })
+    fireEvent.change(picker, { target: { value: 'slack' } })
+    expect(screen.queryByRole('link', { name: /Check the active runs/ })).toBeNull()
+
+    vi.mocked(chatApi.list).mockResolvedValue([conversation])
+    await client.refetchQueries({ queryKey: ['chat', 'conversations'] })
+    expect(await screen.findByRole('link', { name: /Check the active runs/ })).toBeTruthy()
+    expect(picker).toHaveProperty('value', '')
+    expect(screen.queryByRole('option', { name: 'Slack' })).toBeNull()
+  })
+
   it('pins from the header, survives a live snapshot, and unpins from the list', async () => {
     vi.mocked(chatApi.setPinned).mockImplementation(async (_id, isPinned) => {
       const summary = { ...conversation, isPinned }
@@ -451,17 +498,18 @@ describe('Chat page', () => {
     await waitFor(() => expect(chatApi.create).toHaveBeenCalledExactlyOnceWith(message.body, undefined))
   })
 
-  it('names the agent of a conversation in the list and the header', async () => {
-    const withAgent = { ...conversation, activeMessageId: null, agentId: reviewer.id, agentName: reviewer.name }
+  it('shows the channel and agent in the list and keeps the message count in the header', async () => {
+    const withAgent: Conversation = { ...conversation, source: 'slack', activeMessageId: null, agentId: reviewer.id, agentName: reviewer.name }
     const replying = { ...withAgent, id: '01995a3c-0000-7000-8000-000000000002', title: 'Review the gate', activeMessageId: '20' }
     vi.mocked(chatApi.list).mockResolvedValue([withAgent, replying])
     mount()
     const socket = await connected()
     socket.receive({ type: 'snapshot', ...withAgent })
     const row = await screen.findByRole('link', { name: /Check the active runs/ })
-    expect(row.textContent).toContain('1 message / Reviewer')
+    expect(row.textContent).toContain('Slack / Reviewer')
+    expect(row.textContent).not.toContain('1 message')
     expect((await screen.findByRole('link', { name: /Review the gate/ })).textContent).toContain('Reviewer is replying')
-    expect(within(screen.getByRole('region', { name: 'Conversation' })).getByText(/1 message/).textContent).toContain('/ Reviewer')
+    expect(within(screen.getByRole('region', { name: 'Conversation' })).getByText(/1 message/).textContent).toContain('Slack / 1 message / Reviewer')
   })
 
   it.each([

@@ -42,8 +42,7 @@ INTERNAL_MESSAGES_PROMPT = (
 TIME_MESSAGE = "[Internal: The time is {now} ({timezone}).]"
 PERSON_BEGIN = "<person {nonce}>"
 PERSON_END = "</person {nonce}>"
-# A new web conversation is named from its first message, so the name can arrive while the
-# first reply runs.
+# Druks asks for a name from the person's first text so it can show the name during the reply.
 NAMING_PROMPT = (
     "Name this conversation in at most six words. Reply with the name only.\n\nMessage: {message}"
 )

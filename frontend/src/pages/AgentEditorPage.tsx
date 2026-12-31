@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
-import { ArrowLeft, BookOpen, Hash, Image, Info, Lock, MessageCircle, Phone, Plug, Plus, Search, Sparkles, TriangleAlert, Upload, Users, X } from 'lucide-react'
+import { ArrowLeft, BookOpen, Image, Info, Lock, Plug, Plus, Search, Sparkles, TriangleAlert, Upload, Users, X } from 'lucide-react'
 import { Link, useLocation, useSearch } from 'wouter'
 
 import { api, ApiError } from '../api/client'
@@ -16,6 +16,7 @@ import { ModelChooser } from '../components/SettingsPanes'
 import { buildCatalog, type Catalog } from '../components/settings'
 import { MarkdownEditor } from '../druksui/MarkdownEditor'
 import { agentDraftKey, agentExamples, canEditAgent, canTalkToAgent, copyAgent, serviceSignIn } from '../lib/agents'
+import { CHANNELS } from '../lib/channels'
 import { scheduleCadence } from '../lib/cron'
 import { initials } from '../lib/format'
 import { harnessLabel, payerLabel, subscriptionPlan } from '../lib/harnessDisplay'
@@ -32,9 +33,9 @@ const FIELD_LABELS: Record<keyof AgentDraft, string> = {
 const DRAFT_FIELDS = Object.keys(FIELD_LABELS) as (keyof AgentDraft)[]
 
 const CHANNEL_SOURCES = [
-  { source: 'slack', name: 'Slack', icon: Hash, address: 'a Slack channel', noneFree: 'No channel is free. Invite the bot to a Slack channel.', edit: 'Edit the Slack channel', answers: 'Answers your team. It works as the person who asks, with their apps and sign-ins.' },
-  { source: 'whatsapp', name: 'WhatsApp', icon: MessageCircle, address: 'a number', noneFree: 'No number is free. Link a WhatsApp number to a public Bot.', edit: 'Edit the WhatsApp number', answers: 'Answers anyone who writes to this number.' },
-  { source: 'call', name: 'Phone', icon: Phone, address: 'a number', noneFree: 'No number is free. Connect Twilio with a free phone number.', edit: 'Edit the phone number', answers: 'Answers anyone who calls this number.' },
+  { source: 'slack', ...CHANNELS.slack, address: 'a Slack channel', noneFree: 'No channel is free. Invite the bot to a Slack channel.', edit: 'Edit the Slack channel', answers: 'Answers your team. It works as the person who asks, with their apps and sign-ins.' },
+  { source: 'whatsapp', ...CHANNELS.whatsapp, address: 'a number', noneFree: 'No number is free. Link a WhatsApp number to a public Bot.', edit: 'Edit the WhatsApp number', answers: 'Answers anyone who writes to this number.' },
+  { source: 'call', ...CHANNELS.call, address: 'a number', noneFree: 'No number is free. Connect Twilio with a free phone number.', edit: 'Edit the phone number', answers: 'Answers anyone who calls this number.' },
 ] as const
 // A WhatsApp number belongs to a public Bot, and a guest keeps the tools of that Bot.
 const BOT_TOOLS_NOTE = ' The Bot of this number keeps its own tools.'
