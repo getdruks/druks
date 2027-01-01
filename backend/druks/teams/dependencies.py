@@ -8,6 +8,7 @@ from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.browser.models import BrowserEntry, BrowserRecording
+from druks.catalog import Catalog
 from druks.chat.bots.service import get_bot_connection
 from druks.chat.models import Conversation
 from druks.durable.models import AgentCall, Artifact, Run
@@ -15,7 +16,6 @@ from druks.exceptions import ObjectNotFound
 from druks.files import File
 from druks.files.models import FileRecord
 from druks.notifications.models import Notification
-from druks.registry import get_app, get_workflow
 from druks.teams.exceptions import AppAccessDenied
 
 if TYPE_CHECKING:
@@ -25,10 +25,9 @@ if TYPE_CHECKING:
 async def check_app(account: Account, name: str, not_found_error: ObjectNotFound) -> None:
     """Refuse an account that cannot use the app ``name``. Raise ``not_found_error`` when
     the app is not installed."""
-    try:
-        app = get_app(name)
-    except KeyError as error:
-        raise not_found_error from error
+    app = (await Catalog.current(account.session)).apps.get(name)
+    if not app:
+        raise not_found_error
     if not await account.can_use_app(app):
         raise AppAccessDenied(account.username, name)
 
@@ -37,7 +36,7 @@ async def check_run(account: Account, run: Run, not_found_error: ObjectNotFound)
     """Refuse an account that cannot use the app of ``run``. Raise ``not_found_error`` when
     the account cannot see the run, as ``Run.is_visible_to`` says, and when no installed
     app and no Workflow file has the workflow."""
-    workflow = run.workflow
+    workflow = await Catalog.for_run(account.session, run)
     if not workflow or await run.is_hidden_from(account):
         raise not_found_error
     if workflow.app:
@@ -136,12 +135,12 @@ async def require_notification_access(
 
 
 async def require_schedule_access(
-    request: Request, account: Account = Depends(current_account)
+    request: Request, session: SessionDep, account: Account = Depends(current_account)
 ) -> None:
     """The caller must be able to use the workflow of the schedule. The route answers an
     unknown kind."""
     kind = request.path_params["kind"]
-    workflow = get_workflow(kind)
+    workflow = (await Catalog.current(session)).workflows.get(kind)
     if workflow and workflow.app:
         await check_app(account, workflow.app, ObjectNotFound("workflow", {"kind": kind}))
 

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.enums import AccountKind
 from druks.agents.models import Agent
+from druks.catalog import Catalog
 from druks.chat.constants import (
     PARKED_BUTTONS_MESSAGE,
     PARKED_FOR_APPROVER_MESSAGE,
@@ -24,7 +25,6 @@ from druks.durable.engine import step_session
 from druks.durable.models import Run
 from druks.durable.reads import read_ask
 from druks.redis import get_client
-from druks.registry import get_app
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 
@@ -128,7 +128,7 @@ async def route_message(
 ) -> Conversation | None:
     """The conversation that a channel's message goes to, or none when the message is
     for no agent. The only text Druks reads is an open one-time code."""
-    bot = get_app(connection.identity["app"]).bot
+    bot = (await Catalog.current(session)).get_bot(connection.identity["app"])
     if bot.access == BotAccess.PRIVATE:
         # The linked phone pairs through its chat with itself. Its messages to other
         # people reach no agent.
@@ -202,7 +202,7 @@ async def get_thread_conversation(
         return await Conversation.get_or_create_for_user(
             session, connection, sender_account_id, **user
         )
-    bot = get_app(connection.identity["app"]).bot
+    bot = (await Catalog.current(session)).get_bot(connection.identity["app"])
     if bot.access == BotAccess.PUBLIC and await Conversation.get_for_thread(
         session,
         connection,

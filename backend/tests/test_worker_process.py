@@ -224,7 +224,8 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
         port = free.getsockname()[1]
     with ExitStack() as stack:
         uvicorn = str(Path(sys.executable).with_name("uvicorn"))
-        web = start(stack, folder, env, uvicorn, "druks.api.server:app", "--port", str(port))
+        serve = (uvicorn, "druks.api.server:app", "--port", str(port))
+        web = start(stack, folder, env, *serve)
         client = stack.enter_context(httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30))
 
         def is_up() -> bool:
@@ -261,7 +262,27 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
             worker = start(stack, folder, env, DRUKS, "worker")
             running.worker = worker.pid
 
+        def restart_both_at_once() -> None:
+            nonlocal web, worker
+            for process in (web, worker):
+                process.terminate()
+            for process in (web, worker):
+                process.wait(timeout=20)
+            web = start(stack, folder, env, *serve)
+            worker = start(stack, folder, env, DRUKS, "worker")
+            running.web, running.worker = web.pid, worker.pid
+            wait_for(is_up, seconds=60)
+
+        def count_releases() -> tuple[int, int]:
+            """How often the installation moved to a release, and how many releases it has."""
+            [counts] = select(
+                "SELECT generation, (SELECT count(*) FROM releases) FROM installation"
+            )
+            return counts
+
         wait_for(is_up, seconds=60)
+        # web alone made the first release, which each read needs.
+        assert count_releases() == (1, 1)
         # No worker runs yet, so web puts this run in the queue and nothing takes it.
         queued = client.post("/api/apps/two_process/decide/first").raise_for_status().json()
         time.sleep(1)
@@ -278,6 +299,8 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
             wait_for_state=wait_for_state,
             select=select,
             restart_worker=restart_worker,
+            restart_both_at_once=restart_both_at_once,
+            count_releases=count_releases,
         )
         try:
             yield running
@@ -285,6 +308,13 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
             # pytest shows them only for a test that fails.
             for name in ("uvicorn", "druks"):
                 print((folder / f"{name}.log").read_text())
+
+
+def test_web_and_the_worker_read_one_release(installation):
+    # The worker takes the run after it installed what it loaded.
+    installation.wait_for_state(installation.queued, "parked")
+
+    assert installation.count_releases() == (1, 1)
 
 
 def test_web_queues_a_run_and_answers_it_and_the_worker_runs_it(installation):
@@ -445,3 +475,42 @@ def test_web_keeps_a_schedule_that_only_the_worker_declares(installation):
     assert response.status_code == 200, response.text
     wait_for(lambda: read_schedules()["two_process.tick"] == "0 0 2 1 *")
     assert read_schedules()["tidy-each-year"] == "15 4 1 3 *"
+
+
+def test_web_shows_a_workflow_that_only_the_worker_loaded(installation):
+    client, name = installation.client, "sweep-the-yard"
+    text = TIDY_FILE.replace("tidy-each-year", name)
+    saved = client.post("/api/workflows/files", json={"text": text})
+    assert saved.status_code == 201, saved.text
+    generation, releases = installation.count_releases()
+    installation.restart_worker()
+    wait_for(lambda: installation.count_releases() == (generation + 1, releases + 1), seconds=60)
+
+    for path in (f"/api/workflows/{name}", "/api/workflows"):
+        shown = client.get(path)
+        assert shown.status_code == 200, (path, shown.text)
+        assert name in shown.text
+    # web holds no class that could check the value.
+    changes = {"workflowSettings": {name: {"schedule": "0 0 2 1 *"}}}
+    refused = client.patch("/api/settings/apps", json=changes)
+    assert refused.status_code == 422, refused.text
+
+
+def test_web_and_a_worker_that_start_at_once_make_one_release(installation):
+    client, name = installation.client, "count-the-stars"
+    text = TIDY_FILE.replace("tidy-each-year", name)
+    saved = client.post("/api/workflows/files", json={"text": text})
+    assert saved.status_code == 201, saved.text
+    generation, releases = installation.count_releases()
+
+    installation.restart_both_at_once()
+
+    # The worker applies its schedules after it installed what it loaded.
+    wait_for(
+        lambda: installation.select(
+            "SELECT 1 FROM dbos.workflow_schedules WHERE schedule_name = %s", name
+        ),
+        seconds=60,
+    )
+    assert installation.count_releases() == (generation + 1, releases + 1)
+    assert client.get(f"/api/workflows/{name}").status_code == 200

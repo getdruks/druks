@@ -154,7 +154,9 @@ async def tick(session: AsyncSession) -> list[Run]:
 
 
 async def poll(run: Run):
-    instance, _ = _bind_instance(run.workflow, await run.get_subject(), {}, account=run.account)
+    instance, _ = _bind_instance(
+        get_workflow(run.kind), await run.get_subject(), {}, account=run.account
+    )
     instance._workflow_id = run.id
     with patch.object(signals, "publish") as publish:
         await instance.run_multistep()

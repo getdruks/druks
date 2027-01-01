@@ -3,7 +3,6 @@
 import dataclasses
 import sys
 from calendar import monthrange
-from collections import defaultdict
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 from types import ModuleType
@@ -14,8 +13,6 @@ import pydantic
 import pydantic_core
 from sqlalchemy import (
     CTE,
-    Row,
-    Select,
     Subquery,
     Text,
     case,
@@ -33,6 +30,7 @@ from druks import models, registry, ui
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps import App
+from druks.catalog import Catalog
 from druks.db import db_session
 from druks.durable.enums import STOPPED_STATES, RunState
 from druks.durable.models import Run
@@ -98,7 +96,7 @@ async def get_overview_page(app: type[App]) -> ui.Page:
             rows.append(
                 ui.TableRow(
                     [
-                        ui.TextValue(run.label, link=link),
+                        ui.TextValue(await run.get_label(), link=link),
                         ui.StatusValue(word, tone=tone),
                         ui.TimeValue(run.created_at),
                         ui.TextValue("Open", link=link),
@@ -171,10 +169,12 @@ def get_runs_needing_attention(
     app: type[App],
     subject_types: Sequence[str],
     account: Account | None,
+    catalog: Catalog,
 ) -> Subquery:
     """The rows of ``app`` that need the caller or have stopped. A question for someone
     else still takes precedence over a failure on the same row."""
-    status_runs = Run.get_status_runs([workflow.kind for workflow in app.workflows.all()], account)
+    names = [workflow.kind for workflow in app.workflows.all()]
+    status_runs = Run.get_status_runs(names, account, catalog)
     return (
         select(status_runs)
         .where(
@@ -217,19 +217,6 @@ async def get_rows_by_identity(
     return rows
 
 
-def list_identities(runs: Sequence[Row]) -> dict[type[App], list[tuple[str, str, str]]]:
-    """The app, the subject type and the id of the subject of each of ``runs``, by the App
-    file of the workflow of the run."""
-    identities = defaultdict(list)
-    for run in runs:
-        name = registry.get_workflow(run.kind).app
-        if name and run.subject_id:
-            app = registry.get_app(name)
-            if app.has_app_file:
-                identities[app].append((run.subject_app, run.subject_type, run.subject_id))
-    return identities
-
-
 def has_row_page(
     work: CTE | Subquery, app: type[App], subject_types: Sequence[str]
 ) -> ColumnElement[bool]:
@@ -252,7 +239,8 @@ async def list_rows_needing_attention(
     question waits for someone else. Work can outlive a row, so include
     only rows that the caller can still open."""
     subject_types = [model.subject_type for model in get_records_by_model(app)]
-    work = get_runs_needing_attention(app, subject_types, account)
+    catalog = await Catalog.current(db_session())
+    work = get_runs_needing_attention(app, subject_types, account, catalog)
     since = case((work.c.needs_answer, work.c.input_requested_at), else_=work.c.updated_at)
     statement = select(
         work.c.subject_type,
@@ -314,6 +302,7 @@ async def get_overview_rows(
     subject_types = [model.subject_type for model in get_records_by_model(app)]
     open_work = (
         Run.get_open_subjects(
+            await Catalog.current(session),
             workflows=[workflow.kind for workflow in app.workflows.all()],
             states=(RunState.PARKED,),
             include_subjectless=True,
@@ -414,61 +403,6 @@ def get_list_link(app: type[App], record: spec.Record) -> ui.Link:
     return ui.Link(page.label, page=page.name)
 
 
-def list_page_count_queries(app: type[App], waiting: CTE, account: Account | None) -> list[Select]:
-    """Count distinct visible rows on each page of the app.
-    Each question without a row page counts on the home page of the app."""
-    manifest = app.manifest
-    module = sys.modules[f"{app.package}.manifest"]
-    home = f"/{app.name}"
-    records = get_records_by_model(app)
-    subject_types = [model.subject_type for model in records]
-
-    def get_list_path(record: spec.Record) -> ColumnElement:
-        if record.name in manifest.navigation_record_names:
-            link = get_list_link(app, record)
-            return literal(link.get_address(app.name, app.page_routes.all()))
-        table = getattr(module, record.name).__table__
-        paths = []
-
-        for owner in manifest.records:
-            if owner.find_list_of(record):
-                parent = getattr(module, owner.name).__table__
-                paths.append(
-                    select(get_list_path(owner))
-                    .where(parent.c.id == table.c[owner.link_column])
-                    .scalar_subquery()
-                )
-        return func.coalesce(*paths) if paths else null()
-
-    counts = [
-        select(literal(app.name), literal(home), func.count())
-        .where(
-            waiting.c.app == app.name,
-            ~has_row_page(waiting, app, subject_types),
-        )
-        .having(func.count() > 0)
-    ]
-    for model, record in records.items():
-        page = func.coalesce(get_list_path(record), home).label("page")
-        rows = (
-            select(model.id, page)
-            .join(waiting, waiting.c.subject_id == cast(model.id, Text))
-            .where(
-                model.is_visible_to(account),
-                waiting.c.app == app.name,
-                waiting.c.subject_app == app.name,
-                waiting.c.subject_type == model.subject_type,
-            )
-            .subquery()
-        )
-        counts.append(
-            select(literal(app.name), rows.c.page, func.count(rows.c.id.distinct())).group_by(
-                rows.c.page
-            )
-        )
-    return counts
-
-
 async def get_list_page(
     app: type[App],
     record: spec.Record,
@@ -535,11 +469,7 @@ async def get_list_page(
         if add_page := pages.get(f"/{models.snake_name(record.name)}/add"):
             controls.append(ui.Link(add_page.label, page=add_page.name, tone="primary"))
         elif add_entries:
-            services = registry.service_registry.list_sign_in_services()
-            fields = [
-                await get_form_field(module, entry, model.records, services)
-                for entry in add_entries
-            ]
+            fields = await list_form_fields(module, add_entries, model.records)
             controls.append(
                 ui.Action(
                     label=f"Add {record.get_label().lower()}",
@@ -609,7 +539,8 @@ async def get_list_section(
     elif view.timeline:
         block = await get_timeline(app, model, view.timeline, account, owner)
     else:
-        work = get_runs_needing_attention(app, [name], account)
+        catalog = await Catalog.current(db_session())
+        work = get_runs_needing_attention(app, [name], account, catalog)
         statement = model.select_list_rows(account, work, view.table, owner)
         if not owner:
             # A tab shows each row that its owner lists. A list shows the first rows,
@@ -683,7 +614,7 @@ async def get_add_blocks(
         return []
     services = registry.service_registry.list_sign_in_services()
     title = f"Add {record.get_label().lower()}"
-    fields = [await get_form_field(module, entry, records, services) for entry in entries]
+    fields = await list_form_fields(module, entries, records)
     operation = actions.get_record_operation("add", record)
 
     if is_add_page:
@@ -708,6 +639,12 @@ def list_sign_in_links(app: type[App], entries: list[BodyEntry], services: dict)
         ui.Link(f"Connect a {service.title} sign-in", url=getattr(app, service.slug).connect_url)
         for service in signs_in.values()
     ]
+
+
+async def list_form_fields(module, entries: list[BodyEntry], records: dict) -> list[ui.Field]:
+    """The field of a form for each of ``entries``, as ``get_form_field`` says."""
+    services = registry.service_registry.list_sign_in_services()
+    return [await get_form_field(module, entry, records, services) for entry in entries]
 
 
 async def get_form_field(
@@ -1240,7 +1177,9 @@ async def get_calendar(
     start, end = (datetime(day.year, day.month, day.day, tzinfo=zone) for day in days)
     statement = model.select_calendar_rows(account, calendar, start, end, owner)
     entries = (await session.execute(statement)).all()
-    work = get_runs_needing_attention(app, [models.snake_name(model.record.name)], account)
+    catalog = await Catalog.current(session)
+    subject_types = [models.snake_name(model.record.name)]
+    work = get_runs_needing_attention(app, subject_types, account, catalog)
     statement = select(work.c.subject_id, work.c.needs_answer).where(
         work.c.subject_id.in_({str(row.id) for row, _ in entries})
     )
@@ -1478,7 +1417,8 @@ async def get_listed_row_facts(
 
     listed_rows = union_all(*lists).subquery()
     listed_id = cast(listed_rows.c.id, Text)
-    work = get_runs_needing_attention(app, subject_types, account)
+    catalog = await Catalog.current(db_session())
+    work = get_runs_needing_attention(app, subject_types, account, catalog)
     statement = (
         select(listed_rows.c.owner_id, listed_rows.c.subject_type, listed_id, work.c.needs_answer)
         .join_from(
@@ -1876,41 +1816,6 @@ async def list_parent_links(app: type[App], row: models.StoredSubject) -> list[u
         parents = await list_parent_links(app, owner)
         return [*parents, ui.Link(str(owner), subject=owner)]
     return []
-
-
-async def list_subject_fields(runs: Sequence[Row], account: Account) -> list[dict]:
-    """What an item of the Inbox shows of the row of each of ``runs``: its title, its
-    identity and the links to its parents. A row of an App file can change or disappear, or
-    be one that ``account`` cannot see. Such a row gives no title and no identity, so the
-    item opens the run."""
-    rows = {
-        app.name: await get_rows_by_identity(app, identities, account)
-        for app, identities in list_identities(runs).items()
-    }
-    fields = []
-    for run in runs:
-        subject = {
-            "title": None,
-            "subject_app": None,
-            "subject_type": None,
-            "subject_id": None,
-            "parents": [],
-        }
-        shown = {
-            "subject_app": run.subject_app,
-            "subject_type": run.subject_type,
-            "subject_id": run.subject_id,
-        }
-        identity = (run.subject_app, run.subject_type, run.subject_id)
-        app = registry.get_workflow(run.kind).app
-        if run.subject_id and app not in rows:
-            subject |= {**shown, "title": run.subject_key}
-        elif run.subject_id and identity in rows[app]:
-            row = rows[app][identity]
-            parents = await list_parent_links(registry.get_app(app), row)
-            subject |= {**shown, "title": row.key, "parents": parents}
-        fields.append(subject)
-    return fields
 
 
 async def get_row_and_head(

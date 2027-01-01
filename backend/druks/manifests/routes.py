@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, Query
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.catalog import Catalog
 from druks.settings import get_settings
 
 from . import events, schemas, workflow_map, workflow_pages
@@ -21,7 +22,7 @@ router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 async def list_workflows(
     session: SessionDep, account: Account = Depends(current_account)
 ) -> schemas.WorkflowList:
-    files = await workflow_pages.list_files(account)
+    files = await workflow_pages.list_files(session, account)
     return schemas.WorkflowList(workflows=await workflow_pages.list_rows(session, account, files))
 
 
@@ -34,7 +35,8 @@ async def read_workflow_map(
 
 @router.get("/events", dependencies=[Depends(current_admin_account)])
 async def list_workflow_events(session: SessionDep) -> dict[str, schemas.WorkflowEventChoice]:
-    return await events.list_events(session, await ManifestFile.read_all())
+    files = await ManifestFile.read_all(await Catalog.current(session))
+    return await events.list_events(session, files)
 
 
 @router.get("/watchers", dependencies=[Depends(current_admin_account)])
@@ -98,9 +100,9 @@ async def delete_workflow_file(file_name: str) -> None:
 
 
 @router.get("/watchers/{name}", dependencies=[Depends(current_admin_account)])
-async def read_watcher(name: str) -> schemas.WorkflowFile:
+async def read_watcher(session: SessionDep, name: str) -> schemas.WorkflowFile:
     """The file of a watcher that comes with a service, which an admin reads and copies."""
-    file = await ManifestFile.get_service_watcher(name)
+    file = await ManifestFile.get_service_watcher(name, await Catalog.current(session))
     return schemas.WorkflowFile.model_validate(file)
 
 

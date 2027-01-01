@@ -24,6 +24,7 @@ from druks.api.schemas import (
     RetryRunResponse,
     RunDetailResponse,
 )
+from druks.catalog import Catalog
 from druks.chat.models import Conversation
 from druks.durable.enums import RunState
 from druks.durable.models import Artifact, Run
@@ -33,6 +34,7 @@ from druks.events.models import Event
 from druks.manifests.workflow_pages import list_steps, list_texts
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
+from druks.registry import get_workflow
 from druks.sandbox.models import IssuedSandboxSecret
 from druks.teams.dependencies import require_run_access
 
@@ -52,11 +54,12 @@ async def get_run(
     run = await session.get(Run, run_id, options=[selectinload(Run.agent_calls)])
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
-    workflow = run.workflow
+    catalog = await Catalog.current(session)
+    workflow = await Catalog.for_run(session, run)
     # Only the workflow of a manifest file names its steps and the types of their answers.
     texts, steps = {}, []
     if workflow and workflow.manifest:
-        texts = await list_texts(session, workflow, run.id)
+        texts = await list_texts(session, workflow, run.id, catalog.records_of(workflow))
         steps = await list_steps(session, workflow, run, account)
     return RunDetailResponse(
         subject=await run.get_subject(),
@@ -197,11 +200,11 @@ async def retry_run(
     if run.state != RunState.FAILED.value:
         raise RunNotFailed(run_id)
 
-    label = run.workflow.get_label()
+    label = await run.get_label()
     message = f"**{label}** started again."
     subject = await run.get_subject()
     if subject:
-        row = await run.workflow.subject.get_or_none(id=subject["id"])
+        row = await get_workflow(run.kind).subject.get_or_none(id=subject["id"])
         if not row:
             raise SubjectDeleted()
         latest = await Run.get_latest_for_subject(

@@ -20,6 +20,7 @@ from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.inbox.routes import router
 from druks.models import Base
 from druks.notifications.models import Notification
+from druks.registry import get_workflow
 from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_call, seed_run
 from druks.workflows import AskReply, current_workflow
 from druks_field_notes.models import Note
@@ -166,7 +167,7 @@ async def test_done_includes_a_workflow_file_without_a_row(
     )
     loader.load_installed_apps()
     run = await seed_run(druks_db, kind="check-stock-levels")
-    workflow = run.workflow()
+    workflow = get_workflow(run.kind)()
     workflow._workflow_id = run.id
     token = current_workflow.set(workflow)
     reply = {"action": "continue", "answered_by": run.account.username}

@@ -15,6 +15,7 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents import constants
 from druks.agents.enums import AgentKind
+from druks.catalog import Catalog
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.models import Conversation, Message
 from druks.core.models import SoftDelete, Uuid7Pk
@@ -35,7 +36,7 @@ from druks.manifests.exceptions import ManifestError
 from druks.manifests.folder import ManifestFile
 from druks.models import Model
 from druks.prompts.resolver import render_prompt
-from druks.registry import app_registry, channel_registry
+from druks.registry import channel_registry
 from druks.schedules.models import Schedule
 from druks.services.sign_ins import list_sign_in_names
 from druks.settings import get_settings
@@ -43,9 +44,8 @@ from druks.skills.models import Skill
 from druks.user_settings.models import InstallationSettings
 
 if TYPE_CHECKING:
-    from druks.apps import App
+    from druks.catalog.records import AppRecord, WorkflowRecord
     from druks.lessons.models import Lesson
-    from druks.workflows import Workflow
 
 
 class AgentChannel(Model, Uuid7Pk):
@@ -76,27 +76,22 @@ class AgentChannel(Model, Uuid7Pk):
         return self.room_id or self.connection_id
 
     @staticmethod
-    def list_guest_apps() -> list[type["App"]]:
+    def list_guest_apps(catalog: Catalog) -> list["AppRecord"]:
         """The apps that a channel can name: each has a record with a guest field."""
-        return [app for app in app_registry.all() if app.has_app_file and app.guest_operations]
+        return [app for app in catalog.apps.values() if app.has_app_file and app.guest_operations]
 
     @classmethod
-    def check_guest_apps(cls, names: list[str]) -> None:
-        available = {app.name for app in cls.list_guest_apps()}
+    def check_guest_apps(cls, names: list[str], catalog: Catalog) -> None:
+        available = {app.name for app in cls.list_guest_apps(catalog)}
         for name in names:
             if name not in available:
                 raise ValidationError(
                     f"Guests cannot use {name!r}. Choose an app with a guest field."
                 )
 
-    @property
-    def installed_guest_apps(self) -> list[type["App"]]:
+    def list_installed_guest_apps(self, catalog: Catalog) -> list["AppRecord"]:
         # A named app that is gone, or that lost its guest field, gives a guest nothing.
-        return [app for app in self.list_guest_apps() if app.name in self.guest_apps]
-
-    @property
-    def installed_guest_app_names(self) -> list[str]:
-        return [app.name for app in self.installed_guest_apps]
+        return [app for app in self.list_guest_apps(catalog) if app.name in self.guest_apps]
 
 
 class Agent(Model, Uuid7Pk, SoftDelete):
@@ -339,8 +334,9 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             await cls.check_harness(session, settings.default_harness, settings.default_model)
         await cls.get_skills(session, manifest.skills)
         await cls.get_services(session, manifest.services)
+        catalog = await Catalog.current(session)
         for channel in manifest.channels.values():
-            AgentChannel.check_guest_apps(channel.apps)
+            AgentChannel.check_guest_apps(channel.apps, catalog)
 
     @classmethod
     async def list_files_to_fix(cls, session: AsyncSession) -> list[ManifestFile]:
@@ -835,8 +831,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             raise ValidationError("Two channels have the same source. Choose one.")
         # A read gives only the apps that are installed. A save that sends them back
         # changes nothing, so the channel keeps the name of an app that is gone.
+        catalog = await Catalog.current(session)
         for source in requested.keys() & saved.keys():
-            if requested[source].get("guest_apps") == saved[source].installed_guest_app_names:
+            installed = [app.name for app in saved[source].list_installed_guest_apps(catalog)]
+            if requested[source].get("guest_apps") == installed:
                 del requested[source]["guest_apps"]
         is_changed = saved.keys() != requested.keys() or any(
             name == "sid" or getattr(saved[source], name) != value
@@ -846,7 +844,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         if is_changed and not editor.is_admin:
             raise PermissionDenied("Only an admin can change an agent's channels.")
         for source, values in requested.items():
-            AgentChannel.check_guest_apps(values.get("guest_apps", []))
+            AgentChannel.check_guest_apps(values.get("guest_apps", []), catalog)
             room_id = values.get("room_id")
             connection_id = values.get("connection_id")
             has_address = room_id or connection_id or values.get("sid")
@@ -977,12 +975,13 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         return {"method": config.billing, "provider_label": label, "account": account}
 
     async def get_usage(self, session: AsyncSession, account: Account) -> dict:
+        needs_answer = Run.needs_answer_from(account, await Catalog.current(session))
         counts = (
             await session.execute(
                 select(
                     func.count().filter(Run.state == RunState.RUNNING).label("running"),
                     func.count().filter(Run.state == RunState.PARKED).label("waiting"),
-                    func.count().filter(Run.needs_answer_from(account)).label("waiting_for_you"),
+                    func.count().filter(needs_answer).label("waiting_for_you"),
                 ).where(
                     Run.conversation_id.in_(
                         select(Conversation.id).where(
@@ -1014,8 +1013,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         session: AsyncSession,
         agents: Sequence["Agent"],
         *,
-        workflows: Sequence["type[Workflow]"],
-    ) -> dict[str, list["type[Workflow]"]]:
+        workflows: Sequence["WorkflowRecord"],
+    ) -> dict[str, list["WorkflowRecord"]]:
         """Each of ``workflows`` that works as one of ``agents``, by the id of the agent. A
         workflow whose file names an agent works as that agent. A workflow that reads its
         agent from a value works as each agent that it recorded."""
@@ -1043,7 +1042,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     @staticmethod
     def _select_agent_workflow_runs(
         agents: Sequence["Agent"],
-        workflows: Sequence["type[Workflow]"],
+        workflows: Sequence["WorkflowRecord"],
         since: datetime,
         *columns: ColumnElement,
     ) -> Select:
@@ -1069,7 +1068,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         session: AsyncSession,
         agents: Sequence["Agent"],
         *,
-        workflows: Sequence["type[Workflow]"],
+        workflows: Sequence["WorkflowRecord"],
         since: datetime,
     ) -> dict[str, float]:
         """The chat and run cost of each of ``agents`` since ``since``, by the id of the agent.
@@ -1118,7 +1117,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         session: AsyncSession,
         agents: Sequence["Agent"],
         *,
-        workflows: Sequence["type[Workflow]"],
+        workflows: Sequence["WorkflowRecord"],
         since: datetime,
     ) -> dict[str, dict]:
         """Counts and the last ask of each of ``agents`` since ``since``, by the id of the

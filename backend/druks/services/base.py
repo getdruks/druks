@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.accounts.models import Account
 from druks.apps.base import NAME_RE
 from druks.apps.settings import field_kind, field_multiline, get_redacted_problems
+from druks.catalog.records import ServiceRecord
 from druks.db import db_session
 from druks.durable.datastructures import Subject
 from druks.durable.engine import autocommit_session
@@ -96,17 +97,22 @@ class Connection(Subject):
         that is on. A revoked sign-in keeps its row, so a run on it still shows its login."""
         row_id, _, item = id.partition("/")
         row = await db_session().get(VaultSecret, row_id)
-        is_sign_in = row and row.kind == SecretKind.OAUTH and row.account_id
-        if is_sign_in and (service := service_registry.get(row.audience_name)):
-            return cls(service, row, item or None)
+        if row and row.kind == SecretKind.OAUTH and row.account_id:
+            return cls.of_row(row, item or None)
+
+    @classmethod
+    def of_row(cls, row: VaultSecret, item: str | None = None) -> Self | None:
+        """The sign-in that the vault row ``row`` holds, to a service that is on."""
+        if service := service_registry.get(row.audience_name):
+            return cls(service, row, item)
 
     @classmethod
     async def list_summaries(cls, account: Account | None) -> list[SubjectSummary]:
         """The live sign-ins of the caller, which are the only ones that the caller sees."""
         return [
-            cls(service, row).get_summary()
+            connection.get_summary()
             for row in await VaultSecret.list_owned_by(db_session(), account and account.id)
-            if row.is_live and (service := service_registry.get(row.audience_name))
+            if row.is_live and (connection := cls.of_row(row))
         ]
 
     @classmethod
@@ -131,10 +137,8 @@ class Connection(Subject):
 
     @property
     def login(self) -> str:
-        """How a person names this sign-in: its login at the provider, or else its email.
-        Empty when the provider gives neither."""
-        profile = self.service.get_profile(self.row.identity)
-        return profile.get("login") or profile.get("email") or ""
+        """How a person names this sign-in, as ``ServiceAuth.get_login`` says."""
+        return self.service.Authentication.describe().get_login(self.row.identity)
 
     @property
     def connected_at(self):
@@ -452,6 +456,23 @@ class Service:
         return cls.list_granted_accounts.__func__ is not Service.list_granted_accounts.__func__
 
     @classmethod
+    def describe(cls) -> ServiceRecord:
+        """The record of the service in the catalog."""
+        return ServiceRecord(
+            slug=cls.slug,
+            title=cls.title,
+            description=cls.description,
+            docs=cls.docs,
+            host=cls.host,
+            mcp_host=cls.mcp_host,
+            is_enabled=cls.is_enabled(),
+            has_card_fields=bool(cls.settings_model.model_fields),
+            auth=cls.Authentication.describe(),
+            has_granted_accounts=cls.has_granted_accounts(),
+            secret_kind=cls.secret_kind,
+        )
+
+    @classmethod
     def connect_fields(cls) -> list[dict]:
         """The connect form's fields, read off ``Settings`` — what the card
         renders and the wire serves, in the settings-form field vocabulary."""
@@ -729,11 +750,8 @@ class Service:
 
     @classmethod
     def get_profile(cls, identity: dict) -> dict:
-        """The facts that name the person at the provider: login, email, name. Not the
-        authority or the identity key, which only match the sign-in to its account."""
-        client = cls.Authentication.get_client()
-        hidden = ("authority", client.identity_key if client else "")
-        return {key: value for key, value in identity.items() if key not in hidden}
+        """The facts that name the person at the provider: login, email, name."""
+        return cls.Authentication.describe().get_profile(identity)
 
     @classmethod
     async def prepare_sandbox(cls, host: "Host", connection: Connection) -> None:
@@ -836,37 +854,18 @@ class Service:
 
     @classmethod
     async def is_connected(cls) -> bool:
-        """Whether the method that the service is connected with has what it needs: a pasted
-        key's secrets on the row, or the installed app's grant. A service that only signs
-        people in is connected by its row."""
-        row = await VaultSecret.lookup(db_session(), cls.secret_kind, Audience.service(cls.slug))
-        grant = await cls.get_grant() if row and cls.Authentication.oauth else None
-        return cls.Authentication.is_connected(row, grant)
-
-    @classmethod
-    async def _get_connected_method(cls, session: AsyncSession) -> str | None:
-        """The method that the stored card is connected with, as
-        ``Authentication.get_connected_method`` says. None with no card."""
-        row = await VaultSecret.lookup(session, cls.secret_kind, Audience.service(cls.slug))
-        if row:
-            grant = await cls.get_grant() if cls.Authentication.oauth else None
-            return cls.Authentication.get_connected_method(row, grant)
+        """Whether the method that the service is connected with has what it needs."""
+        return await cls.describe().is_connected(db_session())
 
     @classmethod
     async def has_sign_in(cls, session: AsyncSession) -> bool:
-        """Whether people sign in to this service on this Druks. A card that takes a key or a
-        sign-in client signs people in only while it holds the client."""
-        if cls.Authentication.has_key_or_sign_in():
-            return await cls._get_connected_method(session) == "sign_in"
-        return cls.Authentication.has_sign_in()
+        """Whether people sign in to this service on this Druks."""
+        return await cls.describe().has_sign_in(session)
 
     @classmethod
     async def has_login(cls, session: AsyncSession) -> bool:
-        """Whether the service holds a login of its own: a pasted key, or the installed app's
-        grant. An App's private key is no login."""
-        if cls.Authentication.api_key or cls.Authentication.oauth:
-            return await cls._get_connected_method(session) not in (None, "sign_in")
-        return False
+        """Whether the service holds a login of its own."""
+        return await cls.describe().has_login(session)
 
     @classmethod
     async def check_access(cls, row: VaultSecret) -> None:

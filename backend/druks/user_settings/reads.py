@@ -3,7 +3,9 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.apps.settings import field_kind, field_live_choices
+from druks.apps.settings import field_live_choices
+from druks.catalog import Catalog
+from druks.settings import get_settings
 
 from .models import InstallationSettings, SettingsOverride
 from .schemas import (
@@ -14,20 +16,21 @@ from .schemas import (
 )
 
 if TYPE_CHECKING:
-    from druks.apps import App
-    from druks.chat.bots.base import Bot
-    from druks.workflows import Instruction, Workflow
+    from druks.catalog.records import AppRecord, BotRecord, InstructionRecord, WorkflowRecord
 
 
 async def list_instruction_settings(
     session: AsyncSession,
-    app: "type[App]",
+    app: "AppRecord",
     *,
     settings: InstallationSettings,
     overrides: dict[str, SettingsOverride],
 ) -> list[InstructionSettingResponse]:
     """The rows of the app's Instructions tab: its instructions, and then its Bot."""
-    declared = [*app.instructions.all(), app.bot] if app.bot else app.instructions.all()
+    catalog = await Catalog.current(session)
+    declared = [*catalog.instructions_of(app.name)]
+    if bot := catalog.get_bot(app.name):
+        declared.append(bot)
     return [
         await get_instruction_setting(session, agent, settings=settings, overrides=overrides)
         for agent in declared
@@ -36,7 +39,7 @@ async def list_instruction_settings(
 
 async def get_instruction_setting(
     session: AsyncSession,
-    agent: "Instruction | Bot",
+    agent: "InstructionRecord | BotRecord",
     *,
     settings: InstallationSettings,
     overrides: dict[str, SettingsOverride],
@@ -90,20 +93,19 @@ async def list_live_choices(model: type[BaseModel]) -> dict[str, list[dict[str, 
 
 
 async def get_workflow_settings(
-    session: AsyncSession, workflow: "type[Workflow]", *, overrides: dict[str, SettingsOverride]
+    session: AsyncSession, workflow: "WorkflowRecord", *, overrides: dict[str, SettingsOverride]
 ) -> WorkflowSettingsResponse:
     kind = workflow.kind
     fields = [
         SettingsFieldResponse.from_field(
-            name,
             field,
             value=await SettingsOverride.workflow_setting(
-                session, kind, name, field.default, overrides=overrides
+                session, kind, field.name, field.default, overrides=overrides
             ),
-            overridden=f"workflow:{kind}:{name}" in overrides,
+            overridden=f"workflow:{kind}:{field.name}" in overrides,
             managed=False,
         )
-        for name, field in workflow.Settings.model_fields.items()
+        for field in workflow.settings
     ]
     if workflow.every:
         # The schedule pair renders like any declared field. The label carries
@@ -146,24 +148,24 @@ async def get_workflow_settings(
 
 async def get_app_settings(
     session: AsyncSession,
-    app: "type[App]",
+    app: "AppRecord",
     *,
     settings: InstallationSettings,
     overrides: dict[str, SettingsOverride],
 ) -> AppSettingsResponse:
-    model = app.settings_model
-    fields = model.model_fields if model else {}
-    configured = app.configured_settings()
+    catalog = await Catalog.current(session)
+    bot = catalog.get_bot(app.name)
+    configured = get_settings().get_configured_settings(app.name)
     values = {
-        name: await SettingsOverride.app_setting(
+        field.name: await SettingsOverride.app_setting(
             session,
             app.name,
-            name,
+            field.name,
             field.default,
-            is_secret=field_kind(field) == "secret",
+            is_secret=field.is_secret,
             overrides=overrides,
         )
-        for name, field in fields.items()
+        for field in app.settings
     }
     values.update(configured)
     return AppSettingsResponse(
@@ -171,8 +173,8 @@ async def get_app_settings(
         description=app.description,
         icon=app.icon,
         builtin=app.builtin,
-        bot=app.bot.id if app.bot else None,
-        bot_access=app.bot.access if app.bot else None,
+        bot=bot.id if bot else None,
+        bot_access=bot.access if bot else None,
         instructions=await list_instruction_settings(
             session, app, settings=settings, overrides=overrides
         ),
@@ -180,17 +182,16 @@ async def get_app_settings(
         # schedule to retune.
         workflows=[
             await get_workflow_settings(session, workflow, overrides=overrides)
-            for workflow in app.workflows.all()
-            if workflow.Settings.model_fields or workflow.every
+            for workflow in catalog.workflows.values()
+            if workflow.app == app.name and (workflow.settings or workflow.every)
         ],
         settings=[
             SettingsFieldResponse.from_field(
-                name,
                 field,
-                value=values[name],
-                overridden=f"app:{app.name}:{name}" in overrides,
-                managed=name in configured,
+                value=values[field.name],
+                overridden=f"app:{app.name}:{field.name}" in overrides,
+                managed=field.name in configured,
             )
-            for name, field in fields.items()
+            for field in app.settings
         ],
     )

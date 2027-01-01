@@ -1,10 +1,11 @@
 from pathlib import Path
 
 import pytest
-from conftest import installation_key, record_queries
+from conftest import InTestModule, installation_key, record_queries
 from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.apps.base import App
+from druks.catalog import Catalog
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.datastructures import PullRequest
 from druks.contrib.software_factory.workflows import PullRequestReview
@@ -76,7 +77,7 @@ class Inbox(Subject):
         return []
 
 
-class _ThingApp(App):
+class _ThingApp(InTestModule, App):
     name = "faketest"
     # Its subjects are declared in this module, so the app owns them.
     package = __name__
@@ -146,7 +147,7 @@ async def client(tmp_path: Path, druks_db, monkeypatch):
 
     # A subject's timeline lists the runs of installed apps only.
     installed = iter_apps()
-    monkeypatch.setattr("druks.accounts.models.iter_apps", lambda: [*installed, _ThingApp])
+    monkeypatch.setattr("druks.registry.iter_apps", lambda: [*installed, _ThingApp])
 
     for subject_id in TITLES:
         await druks_db.merge(Thing(id=subject_id))
@@ -388,6 +389,8 @@ async def test_a_system_call_has_no_caller_even_with_a_default_account(druks_db)
 async def test_a_status_read_uses_the_given_account_without_loading_it_again(druks_db):
     account = await Account.get_or_create(druks_db, "reader@example.com")
     druks_db.expunge(account)
+    # A transaction asks once which release is current.
+    await Catalog.current(druks_db)
 
     async with record_queries(druks_db) as queries:
         await get_statuses_for_subjects(

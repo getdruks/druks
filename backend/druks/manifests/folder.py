@@ -14,7 +14,7 @@ from typing import Self
 
 import yaml
 
-from druks import registry
+from druks.catalog import Catalog
 from druks.exceptions import ObjectNotFound
 from druks.locks import lock
 from druks.settings import get_settings
@@ -122,23 +122,22 @@ class ManifestFile:
                         fields[key.value] = value.value
         self.kind, self.name = fields.get("kind"), fields.get("name")
 
-    def find_loaded(self) -> None:
+    def find_loaded(self, catalog: Catalog) -> None:
         """Set ``loaded`` to the workflow or the watcher of this name that this process runs."""
         # A broken file can hide its kind and its name. Druks gives a new file the name of its
         # workflow, so the name of the file then tells which one it is.
-        workflow = registry.workflow_registry.get(self.name or self.path.stem)
-        loaded = workflow and (workflow.manifest or workflow.watcher)
+        loaded = catalog.get_file(self.name or self.path.stem)
         if loaded and self.kind in (None, loaded.kind):
             self.kind, self.name, self.loaded = loaded.kind, loaded.name, loaded
 
     @classmethod
-    async def read_all(cls) -> list[Self]:
+    async def read_all(cls, catalog: Catalog) -> list[Self]:
         """Each YAML file of the folder by file name, then each watcher that comes with a
         service and that no file of the folder replaces. A file that Druks cannot read
         replaces a watcher too."""
         files = [await cls.read(path) for path in cls.list_paths()]
         for file in files:
-            file.find_loaded()
+            file.find_loaded(catalog)
         names = {file.name for file in files}
         manifests = {
             file.path: file.manifest or file.loaded for file in files if file.shown_manifest
@@ -147,29 +146,29 @@ class ManifestFile:
         for path, watcher in check.read_service_watchers(manifests).items():
             if watcher.name not in names:
                 file = await cls.read(path)
-                file.find_loaded()
+                file.find_loaded(catalog)
                 files.append(file)
         return files
 
     @classmethod
-    async def check_all(cls) -> list[Self]:
+    async def check_all(cls, catalog: Catalog) -> list[Self]:
         """The files of ``read_all``, checked together and compared with what this process
         runs. Then each workflow and each watcher that it runs until its next start although
         the folder no longer has the file.
 
         As the start does, this checks the names only when Druks can read each file, because
         a name can point to a file that it cannot read."""
-        files = await cls.read_all()
+        files = await cls.read_all(catalog)
         if all(file.manifest for file in files):
             problems = await cls.check_names(files)
             for file in files:
                 file.problems = problems[file.path]
         manifests = {file.name: file.manifest for file in files if file.manifest}
         for file in files:
-            file.compare(manifests)
+            file.compare(manifests, catalog)
         names = {file.name for file in files if file.loaded}
-        for workflow in registry.workflow_registry.all():
-            loaded = workflow.manifest or workflow.watcher
+        for kind in catalog.workflows:
+            loaded = catalog.get_file(kind)
             # A class of Python has no manifest file.
             if loaded and loaded.name not in names:
                 files.append(
@@ -194,7 +193,7 @@ class ManifestFile:
             problems[Path(path)].append(problem)
         return problems
 
-    def compare(self, manifests: dict[str, spec.Manifest]) -> None:
+    def compare(self, manifests: dict[str, spec.Manifest], catalog: Catalog) -> None:
         """Set ``state``, from what this process runs and what the file declares now.
         ``manifests`` holds each file that Druks can read, by name."""
         if self.loaded and self.manifest:
@@ -208,8 +207,8 @@ class ManifestFile:
                 step_files = {
                     manifest.name: manifest for manifest in named if manifest.kind == "Step"
                 }
-                fingerprint = registry.workflow_registry.get(self.name)._fingerprint
-                is_same = self.manifest.get_fingerprint(step_files) == fingerprint
+                digest = catalog.workflows[self.name].digest
+                is_same = self.manifest.get_fingerprint(step_files) == digest
             self.state = FileState.LOADED if is_same else FileState.CHANGED
         elif self.loaded:
             self.state = FileState.CHANGED
@@ -251,10 +250,10 @@ class ManifestFile:
         raise ObjectNotFound("Manifest file", {"name": file_name})
 
     @classmethod
-    async def get_service_watcher(cls, name: str) -> Self:
+    async def get_service_watcher(cls, name: str, catalog: Catalog) -> Self:
         """The file of the watcher ``name`` that comes with a service, while its service is on
         and no file of the folder replaces it."""
-        for file in await cls.read_all():
+        for file in await cls.read_all(catalog):
             if file.name == name and not file.file_name:
                 return file
         raise ObjectNotFound("Watcher", {"name": name})

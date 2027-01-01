@@ -26,6 +26,14 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   room for the pools of both processes.
 - **A test that patches DBOS patches `druks.durable.engine`.** Druks calls
   `engine.run_step`, `engine.recv` and `engine.start_workflow`, not `DBOS`.
+- **Druks does not start with a subject whose `owner_id` is not a column.** It names
+  the class. In a Python app, map `owner_id` to a column of the table. It also
+  refuses a `StoredSubject` with its own `is_visible_to` or `is_owned_by`, and a
+  `Subject`, which has no table, that gives an `owner_id`.
+- **An `Account` must be a row of a session before you ask what it can use.**
+  `can_use_workflow`, `list_usable_apps` and `list_usable_workflows` raise
+  `DetachedRowError` for a loose `Account(...)`, also for an admin. In a test, take the
+  account from `Account.get_or_create`.
 - **An App file with a record named `guest` does not load.** `guest` is now a
   type of a field, and a type is a reserved name for a record. Give the record
   another name.

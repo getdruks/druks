@@ -134,6 +134,25 @@ ignore = ["SIM108"]
 # author code and the seams that bind the registry read the ambient session.
 "druks.db.db_session".msg = "internal code takes session: AsyncSession; the ambient session is for author code and the session seams"
 "druks.database.db_session".msg = "internal code takes session: AsyncSession; the ambient session is for author code and the session seams"
+# Platform code describes an app, a workflow or a service from ``druks.catalog``. Only a
+# module that runs what it finds reads the registry.
+"druks.registry.iter_apps".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.get_app".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.get_workflow".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.iter_workflows".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.get_instruction".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.iter_instructions".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.get_bot".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.iter_bots".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.iter_browser_sessions".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.get_app_by_module".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.get_app_name".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.app_registry".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.workflow_registry".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.instruction_registry".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.service_registry".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.webhook_registry".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.event_registry".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
 
 [tool.ruff.lint.per-file-ignores]
 # The seams that bind the registry, the author surface, and the author-style
@@ -166,6 +185,40 @@ ignore = ["SIM108"]
 "backend/druks/chat/channels/github/subscribers.py" = ["TID251"]
 "backend/druks/chat/channels/whatsapp/webhooks.py" = ["TID251"]
 "backend/druks/chat/channels/calls/webhooks.py" = ["TID251"]
+# The modules that run what they find in the registry. ``test_catalog_guards.py`` has the
+# reason of each one.
+"backend/druks/api/runs.py" = ["TID251"]
+"backend/druks/api/server.py" = ["TID251"]
+"backend/druks/apps/loader.py" = ["TID251"]
+"backend/druks/catalog/writer.py" = ["TID251"]
+"backend/druks/chat/routes.py" = ["TID251"]
+"backend/druks/chat/service.py" = ["TID251"]
+"backend/druks/cli.py" = ["TID251"]
+"backend/druks/core/routes.py" = ["TID251"]
+"backend/druks/doctor.py" = ["TID251"]
+"backend/druks/durable/reads.py" = ["TID251"]
+"backend/druks/manifests/actions.py" = ["TID251"]
+"backend/druks/manifests/check.py" = ["TID251"]
+"backend/druks/manifests/datastructures.py" = ["TID251"]
+"backend/druks/manifests/loader.py" = ["TID251"]
+"backend/druks/manifests/spec.py" = ["TID251"]
+"backend/druks/manifests/steps.py" = ["TID251"]
+"backend/druks/manifests/tables.py" = ["TID251"]
+"backend/druks/manifests/watchers.py" = ["TID251"]
+"backend/druks/mcp/gateway/services.py" = ["TID251"]
+"backend/druks/mcp/models.py" = ["TID251"]
+"backend/druks/mcp/server.py" = ["TID251"]
+"backend/druks/notifications/services.py" = ["TID251"]
+"backend/druks/prompts/resolver.py" = ["TID251"]
+"backend/druks/sandbox/templates.py" = ["TID251"]
+"backend/druks/secrets/models.py" = ["TID251"]
+"backend/druks/services/oauth.py" = ["TID251"]
+"backend/druks/services/routes.py" = ["TID251"]
+"backend/druks/skills/install.py" = ["TID251"]
+"backend/druks/ui/page.py" = ["TID251"]
+"backend/druks/user_settings/routes.py" = ["TID251"]
+"backend/druks/webhooks/base.py" = ["TID251"]
+"backend/druks/webhooks/router.py" = ["TID251"]
 "backend/druks/contrib/**" = ["TID251"]
 "backend/tests/**" = ["TID251"]
 

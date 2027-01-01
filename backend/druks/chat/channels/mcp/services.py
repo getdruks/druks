@@ -4,7 +4,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
-from druks.apps import App
+from druks.catalog import Catalog
+from druks.catalog.records import AppRecord
 from druks.chat.enums import BotAccess
 from druks.exceptions import ValidationError
 from druks.harnesses.config import has_credential
@@ -49,14 +50,16 @@ class Mcp(Service):
         return bool(get_settings().manager.authorization_endpoint.strip())
 
     @classmethod
-    async def link(cls, session: AsyncSession, app: type[App]) -> VaultSecret:
+    async def link(cls, session: AsyncSession, app: AppRecord) -> VaultSecret:
         """The app's live MCP connection. When the app has none, Druks creates it with a new bot
         account."""
         if not await cls.is_connected():
             raise ValidationError(
                 "MCP needs a sign-in service. Set the sign-in endpoints in [manager]."
             )
-        if not app.bot or app.bot.access != BotAccess.PUBLIC:
+        catalog = await Catalog.current(session)
+        bot = catalog.get_bot(app.name)
+        if not bot or bot.access != BotAccess.PUBLIC:
             raise ValidationError(
                 f"App {app.name!r} has no public Bot. Select an app with a public Bot."
             )
@@ -65,7 +68,7 @@ class Mcp(Service):
         settings = await InstallationSettings.get_or_create(session)
         overrides = await SettingsOverride.list_by_key(session)
 
-        for instruction in app.instructions.all():
+        for instruction in catalog.instructions_of(app.name):
             model = await SettingsOverride.agent_model(
                 session, instruction.id, settings=settings, overrides=overrides
             )

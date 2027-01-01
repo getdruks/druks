@@ -246,7 +246,7 @@ async def test_a_python_workflow_from_a_room_schedule_has_its_card_before_the_bo
         conversation = await druks_db.get(Conversation, run.conversation_id)
         await druks_db.refresh(conversation, ["messages"])
         (card,) = conversation.messages
-        assert run.label in card.body and note.key in card.body
+        assert await run.get_label() in card.body and note.key in card.body
 
     with mock.patch("druks.durable.engine.start_workflow"):
         await execute_run(run.id, run.kind, note.identity, run.account_id, body)

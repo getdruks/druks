@@ -253,11 +253,9 @@ class App:
 
     @classmethod
     def configured_settings(cls) -> dict[str, str]:
-        """The secret settings that configuration sets. Each one is the file
-        ``apps.<name>.<field>`` in DRUKS_SECRETS_DIR, which Druks reads at startup. The
-        settings form cannot change them."""
-        table = get_settings().apps.get(cls.name, {})
-        return {field: value for field, value in table.items() if field != "enabled"}
+        """The secret settings that configuration sets, as
+        ``Settings.get_configured_settings`` gives them."""
+        return get_settings().get_configured_settings(cls.name)
 
     @classmethod
     async def override_setting(cls, field: str, value) -> None:

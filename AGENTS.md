@@ -107,11 +107,16 @@ For app-surface changes, inspect the proof app at
   imports it from there, never through an author namespace's package. `druks.apps`
   loads no models, so that every layer can import it. A method of `App` that reads the
   database imports what it needs when it runs.
+- To run a class, read the registry. To describe what is installed, read its record in the
+  catalog: `await Catalog.current(session)`, or `Catalog.for_run` for a run. A builder of a
+  query takes the catalog as a parameter. ruff bans the registry, and
+  `test_catalog_guards.py` names each module that reads it with what it runs there. When you
+  add a public name to a class that an app declares, give it a field in
+  `druks/catalog/records.py`, or name it in that test as left out.
 - A workflow, an instruction, a bot, a page, and a browser session of an app package
   or an App file belong to an `App`, which holds them: `app.workflows`, `app.instructions`, `app.bot`, `app.page_routes`, and
   `app.browser_sessions`. None of them exists without an `App` class, in the tests
-  too. Ask the app (`app.workflows.all()`) or the object that holds the name
-  (`run.workflow`). A service, a webhook, and a channel belong to the installation, so
+  too. Ask the app (`app.workflows.all()`). A service, a webhook, and a channel belong to the installation, so
   each keeps a registry of its own in `druks.registry`. So do the workflow and the
   instructions of a Workflow file, and the workflow of a Watcher file:
   `workflow_registry` and `instruction_registry`. Such a workflow has no app,
@@ -126,6 +131,9 @@ For app-surface changes, inspect the proof app at
 - **Backend:** `backend/druks/` contains FastAPI, DBOS, SQLAlchemy 2.0,
   Pydantic v2, and bundled apps.
 - **Migrations:** `backend/druks/migrations/` contains platform Alembic migrations.
+- **Catalog:** `backend/druks/catalog/` contains the records that describe the apps, the
+  workflows, the services and the tools of an installation. Druks writes them at its start,
+  and the platform reads them from the database.
 - **Manifest files:** `backend/druks/manifests/` checks all six kinds and loads
   App, Workflow, Step, Service and Watcher files. `Agent.load_files` in
   `backend/druks/agents/` loads Agent files. Files live in

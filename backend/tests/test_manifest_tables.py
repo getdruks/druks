@@ -5,6 +5,7 @@ import pytest
 import yaml
 from conftest import hide_row, record_queries
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
 from druks.registry import get_app
@@ -358,6 +359,8 @@ async def test_status_groups_use_the_same_number_of_queries_for_one_lead_and_man
     name = f"group_reads_{group.lower()}"
     records = await load_records(manifests, druks_db, name, GROUPED_LEADS)
     counts = []
+    # A transaction asks once which release is current.
+    await Catalog.current(druks_db)
     async with asgi_client(mount_app_files()) as client:
         for companies in (["Acme"], ["Beta", "Cove", "Dune"]):
             for company in companies:

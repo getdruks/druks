@@ -8,6 +8,7 @@ from conftest import IDENTITY_HEADER, header_client, seed_note_run
 from druks.accounts.models import Account
 from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
+from druks.catalog import Catalog
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.models import Conversation, Message
@@ -347,7 +348,7 @@ async def test_agent_reads_keep_other_chats_and_hidden_runs_private(
     run.conversation_id = conversation.id
     run.schedule_id = schedule.id
     run.schedule_item = schedule.for_each[0]
-    monkeypatch.setattr(Run, "_list_owned_kinds", staticmethod(lambda: ["chat.run_task"]))
+    monkeypatch.setattr(Run, "_list_owned_kinds", staticmethod(lambda catalog: ["chat.run_task"]))
     monkeypatch.setattr(
         "druks.durable.engine.list_schedules",
         AsyncMock(return_value=[{"schedule_name": schedule.schedule_name, "status": "PAUSED"}]),
@@ -436,8 +437,11 @@ async def test_the_task_of_a_private_agent_from_a_room_schedule_is_hidden_from_o
     await druks_db.flush()
 
     assert run.conversation_id is None
-    assert list(await druks_db.scalars(select(Run.id).where(Run.is_visible_to(other)))) == []
-    assert list(await druks_db.scalars(select(Run.id).where(Run.is_visible_to(owner)))) == [run.id]
+    catalog = await Catalog.current(druks_db)
+    visible = select(Run.id).where(Run.is_visible_to(other, catalog))
+    assert list(await druks_db.scalars(visible)) == []
+    visible = select(Run.id).where(Run.is_visible_to(owner, catalog))
+    assert list(await druks_db.scalars(visible)) == [run.id]
 
 
 async def test_schedule_switch_admits_its_owner_and_admin_but_not_the_agent_owner(

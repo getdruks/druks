@@ -17,6 +17,7 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.browser import constants, exceptions
 from druks.browser.enums import BrowserSessionStatus
+from druks.catalog import Catalog
 from druks.chat.models import Conversation
 from druks.core.models import SoftDelete, Uuid7Pk, uuid7_str
 from druks.durable.models import AgentCall, Run
@@ -661,7 +662,8 @@ class BrowserRecording(Base, Uuid7Pk):
             Conversation.in_current_scope(),
         )
         can_see_run = sqlalchemy.and_(
-            Run.kind.in_(await account.list_workflow_names()), Run.is_visible_to(account)
+            Run.kind.in_(await account.list_workflow_names()),
+            Run.is_visible_to(account, await Catalog.current(account.session)),
         )
         has_no_source = sqlalchemy.and_(cls.conversation_id.is_(None), cls.agent_call_id.is_(None))
         can_delete = sqlalchemy.or_(

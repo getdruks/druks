@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import psycopg
 import pytest
-from conftest import FORM_TEXT, Answer, confirmed_start, install_service, set_endpoint
+from conftest import FORM_TEXT, Answer, InTestModule, confirmed_start, install_service, set_endpoint
 from dbos import DBOS
 from druks import registry, ui
 from druks.accounts.context import (
@@ -97,7 +97,7 @@ class _Question(BaseModel):
     options: list[dict] = Field(default_factory=list)
 
 
-class NotificationsDurable(App):
+class NotificationsDurable(InTestModule, App):
     name = "notifications_durable"
     package = __name__
 
@@ -258,12 +258,12 @@ async def runtime():
     # leave a client that it built on its own database, so the cache clears first.
     get_dbos_client.cache_clear()
     init_dbos()
-    await launch()
-    # A run starts as an account that can use the workflow's app, so the app
-    # answers by name. It is not installed: it has no package for the loader.
+    # A run starts as an account that can use the workflow's app, so the catalog
+    # holds the app. It is not installed: it has no package for the loader.
     installed = registry.iter_apps()
     apps = pytest.MonkeyPatch()
     apps.setattr(registry, "iter_apps", lambda: [*installed, NotificationsDurable])
+    await launch()
     try:
         yield SimpleNamespace(
             engine=engine,

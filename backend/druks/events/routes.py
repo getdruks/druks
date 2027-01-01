@@ -10,6 +10,7 @@ from sqlalchemy.exc import DataError
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import EngineDep, SessionDep
+from druks.catalog import Catalog
 from druks.database import session_scope
 from druks.durable.live import EventStream
 from druks.events import reads
@@ -46,6 +47,7 @@ async def list_feed(
     history = Event.get_history(
         apps=await account.list_usable_apps(),
         account=account,
+        catalog=await Catalog.current(session),
         app=app,
         search=search,
         topic=topic,
@@ -80,9 +82,11 @@ async def get_feed_destinations(
     session: SessionDep, seq: int, account: Account = Depends(current_account)
 ) -> FeedDestinations:
     event = await session.scalar(
-        Event.get_history(apps=await account.list_usable_apps(), account=account).where(
-            Event.id == seq
-        )
+        Event.get_history(
+            apps=await account.list_usable_apps(),
+            account=account,
+            catalog=await Catalog.current(session),
+        ).where(Event.id == seq)
     )
     if not event:
         raise HTTPException(
@@ -107,6 +111,7 @@ async def stream_feed(
     history = Event.get_history(
         apps=await account.list_usable_apps(),
         account=account,
+        catalog=await Catalog.current(account.session),
         app=app,
         search=search,
         topic=topic,

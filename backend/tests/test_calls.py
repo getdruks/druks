@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from conftest import bind_ambient_session, connect_service
+from conftest import InTestModule, bind_ambient_session, connect_service
 from druks import registry
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
@@ -53,7 +53,7 @@ CALLS_EVENTS = "/_external/calls/events/"
 
 @pytest.fixture
 def helpdesk(monkeypatch, declared_apps):
-    class Helpdesk(App):
+    class Helpdesk(InTestModule, App):
         name = "helpdesk"
         bot = Bot(prompt="helpdesk/bot.md", user_tools=("get_ticket",))
 
@@ -296,7 +296,7 @@ workflows:
         druks_db, whatsapp, owner.id, agent_id=caller.agent.id, **user(ANA)
     )
 
-    assert set(service.get_agent_tools(caller)) == {
+    assert set(await service.get_agent_tools(druks_db, caller)) == {
         "library_add_shelf",
         "library_remove_shelf",
         "library_list_shelf",

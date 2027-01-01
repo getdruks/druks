@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -14,6 +14,11 @@ from pydantic import (
 from druks.schemas import Schema
 
 from .enums import ACTIVE_STATES, AgentCallStatus, RunState
+
+if TYPE_CHECKING:
+    from druks.catalog.records import WorkflowRecord
+
+    from .models import Run
 
 
 class TokenUsage(Schema):
@@ -92,8 +97,6 @@ class AgentCallFiles(Schema):
 
 
 class RunResponse(Schema):
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     # The app that declares the run's kind, or None for a Workflow file. A subject's timeline
     # lists the runs of every app.
@@ -104,8 +107,8 @@ class RunResponse(Schema):
     label: str
     retry_from: str | None = None
     state: RunState
-    failure: str | None = Field(default=None, validation_alias="failure_message")
-    gate: str | None = Field(default=None, validation_alias="input_gate")
+    failure: str | None = None
+    gate: str | None = None
     # The structured ask the parked run declared at ``Gate.wait(input_request=…)`` —
     # set while the run is PARKED, cleared on resume. Presence = "needs you".
     input_request: dict | None = None
@@ -114,22 +117,39 @@ class RunResponse(Schema):
     item: str | None = None
     created_at: datetime
     updated_at: datetime
-    account_username: str = Field(validation_alias=AliasPath("account", "username"))
+    account_username: str
     agent_calls: list[AgentCallResponse] = Field(default_factory=list)
+
+    @classmethod
+    def from_run(cls, run: "Run", workflow: "WorkflowRecord") -> Self:
+        """``run`` with the facts of ``workflow``, which the release declares."""
+        return cls(
+            id=run.id,
+            app=workflow.app,
+            kind=run.kind,
+            label=workflow.label,
+            retry_from=run.retry_from,
+            state=run.state,
+            failure=run.failure_message,
+            gate=run.input_gate,
+            input_request=run.input_request,
+            created_at=run.created_at,
+            updated_at=run.updated_at,
+            account_username=run.account.username,
+            agent_calls=[AgentCallResponse.model_validate(call) for call in run.agent_calls],
+        )
 
 
 class ActiveRunResponse(Schema):
     # A run that still works or waits, with what it does now.
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     label: str
     state: RunState
     subject_key: str | None
     # A running run names its step: the agent call that runs, and the phase it pushed.
-    agent_label: DisplayLabel | None = Field(validation_alias="running_agent")
-    phase: str | None = Field(validation_alias="live_phase")
-    phase_ends_at: datetime | None = Field(validation_alias="live_phase_ends_at")
+    agent_label: DisplayLabel | None
+    phase: str | None
+    phase_ends_at: datetime | None
 
 
 class WorkflowStart(Schema):

@@ -37,7 +37,7 @@ To show only each caller’s own rows, include this field on `Repository`.
 owner_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"))
 ```
 
-`await Repository.list_for_account(account)` uses `Repository.is_visible_to(account)` to filter rows. Use `row.is_visible_to(account)` for a single row. Without `owner_id`, the board is shared. With it, a caller sees only matching rows. A null owner matches only a caller with no account.
+`await Repository.list_for_account(account)` uses `Repository.is_visible_to(account)` to filter rows. Use `row.is_visible_to(account)` for a single row. Without `owner_id`, the board is shared. With it, a caller sees only matching rows. Map `owner_id` to a column, and do not override `is_visible_to` or `is_owned_by`. Druks reads only that column for Activity, and does not start with another rule. A null owner matches only a caller with no account.
 
 ## Use an external identity
 

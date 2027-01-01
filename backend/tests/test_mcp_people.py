@@ -6,12 +6,13 @@ from urllib.parse import parse_qs
 
 import httpx2
 import pytest
-from conftest import ConfigOutput, connect_anthropic_subscription
+from conftest import ConfigOutput, InTestModule, connect_anthropic_subscription
 from druks import registry
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.models import Agent
 from druks.api.dependencies import commit_before_response
 from druks.apps import App
+from druks.catalog import Catalog
 from druks.chat import Bot, BotUser, service
 from druks.chat.channels.mcp.services import Mcp
 from druks.chat.constants import CONVERSATION_HEADER
@@ -49,7 +50,7 @@ PEOPLE = {
 START_WORKFLOW = Workflow.start.__func__
 
 
-class People(App):
+class People(InTestModule, App):
     name = "mcp_people"
     package = __name__
     bot = Bot(prompt="unused.md", user_tools=("start_work",), admin_tools=("admin_tool",))
@@ -165,6 +166,8 @@ async def app(tmp_path, druks_db, monkeypatch, sign_in_service):
             f"/{tag}", operator_tool, methods=["POST"], operation_id=f"{tag}_tool", tags=[tag]
         )
     mcp = server.create_mcp_app(api)
+    # The catalog describes the tools of the API that serves them.
+    monkeypatch.setattr("druks.api.server.app", api)
     api.router.routes.append(Route("/mcp", mcp, methods=["POST", "DELETE"]))
     await Account.get_or_create(druks_db, "operator@example.com")
     settings = await InstallationSettings.get_or_create(druks_db)
@@ -225,6 +228,32 @@ async def test_people_list_only_live_connections_without_an_identity_request(
     assert refused.is_error
     assert sign_in_service["requests"] == []
     assert not list(await druks_db.scalars(select(Run)))
+
+
+async def test_a_list_of_tools_reads_the_catalog_once(app, druks_db, monkeypatch):
+    for owner in (People, FieldNotes):
+        await Mcp.link(druks_db, owner)
+    operator = await Account.get_or_create(druks_db, "operator@example.com")
+    _, token = await PersonalAccessToken.create(
+        druks_db, account_id=operator.id, name="operator", allowed_tools=None
+    )
+    read_catalog = Catalog.current.__func__
+    reads = []
+
+    async def count_read(cls, session):
+        reads.append(session)
+        return await read_catalog(cls, session)
+
+    monkeypatch.setattr(Catalog, "current", classmethod(count_read))
+    async with (
+        app.router.lifespan_context(app),
+        agent_client(app) as person,
+        agent_client(app, token) as agent,
+    ):
+        for client in (person, agent):
+            reads.clear()
+            assert await client.list_tools()
+            assert len(reads) == 1
 
 
 async def test_person_cannot_call_operator_or_admin_tools(app, druks_db, sign_in_service):

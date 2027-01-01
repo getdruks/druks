@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from conftest import hide_row, record_queries
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.testing import asgi_client, seed_run
 from sqlalchemy.ext.hybrid import hybrid_method
 from test_manifest_apps import (
@@ -283,6 +284,8 @@ async def test_overview_reads_one_lead_and_many_with_the_same_number_of_queries(
     records = await load_records(manifests, druks_db, "desk_reads", LEADS_TO_FOLLOW_UP)
     logo = await store_file("desk_reads", "logo.png", "image/png")
     counts = []
+    # A transaction asks once which release is current.
+    await Catalog.current(druks_db)
     async with asgi_client(mount_app_files()) as client:
         for companies in (["One"], ["Two", "Three", "Four"]):
             for company in companies:

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from druks.accounts.context import current_account_id, current_key_scope
 from druks.accounts.models import Account
 from druks.api.exceptions import InvalidToolArguments
+from druks.catalog import Catalog
 from druks.chat.models import Conversation
 from druks.core.models import SoftDelete, Uuid7Pk
 from druks.durable import engine
@@ -261,7 +262,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
         ).where(
             Run.schedule_id.in_(schedule_ids),
             Run.kind.in_(await account.list_workflow_names()),
-            Run.is_visible_to(account),
+            Run.is_visible_to(account, await Catalog.current(account.session)),
         )
         # A skip has no run with access rules. Only the owner sees the refusal.
         due_time = workflow_status.c

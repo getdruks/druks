@@ -2,6 +2,7 @@ import pytest
 from conftest import installation_key
 from druks.accounts.models import Account
 from druks.api.artifacts import get_artifact
+from druks.catalog import Catalog
 from druks.durable.dbos_state import workflow_status
 from druks.durable.enums import RunState
 from druks.durable.models import AgentCall, Artifact, Run
@@ -243,7 +244,8 @@ async def test_run_response_projects_the_parked_gate(druks_db):
     run = await seed_run(druks_db, kind=Summarize.kind, run_id="run-gate", input_gate="review")
 
     await druks_db.refresh(run, ["agent_calls"])
-    response = RunResponse.model_validate(run)
+    workflow = (await Catalog.current(druks_db)).workflows[run.kind]
+    response = RunResponse.from_run(run, workflow)
     assert response.gate == "review"
 
 

@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from conftest import IDENTITY_HEADER, bind_ambient_session, connect_service
+from conftest import IDENTITY_HEADER, InTestModule, bind_ambient_session, connect_service
 from druks import registry
 from druks.accounts.dependencies import current_account, resolve_single_operator
 from druks.accounts.enums import AccountKind
@@ -78,7 +78,7 @@ GROUP = "120363000000000001@g.us"
 
 @pytest.fixture
 def helpdesk(monkeypatch, request, declared_apps):
-    class Helpdesk(App):
+    class Helpdesk(InTestModule, App):
         name = "helpdesk"
         bot = Bot(
             prompt="helpdesk/bot.md",

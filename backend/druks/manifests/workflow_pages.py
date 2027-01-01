@@ -9,54 +9,61 @@ from croniter import CroniterBadDateError, croniter
 from sqlalchemy import RowMapping, distinct, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import registry, ui
+from druks import ui
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps.schemas import Operation
+from druks.catalog import Catalog
+from druks.catalog.records import WorkflowRecord
 from druks.durable import Run
 from druks.durable.dbos_state import workflow_status
 from druks.durable.enums import RunState
 from druks.durable.models import AgentCall, StepResult
 from druks.exceptions import ObjectNotFound
+from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.user_settings.models import SettingsOverride
-from druks.workflows import Workflow
 
 from . import actions, constants, pages, schemas, spec, workflow_map
 from .enums import FileState
 from .folder import ManifestFile
 
 
-async def list_files(account: Account) -> list[ManifestFile]:
+async def list_files(session: AsyncSession, account: Account) -> list[ManifestFile]:
     """Each Workflow file that an admin can see: each one that Druks can read, and each
     workflow that this process runs. For another account, each workflow that it can start,
     with no file."""
+    catalog = await Catalog.current(session)
     if account.is_admin:
-        files = await ManifestFile.check_all()
+        files = await ManifestFile.check_all(catalog)
         return [file for file in files if file.kind == "Workflow" and file.shown_manifest]
     return [
         ManifestFile(
             kind=manifest.kind, name=manifest.name, loaded=manifest, state=FileState.LOADED
         )
-        for _, manifest in actions.list_workflow_files()
+        for workflow in catalog.workflows.values()
+        # No app owns a Workflow file.
+        if not workflow.app and (manifest := workflow.manifest) and manifest.runs.on_demand
     ]
 
 
-def list_names_with_page(account: Account) -> set[str]:
+def list_names_with_page(account: Account, catalog: Catalog) -> set[str]:
     """The name of each workflow that this process runs and whose page ``account`` can
     open."""
     return {
         workflow.kind
-        for workflow in registry.workflow_registry.all()
-        if workflow.manifest and (account.is_admin or workflow.manifest.runs.on_demand)
+        for workflow in catalog.workflows.values()
+        if not workflow.app
+        and workflow.manifest
+        and (account.is_admin or workflow.manifest.runs.on_demand)
     }
 
 
 async def list_files_to_fix(session: AsyncSession, account: Account) -> list[ManifestFile]:
     """Each file of the folder that an admin has to look at: a file with a problem, and the
     file of a watcher whose event nothing takes."""
-    files = await ManifestFile.check_all()
+    files = await ManifestFile.check_all(await Catalog.current(session))
     idle = set()
     if any(file.kind == "Watcher" and file.file_name for file in files):
         parts = await workflow_map.get_workflow_map(session, account)
@@ -76,13 +83,14 @@ async def list_rows(
 ) -> list[schemas.WorkflowRow]:
     """The row of each of ``files``, with the ``RUNS_PAGE`` newest runs that ``account`` may
     see. A workflow that Druks does not run yet has the schedule of its file."""
+    catalog = await Catalog.current(session)
     manifests = [file.shown_manifest for file in files]
     names = [manifest.name for manifest in manifests]
     runs = await Run.list_latest_for_workflows(session, names, account, limit=RUNS_PAGE)
     reconnects = await list_reconnects(session, account, manifests, runs)
     waiting = await session.execute(
         select(Run.kind, Run.id)
-        .where(Run.kind.in_(names), Run.needs_answer_from(account))
+        .where(Run.kind.in_(names), Run.needs_answer_from(account, catalog))
         .order_by(Run.created_at)
     )
     # A later row of a kind replaces an earlier one, so each kind keeps its newest question.
@@ -91,7 +99,7 @@ async def list_rows(
     rows = []
     for file in files:
         manifest = file.shown_manifest
-        loaded = registry.get_workflow(manifest.name)
+        loaded = catalog.workflows.get(manifest.name)
         if source := manifest.agent_source:
             agent = f"From {source}"
         else:
@@ -138,22 +146,22 @@ async def list_reconnects(
         for secret in await VaultSecret.list_owned_by(session, account.id)
         if not secret.is_live
     }
-    services = registry.service_registry.list_sign_in_services()
+    catalog = await Catalog.current(session)
     reconnects = {}
     for manifest in manifests:
         given = failed.get(manifest.name) or {}
         for entry in manifest.inputs:
-            if entry.type in services and revoked.get(given.get(entry.name)) == entry.type:
-                reconnects.setdefault(
-                    manifest.name, {"slug": entry.type, "title": services[entry.type].title}
-                )
+            service = catalog.services.get(entry.type)
+            is_sign_in = service and service.auth.has_sign_in
+            if is_sign_in and revoked.get(given.get(entry.name)) == entry.type:
+                reconnects.setdefault(manifest.name, {"slug": service.slug, "title": service.title})
     return reconnects
 
 
-async def get_file(account: Account, name: str) -> ManifestFile:
+async def get_file(session: AsyncSession, account: Account, name: str) -> ManifestFile:
     """The file of ``list_files`` that names the workflow ``name``. When two files name it,
     the one with a problem, because that is the file to change."""
-    files = [file for file in await list_files(account) if file.name == name]
+    files = [file for file in await list_files(session, account) if file.name == name]
     if not files:
         raise ObjectNotFound("workflow", {"name": name})
     return next((file for file in files if file.problems), files[0])
@@ -167,11 +175,12 @@ async def list_runs_before(
     cursor = await session.get(Run, before)
     if not cursor or cursor.kind != name:
         raise ObjectNotFound("run", {"id": before})
+    is_visible = Run.is_visible_to(account, await Catalog.current(session))
     runs = await session.scalars(
         select(Run)
         .where(
             Run.kind == name,
-            Run.is_visible_to(account),
+            is_visible,
             tuple_(Run.created_at, Run.id) < (cursor.created_at, cursor.id),
         )
         .order_by(Run.created_at.desc(), Run.id.desc())
@@ -188,7 +197,7 @@ async def get_run_details(
     run_ids = [run.id for run in runs]
     given = await Run.list_inputs(session, run_ids) if manifest.inputs else {}
     return {
-        "inputs": list_first_inputs(manifest, given),
+        "inputs": list_first_inputs(manifest, given, await Catalog.current(session)),
         "results": await list_results(session, manifest, runs),
         "current_steps": await list_current_steps(session, manifest, runs),
         "costs": await AgentCall.list_costs(session, run_ids),
@@ -199,7 +208,7 @@ async def get_runs(
     session: AsyncSession, account: Account, name: str, before: str
 ) -> schemas.WorkflowRunPage:
     """The page of the runs of the workflow ``name`` that came before the run ``before``."""
-    manifest = (await get_file(account, name)).shown_manifest
+    manifest = (await get_file(session, account, name)).shown_manifest
     found = await list_runs_before(session, account, name, before, RUNS_PAGE + 1)
     runs = [schemas.WorkflowRun.model_validate(run) for run in found[:RUNS_PAGE]]
     return schemas.WorkflowRunPage(
@@ -213,24 +222,19 @@ async def get_workflow(
     session: AsyncSession, account: Account, name: str
 ) -> schemas.WorkflowDetail:
     """The workflow ``name`` of ``list_files``."""
-    file = await get_file(account, name)
+    file = await get_file(session, account, name)
     manifest = file.shown_manifest
     [row] = await list_rows(session, account, [file])
     start = None
     operations = []
-    sign_in_services = registry.service_registry.list_sign_in_services()
+    catalog = await Catalog.current(session)
     if file.loaded and manifest.runs.on_demand:
         # A Workflow file has no app, so it has no module and no records.
         entries = actions.list_start_entries(manifest, records={})
         if pages.holds_rows_in_a_row(entries):
             block = ui.Text("Start it from Chat: a form cannot hold its inputs.")
         else:
-            fields = [
-                await pages.get_form_field(
-                    module=None, entry=entry, records={}, services=sign_in_services
-                )
-                for entry in entries
-            ]
+            fields = await pages.list_form_fields(module=None, entries=entries, records={})
             action = ui.Action(
                 label=manifest.get_start_label(), operation=actions.get_start_operation(manifest)
             )
@@ -247,7 +251,7 @@ async def get_workflow(
     last_inputs = None
     # The run of a schedule starts with no input.
     if manifest.inputs and (last_run := own_runs.get(name)) and last_run.input:
-        last_inputs = await get_form_values(manifest, last_run.input, account)
+        last_inputs = await get_form_values(session, manifest, last_run.input, account)
     next_cursor = None
     if len(row.runs) == RUNS_PAGE:
         older = await list_runs_before(session, account, name, row.runs[-1].id, 1)
@@ -262,9 +266,9 @@ async def get_workflow(
         start=start,
         operations=operations,
         sign_ins={
-            entry.type: sign_in_services[entry.type].title
+            service.slug: service.title
             for entry in manifest.inputs
-            if entry.type in sign_in_services
+            if (service := catalog.services.get(entry.type)) and service.auth.has_sign_in
         },
         last_inputs=last_inputs,
         **await get_run_details(session, manifest, row.runs),
@@ -337,8 +341,9 @@ async def list_latest_polls(
 async def list_watchers(session: AsyncSession) -> list[schemas.WatcherRow]:
     """Each watcher of the folder and of the services, and each watcher that Druks polls until
     its next start although it has no file now, so that an admin can pause it."""
-    files = await ManifestFile.check_all()
-    targets = workflow_map.list_event_targets(files)
+    catalog = await Catalog.current(session)
+    files = await ManifestFile.check_all(catalog)
+    targets = workflow_map.list_event_targets(files, catalog)
     loaded = [file.name for file in files if file.kind == "Watcher" and file.loaded]
     polls = await list_latest_polls(session, loaded)
     keys = [
@@ -351,8 +356,6 @@ async def list_watchers(session: AsyncSession) -> list[schemas.WatcherRow]:
     )
     authors = {setting: username for setting, username in settings}
     overrides = {setting.key: setting for setting in authors}
-    services = {service.slug: service for service in registry.service_registry.declared()}
-
     rows = []
     for file in files:
         # The file says what the watcher polls after the next start. A file that Druks cannot
@@ -361,7 +364,7 @@ async def list_watchers(session: AsyncSession) -> list[schemas.WatcherRow]:
         if not manifest or manifest.kind != "Watcher":
             continue
         event = manifest.emits.name
-        service = services.get(manifest.watches)
+        service = catalog.services.get(manifest.watches)
         row = {
             "name": file.name,
             "file": file.file_name,
@@ -374,7 +377,7 @@ async def list_watchers(session: AsyncSession) -> list[schemas.WatcherRow]:
             "latest_poll": polls.get(file.name),
         }
         if file.loaded:
-            workflow = registry.get_workflow(file.name)
+            workflow = catalog.workflows[file.name]
             row["schedule"] = await workflow.get_schedule(session, overrides=overrides)
             if await workflow.has_enabled_schedule(session, overrides=overrides):
                 row["next_poll_at"] = next(iter(list_next_runs(row["schedule"], limit=1)), None)
@@ -390,6 +393,7 @@ async def list_watchers(session: AsyncSession) -> list[schemas.WatcherRow]:
 async def get_week(session: AsyncSession, account: Account, name: str) -> dict[str, int | float]:
     """The runs of the last 7 days that ``account`` may see: how many, what they cost, and
     how many people they are of."""
+    is_visible = Run.is_visible_to(account, await Catalog.current(session))
     week = await session.execute(
         select(
             func.count(distinct(Run.id)).label("week_runs"),
@@ -401,39 +405,42 @@ async def get_week(session: AsyncSession, account: Account, name: str) -> dict[s
         .where(
             Run.kind == name,
             Run.created_at >= datetime.now(UTC) - timedelta(days=7),
-            Run.is_visible_to(account),
+            is_visible,
         )
     )
     return dict(week.mappings().one())
 
 
 def list_first_inputs(
-    manifest: spec.Workflow, given: dict[str, dict]
+    manifest: spec.Workflow, given: dict[str, dict], catalog: Catalog
 ) -> dict[str, pydantic.JsonValue]:
     """The value of the first input of each run of ``given``, by the id of the run. An input
     with ``fields``, a sign-in, whose value is a vault id, and an account at a provider,
     whose value is its ID, name no run."""
-    services = {service.slug for service in registry.service_registry.declared()}
     return {
         run_id: values[first.name]
         for first in manifest.inputs[:1]
-        if not first.fields and first.type not in services
+        if not first.fields and first.type not in catalog.services
         for run_id, values in given.items()
         if first.name in values
     }
 
 
 async def get_form_values(
-    manifest: spec.Workflow, given: dict, account: Account
+    session: AsyncSession, manifest: spec.Workflow, given: dict, account: Account
 ) -> dict[str, pydantic.JsonValue]:
     """The inputs ``given`` of a run as the form that starts the workflow takes them. The form
     takes the login of a sign-in, and the run holds its vault id."""
-    services = registry.service_registry.list_sign_in_services()
+    services = (await Catalog.current(session)).services
     values = {entry.name: given.get(entry.name) for entry in manifest.inputs}
     for entry in manifest.inputs:
-        if entry.type in services:
-            connections = await services[entry.type].list_for_account(account)
-            logins = {connection.id: connection.login or None for connection in connections}
+        if entry.type in services and services[entry.type].auth.has_sign_in:
+            rows = await VaultSecret.list_account_connections(
+                session, Audience.service(entry.type), account.id
+            )
+            logins = {
+                row.id: services[entry.type].auth.get_login(row.identity) or None for row in rows
+            }
             values[entry.name] = logins.get(values[entry.name])
     return values
 
@@ -474,14 +481,15 @@ async def list_results(
 
 
 async def list_texts(
-    session: AsyncSession, workflow: type[Workflow], run_id: str
+    session: AsyncSession, workflow: WorkflowRecord, run_id: str, records: dict[str, spec.Record]
 ) -> dict[str, str]:
     """The text answers of the steps of a run of ``workflow``, a workflow of a manifest file,
     by name, as ``spec.list_text_answers`` names them. After a request for changes, a text
     that the new answer of its step leaves out is none of them. A text that fills a hidden
-    field of the record is none of them either."""
+    field of the record is none of them either. ``records`` holds the records of the app of
+    the workflow, by name."""
     names = workflow.text_answers
-    record = workflow.records.get(workflow.manifest.record)
+    record = records.get(workflow.manifest.record)
     answers = {}
     if names:
         writes = {
@@ -495,7 +503,7 @@ async def list_texts(
                 left_out = checkpoint["output"].get("left_out", [])
                 answers |= dict.fromkeys(left_out) | checkpoint["output"]["answer"]
     if record:
-        answers = record.drop_hidden_fields(answers, workflow.records)
+        answers = record.drop_hidden_fields(answers, records)
     return {name: answers[name] for name in names if answers.get(name)}
 
 
@@ -597,7 +605,7 @@ async def list_current_steps(
 
 
 async def list_steps(
-    session: AsyncSession, workflow: type[Workflow], run: Run, account: Account
+    session: AsyncSession, workflow: WorkflowRecord, run: Run, account: Account
 ) -> list[schemas.RunStep]:
     """The steps of ``run``, a run of ``workflow``, a workflow of a manifest file, in the
     order of the file. The checkpoints of the run say what each step did, as ``read_steps``
@@ -612,7 +620,9 @@ async def list_steps(
     step started gives its id and its state only when ``account`` can see it. The item of
     ``forEach`` is a value of ``run``, so it stays. No step shows what it gave to a hidden
     field of the record."""
-    record = workflow.records.get(workflow.manifest.record)
+    catalog = await Catalog.current(session)
+    records = catalog.records_of(workflow)
+    record = records.get(workflow.manifest.record)
     prefix = f"{workflow.kind}.step."
     checkpoints = await StepResult.list_checkpoints(session, run.id)
     began = read_steps(prefix, workflow.manifest.steps, checkpoints)
@@ -631,7 +641,9 @@ async def list_steps(
     states = {}
     if started:
         visible = await session.execute(
-            select(Run.id, Run.state).where(Run.id.in_(started), Run.is_visible_to(account))
+            select(Run.id, Run.state).where(
+                Run.id.in_(started), Run.is_visible_to(account, catalog)
+            )
         )
         states = dict(visible.all())
     given = await Run.list_inputs(session, started)
@@ -650,8 +662,8 @@ async def list_steps(
             item_name = next(iter(step.for_each), None)
             gave, tries = facts["gave"], facts["tries"]
             if record:
-                gave = record.drop_hidden_fields(gave, workflow.records)
-                tries = [record.drop_hidden_fields(each, workflow.records) for each in tries]
+                gave = record.drop_hidden_fields(gave, records)
+                tries = [record.drop_hidden_fields(each, records) for each in tries]
             shown = {
                 "gave": gave,
                 "tries": tries,

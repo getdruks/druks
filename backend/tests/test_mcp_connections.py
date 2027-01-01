@@ -1,5 +1,5 @@
 import pytest
-from conftest import ConfigOutput
+from conftest import ConfigOutput, InTestModule
 from druks import registry
 from druks.accounts.enums import AccountKind, Role
 from druks.accounts.models import Account
@@ -29,7 +29,7 @@ def sign_in(monkeypatch):
 
 @pytest.fixture
 async def helpdesk(druks_db, monkeypatch, declared_apps, sign_in):
-    class Helpdesk(App):
+    class Helpdesk(InTestModule, App):
         name = "helpdesk"
         bot = Bot(prompt="helpdesk/bot.md")
         review = Instruction(prompt="review.md", contract=ConfigOutput)

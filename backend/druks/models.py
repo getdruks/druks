@@ -361,6 +361,7 @@ class StoredSubject(Model):
         wanting the operator. It counts the runs of its app's workflows, or of
         ``workflows`` when given. What an app's active view lists."""
         # Cycle: the durable read side is built on this module's Base.
+        from druks.catalog import Catalog
         from druks.db import db_session
         from druks.durable.models import Run
 
@@ -372,6 +373,7 @@ class StoredSubject(Model):
         open_ids = Run.open_subject_ids(
             cls.subject_app,
             cls.subject_type,
+            await Catalog.current(db_session()),
             workflows=[workflow.kind for workflow in workflows],
         ).subquery()
         stmt = (

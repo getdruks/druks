@@ -11,6 +11,7 @@ from druks.accounts.models import Account
 from druks.agents import schemas
 from druks.agents.models import Agent, AgentChannel
 from druks.api.dependencies import SessionDep
+from druks.catalog import Catalog
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
 from druks.chat.channels.slack.channel import SlackChannel
@@ -30,7 +31,7 @@ from druks.files.routes import get_file
 from druks.harnesses.exceptions import HarnessError
 from druks.harnesses.models import ProviderCatalog
 from druks.manifests.workflow_pages import first_line
-from druks.registry import channel_registry, get_app
+from druks.registry import channel_registry
 from druks.schedules import service as schedule_service
 from druks.schedules.constants import TASK_TOOL
 from druks.schedules.models import Schedule
@@ -102,6 +103,15 @@ async def require_agent_editor(
         raise PermissionDenied("Only the agent's owner or an admin can change it.")
 
 
+async def get_agent_row(session: AsyncSession, agent: Agent) -> dict:
+    """The agent as a form edits it. A channel names only the guest apps that are installed."""
+    catalog = await Catalog.current(session)
+    row = schemas.AgentResponse.model_validate(agent).model_dump()
+    for channel, shown in zip(agent.channels, row["channels"], strict=True):
+        shown["guest_apps"] = [app.name for app in channel.list_installed_guest_apps(catalog)]
+    return row
+
+
 @router.get("", response_model=list[schemas.AgentListResponse], response_model_by_alias=True)
 async def list_agents(
     session: SessionDep, account: Account = Depends(current_session_account)
@@ -132,8 +142,8 @@ async def list_agent_details(
         )
     }
     labels = {}
-    for catalog in await ProviderCatalog.list_all(session, account):
-        labels.update({model["id"]: model["label"] for model in catalog.models})
+    for provider in await ProviderCatalog.list_all(session, account):
+        labels.update({model["id"]: model["label"] for model in provider.models})
     channels = [channel for agent in agents for channel in agent.channels]
     rooms = {}
     if any(channel.room_id for channel in channels):
@@ -161,7 +171,7 @@ async def list_agent_details(
                 billing = await agent.get_billing(session)
             except (HarnessError, ValidationError):
                 logger.warning("Could not read the agent's billing: %s", agent.id, exc_info=True)
-        row = schemas.AgentResponse.model_validate(agent).model_dump()
+        row = await get_agent_row(session, agent)
         for channel in row["channels"]:
             if room_id := channel["room_id"]:
                 channel["name"] = f"#{rooms.get(room_id) or room_id}"
@@ -195,9 +205,10 @@ async def create_agent(
     session: SessionDep,
     body: schemas.AgentRequest,
     account: Account = Depends(current_session_account),
-) -> Agent:
+) -> dict:
     await check_channels(session, body, account)
-    return await Agent.create(session, owner=account, **body.model_dump())
+    agent = await Agent.create(session, owner=account, **body.model_dump())
+    return await get_agent_row(session, agent)
 
 
 @router.post(
@@ -265,10 +276,11 @@ async def check_channels(
                     )
             elif is_new and channel.source == ConversationSource.WHATSAPP:
                 connection = await Waha.get_session(session, address)
+                catalog = await Catalog.current(session)
                 if (
                     not connection
                     or not connection.is_live
-                    or get_app(connection.identity["app"]).bot.access != BotAccess.PUBLIC
+                    or catalog.get_bot(connection.identity["app"]).access != BotAccess.PUBLIC
                 ):
                     raise ValidationError(
                         f"{address} is not the number of a public Bot. Choose a public Bot's "
@@ -313,8 +325,9 @@ async def list_agent_services(
     response_model_by_alias=True,
     dependencies=[Depends(current_admin_account)],
 )
-async def list_guest_apps() -> list[dict]:
-    return [{"name": app.name, "title": app.title} for app in AgentChannel.list_guest_apps()]
+async def list_guest_apps(session: SessionDep) -> list[dict]:
+    apps = AgentChannel.list_guest_apps(await Catalog.current(session))
+    return [{"name": app.name, "title": app.title} for app in apps]
 
 
 @router.get(
@@ -411,9 +424,10 @@ async def list_agent_waiting_runs(
         )
     }
     tasks = RunTask.list_tasks(runs)
+    catalog = await Catalog.current(session)
     return [
         {
-            **RunResponse.model_validate(run).model_dump(),
+            **RunResponse.from_run(run, catalog.workflows[run.kind]).model_dump(),
             **tasks.get(run.id, {}),
             "channel": conversations[run.conversation_id].channel_title,
             "room": rooms.get(run.conversation_id),
@@ -441,7 +455,6 @@ async def list_agent_conversations(
 @router.post("/{agent_id}/schedules", status_code=201)
 async def create_agent_schedule(
     agent_id: str,
-    request: Request,
     session: SessionDep,
     task: schemas.NonBlank = Body(...),
     for_each: list[schemas.NonBlank] = Body(...),
@@ -462,6 +475,7 @@ async def create_agent_schedule(
             )
             conversation.title = f"Schedule reports from {agent.name}"
         destination = {"conversation_id": conversation.id}
+    tools = (await Catalog.current(session)).tools
     schedule = await Schedule.create(
         session,
         account=account,
@@ -471,9 +485,9 @@ async def create_agent_schedule(
         arguments={"task": task},
         for_each=[{"item": item} for item in for_each],
         cron=cron,
-        tool_names=request.app.state.agent_tools.values(),
+        tool_names=tools,
     )
-    schedule.check_calls(request.app.state.tool_parameters[TASK_TOOL])
+    schedule.check_calls(tools[TASK_TOOL].parameters)
     await schedule_service.apply_schedule(schedule)
     await session.commit()
     return {"id": schedule.id}
@@ -486,12 +500,12 @@ async def create_agent_schedule(
 )
 async def list_agent_schedules(
     agent_id: str,
-    request: Request,
     session: SessionDep,
     account: Account = Depends(current_session_account),
 ) -> list[dict]:
     agent = await Agent.get_for_account(session, agent_id, account)
-    usable_tools = await schedule_service.list_usable_tools(account, request.app.state.tool_apps)
+    catalog = await Catalog.current(session)
+    usable_tools = await schedule_service.list_usable_tools(session, account)
     schedules = [
         schedule
         for schedule in await Schedule.list_for_agent(session, agent.id)
@@ -513,9 +527,7 @@ async def list_agent_schedules(
         rows.append(
             {
                 **AgentScheduleResponse.model_validate(schedule).model_dump(),
-                **schedule_service.get_details(
-                    schedule, account, request.app.state.tool_parameters
-                ),
+                **schedule_service.get_details(schedule, account, catalog),
                 "conversation_id": conversation_id,
                 "results": latest_results.get(schedule.id, []),
                 "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
@@ -545,7 +557,7 @@ async def update_agent(
     await agent.update(session, editor=account, **changes)
     parent_ids_by_agent = await Agent.list_parents(session)
     return {
-        **schemas.AgentResponse.model_validate(agent).model_dump(),
+        **await get_agent_row(session, agent),
         "parent_id": parent_ids_by_agent.get(agent.id),
     }
 

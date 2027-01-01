@@ -4,6 +4,7 @@ from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.apps.exceptions import InvalidSettingsError
+from druks.catalog import Catalog
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Reminder
 from druks.harnesses.base import Harness
@@ -11,13 +12,7 @@ from druks.harnesses.config import check_agent_configs
 from druks.harnesses.providers import get_provider
 from druks.harnesses.registry import get_harnesses
 from druks.models import Base
-from druks.registry import (
-    channel_registry,
-    get_app,
-    get_bot,
-    get_instruction,
-    get_workflow,
-)
+from druks.registry import channel_registry, get_app, get_workflow
 from druks.schedules.models import Schedule
 from druks.schedules.service import apply_schedule
 from druks.secrets.datastructures import Audience
@@ -173,6 +168,7 @@ async def update_app_settings(
     body: AppsSettingsUpdate,
     account: Account = Depends(current_admin_account),
 ) -> AppsSettingsResponse:
+    catalog = await Catalog.current(session)
     for name, harness in body.instruction_harnesses.items():
         await SettingsOverride.set_agent_harness(session, name, harness)
     for name, model in body.instruction_models.items():
@@ -182,7 +178,7 @@ async def update_app_settings(
     # A cell set alone must still fit the two that it inherits. The check thus reads the
     # stored triple. A rejection rolls the writes back.
     for name in {*body.instruction_harnesses, *body.instruction_models, *body.instruction_billings}:
-        if not get_instruction(name) and not get_bot(name):
+        if name not in catalog.instructions and name not in catalog.bots:
             raise HTTPException(
                 status_code=422,
                 detail=f"Druks has no instruction or bot {name!r}. Select one that an installed "

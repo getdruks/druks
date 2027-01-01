@@ -26,6 +26,7 @@ from druks.api import artifacts, runs, subjects
 from druks.apps import loader
 from druks.apps.exceptions import AppSubjectContractError
 from druks.browser import BrowserClient
+from druks.catalog import Catalog
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
 from druks.chat.constants import CONVERSATION_HEADER
 from druks.chat.enums import ConversationSource
@@ -3568,7 +3569,7 @@ async def test_only_the_owner_finds_the_runs_of_a_row_with_a_sign_in_in_a_list(
             for workflow in subject["workflows"]
         ]
 
-    waiting = select(Run.id).where(Run.needs_answer_from(bo))
+    waiting = select(Run.id).where(Run.needs_answer_from(bo, await Catalog.current(druks_db)))
 
     agent = Agent(
         name="Mail sorter",
@@ -3606,7 +3607,8 @@ async def test_only_the_owner_finds_the_activity_of_a_row_with_a_sign_in(
     app = get_app("mail_feed")
 
     async def list_topics(account):
-        history = Event.get_history(apps=[app], account=account)
+        catalog = await Catalog.current(druks_db)
+        history = Event.get_history(apps=[app], account=account, catalog=catalog)
         return list(await druks_db.scalars(history.with_only_columns(Event.type)))
 
     assert await list_topics(ana) == ["mailbox.sorted"]
@@ -7009,7 +7011,7 @@ async def test_the_home_page_starts_each_workflow_with_no_record_that_runs_on_de
     assert (stock["label"], stock["tone"]) == ("Stock now", "default")
     assert (stock["operation"], stock["arguments"]) == ("start_stock_shelves", {})
     # The page of the run and Chat name the workflow as its button does.
-    assert run.label == "Stock now"
+    assert await run.get_label() == "Stock now"
     floor, crates, _ = stock["fields"]
     assert (floor["field"], floor["value"], floor["isRequired"]) == ("text", "ground", True)
     assert (crates["field"], crates["isMany"], crates["maxRows"], crates["value"]) == (

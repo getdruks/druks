@@ -6,6 +6,7 @@ from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
+from druks.catalog import Catalog
 from druks.chat.dependencies import current_conversation, require_regular_conversation
 from druks.chat.models import Conversation
 from druks.chat.service import check_start_confirmation
@@ -57,7 +58,6 @@ async def _schedule_rows(schedules: list[Schedule]) -> list[dict]:
     response_model_by_alias=True,
 )
 async def create_schedule(
-    request: Request,
     session: SessionDep,
     tool: Annotated[str, Body(description="The name of one of your tools to call.")],
     arguments: Annotated[
@@ -110,6 +110,7 @@ async def create_schedule(
         found_room = await channel.check_room(session, account_id=account.id, room=room)
         destination = {"source": channel.name, "room_id": found_room["id"]}
         room_name = f"#{found_room['name']}"
+    tools = (await Catalog.current(session)).tools
     schedule = await Schedule.create(
         session,
         account=account,
@@ -119,9 +120,9 @@ async def create_schedule(
         arguments=arguments,
         for_each=for_each,
         cron=cron,
-        tool_names=request.app.state.agent_tools.values(),
+        tool_names=tools,
     )
-    schedule.check_calls(request.app.state.tool_parameters[tool])
+    schedule.check_calls(tools[tool].parameters)
     await check_start_confirmation(
         session,
         conversation,
@@ -160,7 +161,6 @@ async def list_schedule_rooms(account: Account = Depends(current_session_account
 
 @router.get("/{schedule_id}/runs", response_model=ScheduleRunPage)
 async def list_schedule_runs(
-    request: Request,
     session: SessionDep,
     schedule_id: str,
     index: int = Query(0, ge=0),
@@ -173,8 +173,7 @@ async def list_schedule_runs(
         not schedule
         or not schedule.agent_id
         or not service.can_read_calls(schedule, account)
-        or schedule.tool
-        not in await service.list_usable_tools(account, request.app.state.tool_apps)
+        or schedule.tool not in await service.list_usable_tools(session, account)
     ):
         raise HTTPException(404, "Schedule not found.")
     await Agent.get_for_account(session, schedule.agent_id, account)
@@ -199,7 +198,6 @@ async def list_schedule_runs(
     response_model_by_alias=True,
 )
 async def change_schedule(
-    request: Request,
     session: SessionDep,
     schedule_id: Annotated[str, Path(description="A schedule from list_schedules.")],
     tool: Annotated[str, Body(description="The name of one of your tools to call.")],
@@ -232,14 +230,15 @@ async def change_schedule(
     schedule = await Schedule.get_for_account(session, schedule_id, account.id, for_update=True)
     if not schedule:
         raise HTTPException(404, "Schedule not found. Choose one from list_schedules.")
+    tools = (await Catalog.current(session)).tools
     schedule.change(
         tool=tool,
         arguments=arguments,
         for_each=for_each,
         cron=cron,
-        tool_names=request.app.state.agent_tools.values(),
+        tool_names=tools,
     )
-    schedule.check_calls(request.app.state.tool_parameters[tool])
+    schedule.check_calls(tools[tool].parameters)
     room_name = None
     if schedule.room_id:
         room_name = (await service.list_room_names([schedule]))[schedule.id]

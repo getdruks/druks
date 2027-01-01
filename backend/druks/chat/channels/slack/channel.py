@@ -12,6 +12,7 @@ from druks import ui
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
+from druks.catalog import Catalog
 from druks.chat.channels.base import Channel
 from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.exceptions import ChannelHasNoThreadsError, FileNotInThreadError, FormError
@@ -25,7 +26,6 @@ from druks.notifications.exceptions import ChannelUnavailableError, DeliveryErro
 from druks.notifications.models import Notification, mint_correlation_token
 from druks.prompts import render_prompt
 from druks.redis import get_client
-from druks.registry import iter_apps
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceNotConnectedError
@@ -187,7 +187,7 @@ class SlackChannel(Channel):
             account = await cls.lookup_account(session, row, message)
             if not account:
                 if is_addressed:
-                    await cls.send_link(message)
+                    await cls.send_link(session, message)
                 return
         if not thread_id and message.get("thread_ts"):
             # A reply in a thread of a direct message is for the direct conversation,
@@ -322,17 +322,18 @@ class SlackChannel(Channel):
         }
 
     @classmethod
-    async def get_welcome(cls) -> str:
+    async def get_welcome(cls, session: AsyncSession) -> str:
         """What the bot says when it meets a room or a person, for this installation's
         apps and address."""
+        apps = (await Catalog.current(session)).apps.values()
         return await render_prompt(
             WELCOME_TEMPLATE,
-            apps=[app for app in iter_apps() if app.description and not app.builtin],
+            apps=[app for app in apps if app.description and not app.builtin],
             endpoint=get_settings().urls.endpoint.rstrip("/"),
         )
 
     @classmethod
-    async def send_link(cls, message: dict) -> None:
+    async def send_link(cls, session: AsyncSession, message: dict) -> None:
         """Hold the message under a private link, and send the person the link in their
         DM, after the welcome if they have not had it. In a room, also tell them in the
         thread where the link is."""
@@ -349,7 +350,7 @@ class SlackChannel(Channel):
             ex=WELCOME_TTL_SECONDS,
         )
         if is_first_contact:
-            await client.post_markdown(message["user"], await cls.get_welcome())
+            await client.post_markdown(message["user"], await cls.get_welcome(session))
         # Slack drops a message that only one person sees unless they are active in
         # that client. The link goes to their DM, which keeps it.
         await client.post_markdown(

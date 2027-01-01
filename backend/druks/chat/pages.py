@@ -3,11 +3,12 @@ from datetime import UTC, datetime
 from druks import ui
 from druks.accounts import Account
 from druks.browser.models import BrowserPermission, BrowserProfile
+from druks.catalog import Catalog
 from druks.db import db_session
 from druks.exceptions import ObjectNotFound
 from druks.harnesses import providers
 from druks.harnesses.config import get_agent_execution, has_credential
-from druks.registry import app_registry, get_app, service_registry
+from druks.registry import app_registry, service_registry
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 
 from .constants import BOT_NAME
@@ -31,7 +32,7 @@ async def model_card():
     session = db_session()
     account = await Account.get_current(session)
     settings = await InstallationSettings.get_or_create(session)
-    bot = get_app("chat").bot
+    bot = (await Catalog.current(session)).get_bot("chat")
     _, model, billing = await get_agent_execution(
         session,
         bot.id,

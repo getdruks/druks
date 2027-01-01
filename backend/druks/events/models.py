@@ -13,7 +13,8 @@ from druks.signals import publish
 
 if TYPE_CHECKING:
     from druks.accounts.models import Account
-    from druks.apps import App
+    from druks.catalog import Catalog
+    from druks.catalog.records import AppRecord
     from druks.durable.datastructures import Subject
 
 
@@ -135,8 +136,9 @@ class Event(Base):
     def get_history(
         cls,
         *,
-        apps: "Sequence[type[App]]",
+        apps: "Sequence[AppRecord]",
         account: "Account | None",
+        catalog: "Catalog",
         app: str | None = None,
         search: str | None = None,
         topic: str | None = None,
@@ -145,16 +147,14 @@ class Event(Base):
     ) -> sa.Select[tuple["Event"]]:
         """The recorded Activity that matches these filters, as a query. Search reads the
         recorded key literally; from is inclusive and until is exclusive. Only the
-        Activity of ``apps`` matches. The Activity of a row of a class with an
-        ``owner_id`` matches only if ``account`` owns the row. When the row is deleted,
-        nobody sees its Activity."""
+        Activity of ``apps`` matches. The Activity of a subject that has an owner matches
+        only if ``account`` owns the subject. When its row is deleted, nobody sees its
+        Activity."""
         owners = [owner for owner in apps if not owner.builtin]
         statement = sa.select(cls).where(cls.app.in_([owner.name for owner in owners]))
         for owner in owners:
-            for subject in owner.subjects():
-                # A SQL expression has no truth value.
-                # ast-grep-ignore: rule-2
-                if subject.owner_id is not None:
+            for subject in catalog.subjects_of(owner.name):
+                if subject.has_owner:
                     statement = statement.where(
                         sa.or_(
                             cls.app != owner.name,

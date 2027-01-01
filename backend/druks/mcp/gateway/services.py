@@ -14,6 +14,7 @@ from druks.harnesses.providers import Provider, get_providers
 from druks.mcp.gateway import exceptions, schemas
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
+from druks.registry import get_workflow
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
@@ -112,8 +113,8 @@ async def _get_answer_message(run: Run, reply: dict) -> str:
     with no subject."""
     # A person can rename the row while the question is open.
     subject = await run.get_subject()
-    row = subject and await run.workflow.subject.get_or_none(id=subject["id"])
-    name = row.key if row else run.label
+    row = subject and await get_workflow(run.kind).subject.get_or_none(id=subject["id"])
+    name = row.key if row else await run.get_label()
     control = reply["action"]
     if control == "request_changes":
         return f"Changes requested for **{name}**."

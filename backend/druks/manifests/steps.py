@@ -2170,7 +2170,8 @@ async def continue_waiting_runs(name: str, /, **published) -> None:
             )
         )
         for run in runs:
-            if run.workflow and run.app in published["apps"]:
+            workflow = registry.get_workflow(run.kind)
+            if workflow and workflow.app in published["apps"]:
                 # A round that the person answered at the same moment goes on already.
                 await run.resume(action="continue", answered_by=account.username)
 

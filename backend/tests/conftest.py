@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -16,7 +16,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from druks import tracing, workflows
 from druks.accounts import jwt as assertion
 from druks.accounts.context import current_start_confirmed
+from druks.accounts.enums import Role
 from druks.accounts.models import Account
+from druks.api.dependencies import SessionDep
 from druks.api.server import app
 from druks.apps import App
 from druks.chat.service import publish
@@ -103,6 +105,26 @@ _MANAGER_JWKS = {
 
 class ConfigOutput(InstructionOutput):
     ok: bool
+
+
+class InTestModule:
+    """An app that a test declares next to its workflows. It is no package, so it has
+    nothing to import and no files of its own."""
+
+    @classmethod
+    def discover(cls) -> list[ModuleType]:
+        return []
+
+    @classmethod
+    def package_dir(cls) -> None:
+        return
+
+
+async def admin_account(session: SessionDep) -> Account:
+    """An admin in the session of the request, as ``current_account`` gives one."""
+    account = await Account.get_or_create(session, "admin@example.com")
+    account.role = Role.ADMIN
+    return account
 
 
 class Probes(App):

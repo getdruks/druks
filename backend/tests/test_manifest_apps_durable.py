@@ -24,6 +24,7 @@ from blinker import signal
 from conftest import (
     PINNED,
     Answer,
+    admin_account,
     connect_provider,
     connect_service,
     hide_row,
@@ -36,12 +37,12 @@ from dbos import DBOS
 from druks import ui
 from druks.accounts.context import current_account_id, current_schedule_id
 from druks.accounts.dependencies import current_account
-from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents import routes as agent_routes
 from druks.agents.models import Agent
 from druks.api import runs as runs_api
 from druks.apps import loader
+from druks.catalog import Catalog
 from druks.chat import routes as chat_routes
 from druks.chat import service as chat
 from druks.chat.channels.msteams.delivery import get_question
@@ -86,7 +87,13 @@ from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceE
 from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
 from druks.redis import get_client
-from druks.registry import app_registry, get_workflow, service_registry
+from druks.registry import (
+    app_registry,
+    get_workflow,
+    instruction_registry,
+    service_registry,
+    workflow_registry,
+)
 from druks.sandbox.constants import SHARED_SANDBOX_ENDED_KEY, SHARED_SANDBOX_KEY
 from druks.sandbox.datastructures import McpServer
 from druks.sandbox.exceptions import HostGone, SandboxDownloadError
@@ -94,7 +101,6 @@ from druks.sandbox.host import Host
 from druks.sandbox.layout import get_files_root, get_repo_root, get_work_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.sandbox.routes import router as secrets_router
-from druks.schedules.constants import TASK_TOOL
 from druks.schedules.models import Schedule
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus
@@ -1816,8 +1822,15 @@ async def poll(mailhost, position, folder):
 async def runtime(tmp_path_factory):
     """A launched engine on a database of its own, with the files above."""
     original_settings = get_settings()
-    apps = dict(app_registry._items)
-    services = dict(service_registry._items)
+    saved = {
+        registry: dict(registry._items)
+        for registry in (
+            app_registry,
+            service_registry,
+            workflow_registry,
+            instruction_registry,
+        )
+    }
     restore_apps = snapshot_apps()
     tables = set(Base.metadata.tables)
     admin = psycopg.connect(f"{PG_BASE}/postgres", autocommit=True)
@@ -2104,10 +2117,9 @@ async def runtime(tmp_path_factory):
         await engine.dispose()
         configure_settings(original_settings)
         restore_webhooks()
-        app_registry._items.clear()
-        app_registry._items.update(apps)
-        service_registry._items.clear()
-        service_registry._items.update(services)
+        for registry, items in saved.items():
+            registry._items.clear()
+            registry._items.update(items)
         restore_apps()
         for name in set(Base.metadata.tables) - tables:
             Base.metadata.remove(Base.metadata.tables[name])
@@ -2246,7 +2258,7 @@ def admin_api() -> FastAPI:
     """The routes of the installed apps, called as an admin."""
     api = FastAPI()
     loader.load(api)
-    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+    api.dependency_overrides[current_account] = admin_account
     return api
 
 
@@ -2256,6 +2268,14 @@ async def list_shown_steps(run_id):
     api.include_router(runs_api.router)
     async with asgi_client(api) as client:
         return (await client.get(f"/api/runs/{run_id}")).json()["steps"]
+
+
+async def read_texts(engine, workflow, run_id) -> dict[str, str]:
+    """The text answers of the run ``run_id`` of ``workflow``, as its page shows them."""
+    async with get_session(engine) as session:
+        catalog = await Catalog.current(session)
+        record = catalog.workflows[workflow.kind]
+        return await list_texts(session, record, run_id, catalog.records_of(record))
 
 
 async def add_row(engine, model, **values):
@@ -2767,8 +2787,7 @@ async def test_the_page_of_a_run_shows_no_value_of_a_hidden_field(runtime, box):
     assert (run.state, run.failure) == (RunState.FINISHED, None)
     [step] = await list_shown_steps(run.id)
     assert step["gave"] == {"summary": "A map.", "visits": [{"name": "First"}]}
-    async with get_session(runtime.engine) as session:
-        assert await list_texts(session, read, run.id) == {"summary": "A map."}
+    assert await read_texts(runtime.engine, read, run.id) == {"summary": "A map."}
     assert await list_rows(runtime.engine, read.subject, "script", id=place.id) == [("read()",)]
 
 
@@ -4426,9 +4445,10 @@ async def test_a_new_answer_takes_back_the_rows_and_the_texts_of_the_earlier_one
     assert await list_rows(runtime.engine, sighting_class, "place", _product_id=product.id) == [
         ("Oslo",)
     ]
-    async with get_session(runtime.engine) as session:
-        texts = await list_texts(session, visit, run_id)
-    assert texts == {"summary": "Seen in Oslo", "verdict": "Good"}
+    assert await read_texts(runtime.engine, visit, run_id) == {
+        "summary": "Seen in Oslo",
+        "verdict": "Good",
+    }
 
     answering_scripts(box, look={"sightings": None})
     await answer_the_ask(runtime.engine, run_id, "request_changes", {}, note="Look again.")
@@ -4436,8 +4456,7 @@ async def test_a_new_answer_takes_back_the_rows_and_the_texts_of_the_earlier_one
 
     # The script gives a null list and no summary, and the note skips the verdict.
     assert await list_rows(runtime.engine, sighting_class, "place", _product_id=product.id) == []
-    async with get_session(runtime.engine) as session:
-        assert await list_texts(session, visit, run_id) == {}
+    assert await read_texts(runtime.engine, visit, run_id) == {}
     await answer_the_ask(runtime.engine, run_id, "stop", {})
     await wait_for_the_end(runtime.engine, run_id)
 
@@ -5054,7 +5073,7 @@ async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry
     assert [read["workflow"]["findings"] for read in list_stdins(box, "report")] == ["Two"]
     api = FastAPI()
     api.include_router(runs_api.router)
-    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+    api.dependency_overrides[current_account] = admin_account
     async with asgi_client(api) as client:
         shown = await client.get(f"/api/runs/{filing.id}")
         retried = await client.post(f"/api/runs/{filing.id}/retry")
@@ -5139,7 +5158,7 @@ async def stop_run(run_id, reason="Not now."):
     """Stop the run ``run_id`` as an admin does, with ``reason``."""
     api = FastAPI()
     api.include_router(runs_api.router)
-    api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
+    api.dependency_overrides[current_account] = admin_account
     async with asgi_client(api) as client:
         stopped = await client.post(f"/api/runs/{run_id}/cancel", json={"reason": reason})
     assert stopped.json()["result"] == "cancelled"
@@ -6221,14 +6240,10 @@ async def test_a_new_agent_schedule_skips_the_chat_of_a_cron_run(
     run = await wait_for_the_end(runtime.engine, await trigger_schedule("review-a-push"))
     assert run.conversation_id and run.conversation_id != personal_chat.id
 
-    api = FastAPI()
-    api.state.agent_tools = {"task": TASK_TOOL}
-    api.state.tool_parameters = {TASK_TOOL: {"properties": {"task": {}}, "required": ["task"]}}
     monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
     async with session_scope(runtime.engine) as session:
         made = await agent_routes.create_agent_schedule(
             scout.id,
-            SimpleNamespace(app=api),
             session,
             task="Check releases",
             for_each=[],
@@ -7134,8 +7149,9 @@ async def test_each_item_starts_the_workflow_on_its_sign_in_in_order_with_the_si
         assert [(run.state, run.account_id) for run in runs] == [(RunState.FINISHED, owner.id)] * 2
         # Only the person who signed in sees a run on the sign-in.
         async with get_session(runtime.engine) as session:
+            catalog = await Catalog.current(session)
             seen_by_ana = await session.scalars(
-                select(Run.is_visible_to(ana)).where(Run.id.in_([run.id for run in runs]))
+                select(Run.is_visible_to(ana, catalog)).where(Run.id.in_([run.id for run in runs]))
             )
             assert seen_by_ana.all() == [owner is ana] * 2
         refs = await get_sign_in_refs(runtime.engine, runs[0].id)
@@ -7169,7 +7185,10 @@ async def test_a_workflow_file_runs_on_the_sign_in_of_each_person_who_lets_it(
     assert (run.state, run.failure, run.account_id) == (RunState.FINISHED, None, ana.id)
     assert [await is_unattended(each.id) for each in (polled, run)] == [False, False]
     async with get_session(runtime.engine) as session:
-        assert not await session.scalar(select(Run.is_visible_to(ben)).where(Run.id == run.id))
+        catalog = await Catalog.current(session)
+        assert not await session.scalar(
+            select(Run.is_visible_to(ben, catalog)).where(Run.id == run.id)
+        )
     [read] = list_stdins(box, "sort")
     assert read["workflow"]["author"] == "12345"
     assert await get_sign_in_refs(runtime.engine, run.id) == [
@@ -7479,12 +7498,15 @@ async def test_each_item_of_a_sign_in_starts_a_run_about_the_item_that_waits_for
         assert first.subject_key == "First bill"
         for account in (ana, ben):
             # Only the person who signed in sees a run on an item, and its Activity.
+            catalog = await Catalog.current(session)
             seen = await session.scalars(
-                select(Run.is_visible_to(account)).where(Run.id.in_([run.id for run in runs]))
+                select(Run.is_visible_to(account, catalog)).where(
+                    Run.id.in_([run.id for run in runs])
+                )
             )
             assert seen.all() == [account is ana] * 2
             history = Event.get_history(
-                apps=[app_registry.get("file_bills")], account=account
+                apps=[catalog.apps["file_bills"]], account=account, catalog=catalog
             ).where(Event.subject_id == f"{sign_in}/m1")
             assert bool((await session.scalars(history)).all()) is (account is ana)
 

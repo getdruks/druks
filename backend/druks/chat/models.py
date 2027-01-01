@@ -28,6 +28,7 @@ from druks import ui
 from druks.accounts.context import current_account_id, current_key_scope
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.core.models import SoftDelete, Uuid7Pk, uuid7_str
 from druks.durable.constants import TASK_QUEUE
 from druks.durable.dbos_state import workflow_status
@@ -42,7 +43,7 @@ from druks.mcp.models import McpServer
 from druks.models import Base, Model
 from druks.notifications.models import Notification
 from druks.redis import get_client
-from druks.registry import channel_registry, get_app, service_registry
+from druks.registry import channel_registry
 from druks.secrets.models import VaultSecret
 from druks.user_settings.models import InstallationSettings
 
@@ -708,7 +709,9 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             welcome = WELCOME_MESSAGE
         else:
             services = [
-                service.title for service in service_registry.all() if await service.is_connected()
+                service.title
+                for service in (await Catalog.current(session)).list_services()
+                if await service.is_connected(session)
             ]
             apps = [
                 app.title
@@ -784,7 +787,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         settings = await InstallationSettings.get_or_create(session)
         _, model, billing = await get_agent_execution(
             session,
-            get_app("chat").bot.id,
+            (await Catalog.current(session)).get_bot("chat").id,
             self.account_id,
             settings=settings,
             subscription_provider=self.account.chat_subscription,

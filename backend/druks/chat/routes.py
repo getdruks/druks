@@ -23,6 +23,7 @@ from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.apps.exceptions import InvalidSettingsError
 from druks.apps.settings import field_kind, validate_setting_override
+from druks.catalog import Catalog
 from druks.durable import engine
 from druks.durable.reads import list_active_runs_for_conversation
 from druks.durable.schemas import ActiveRunResponse
@@ -184,14 +185,16 @@ async def list_statuses(
     conversation = await Conversation.get_for_account(session, conversation_id, account)
     if not conversation:
         raise HTTPException(404, "Conversation not found.")
+    catalog = await Catalog.current(session)
     statuses = []
     for status, run in await Notification.list_statuses(session, conversation.id):
         stack = await status.draw(run)
+        workflow = catalog.workflows.get(run.kind)
         statuses.append(
             RunStatusResponse(
                 id=status.id,
                 run=run.id,
-                app=run.workflow.app if run.workflow else None,
+                app=workflow.app if workflow else None,
                 blocks=stack.blocks,
                 started_at=await run.get_first_started_at(),
             )

@@ -17,6 +17,7 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
+from druks.catalog import Catalog
 from druks.chat import service
 from druks.chat.app import Chat
 from druks.chat.constants import (
@@ -765,9 +766,10 @@ async def test_only_the_default_account_sees_a_review_run(druks_db, review):
     )
     await druks_db.flush()
 
+    catalog = await Catalog.current(druks_db)
     seen = {
         account.username: await druks_db.scalar(
-            select(Run.is_visible_to(account)).where(Run.id == "review-1")
+            select(Run.is_visible_to(account, catalog)).where(Run.id == "review-1")
         )
         for account in (default, conversation.account)
     }

@@ -3,6 +3,7 @@ import yaml
 from conftest import hide_row, record_queries
 from druks import ui
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
 from druks.testing import asgi_client, seed_run
@@ -376,6 +377,8 @@ async def test_a_list_sends_the_same_number_of_queries_for_one_lead_and_many(
 ):
     records = await load_records(manifests, druks_db, "lead_queries", LEADS_AND_REPLIES)
     counts = []
+    # A transaction asks once which release is current.
+    await Catalog.current(druks_db)
     async with asgi_client(mount_app_files()) as client:
         for companies in (["One"], ["Two", "Three", "Four", "Five"]):
             for company in companies:

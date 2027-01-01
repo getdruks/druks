@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.db import atomic, db_session
 from druks.durable.models import Run
 from druks.durable.reads import get_subject_status, get_subject_statuses
@@ -30,7 +31,8 @@ class Subject:
     subject_type: ClassVar[str]
     subject_app = _SubjectApp()
     # The account that a subject belongs to. A subject that is no row belongs to no
-    # account, unless its class gives an ``owner_id``, as a sign-in does.
+    # account. Only a sign-in, ``Connection``, gives an ``owner_id``, because Druks finds
+    # its account in the vault. Druks refuses another class that gives one.
     owner_id: ClassVar[None] = None
 
     id: str
@@ -161,6 +163,7 @@ class Subject:
             Run.open_subject_ids(
                 cls.subject_app,
                 cls.subject_type,
+                await Catalog.current(db_session()),
                 workflows=[workflow.kind for workflow in workflows],
             ).limit(limit)
         )

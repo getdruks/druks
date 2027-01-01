@@ -15,8 +15,10 @@ import psycopg
 import psycopg.sql
 import pytest
 import redis.asyncio as aioredis
+from blinker.base import default_namespace
 from dbos import run_dbos_database_migrations
-from sqlalchemy import NullPool, text, update
+from fastapi import FastAPI
+from sqlalchemy import NullPool, select, text, update
 from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from uuid_utils import uuid7
@@ -47,16 +49,20 @@ import druks.services.models  # noqa: F401
 import druks.skills.models  # noqa: F401
 import druks.teams.models  # noqa: F401
 import druks.user_settings.models  # noqa: F401
+from druks import registry
 from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.apps.loader import import_app_models, load_installed_apps
+from druks.catalog import Catalog
+from druks.catalog.models import Installation
+from druks.catalog.reader import get_stamp
 from druks.database import configure_session, create_engine_from_url
 from druks.db import db_session
 from druks.durable import AgentCall, Run
 from druks.durable.datastructures import Subject
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
-from druks.durable.engine import _dbos_database_url, configure_engine
+from druks.durable.engine import _dbos_database_url, configure_engine, list_tasks
 from druks.exceptions import SessionNotBoundError
 from druks.models import Base, StoredSubject
 from druks.secrets.datastructures import Audience
@@ -229,6 +235,77 @@ def init_db(engine: Engine) -> None:
     with engine.begin() as connection:
         connection.execute(text("CREATE EXTENSION IF NOT EXISTS citext"))
     Base.metadata.create_all(engine)
+    _releases.pop(engine.url, None)
+
+
+# What the harness installed last in each database: what the process had loaded, the
+# records of it, and the release that has them.
+_releases: dict[URL, tuple[list, dict, str]] = {}
+_read_current_catalog = Catalog.current.__func__
+
+
+def _list_loaded(api: FastAPI) -> list:
+    """What a declaration, a load or a patch of a test changes. Two lists of one content
+    have the same records, unless a test changed an object that one of the classes holds."""
+    holders = [
+        *registry.iter_apps(),
+        *registry.iter_workflows(),
+        *registry.service_registry.declared(),
+    ]
+    held = [
+        *(value for holder in holders for value in vars(holder).values()),
+        *registry.iter_instructions(),
+        *registry.event_registry.values(),
+    ]
+    receivers = sum(len(signal.receivers) for signal in default_namespace.values())
+    return [get_stamp(), id(api), receivers, list_tasks(), [*map(id, holders), *map(id, held)]]
+
+
+async def _read_loaded_catalog(cls: type[Catalog], session: AsyncSession) -> Catalog:
+    """``Catalog.current``, after an install of what the process has loaded now. A test
+    declares an app, a workflow or a setting at any time, and a server only before its
+    start, where it installs them. The install commits in a session of its own, so the
+    rollback of the test keeps it, and a later test finds its release or makes another."""
+    # Druks loads its settings again when it assembles its API.
+    settings = get_settings()
+    from druks.api.server import app
+    from druks.catalog import writer
+
+    configure_settings(settings)
+    # ast-grep-ignore: rule-3 -- A test can put one answer in the place of the API.
+    if not isinstance(app, FastAPI):
+        return await _read_current_catalog(cls, session)
+    url = session.get_bind().engine.url
+    loaded = _list_loaded(app)
+    was_loaded, installed, release_id = _releases.get(url, (None, None, None))
+    transaction, catalog = session.info.get("catalog", (None, None))
+    # A description takes up to 0.1 s, in which nothing else runs. A run of a durable test
+    # opens many sessions, so it goes by what is loaded alone. ``druks_db``, which has one
+    # connection, looks again in each transaction.
+    is_known = loaded == was_loaded and (
+        session.get_bind() is session.get_bind().engine
+        or (catalog and transaction is session.sync_session.get_transaction())
+    )
+    if not is_known:
+        records = {
+            (record.record_kind, record.key): record.model_dump(mode="json")
+            for record in writer.describe(app)
+        }
+        if installed != records or was_loaded[0] != loaded[0]:
+            engine = create_async_engine(url, poolclass=NullPool)
+            async with AsyncSession(engine) as own_session:
+                await writer.install(own_session, app)
+                await own_session.commit()
+                release_id = await own_session.scalar(select(Installation.current_release))
+            await engine.dispose()
+        # The pages of an App file, which the description lists, set an attribute of its class.
+        _releases[url] = _list_loaded(app), records, release_id
+    if catalog and catalog.release_id != release_id:
+        del session.info["catalog"]
+    return await _read_current_catalog(cls, session)
+
+
+Catalog.current = classmethod(_read_loaded_catalog)
 
 
 @pytest.fixture(scope="session")

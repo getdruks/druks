@@ -2,20 +2,18 @@
 ``<kind>:<name>`` is the key of a part, such as ``Step:send-email``."""
 
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 
-from blinker import signal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import registry
 from druks.accounts.models import Account
 from druks.agents.models import Agent
+from druks.catalog import Catalog
 from druks.durable import Run
 from druks.durable.enums import ACTIVE_STATES
 
 from . import spec
-from .events import get_event_service, list_webhook_events
 from .folder import ManifestFile
 from .schemas import WorkflowMapPart
 
@@ -33,11 +31,11 @@ def list_service_links(names: list[str]) -> set[str]:
     return {f"Service:{name.partition('.')[0]}" for name in names}
 
 
-async def list_files_by_service() -> dict[str, set[str]]:
+async def list_files_by_service(catalog: Catalog) -> dict[str, set[str]]:
     """For each service, the names of the App, Workflow and Watcher files that use it,
     directly or through a Step file or a Watcher file."""
-    manifest_files = await ManifestFile.read_all()
-    parts = list_file_parts(manifest_files, list_event_sources(manifest_files), {})
+    manifest_files = await ManifestFile.read_all(catalog)
+    parts = list_file_parts(manifest_files, list_event_sources(manifest_files, catalog), {})
     files = defaultdict(set)
     for part in parts.values():
         if part["kind"] not in ("App", "Workflow", "Watcher") or not part["file"]:
@@ -52,16 +50,7 @@ async def list_files_by_service() -> dict[str, set[str]]:
     return files
 
 
-def list_subscriptions(package: str, events: Iterable[str]) -> set[str]:
-    return {
-        name
-        for name in events
-        for receiver in signal(name).receivers_for(name)
-        if f"{receiver.__module__}.".startswith(f"{package}.")
-    }
-
-
-def list_event_targets(files: list[ManifestFile]) -> dict[str, list[dict]]:
+def list_event_targets(files: list[ManifestFile], catalog: Catalog) -> dict[str, list[dict]]:
     """The direct users of each event, down to the workflow or record in an App file."""
     targets = defaultdict(list)
     manifests = [file.manifest for file in files if file.manifest]
@@ -79,11 +68,11 @@ def list_event_targets(files: list[ManifestFile]) -> dict[str, list[dict]]:
                     for name in record.saves.on_event:
                         targets[name].append({**app, "label": record.get_list_label()})
 
-    events = [part.emits.name for part in manifests if part.kind == "Watcher"]
-    for subscriber in registry.app_registry.all():
-        if not subscriber.builtin:
-            for name in list_subscriptions(subscriber.package, events):
-                targets[name].append({"kind": "App", "name": subscriber.name, "label": None})
+    events = {part.emits.name for part in manifests if part.kind == "Watcher"}
+    for subscription in catalog.subscriptions.values():
+        app = subscription.python_app
+        if app and not catalog.apps[app].builtin and subscription.event in events:
+            targets[subscription.event].append({"kind": "App", "name": app, "label": None})
     return targets
 
 
@@ -113,11 +102,11 @@ def list_workflow_links(
     return links
 
 
-def list_event_sources(files: list[ManifestFile]) -> dict[str, str]:
+def list_event_sources(files: list[ManifestFile], catalog: Catalog) -> dict[str, str]:
     events = {
-        name: f"Service:{service.slug}"
-        for name, event in list_webhook_events().items()
-        if (service := get_event_service(event))
+        name: f"Service:{event.service}"
+        for name, event in catalog.events.items()
+        if event.source == "webhook" and event.service
     }
     for file in files:
         if file.manifest and file.kind == "Watcher":
@@ -209,14 +198,15 @@ def list_file_parts(
 async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str, WorkflowMapPart]:
     """Each part by its key. ``uses`` holds the keys of the parts that it uses. ``live``
     counts the live runs that ``account`` may see."""
-    files = await ManifestFile.check_all()
+    catalog = await Catalog.current(session)
+    files = await ManifestFile.check_all(catalog)
     counts = await session.execute(
         select(Run.kind, func.count())
-        .where(Run.state.in_(ACTIVE_STATES), Run.is_visible_to(account))
+        .where(Run.state.in_(ACTIVE_STATES), Run.is_visible_to(account, catalog))
         .group_by(Run.kind)
     )
     live = dict(counts.all())
-    events = list_event_sources(files)
+    events = list_event_sources(files, catalog)
     parts = list_file_parts(files, events, live)
     for file in files:
         if file.file_name and not file.manifest:
@@ -232,21 +222,25 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
                 "uses": set(),
             }
 
-    services = {service.slug: service for service in registry.service_registry.declared()}
-    used_by = {slug: service.list_used_by() for slug, service in services.items()}
-    for app in registry.app_registry.all():
+    for app in catalog.apps.values():
         if not (app.builtin or app.has_app_file):
             parts[f"App:{app.name}"] = {
                 "kind": "App",
                 "name": app.name,
                 "title": app.title,
                 "description": app.description or None,
-                "live": sum(live.get(workflow.kind, 0) for workflow in app.workflows.all()),
-                "uses": {f"Service:{slug}" for slug, names in used_by.items() if app.name in names},
+                "live": sum(
+                    live.get(workflow.kind, 0)
+                    for workflow in catalog.workflows.values()
+                    if workflow.app == app.name
+                ),
+                "uses": {f"Service:{slug}" for slug in app.used_services},
             }
         if f"App:{app.name}" in parts:
             parts[f"App:{app.name}"]["uses"] |= {
-                events[name] for name in list_subscriptions(app.package, events)
+                events[subscription.event]
+                for subscription in catalog.subscriptions.values()
+                if subscription.python_app == app.name and subscription.event in events
             }
 
     used = set().union(*(part["uses"] for part in parts.values()))
@@ -266,7 +260,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
                 "agent_id": agent.id,
                 "uses": set(),
             }
-    for slug, service in services.items():
+    for slug, service in catalog.services.items():
         key = f"Service:{slug}"
         if key in used:
             parts[key] = {
@@ -276,7 +270,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
                 "description": service.description or None,
                 "file": parts[key]["file"] if key in parts else None,
                 "has_sign_in": await service.has_sign_in(session),
-                "is_connected": await service.is_connected(),
+                "is_connected": await service.is_connected(session),
                 "uses": set(),
             }
     problems = {file.file_name: len(file.problems) for file in files if file.file_name}

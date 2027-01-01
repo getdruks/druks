@@ -10,17 +10,9 @@ from pydantic import (
     PositiveInt,
     field_validator,
 )
-from pydantic.fields import FieldInfo
 
 from druks.accounts.enums import Theme
-from druks.apps.settings import (
-    field_choices,
-    field_kind,
-    field_multiline,
-    field_section,
-    field_visibility,
-    validate_field_choice_details,
-)
+from druks.catalog.records import SettingsField
 from druks.chat.enums import BotAccess
 from druks.core.utils.time import validate_timezone
 from druks.harnesses.datastructures import Billing
@@ -141,25 +133,12 @@ class SettingsFieldResponse(Schema):
 
     @classmethod
     def from_field(
-        cls, name: str, field: FieldInfo, *, value: Any, overridden: bool, managed: bool
+        cls, field: SettingsField, *, value: Any, overridden: bool, managed: bool
     ) -> "SettingsFieldResponse":
-        kind = field_kind(field)
-        secret = kind == "secret"
-        controller, targets = field_visibility(field)
         return cls(
-            name=name,
-            label=field.title or name,
-            help=field.description or "",
-            type=kind,
-            value=None if secret else value,
-            default=None if secret else field.default,
-            choices=field_choices(field),
-            choice_details=validate_field_choice_details(field),
-            section=field_section(field),
-            visible_when_field=controller,
-            visible_when_values=targets,
-            secret_set=bool(value) if secret else None,
-            multiline=field_multiline(field),
+            **field.model_dump(exclude={"has_live_choices"}),
+            value=None if field.is_secret else value,
+            secret_set=bool(value) if field.is_secret else None,
             overridden=overridden,
             managed=managed,
         )

@@ -4,6 +4,7 @@ from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.schemas import OpenSubjectResponse, OpenSubjectsResponse, OpenWorkflowResponse
+from druks.catalog import Catalog
 from druks.durable.enums import RunState
 from druks.durable.models import Run
 
@@ -26,7 +27,9 @@ async def list_open_subjects(
     newest run of one kind that is scheduled, running, parked, or failed.
     At most 50 workflows."""
     open_subjects = Run.get_open_subjects(
-        workflows=await account.list_workflow_names(), account=account
+        await Catalog.current(session),
+        workflows=await account.list_workflow_names(),
+        account=account,
     )
     rows = (await session.execute(open_subjects.limit(_WORKFLOW_ROWS))).all()
     grouped = {}

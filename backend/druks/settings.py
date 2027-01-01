@@ -584,6 +584,13 @@ class Settings(BaseSettings):
                 )
         return tuple(keys)
 
+    def get_configured_settings(self, app: str) -> dict[str, str]:
+        """The secret settings of ``app`` that configuration sets. Each one is the file
+        ``apps.<name>.<field>`` in DRUKS_SECRETS_DIR, which Druks reads at startup. The
+        settings form cannot change them."""
+        table = self.apps.get(app, {})
+        return {field: value for field, value in table.items() if field != "enabled"}
+
     @property
     def logs_dir(self) -> Path:
         return self.data_dir / "logs"

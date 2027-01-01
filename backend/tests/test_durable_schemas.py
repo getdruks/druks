@@ -1,4 +1,5 @@
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.durable.enums import RunState
 from druks.durable.exceptions import GateTimeout
 from druks.durable.models import AgentCall, Run
@@ -29,17 +30,18 @@ def _run(
     )
 
 
-def test_status_carries_the_latest_agent_call_agent():
+async def test_status_carries_the_latest_agent_call_agent(druks_db):
     run = _run(
         "new",
         "software_factory.build",
         RunState.RUNNING,
         agent_calls=[AgentCall(agent="generate_plan"), AgentCall(agent="implement")],
     )
-    assert _status(run, retryable_run_ids=set()).agent == "implement"
+    catalog = await Catalog.current(druks_db)
+    assert _status(run, set(), catalog).agent == "implement"
 
 
-def test_parked_status_carries_no_agent_even_when_the_run_has_calls():
+async def test_parked_status_carries_no_agent_even_when_the_run_has_calls(druks_db):
     # A parked run keeps its calls. The status never reads them. The fact stays
     # consistent with the board, where a parked row never queries them.
     run = _run(
@@ -49,29 +51,30 @@ def test_parked_status_carries_no_agent_even_when_the_run_has_calls():
         "review",
         agent_calls=[AgentCall(agent="implement")],
     )
-    status = _status(run, retryable_run_ids=set())
+    status = _status(run, set(), await Catalog.current(druks_db))
     assert not status.agent
     assert status.gate == "review"
 
 
-def test_status_carries_the_gate_timeout_reason():
+async def test_status_carries_the_gate_timeout_reason(druks_db):
     # The gate timeout's stamped failure_code rides the status as ``reason``. The
     # board renders the re-trigger hint from it instead of a bare "failed".
     run = _run("new", Summarize.kind, RunState.FAILED, failure_code=GateTimeout.code)
-    status = _status(run, retryable_run_ids=set())
+    status = _status(run, set(), await Catalog.current(druks_db))
     assert status.reason == GateTimeout.code
     assert status.kind == Summarize.kind
 
 
-def test_status_carries_failure_but_no_reason_when_the_run_crashed():
+async def test_status_carries_failure_but_no_reason_when_the_run_crashed(druks_db):
     run = _run("new", Summarize.kind, RunState.FAILED, failure="boom")
-    status = _status(run, retryable_run_ids=set())
+    status = _status(run, set(), await Catalog.current(druks_db))
     assert not status.reason
     assert status.failure == "boom"
 
 
-def test_a_run_response_carries_an_orphaned_run():
+async def test_a_run_response_carries_an_orphaned_run(druks_db):
     # Every state a run derives projects onto a run response, orphaned included.
     run = _run("gone", Summarize.kind, RunState.ORPHANED)
     run.created_at = run.updated_at = Base.utc_now()
-    assert RunResponse.model_validate(run).state == RunState.ORPHANED
+    workflow = (await Catalog.current(druks_db)).workflows[run.kind]
+    assert RunResponse.from_run(run, workflow).state == RunState.ORPHANED

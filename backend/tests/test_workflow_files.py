@@ -9,12 +9,13 @@ from urllib.parse import quote
 
 import druks
 import pytest
-from conftest import IDENTITY_HEADER, header_app
+from conftest import IDENTITY_HEADER, InTestModule, header_app
 from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import App, loader
+from druks.catalog import Catalog
 from druks.core.tasks import apply_schedules
 from druks.durable import Run, engine
 from druks.durable.dbos_state import operation_outputs, workflow_status
@@ -26,7 +27,7 @@ from druks.manifests.routes import router
 from druks.manifests.steps import get_input_lines
 from druks.manifests.workflow_map import get_workflow_map
 from druks.manifests.workflow_pages import list_texts
-from druks.registry import app_registry, event_registry, get_workflow, service_registry
+from druks.registry import app_registry, event_registry, service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
@@ -386,6 +387,9 @@ async def test_each_event_of_a_webhook_or_a_watcher_has_its_label(
     async with read_page_as(admin) as client:
         labels = (await client.get("/api/workflows/events")).json()
 
+    # The editor lists the events of a service in the order of the steps of the work.
+    of_github = [name for name in labels if name.startswith("github.")]
+    assert of_github[0] == "github.pr_opened" and of_github[-1] == "github.repo_pushed"
     assert labels["github.pr_opened"]["label"] == "A pull request opens in GitHub"
     assert not labels["github.pr_opened"]["schedule"]
     assert labels["mailgun.bounced"] == {
@@ -909,7 +913,7 @@ async def test_the_map_links_an_app_to_the_watcher_whose_event_its_subscriber_ta
     )
     loader.load_installed_apps()
 
-    class Reports(App):
+    class Reports(InTestModule, App):
         name = "reports"
         package = __name__
 
@@ -1093,6 +1097,12 @@ async def seed_steps(session, run_id, steps):
         await StepResult.record(session, run_id=run_id, function_id=number, result=result)
 
 
+async def read_texts(session, name, run_id) -> dict[str, str]:
+    """The text answers of a run of the Workflow file ``name``."""
+    workflow = (await Catalog.current(session)).workflows[name]
+    return await list_texts(session, workflow, run_id, records={})
+
+
 async def test_a_run_gives_the_text_answers_of_its_steps(manifests, druks_db):
     (manifests / "osv-scan-deps.yaml").write_text(
         SCAN.replace(
@@ -1112,7 +1122,7 @@ async def test_a_run_gives_the_text_answers_of_its_steps(manifests, druks_db):
         ],
     )
 
-    assert await list_texts(druks_db, get_workflow("osv-scan-deps"), run.id) == answer
+    assert await read_texts(druks_db, "osv-scan-deps", run.id) == answer
 
 
 async def test_a_run_gives_the_text_answer_of_a_step_file(manifests, druks_db):
@@ -1128,8 +1138,7 @@ async def test_a_run_gives_the_text_answer_of_a_step_file(manifests, druks_db):
         [("nightly-sweep-repos.step.hello.write", {"answer": {"greeting": "hello"}})],
     )
 
-    texts = await list_texts(druks_db, get_workflow("nightly-sweep-repos"), run.id)
-    assert texts == {"greeting": "hello"}
+    assert await read_texts(druks_db, "nightly-sweep-repos", run.id) == {"greeting": "hello"}
 
 
 async def test_a_run_gives_the_markdown_answer_of_an_agent_as_its_document_only(
@@ -1147,8 +1156,7 @@ async def test_a_run_gives_the_markdown_answer_of_an_agent_as_its_document_only(
         druks_db, run.id, [("nightly-sweep-repos.step.hello.write", {"answer": answer})]
     )
 
-    texts = await list_texts(druks_db, get_workflow("nightly-sweep-repos"), run.id)
-    assert texts == {"greeting": "hello"}
+    assert await read_texts(druks_db, "nightly-sweep-repos", run.id) == {"greeting": "hello"}
 
 
 async def test_a_run_gives_the_text_answer_of_a_step_named_write(manifests, druks_db):
@@ -1172,8 +1180,7 @@ async def test_a_run_gives_the_text_answer_of_a_step_named_write(manifests, druk
         ],
     )
 
-    texts = await list_texts(druks_db, get_workflow("nightly-sweep-repos"), run.id)
-    assert texts == {"greeting": "hello"}
+    assert await read_texts(druks_db, "nightly-sweep-repos", run.id) == {"greeting": "hello"}
 
 
 async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db):

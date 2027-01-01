@@ -39,6 +39,7 @@ from opentelemetry import context as trace_context
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.catalog import Catalog
 from druks.database import create_async_engine_from_url, session_scope
 from druks.db import AutocommitSession, db_session
 from druks.durable.constants import (
@@ -426,8 +427,13 @@ def register_task_schedule(name: str, cron: str) -> None:
     _task_schedules.append((name, cron))
 
 
+def list_tasks() -> list[tuple[str, str]]:
+    """The name and the cron of each task that runs on a schedule."""
+    return list(_task_schedules)
+
+
 async def apply_schedules(session: AsyncSession) -> None:
-    """Bring the schedules of DBOS to what this worker declares and to the settings. A
+    """Bring the schedules of DBOS to what the release declares and to the settings. A
     schedule that it does not declare goes away."""
     if not _initialized:
         raise WorkerOnlyError(
@@ -436,9 +442,9 @@ async def apply_schedules(session: AsyncSession) -> None:
     # The schedules module imports this one, so this import cannot be at the top.
     from druks.schedules.models import Schedule  # noqa: PLC0415
 
-    declared = {workflow.kind for workflow in _workflow_schedules} | {
-        name for name, _ in _task_schedules
-    }
+    catalog = await Catalog.current(session)
+    declared = {workflow.kind for workflow in catalog.workflows.values() if workflow.every}
+    declared |= catalog.tasks.keys()
     rows = await list_schedules()
     # A person's schedules are rows, not declarations: this keeps them and only moves
     # each one to the timezone of its account.
@@ -465,7 +471,11 @@ async def apply_schedules(session: AsyncSession) -> None:
                 timezone=account_timezone,
                 context=row["context"],
             )
-    for workflow in _workflow_schedules:
+    for workflow_class in _workflow_schedules:
+        # ``declared`` leaves out a workflow whose app the release does not hold.
+        workflow = catalog.workflows.get(workflow_class.kind)
+        if not workflow:
+            continue
         cron = await workflow.get_schedule(session)
         current = existing.get(workflow.kind)
         if not cron:

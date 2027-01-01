@@ -63,6 +63,7 @@ from druks.browser.agent_browsers import AgentBrowser
 from druks.browser.enums import BrowserClient
 from druks.browser.exceptions import BrowserProfileNeededError
 from druks.browser.models import BrowserProfile
+from druks.catalog import Catalog
 from druks.chat.bots.service import ask_for_answer, request_approval
 from druks.chat.constants import CREDIT_WAIT_MESSAGE, QUOTA_WAIT_MESSAGE, REFUSED_FIELDS
 from druks.chat.models import Conversation
@@ -148,7 +149,7 @@ from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import get_provider, provider_label
 from druks.lessons.models import Lesson
 from druks.locks import lock
-from druks.mcp.server import current_tool_call, get_command_name, list_argument_rows
+from druks.mcp.server import current_tool_call, list_argument_rows
 from druks.models import StoredSubject, snake_name
 from druks.notifications.constants import (
     CREDIT_WAIT_REASON,
@@ -169,6 +170,7 @@ from druks.registry import (
     get_app_by_module,
     get_app_name,
     get_instruction,
+    get_workflow,
     service_registry,
     workflow_registry,
 )
@@ -819,7 +821,7 @@ async def _create_failure_notification(
             conversation = await session.get(Conversation, run.conversation_id)
             if conversation.has_reader:
                 return
-        if subject and run.workflow._tells_a_failure_once:
+        if subject and get_workflow(run.kind)._tells_a_failure_once:
             newest = await Run.list_for_subject(
                 session, subject["app"], subject["type"], str(subject["id"]), run.kind, limit=2
             )
@@ -1208,6 +1210,7 @@ async def _log_run_event(
         facts["approves"] = approves
     if questions:
         facts["questions"] = questions
+    workflow = await Catalog.for_run(session, run)
     await Event.emit(
         session,
         type=WorkflowEvent.for_state(state),
@@ -1217,7 +1220,7 @@ async def _log_run_event(
         kind=run.kind,
         facts=facts,
         # A question without a row has no entry in the app's Activity.
-        app=run.app if subject else None,
+        app=workflow.app if subject and workflow else None,
     )
     return payload
 
@@ -2262,32 +2265,6 @@ class Workflow:
     def workflow_id(self) -> str:
         return self._workflow_id
 
-    # The effective schedule. Druks resolves it as it resolves the model, the effort and
-    # the timeout of an agent. It takes the operator's override, or the declared default
-    # when there is no override. The reconciler and the settings read both use these
-    # methods. The workflow then owns its own settings.
-    @classmethod
-    async def get_schedule(
-        cls, session: AsyncSession, *, overrides: dict[str, SettingsOverride] | None = None
-    ) -> str | None:
-        return await SettingsOverride.workflow_setting(
-            session, kind=cls.kind, field="schedule", default=cls.every, overrides=overrides
-        )
-
-    @classmethod
-    async def has_enabled_schedule(
-        cls, session: AsyncSession, *, overrides: dict[str, SettingsOverride] | None = None
-    ) -> bool:
-        if cls.every:
-            return await SettingsOverride.workflow_setting(
-                session,
-                kind=cls.kind,
-                field="schedule_enabled",
-                default=True,
-                overrides=overrides,
-            )
-        return False
-
     @classmethod
     async def settings(cls) -> BaseModel:
         """The workflow's ``Settings``, resolved through the override store. It is the read
@@ -2495,7 +2472,7 @@ class Workflow:
             return get_display_label(cls.subject.subject_type)
 
     @classmethod
-    def _get_start_question(cls) -> str:
+    async def _get_start_question(cls, session: AsyncSession) -> str:
         """What a person reads before the tool of their chat's agent starts the workflow."""
         tool, arguments = current_tool_call.get() or (None, {})
         label = cls.get_label()
@@ -2505,8 +2482,8 @@ class Workflow:
             description = cls.manifest.description
         # A tool of a Python app can start another workflow first, such as the one that
         # prepares a new repository. The question then names the tool.
-        elif tool and (command := get_command_name(tool)):
-            label = command
+        elif tool and (record := (await Catalog.current(session)).tools.get(tool)):
+            label = record.command or label
         parts = [f"Start **{label}**?", description, "\n".join(list_argument_rows(arguments))]
         return "\n\n".join(filter(None, parts))
 
@@ -2598,7 +2575,7 @@ class Workflow:
                 arguments[_UNATTENDED_INPUT_KEY] = True
             if not starter:
                 await check_start_confirmation(
-                    session, conversation, question=cls._get_start_question()
+                    session, conversation, question=await cls._get_start_question(session)
                 )
             # The key names no app: the kind of a workflow admits one subject class.
             key = f"{cls.kind}:{subject['type']}:{subject['id']}" if subject else None

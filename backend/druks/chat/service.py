@@ -26,10 +26,11 @@ from druks.accounts.context import current_key_scope, current_schedule_id, curre
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
-from druks.apps import App
 from druks.browser.constants import SIGN_IN_TOOL
 from druks.browser.exceptions import BrowserCardAnsweredError
 from druks.browser.models import BrowserPermission, BrowserProfile
+from druks.catalog import Catalog
+from druks.catalog.records import AppRecord, BotRecord
 from druks.durable import engine
 from druks.durable.constants import NOTIFICATIONS_QUEUE, TASK_QUEUE
 from druks.durable.engine import enqueue_in_transaction, step_session
@@ -80,7 +81,7 @@ from druks.notifications.outbox import (
 )
 from druks.prompts import render_prompt
 from druks.redis import get_client
-from druks.registry import channel_registry, get_app, get_workflow, iter_apps, service_registry
+from druks.registry import channel_registry, get_bot, get_workflow
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import McpServer
@@ -97,7 +98,6 @@ from druks.user_settings.models import InstallationSettings
 from druks.workspaces import Workspace
 
 from . import constants
-from .bots.base import Bot
 from .bots.constants import ADMIN_PROMPT, ADMIN_TOOLS, GUEST_PROMPT, THREAD_PROMPT, THREAD_TOOLS
 from .bridge import Bridge
 from .enums import ConversationKind, MessageRole, MessageState
@@ -223,13 +223,14 @@ async def get_agent(
     """The conversation's agent: its Bot's id if it has one, its prompt, and the tools its key
     allows. ``sign_ins`` are the facts of ``list_sign_ins``, for an operator."""
     account_type = conversation.account.kind
-    bot = _get_bot(conversation)
-    template = bot.prompt if bot else GUEST_PROMPT
+    catalog = await Catalog.current(session)
+    bot = _get_bot(conversation, catalog)
+    template = get_bot(bot.id).prompt if bot else GUEST_PROMPT
     if account_type == AccountKind.BOT_ADMIN:
         template = ADMIN_PROMPT
     is_shared_thread = bool(conversation.thread_id) and conversation.channel.has_readable_threads
     usable_apps = await conversation.account.list_usable_apps()
-    guest_apps = _list_guest_apps(conversation)
+    guest_apps = _list_guest_apps(conversation, catalog)
     browser_profiles = []
     # A bot's turn cannot open a browser profile.
     if account_type == AccountKind.OPERATOR:
@@ -242,7 +243,7 @@ async def get_agent(
         "sign_ins": sign_ins,
         "browser_profiles": browser_profiles,
         "apps": [app for app in usable_apps if app.description and not app.builtin],
-        "unusable_apps": [app for app in iter_apps() if app not in usable_apps],
+        "unusable_apps": [app for app in catalog.apps.values() if app not in usable_apps],
     }
     if conversation.connection:
         context.update(await conversation.channel.get_prompt_context(session, conversation))
@@ -266,23 +267,25 @@ async def get_agent(
         instruction = await render_prompt(
             constants.ONBOARDING_PROMPT,
             account=conversation.account,
-            services=service_registry.all(),
+            services=catalog.list_services(),
+            session=session,
         )
         prompt = f"{prompt}\n\n{instruction}"
     return (
         bot.id if bot else None,
         f"{prompt}\n\n{constants.INTERNAL_MESSAGES_PROMPT}",
-        get_agent_tools(conversation),
+        await get_agent_tools(session, conversation),
     )
 
 
-def get_agent_tools(conversation: Conversation) -> AllowedTools:
+async def get_agent_tools(session: AsyncSession, conversation: Conversation) -> AllowedTools:
     """The tools that the key of the conversation's agent allows."""
+    catalog = await Catalog.current(session)
     account_type = conversation.account.kind
-    bot = _get_bot(conversation)
+    bot = _get_bot(conversation, catalog)
     guest_tools = tuple(
         get_tool_name(name, [app.name], {app.name})
-        for app in _list_guest_apps(conversation)
+        for app in _list_guest_apps(conversation, catalog)
         for name in app.guest_operations
     )
     if not bot:
@@ -300,17 +303,17 @@ def get_agent_tools(conversation: Conversation) -> AllowedTools:
     return tools
 
 
-def _list_guest_apps(conversation: Conversation) -> list[type[App]]:
+def _list_guest_apps(conversation: Conversation, catalog: Catalog) -> list[AppRecord]:
     """The apps that the guest of the conversation can use: those of the channel of its
     agent, when the conversation came on that channel's number."""
     if conversation.account.kind == AccountKind.BOT and conversation.agent:
         channel = conversation.agent.get_channel(conversation.source)
         if channel and channel.connection_id == conversation.connection_id:
-            return channel.installed_guest_apps
+            return channel.list_installed_guest_apps(catalog)
     return []
 
 
-def _get_bot(conversation: Conversation) -> Bot | None:
+def _get_bot(conversation: Conversation, catalog: Catalog) -> BotRecord | None:
     # A web conversation belongs to Chat.
     app = "chat"
     if conversation.connection:
@@ -318,7 +321,7 @@ def _get_bot(conversation: Conversation) -> Bot | None:
         if "number" in identity and "app" not in identity:
             return
         app = identity.get("app", app)
-    return get_app(app).bot
+    return catalog.get_bot(app)
 
 
 async def release_sandboxes(session: AsyncSession, account_id: str, *, scoped_to: str) -> None:
@@ -689,7 +692,7 @@ async def deliver_command(
     A name that Druks does not know stays for the agent."""
     text = message.body.strip()
     word = text.split(maxsplit=1)[0]
-    allowed_tools = get_agent_tools(conversation)
+    allowed_tools = await get_agent_tools(session, conversation)
     command = await get_chat_command(word[1:], conversation.account, allowed_tools)
     if not command:
         return
@@ -736,7 +739,7 @@ async def deliver_command(
             except pydantic.ValidationError:
                 run_id = str(result)
             if run := await session.get(Run, run_id):
-                label = run.workflow.get_label()
+                label = await run.get_label()
                 # A tool can answer with a run that was active before the command.
                 if run.created_at < message.created_at:
                     answer = (
@@ -776,7 +779,7 @@ async def deliver_confirmation(
                     start["tool"],
                     start["arguments"],
                     scoped_to=conversation.scoped_to,
-                    allowed_tools=get_agent_tools(conversation),
+                    allowed_tools=await get_agent_tools(session, conversation),
                     key_name=constants.CHAT_KEY_NAME,
                     conversation_id=conversation.id,
                 )
@@ -940,7 +943,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                     )
                 else:
                     subscription_provider = None
-                    if bot_id == get_app("chat").bot.id:
+                    if bot_id == (await Catalog.current(session)).get_bot("chat").id:
                         subscription_provider = conversation.account.chat_subscription
                     config = await get_config(
                         session,
@@ -1640,11 +1643,11 @@ async def start_workflow_conversation(
             session, account_id=run.account_id, agent_id=agent_id
         )
         conversation.kind = ConversationKind.WORKFLOW
-        conversation.title = run.label
+        conversation.title = await run.get_label()
         # A run with a key is about that key.
         named = {} if run.subject_key else facts
         body = ui.Card(
-            title=run.label,
+            title=conversation.title,
             description=await run.get_for_display() or "",
             blocks=[ui.Facts([ui.Fact(label, value) for label, value in named.items()])],
         ).to_markdown()
@@ -1791,7 +1794,7 @@ async def report_result(session: AsyncSession, run: Run, *, result) -> str | Non
             session,
             run.account_id,
             reason=RUN_FINISHED_REASON,
-            body=f"{run.label} finished.",
+            body=f"{await run.get_label()} finished.",
             path=f"/chat/{conversation.id}",
             run_id=run.id,
         )
@@ -1889,7 +1892,7 @@ async def report_run(session: AsyncSession, run: Run, body: str, *, outcome: str
     if conversation.agent and not conversation.agent.is_visible_to(conversation.account):
         owner = await session.get(Account, conversation.agent.owner_id)
         text = constants.REFUSED_RUN_MESSAGE.format(
-            run=await run.get_for_display() or run.label,
+            run=await run.get_for_display() or await run.get_label(),
             outcome=outcome,
             reason=PRIVATE_AGENT_MESSAGE.format(owner=owner.username),
         )
@@ -1971,7 +1974,7 @@ async def write_model_message(session: AsyncSession, account_id: str) -> str | N
         async with lock(f"chat:{onboarding.id}:model-message"):
             message = await onboarding.get_first_internal_message(session)
             settings = await InstallationSettings.get_or_create(session)
-            bot = _get_bot(onboarding)
+            bot = _get_bot(onboarding, await Catalog.current(session))
             _, model, billing = await get_agent_execution(
                 session,
                 bot.id,

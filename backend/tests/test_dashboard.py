@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from druks.accounts.models import Account
 from druks.api import dashboard
+from druks.catalog import Catalog
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Conversation, Reminder
 from druks.durable.dbos_state import workflow_events, workflow_status
@@ -219,7 +220,8 @@ async def test_run_now_triggers_a_paused_schedule_without_changing_overrides(
     assert response.status_code == 202
     assert response.json() == {"run": "scheduled-invocation"}
     trigger.assert_called_once_with(Summarize.kind)
-    assert not await Summarize.has_enabled_schedule(druks_db)
+    workflow = (await Catalog.current(druks_db)).workflows[Summarize.kind]
+    assert not await workflow.has_enabled_schedule(druks_db)
 
 
 async def test_run_now_names_no_run_for_a_workflow_with_dispatch(client, monkeypatch):

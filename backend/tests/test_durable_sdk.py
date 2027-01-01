@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
-from conftest import capture_spans, confirmed_start, make_agent_result, reset_tracing
+from conftest import InTestModule, capture_spans, confirmed_start, make_agent_result, reset_tracing
 from dbos import DBOS, DBOSClient
 from dbos import error as dbos_error
 from dbos._dbos import _get_or_create_dbos_registry
@@ -37,6 +37,7 @@ from druks.apps import App
 from druks.browser.enums import BrowserSessionStatus
 from druks.browser.exceptions import BrowserSessionSignedOutError
 from druks.browser.models import BrowserProfile
+from druks.catalog import Catalog
 from druks.chat.constants import (
     CANCELLED_MESSAGE,
     CONVERSATION_HEADER,
@@ -77,7 +78,7 @@ from druks.mcp.constants import RIG_SERVER_NAME
 from druks.mcp.server import create_mcp_app
 from druks.models import StoredSubject
 from druks.notifications.models import Notification
-from druks.registry import Registry, iter_apps
+from druks.registry import Registry
 from druks.sandbox import Sandbox
 from druks.sandbox.datastructures import AgentResult
 from druks.schedules.exceptions import ScheduleSkipped
@@ -177,7 +178,7 @@ class ReviewResult(InstructionOutput):
         return {"topic": "review.completed", "summary": self.action}
 
 
-class DurableSdk(App):
+class DurableSdk(InTestModule, App):
     name = "durable_sdk"
     package = __name__
     decider = Instruction(contract=Decision, prompt="t")
@@ -460,12 +461,12 @@ async def runtime():
     # The client can come from an earlier module, on the database of that module.
     get_dbos_client.cache_clear()
     init_dbos()
-    await launch()
-    # A run starts as an account that can use the workflow's app. The registry must thus
-    # find the app by its name. It is not installed. It has no package for the loader.
+    # A run starts as an account that can use the workflow's app. The catalog must thus
+    # hold the app. It is not installed. It has no package for the loader.
     installed = registry.iter_apps()
     apps = pytest.MonkeyPatch()
     apps.setattr(registry, "iter_apps", lambda: [*installed, DurableSdk])
+    await launch()
     try:
         yield SimpleNamespace(
             engine=engine,
@@ -3083,13 +3084,14 @@ async def test_field_notes_activity_through_admission_review_failure_and_replay(
     await _wait_for_run(runtime.engine, failed_id, lambda run: run.state == RunState.FAILED)
 
     assert completed == [approved_id, approved_id]
-    async with session_scope(runtime.engine):
+    async with session_scope(runtime.engine) as session:
         assert (await Note.get(id=approved_note.id)).gist == "The pump overheated."
+        catalog = await Catalog.current(session)
         activity = list(
             await db_session().scalars(
-                Event.get_history(apps=iter_apps(), account=None, app="field_notes").order_by(
-                    Event.id
-                )
+                Event.get_history(
+                    apps=catalog.apps.values(), account=None, catalog=catalog, app="field_notes"
+                ).order_by(Event.id)
             )
         )
     approved_event_types = [

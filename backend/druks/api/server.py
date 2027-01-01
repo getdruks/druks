@@ -30,6 +30,7 @@ from druks.browser.exceptions import BrowserApiError
 from druks.browser.recording_routes import router as browser_recordings_router
 from druks.browser.routes import agent_browser_router
 from druks.browser.routes import router as browser_profiles_router
+from druks.catalog import writer
 from druks.chat.channels.calls.exceptions import CallsLinkError
 from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError
 from druks.chat.dependencies import current_conversation
@@ -107,7 +108,7 @@ def configure_state(app: FastAPI, settings: Settings) -> None:
 
 async def start_worker(app: FastAPI) -> None:
     """Launch DBOS, so that this process runs the workflows and the schedules. Each write
-    that a start makes is here too, because there is one worker."""
+    that a start makes, but for the catalog, is here too, because there is one worker."""
     # Before DBOS launches, because a recovered workflow reads a card, a provider key or an
     # agent at once.
     async with session_scope(app.state.engine) as session:
@@ -164,6 +165,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # changes a table; only druks init-db does.
         async with app.state.engine.connect() as connection:
             await connection.run_sync(check_file_tables)
+        # Everything after this reads the catalog. web and the worker each install what they
+        # loaded, in any order: the second finds the same release.
+        async with session_scope(app.state.engine) as session:
+            await writer.install(session, app)
         if settings.role == "worker":
             await start_worker(app)
 

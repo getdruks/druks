@@ -36,6 +36,7 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.browser.models import BrowserProfile
+from druks.catalog import Catalog
 from druks.chat import service, sockets
 from druks.chat.app import Chat
 from druks.chat.bots import service as bot_service
@@ -3847,8 +3848,9 @@ async def test_set_up_druks_runs_the_chat_bot_with_the_onboarding_instruction(dr
         await druks_db.refresh(conversation, ["account"])
     # A card with no key and no grant: an admin set Linear up, and nobody connected it.
     await connect_service("linear", identity={}, secrets={"webhook_secret": "secret"})
+    services = (await Catalog.current(druks_db)).list_services()
     instruction = await render_prompt(
-        ONBOARDING_PROMPT, account=owner, services=service_registry.all()
+        ONBOARDING_PROMPT, account=owner, services=services, session=druks_db
     )
 
     bot, prompt, tools = await service.get_agent(druks_db, ordinary)
@@ -3872,8 +3874,11 @@ async def test_a_teammates_set_up_druks_runs_with_the_two_step_instruction(druks
 
     _, prompt, _ = await service.get_agent(druks_db, onboarding)
 
+    services = (await Catalog.current(druks_db)).list_services()
     assert (
-        await render_prompt(ONBOARDING_PROMPT, account=teammate, services=service_registry.all())
+        await render_prompt(
+            ONBOARDING_PROMPT, account=teammate, services=services, session=druks_db
+        )
         in prompt
     )
 

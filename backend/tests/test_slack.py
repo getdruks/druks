@@ -18,6 +18,7 @@ from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.dependencies import request_session
 from druks.browser.models import BrowserEntry, BrowserRecording
+from druks.catalog import Catalog
 from druks.chat import service
 from druks.chat.bridge import Bridge
 from druks.chat.channels.slack.channel import SlackChannel
@@ -1553,11 +1554,16 @@ async def test_a_person_hears_the_welcome_once_before_their_first_link(
     card, slack, endpoint, monkeypatch
 ):
     monkeypatch.setattr(
-        "druks.chat.channels.slack.channel.iter_apps",
-        lambda: [
-            SimpleNamespace(description="Builds features.", builtin=False),
-            SimpleNamespace(description="The platform.", builtin=True),
-        ],
+        Catalog,
+        "current",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                apps={
+                    "builder": SimpleNamespace(description="Builds features.", builtin=False),
+                    "platform": SimpleNamespace(description="The platform.", builtin=True),
+                }
+            )
+        ),
     )
 
     await receive(message_event())
