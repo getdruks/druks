@@ -6,7 +6,7 @@ import httpx
 import pytest
 from conftest import connect_service
 from druks.contrib.software_factory.app import SoftwareFactory
-from druks.contrib.software_factory.models import WorkItem
+from druks.contrib.software_factory.models import Project, ProjectRepo, WorkItem
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build, PullRequestReview
 from druks.db import db_session
@@ -161,6 +161,24 @@ async def test_nested_repo_routes_are_scoped_to_their_project(client: TestClient
     assert patched.json()["purpose"] == "infra"
     assert (await client.delete(right)).status_code == 204
     assert await ProjectRepo.get_or_none(id=repo_id) is None
+
+
+async def test_a_null_purpose_clears_the_purpose_and_a_missing_one_keeps_it(client: TestClient):
+    project = await Project.create(name="Acme")
+    repo_id = (
+        await ProjectRepo.create(project_id=project.id, full_name="acme/widget", purpose="infra")
+    ).id
+    url = f"/api/software_factory/projects/{project.id}/repos/{repo_id}"
+
+    kept = await client.patch(url, json={})
+    assert kept.status_code == 200
+    assert kept.json()["purpose"] == "infra"
+
+    cleared = await client.patch(url, json={"purpose": None})
+    assert cleared.status_code == 200
+    assert cleared.json()["purpose"] is None
+    db_session().expunge_all()
+    assert (await ProjectRepo.get_or_none(id=repo_id)).purpose is None
 
 
 async def _make_work_item(project_id: int, ticket_key: str, *, resolved: bool = False):
