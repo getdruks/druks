@@ -129,7 +129,8 @@ async def account(druks_db):
 @pytest.fixture
 def recorder():
     """The next recordings from a browser's box, which fails without one. Druks asks for one
-    after each step."""
+    after each step, and for the last one when a workflow closes the browser. The ``step`` of
+    a screen recording is the number of the step."""
     return []
 
 
@@ -137,10 +138,18 @@ def recorder():
 def bridge(monkeypatch, recorder):
     """The requests that reach the bridge in a browser's box, which has no tab yet."""
     requests = []
+    step_ids = []
 
     def answer(request):
         if request.url.path == "/recording":
-            return httpx.Response(200, json=recorder.pop(0)) if recorder else httpx.Response(503)
+            step_ids.append(request.url.params.get("step"))
+            if not recorder:
+                return httpx.Response(503)
+            recording = recorder.pop(0)
+            for screen_recording in recording["screenRecordings"]:
+                if number := screen_recording["step"]:
+                    screen_recording["step"] = step_ids[number - 1]
+            return httpx.Response(200, json=recording)
         if request.url.path == "/screenshot":
             return httpx.Response(200, content=b"last")
         requests.append(request)
@@ -286,6 +295,34 @@ async def test_the_tools_drive_the_bridge_on_the_call_s_tab(
     assert json.loads(navigate.content) == {"url": "https://atlas.example/", "newTab": True}
     # The bridge keeps one tab for each caller.
     assert navigate.headers["x-agent-id"] == text.headers["x-agent-id"]
+
+
+async def test_the_last_step_gets_its_screen_recording_when_the_browser_closes(
+    druks_db, atlas, account, bridge_requests, wire, recorder
+):
+    run = await seed_run(druks_db, kind="chat.run_task", account_id=account.id)
+    call = await seed_call(druks_db, run, "read")
+    recording = {"now": 9000, "url": None, "isStep": True, "click": None, "screenRecordings": []}
+    last = {"step": 2, "startedAt": 5000, "duration": 2.5, "data": "c3RlcA=="}
+    recorder += [recording, recording, recording | {"screenRecordings": [last]}]
+    async with AgentBrowser.lend(
+        atlas, BrowserClient.PINCHTAB, account_id=account.id, call_id=call.id
+    ) as (_, secret):
+        headers = await bearer_of(druks_db, secret)
+        await wire.post(
+            "/api/browser/navigate", headers=headers, json={"url": "https://atlas.example/"}
+        )
+        await wire.post(
+            "/api/browser/action",
+            headers=headers,
+            json={"kind": "scroll", "fields": {"scrollY": 700}},
+        )
+
+    entries = (await druks_db.scalars(select(BrowserEntry).order_by(BrowserEntry.step))).all()
+    assert [(entry.step, entry.screen_recording_duration) for entry in entries] == [
+        ("Opened atlas.example/", None),
+        ("Scrolled", 2.5),
+    ]
 
 
 async def test_a_refused_command_reaches_the_agent_with_the_browser_s_reason(
@@ -1928,8 +1965,7 @@ async def test_steps_keep_the_field_name_and_drop_secrets(
         "url": "https://atlas.example/?token=secret#secret",
         "isStep": False,
         "click": None,
-        "screenRecording": None,
-        "pauses": [],
+        "screenRecordings": [],
     }
     recorder += [recording, recording, recording]
     await chat.post(
@@ -2019,8 +2055,10 @@ async def test_a_step_keeps_its_screen_recording_and_the_one_before_it(
             "url": "https://atlas.example/feed",
             "isStep": True,
             "click": click,
-            "screenRecording": {"startedAt": 5000, "duration": 2.5, "data": "c3RlcA=="},
-            "pauses": [{"startedAt": 1000, "duration": 0.5, "data": "cGF1c2U="}],
+            "screenRecordings": [
+                {"step": None, "startedAt": 1000, "duration": 0.5, "data": "cGF1c2U="},
+                {"step": 2, "startedAt": 5000, "duration": 2.5, "data": "c3RlcA=="},
+            ],
         }
     )
     answer = await chat.post(

@@ -616,11 +616,11 @@ class BrowserRecording(Base, Uuid7Pk):
         browser: "AgentBrowser",
         *,
         started_at: datetime,
-        pauses: list[dict],
+        screen_recordings: list[dict],
         **fields,
     ) -> "BrowserEntry":
-        """Add a step and the pauses before it, each as the fields of its entry. The first
-        step makes the recording, so a browser that no agent used has none."""
+        """Add a step and the screen recordings that came with it, each as the fields of its
+        entry. The first step makes the recording, so a browser that no agent used has none."""
         await session.execute(
             insert(cls)
             .values(
@@ -630,7 +630,7 @@ class BrowserRecording(Base, Uuid7Pk):
                 profile_id=browser.profile_id,
                 conversation_id=browser.conversation_id,
                 agent_call_id=browser.agent_call_id,
-                started_at=min([started_at, *(pause["started_at"] for pause in pauses)]),
+                started_at=started_at,
                 last_step_at=started_at,
             )
             # The browser of a step can get the login of its person after its first step.
@@ -639,11 +639,12 @@ class BrowserRecording(Base, Uuid7Pk):
                 set_={"last_step_at": started_at, "profile_id": browser.profile_id},
             )
         )
-        for pause in pauses:
-            await BrowserEntry.create(session, browser.recording_id, **pause)
-        return await BrowserEntry.create(
+        entry = await BrowserEntry.save(
             session, browser.recording_id, started_at=started_at, **fields
         )
+        for screen_recording in screen_recordings:
+            await BrowserEntry.save(session, browser.recording_id, **screen_recording)
+        return entry
 
     @classmethod
     async def _select_for_account(cls, account: Account) -> sqlalchemy.Select:
@@ -773,7 +774,7 @@ class BrowserEntry(Base, Uuid7Pk):
     address: Mapped[str | None]
 
     @classmethod
-    async def create(
+    async def save(
         cls,
         session: AsyncSession,
         recording_id: str,
@@ -782,6 +783,7 @@ class BrowserEntry(Base, Uuid7Pk):
         screen_recording: bytes | None = None,
         **fields,
     ) -> "BrowserEntry":
+        """Add an entry, or add the fields to the one that has the ``id`` of the fields."""
         # The platform's own app keeps the files, and no person uploaded them.
         if screenshot:
             fields["screenshot"] = await File.create(
@@ -799,8 +801,7 @@ class BrowserEntry(Base, Uuid7Pk):
                 app="core",
                 uploaded_by=None,
             )
-        entry = cls(recording_id=recording_id, **fields)
-        session.add(entry)
+        entry = await session.merge(cls(recording_id=recording_id, **fields))
         await session.flush()
         return entry
 

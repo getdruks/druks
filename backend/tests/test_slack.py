@@ -437,7 +437,7 @@ async def test_a_reply_never_uploads_the_picture_of_a_browser_recording(card, dr
     )
     druks_db.add(recording)
     await druks_db.flush()
-    entry = await BrowserEntry.create(
+    entry = await BrowserEntry.save(
         druks_db, recording.id, started_at=recording.started_at, screenshot=b"jpeg bytes"
     )
     image = ui.Image(url=entry.screenshot.url, alternative_text="The inbox.")

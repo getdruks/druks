@@ -335,8 +335,9 @@ async function startScreenRecording(area, seconds) {
 }
 
 // Stands between Druks and PinchTab. When the agent acts, it records the screen, and
-// it moves the page and the pointer as a person does. GET /recording answers with what happened
-// since the last one.
+// it moves the page and the pointer as a person does. GET /recording?step=<id> answers with
+// what the step did, and with the screen recordings that ended since the last answer, each
+// with the id of its step. With isComplete=true, it waits for those that still run.
 async function startRecorder() {
   // A browser without a screen has no pointer and nothing to record.
   const area = isHeadless
@@ -345,10 +346,15 @@ async function startRecorder() {
   // Xvfb starts with the pointer in the middle.
   let pointer = { x: SCREEN.width / 2, y: SCREEN.height / 2 };
   let tabId;
+  // The screen recording that runs, and the step that it shows. A pause has no step.
   let current;
   // The screen recordings that ended since the last answer.
   const finished = [];
+  let stopping = Promise.resolve();
   let hasActed = false;
+  // A page can take a moment to show what a click did. A script or a scroll is done at once.
+  let isSettled;
+  let stepEnd;
   // When and where the agent clicked, for the player to show.
   let click;
 
@@ -362,12 +368,26 @@ async function startRecorder() {
     // that page in a tab behind it.
     if (area && tabId) {
       const previous = current;
-      // The next one runs before the last one stops, so no moment is lost.
-      current = await startScreenRecording(area, seconds);
+      const next = { started: startScreenRecording(area, seconds), stepId: null };
+      current = next;
       if (previous) {
-        // A lost screen recording must not end the browser.
-        finished.push(previous.stop().catch((error) => console.error(error.stack)));
+        stopping = Promise.all([stopping, stopScreenRecording(previous, next)]);
       }
+      // A lost screen recording must not end the browser.
+      await next.started.catch((error) => console.error(error.stack));
+    }
+  }
+
+  async function stopScreenRecording(previous, next) {
+    try {
+      // The next one runs before the last one stops, so no moment is lost.
+      await next.started;
+      const screenRecording = await (await previous.started).stop();
+      if (screenRecording) {
+        finished.push({ ...screenRecording, step: previous.stepId });
+      }
+    } catch (error) {
+      console.error(error.stack);
     }
   }
 
@@ -466,8 +486,13 @@ async function startRecorder() {
     if (!hasActed) {
       hasActed = true;
       click = null;
-      await startNextScreenRecording(STEP_RECORDING_SECONDS);
+      const start = startNextScreenRecording(STEP_RECORDING_SECONDS);
+      // A script moves nothing that the start of the screen recording must show.
+      if (!fields.expression) {
+        await start;
+      }
     }
+    isSettled = kind === "scroll" || Boolean(fields.expression);
     const point =
       Number.isFinite(fields.x) && Number.isFinite(fields.y)
         ? { x: fields.x, y: fields.y }
@@ -482,7 +507,7 @@ async function startRecorder() {
     }
     if (isPointed && ["click", "dblclick"].includes(kind)) {
       click = {
-        elapsed: Math.max(0, Date.now() - current.startedAt) / 1000,
+        elapsed: Math.max(0, Date.now() - (await current.started).startedAt) / 1000,
         x: pointer.x - area.left,
         y: pointer.y - area.top,
         pageWidth: area.width,
@@ -502,8 +527,18 @@ async function startRecorder() {
     await startNextScreenRecording(PAUSE_RECORDING_SECONDS);
   }
 
-  async function getRecording() {
+  // The screen recording of a step runs on for a moment, to show what came of the step. An
+  // action that comes sooner ends it.
+  async function endStep(screenRecording) {
+    await sleep(500);
+    if (current === screenRecording && !hasActed) {
+      pause();
+    }
+  }
+
+  async function getRecording(stepId, isComplete) {
     const isStep = hasActed;
+    hasActed = false;
     let url = null;
     try {
       // Chrome paints only the tab in front. PinchTab opens its tab behind the first one,
@@ -513,15 +548,22 @@ async function startRecorder() {
     } catch {
       // Chrome is gone, and the next tool says so.
     }
-    if (isStep) {
-      // The screen recording shows what came of the step.
-      await sleep(area ? 500 : 0);
-      await pause();
+    if (isStep && area) {
+      if (current) {
+        current.stepId = stepId;
+      }
+      stepEnd = endStep(current);
+      if (!isSettled) {
+        await stepEnd;
+      }
     }
-    const pauses = await Promise.all(finished.splice(0));
-    const screenRecording = (isStep && pauses.pop()) || null;
+    if (isComplete) {
+      await stepEnd;
+      await stopping;
+    }
     return {
-      now: Date.now(), url, isStep, click, screenRecording, pauses: pauses.filter(Boolean),
+      now: Date.now(), url, isStep, click: isStep ? click : null,
+      screenRecordings: finished.splice(0),
     };
   }
 
@@ -540,8 +582,10 @@ async function startRecorder() {
       response.writeHead(401).end();
       return;
     }
-    if (request.url === "/recording") {
-      response.end(JSON.stringify(await getRecording()));
+    const { pathname, searchParams } = new URL(request.url, PINCHTAB_URL);
+    if (pathname === "/recording") {
+      const isComplete = searchParams.get("isComplete") === "true";
+      response.end(JSON.stringify(await getRecording(searchParams.get("step"), isComplete)));
       return;
     }
     const body = Buffer.concat(await request.toArray());
@@ -578,7 +622,7 @@ async function startRecorder() {
   return {
     close: () => {
       server.close();
-      current?.kill();
+      current?.started.then((screenRecording) => screenRecording.kill());
     },
   };
 }

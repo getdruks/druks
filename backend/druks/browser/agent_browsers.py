@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.browser import constants, exceptions, sessions
 from druks.browser.enums import BrowserClient
-from druks.browser.models import BrowserProfile, BrowserRecording
+from druks.browser.models import BrowserEntry, BrowserProfile, BrowserRecording
 from druks.browser.pinchtab import PinchTab
 from druks.core.models import uuid7_str
 from druks.database import session_scope
@@ -39,6 +39,7 @@ from druks.settings import get_settings
 
 if TYPE_CHECKING:
     from druks.chat.models import Conversation
+    from druks.sandbox.host import Host
 
 logger = logging.getLogger(__name__)
 
@@ -112,17 +113,20 @@ def _list_logins(profiles: list[BrowserProfile], *, is_own: bool) -> list[Browse
     return [profile for profile in profiles if profile.is_shared != is_own]
 
 
-def _get_screen_recording_fields(
-    screen_recording: dict, clock_difference: timedelta
-) -> dict[str, object]:
-    """The fields of the screen recording's entry. The box has a clock of its own, and
-    ``clock_difference`` is how far the clock of Druks is ahead of it."""
-    started_at = datetime.fromtimestamp(screen_recording["startedAt"] / 1000, UTC)
-    return {
-        "started_at": started_at + clock_difference,
-        "screen_recording": b64decode(screen_recording["data"]),
-        "screen_recording_duration": screen_recording["duration"],
-    }
+def _list_screen_recordings(recording: dict) -> list[dict]:
+    """The fields of the entry of each screen recording that came with ``recording``. The
+    box has a clock of its own, so each time moves to the clock of Druks."""
+    clock_difference = datetime.now(UTC) - datetime.fromtimestamp(recording["now"] / 1000, UTC)
+    return [
+        {
+            "id": screen_recording["step"],
+            "started_at": datetime.fromtimestamp(screen_recording["startedAt"] / 1000, UTC)
+            + clock_difference,
+            "screen_recording": b64decode(screen_recording["data"]),
+            "screen_recording_duration": screen_recording["duration"],
+        }
+        for screen_recording in recording["screenRecordings"]
+    ]
 
 
 class AgentBrowser:
@@ -267,6 +271,7 @@ class AgentBrowser:
                         else:
                             needed_profile_id = None
                             await get_client().delete(record_key)
+                            await browser._finish_recording(box)
                 if needed_profile_id:
                     # A step cannot wait for a person. The workflow waits, and then the
                     # step runs again.
@@ -561,20 +566,22 @@ class AgentBrowser:
         wins for a site that both saved. A sign-in that lands while the step works
         stays: the save replaces nothing that it wrote. A login that Druks cannot
         save keeps the state of its profile, because the agent has finished its work.
-        The state of the browser of a chat is never saved back."""
+        The state of the browser of a chat is never saved back.
+        The browser of a step also brings back its last screen recordings."""
         await get_client().delete(self.record_key)
         if not self.host_id:
             return
-        # Druks reads the state of the browser only when a login can go back.
         saved_logins = {
             profile_id: login
             for profile_id, login in self.logins.items()
             if not login["is_read_only"] and not login["is_signed_out"]
         }
         try:
-            if saved_logins and not self.conversation_id:
+            if not self.conversation_id:
                 async with sandbox_client.attach(host_id=self.host_id) as box:
-                    state = await sessions.export_state(box, None)
+                    await self._finish_recording(box)
+                    if saved_logins:
+                        state = await sessions.export_state(box, None)
                 for profile_id, login in saved_logins.items():
                     # Each login has a session of its own, so the save of one login
                     # commits before the next one starts.
@@ -662,25 +669,26 @@ class AgentBrowser:
             raise
 
     async def record(self, pinchtab: PinchTab, step: str) -> dict[str, str]:
-        """Record a step that the browser did, with its screen recording and those of the
-        time since the step before. Returns what the recording adds to the tool's answer. A
-        failure here never fails the tool."""
-        fields: dict[str, object] = {"started_at": datetime.now(UTC), "step": step}
-        pauses = []
+        """Record a step that the browser did, with the screen recordings that ended since
+        the step before. In a workflow, the one of this step comes with a later step or at
+        the close, so the agent does not wait for it. The browser of a chat can expire
+        without a close, so its step waits. Returns what the recording adds to the tool's
+        answer. A failure here never fails the tool."""
+        fields: dict[str, object] = {
+            "id": uuid7_str(),
+            "started_at": datetime.now(UTC),
+            "step": step,
+        }
+        screen_recordings = []
         try:
             response = await pinchtab.http.get(
-                "/recording", timeout=constants.RECORDER_TIMEOUT_SECONDS
+                "/recording",
+                params={"step": fields["id"], "isComplete": bool(self.conversation_id)},
+                timeout=constants.RECORDER_TIMEOUT_SECONDS,
             )
             recording = response.raise_for_status().json()
-            box_now = datetime.fromtimestamp(recording["now"] / 1000, UTC)
-            clock_difference = datetime.now(UTC) - box_now
-            pauses = [
-                _get_screen_recording_fields(pause, clock_difference)
-                for pause in recording["pauses"]
-            ]
-            if screen_recording := recording["screenRecording"]:
-                fields |= _get_screen_recording_fields(screen_recording, clock_difference)
-                fields["click"] = recording["click"]
+            screen_recordings = _list_screen_recordings(recording)
+            fields["click"] = recording["click"]
             if url := recording["url"]:
                 # An address can hold a secret in its query or its fragment.
                 page = urlsplit(url)
@@ -699,11 +707,29 @@ class AgentBrowser:
         try:
             # The step commits before the next tool starts: both write the same recording.
             async with session_scope() as session:
-                entry = await BrowserRecording.add_step(session, self, pauses=pauses, **fields)
+                entry = await BrowserRecording.add_step(
+                    session, self, screen_recordings=screen_recordings, **fields
+                )
                 return {"screenshot": entry.screenshot.url} if entry.screenshot else {}
         except (OSError, SQLAlchemyError) as error:
             logger.warning("recording %s lost a step: %r", self.recording_id, error)
             return {}
+
+    async def _finish_recording(self, box: "Host") -> None:
+        """Save the screen recordings that the box still has."""
+        try:
+            async with PinchTab.connect(box, self.token) as pinchtab:
+                response = await pinchtab.http.get(
+                    "/recording",
+                    params={"isComplete": True},
+                    timeout=constants.RECORDER_TIMEOUT_SECONDS,
+                )
+            screen_recordings = _list_screen_recordings(response.raise_for_status().json())
+            async with session_scope() as session:
+                for fields in screen_recordings:
+                    await BrowserEntry.save(session, self.recording_id, **fields)
+        except (httpx.HTTPError, asyncssh.Error, OSError, SQLAlchemyError) as error:
+            logger.warning("recording %s lost its end: %r", self.recording_id, error)
 
     async def keep_names(self, snapshot: str) -> None:
         """Keep the names of a snapshot's elements for the words of the next actions. The
