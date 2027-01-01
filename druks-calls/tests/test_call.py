@@ -2,15 +2,18 @@ import asyncio
 import json
 from functools import partial
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 from calls.call import Call, get_model
 from fastapi import WebSocket
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
+from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.frames import frames
 from pipecat.pipeline.worker import PipelineWorker
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.mcp_service import MCPClient
 from pipecat.workers.runner import WorkerRunner
@@ -109,6 +112,26 @@ def test_the_voice_name_picks_the_voice(card, openai_voice, google_voice):
 
     assert openai.settings.session_properties.audio.output.voice == openai_voice
     assert google.settings.voice == google_voice
+
+
+def test_an_openai_call_loads_no_local_turn_model(monkeypatch):
+    load_turn_model = Mock(return_value=None)
+    monkeypatch.setattr(LocalSmartTurnAnalyzerV3, "__init__", load_turn_model)
+    pickup = {
+        "prompt": "Help with tickets.",
+        "facts": {},
+        "voice": {
+            "model": "openai/gpt-realtime-mini",
+            "api_key": "a-key",
+            "transcription_model": "gpt-4o-mini-transcribe",
+        },
+        "limits": {"no_speech_seconds": 15},
+    }
+
+    _, caller_settings, _ = get_model(pickup=pickup, tools=ToolsSchema(standard_tools=[]))
+    LLMContextAggregatorPair(context=LLMContext(), user_params=caller_settings)
+
+    load_turn_model.assert_not_called()
 
 
 class Model(FrameProcessor):
