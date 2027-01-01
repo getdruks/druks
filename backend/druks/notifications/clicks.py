@@ -59,9 +59,10 @@ async def take_choice(
     escape: Callable[[str], str],
 ) -> tuple[Notification, str]:
     """Answer the notification of ``token`` with the clicked ``choice`` of ``user``, whose
-    account is ``account_id``. In a chat, only its person answers. Returns the notification
-    with the words that take the place of its buttons. ``escape`` makes the person's answers
-    plain words there. Back and Next of an ``ask`` step only keep the answers, and have no words.
+    account is ``account_id``. In a chat, only its person answers, and only while they are
+    linked to the chat's account. Returns the notification with the words that take the place
+    of its buttons. ``escape`` makes the person's answers plain words there. Back
+    and Next of an ``ask`` step only keep the answers, and have no words.
 
     ``values`` holds the answers in the inputs of the message, by field name. A form takes
     them only when its fields take them. The answers and the note of a run are those of the
@@ -70,9 +71,9 @@ async def take_choice(
     notification, conversation, run = await services.get_open_notification(
         session, token, user_id=user
     )
-    if conversation:
-        # The person of the chat answers its run as the chat's account.
-        account_id = conversation.account_id
+    # A person can lose the sign-in that linked them to the chat's account.
+    if conversation and account_id != conversation.account_id:
+        raise exceptions.AnswerNotAllowedError(constants.CHAT_ACCOUNT_ONLY_MESSAGE)
     names = [field["name"] for field in notification.fields or []]
     if choice.startswith(constants.QUESTION_FIELD_PREFIX):
         # Only the questions of a run show one at a time.

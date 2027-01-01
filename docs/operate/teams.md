@@ -24,7 +24,24 @@ Admins manage shared settings and credentials. Members manage their preferences,
 
 ## End access
 
-**Blocking sign-in leaves API tokens active.** Only the owner can [revoke personal tokens](/connect/tokens#revoke-a-token) in Druks. Have them revoke each token and check its status before you block sign-in.
+**Blocking sign-in leaves API tokens, schedules and chat sign-ins active.**
+
+On Druks Cloud, only the person can [revoke their tokens](/connect/tokens#revoke-a-token). Have them revoke each token and check its status before you block sign-in.
+
+On your own server, block the person's sign-in first. Then run this command from the Compose directory:
+
+```bash
+docker compose exec -T web druks accounts offboard alice@example.com
+```
+
+It revokes the person's tokens, deletes their schedules and reminders, disconnects the services they connected, unpairs their phones from private WhatsApp numbers, deletes their own [browser profiles](/use/browser) with the saved logins and removes their admin role. **You cannot undo it.** Work that uses one of their connections or browser logins stops working. Their chats, agents and runs stay, and work in progress continues, but fails where it needs an ended connection, login or token. If the person returns, they connect their services, create tokens and sign in to each site again. It is safe to repeat.
+
+| `status` | Result |
+| --- | --- |
+| `offboarded` | Everything above ended. The only admin keeps the admin role. |
+| `default_account` | Tokens, schedules and reminders ended. The account keeps its connections, browser profiles and admin role, because unattended work uses them, so Druks still answers the person in connected chat services and on paired phones. |
+
+If the person's phone is the admin of a public WhatsApp number, it stays the admin. Select **Add admin** for that number and [send the code from another phone](/use/whatsapp).
 
 ## Who can answer?
 

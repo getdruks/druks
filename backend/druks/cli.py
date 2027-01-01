@@ -48,6 +48,15 @@ def main() -> None:
     usage_parser.add_argument(
         "--until", type=date.fromisoformat, help="The last day, included. Not before --since."
     )
+    accounts_parser = subparsers.add_parser("accounts", help="Manage accounts.")
+    accounts_subparsers = accounts_parser.add_subparsers(dest="action", required=True)
+    accounts_subparsers.add_parser(
+        "offboard",
+        help=(
+            "End the tokens, schedules, reminders, sign-ins and admin role of a person who "
+            "can no longer sign in, and print the status as JSON. Safe to repeat."
+        ),
+    ).add_argument("username", help="The account's username, such as an email address.")
     sandboxes_parser = subparsers.add_parser("sandboxes", help="Manage sandbox templates.")
     sandboxes_subparsers = sandboxes_parser.add_subparsers(dest="action", required=True)
     sandboxes_subparsers.add_parser(
@@ -306,6 +315,33 @@ def main() -> None:
         except DruksError as error:
             raise SystemExit(f"druks usage: {error}") from error
         print(UsageInstallationResponse(days=days).model_dump_json(by_alias=True))
+        return
+
+    if args.command == "accounts":
+        import asyncio
+        import json
+
+        from .accounts.services import offboard_account
+        from .database import create_async_engine_from_url, session_scope
+        from .registry import iter_apps
+
+        # An app can subscribe to the end of a sign-in.
+        for app in iter_apps():
+            app.discover()
+
+        async def offboard() -> str:
+            engine = create_async_engine_from_url(settings.database_url.get_secret_value())
+            try:
+                async with session_scope(engine) as session:
+                    return await offboard_account(session, args.username)
+            finally:
+                await engine.dispose()
+
+        try:
+            status = asyncio.run(offboard())
+        except DruksError as error:
+            raise SystemExit(f"druks accounts offboard: {error}") from error
+        print(json.dumps({"status": status}))
         return
 
     if args.command == "sandboxes":

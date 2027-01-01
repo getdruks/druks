@@ -2320,7 +2320,14 @@ async def test_an_unconfirmed_start_replaces_the_form_and_only_the_person_can_an
     assert [action["label"] for action in notice.actions] == ["Start", "Not now"]
     token = notice.correlation_token
     click = partial(
-        take_choice, druks_db, token, "1", account_id=None, values={}, person="Ana", escape=str
+        take_choice,
+        druks_db,
+        token,
+        "1",
+        account_id=conversation.account_id,
+        values={},
+        person="Ana",
+        escape=str,
     )
     with pytest.raises(AnswerNotAllowedError):
         await click(user="U2")

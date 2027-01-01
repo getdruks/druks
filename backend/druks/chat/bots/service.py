@@ -81,6 +81,18 @@ async def redeem_one_time_code(connection: VaultSecret, text: str) -> str | None
             return account_id.decode()
 
 
+def unpair_operator(connection: VaultSecret, account_id: str) -> None:
+    """Remove the phones that the operator paired with this private number."""
+    connection.identity = {
+        **connection.identity,
+        "operators": {
+            sender: operator
+            for sender, operator in connection.identity["operators"].items()
+            if operator != account_id
+        },
+    }
+
+
 async def add_admin(session: AsyncSession, connection: VaultSecret, user: dict) -> Conversation:
     """Send the number's questions to this person from now on, and greet them through
     the admin's agent. The person shares the admin account with the number's phone."""

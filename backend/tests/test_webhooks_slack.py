@@ -356,6 +356,7 @@ async def test_click_that_is_not_the_clickers_to_answer_explains_it_to_the_click
 async def _form_question(druks_db) -> Notification:
     """An open form that the agent of a Slack chat with U7 sent at the end of its turn."""
     account = await Account.get_or_create(druks_db, "op@example.com")
+    await _link_slack_user(druks_db, account, "U7")
     conversation = Conversation(
         account_id=account.id,
         source=ConversationSource.SLACK,
@@ -490,6 +491,7 @@ async def _approval(
     account = await Account.get_or_create(druks_db, "op@example.com")
     conversation_id = None
     if is_in_a_chat:
+        await _link_slack_user(druks_db, account, "U7")
         conversation = Conversation(
             account_id=account.id,
             source=ConversationSource.SLACK,

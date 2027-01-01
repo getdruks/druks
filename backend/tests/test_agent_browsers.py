@@ -250,6 +250,18 @@ async def test_a_cancelled_call_revokes_its_key_and_releases_the_browser(druks_d
     assert not atlas.borrows[0]["is_open"]
 
 
+async def test_a_call_ends_cleanly_after_its_key_was_revoked(druks_db, atlas, account):
+    async with AgentBrowser.lend(
+        atlas, BrowserClient.PINCHTAB, account_id=account.id, call_id="call-1"
+    ) as (_, secret):
+        row = await druks_db.get(VaultSecret, secret.secret_id)
+        await row.revoke("user")
+        await druks_db.commit()
+
+    assert not await records()
+    assert not atlas.borrows[0]["is_open"]
+
+
 async def test_lend_needs_an_address_the_box_can_reach(atlas, account, tmp_path, monkeypatch):
     monkeypatch.setattr("druks.mcp.inbound.get_settings", lambda: make_settings(tmp_path))
 

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from conftest import IDENTITY_HEADER, header_client, install_service, seed_note_run
-from dbos import DBOS
+from dbos import DBOS, DBOSClient
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.chat import service
@@ -101,7 +101,7 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     )
     reminder.next_send_at = agent.utc_now() - timedelta(seconds=1)
     await druks_db.flush()
-    monkeypatch.setattr(DBOS, "delete_schedule_async", AsyncMock())
+    monkeypatch.setattr(DBOSClient, "delete_schedule_async", AsyncMock())
     monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
     bridge = Mock(request=AsyncMock())
     monkeypatch.setattr(service, "Bridge", Mock(return_value=bridge))
@@ -310,7 +310,7 @@ async def test_stop_keeps_the_schedule_and_refuses_change_or_resume(
         cron="0 9 * * *",
         tool_names=["chat_run_task"],
     )
-    monkeypatch.setattr(DBOS, "delete_schedule_async", AsyncMock())
+    monkeypatch.setattr(DBOSClient, "delete_schedule_async", AsyncMock())
     monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
     headers = {IDENTITY_HEADER: owner.username}
     with header_client(tmp_path) as client:

@@ -16,7 +16,7 @@ from druks.teams.dependencies import require_pairing_access
 
 from .constants import ONE_TIME_CODE_TTL_SECONDS
 from .schemas import OneTimeCodeResponse, ResumeConversationResponse
-from .service import create_one_time_code, get_bot_connection, resume
+from .service import create_one_time_code, get_bot_connection, resume, unpair_operator
 
 router = APIRouter()
 
@@ -96,13 +96,6 @@ async def unpair(
     """Remove the signed-in operator's phones from this connection."""
     connection = await get_bot_connection(session, connection_id)
     if connection and get_app(connection.identity["app"]).bot.access == BotAccess.PRIVATE:
-        connection.identity = {
-            **connection.identity,
-            "operators": {
-                sender: operator
-                for sender, operator in connection.identity["operators"].items()
-                if operator != account.id
-            },
-        }
+        unpair_operator(connection, account.id)
         return
     raise HTTPException(404, "Connection not found.")
