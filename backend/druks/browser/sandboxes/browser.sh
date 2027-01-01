@@ -39,6 +39,13 @@ curl -fsSLo /tmp/pinchtab-checksums.txt "$release/checksums.txt"
 grep "  $asset$" /tmp/pinchtab-checksums.txt \
     | sed 's#  .*#  /tmp/pinchtab#' \
     | sha256sum --check --strict -
+# PinchTab writes a label at the start of each page's title, and writes it again when the
+# title changes. A page that keeps an unread count there does the same, and the tab hangs.
+# PinchTab has no setting for the label, so its script returns first. The length of the
+# binary must not change.
+title_label='const key = "__pinchtabAttachIndicators";'
+grep -qaF "$title_label" /tmp/pinchtab
+sed -i "s/$title_label/$(printf '%-41s' 'return;')/" /tmp/pinchtab
 install -m 0755 /tmp/pinchtab /usr/local/bin/pinchtab
 rm -f /tmp/pinchtab /tmp/pinchtab-checksums.txt
 
