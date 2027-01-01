@@ -133,6 +133,8 @@ async def take_choice(
             edits=edits,
             note=note,
             has_note_input=constants.NOTE_FIELD in names,
+            # The channel names the user of each click, so a click is the person's own.
+            is_from_person=True,
         )
         await services.answer_run(notification, run, reply)
         if conversation:

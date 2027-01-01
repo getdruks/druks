@@ -58,6 +58,7 @@ async def answer_gate(
     run_id: str,
     account_id: str | None,
     *,
+    is_from_person: bool,
     parked_at: datetime,
     control: str,
     answers: dict[str, str],
@@ -92,6 +93,7 @@ async def answer_gate(
             answers=answers,
             edits=edits,
             note=note,
+            is_from_person=is_from_person,
         )
     except AnswerNotAllowedError as error:
         raise exceptions.GateAnswerNotAllowed(str(error)) from error

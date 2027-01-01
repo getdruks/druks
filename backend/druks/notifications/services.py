@@ -20,6 +20,7 @@ from druks.notifications.constants import (
     NOTE_FIELD,
     NOTE_REQUIRED_MESSAGE,
     OWNER_ONLY_MESSAGE,
+    PERSON_ONLY_MESSAGE,
     QUESTION_FIELD_PREFIX,
     TEAM_ONLY_MESSAGE,
 )
@@ -315,7 +316,13 @@ async def validate_in_app_answer(
     edits: dict[str, str],
     note: str,
     has_note_input: bool = False,
+    is_from_person: bool = False,
 ) -> dict:
+    """The reply that resumes ``run``, when the account of ``account_id`` may give this
+    answer to its ask. ``is_from_person`` says that the person gave the answer themself:
+    signed in to Druks, or with a button of their own chat. An account that answers with a
+    key, or that Druks answers for, is not the person. Raises AnswerNotAllowedError when
+    the account may not answer, and InvalidChoiceError when the ask takes no such answer."""
     # The workflows import this module. Thus this import cannot be at the top.
     from druks.workflows import AskReply  # noqa: PLC0415
 
@@ -325,6 +332,11 @@ async def validate_in_app_answer(
     # from the client.
     account = await check_answerer(session, run, account_id)
     ask = await run.get_ask()
+    if ask.get("allows") and not is_from_person:
+        reason = PERSON_ONLY_MESSAGE
+        if run_link := run.get_link():
+            reason += f" The address of the page: {run_link}"
+        raise AnswerNotAllowedError(reason)
     offered = await get_offered_control(ask, control)
     if offered["note_required"] and not note.strip():
         # A person who sees the note input writes the note. Elsewhere, an answer replaces
@@ -464,7 +476,7 @@ async def answer_run(notification: Notification, run: Run, reply: dict) -> None:
 
 async def respond_to_notification(session: AsyncSession, token: str, choice: dict) -> None:
     """Answer the notification of ``token`` through its link. A link names nobody, so it
-    answers a run and never a chat."""
+    answers a run and never a chat, and it gives no permission."""
     notification, _, run = await get_open_notification(session, token, user_id=None)
     if not run:
         raise InvalidChoiceError(NO_ANSWER_MESSAGE)

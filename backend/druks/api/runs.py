@@ -4,7 +4,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
 from sqlalchemy.orm import selectinload
 
 from druks.accounts.context import current_account_id, current_conversation_id
-from druks.accounts.dependencies import current_account
+from druks.accounts.dependencies import current_account, is_from_person
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.exceptions import (
@@ -91,7 +91,10 @@ async def list_run_events(
     dependencies=[Depends(require_run_access)],
 )
 async def resume_run(
-    session: SessionDep, run_id: Annotated[str, Path(alias="run")], body: ResumeRequest
+    session: SessionDep,
+    run_id: Annotated[str, Path(alias="run")],
+    body: ResumeRequest,
+    is_from_person: Annotated[bool, Depends(is_from_person)],
 ) -> None:
     # The in-app half of a gate: the operator answers the parked run from Druks
     # (external gates resume through their own webhook).
@@ -109,6 +112,7 @@ async def resume_run(
             answers=body.answers,
             edits=body.edits,
             note=body.note,
+            is_from_person=is_from_person,
         )
     except AnswerNotAllowedError as error:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error

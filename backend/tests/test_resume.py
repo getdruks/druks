@@ -49,7 +49,12 @@ async def test_resume_sends_the_offered_control_as_the_action(druks_db, monkeypa
     monkeypatch.setattr(Run, "resume", fake_resume)
     await _park(druks_db)
 
-    await resume_run(druks_db, "r1", ResumeRequest(control="approve", answers={"q1": "a"}))
+    await resume_run(
+        druks_db,
+        "r1",
+        ResumeRequest(control="approve", answers={"q1": "a"}),
+        is_from_person=False,
+    )
     assert captured == {
         "id": "r1",
         "action": "approve",
@@ -80,6 +85,7 @@ async def test_resume_passes_free_text_answers_and_note_as_content(druks_db, mon
             answers={"q1": "neither — use the existing cache"},
             note="keep the migration out of this PR",
         ),
+        is_from_person=False,
     )
     assert captured == {
         "id": "r1",
@@ -100,7 +106,10 @@ async def test_resume_rejects_an_answer_to_a_question_that_was_not_asked(druks_d
 
     with pytest.raises(HTTPException) as refused:
         await resume_run(
-            druks_db, "r1", ResumeRequest(control="approve", answers={"q9": "whatever"})
+            druks_db,
+            "r1",
+            ResumeRequest(control="approve", answers={"q9": "whatever"}),
+            is_from_person=False,
         )
     assert refused.value.status_code == 422
 
@@ -121,7 +130,12 @@ async def test_resume_accepts_empty_request_changes_when_it_needs_no_note(druks_
         ],
     )
 
-    await resume_run(druks_db, "r1", ResumeRequest(control="request_changes", answers={}, note=""))
+    await resume_run(
+        druks_db,
+        "r1",
+        ResumeRequest(control="request_changes", answers={}, note=""),
+        is_from_person=False,
+    )
 
     assert captured == {
         "id": "r1",
@@ -143,7 +157,10 @@ async def test_resume_request_changes_with_a_note_passes(druks_db, monkeypatch):
     await _park(druks_db)
 
     await resume_run(
-        druks_db, "r1", ResumeRequest(control="request_changes", note="split the migration")
+        druks_db,
+        "r1",
+        ResumeRequest(control="request_changes", note="split the migration"),
+        is_from_person=False,
     )
     assert captured == {
         "id": "r1",
@@ -162,7 +179,12 @@ async def test_resume_rejects_a_blank_answer(druks_db, monkeypatch):
     await _park(druks_db)
 
     with pytest.raises(HTTPException) as refused:
-        await resume_run(druks_db, "r1", ResumeRequest(control="approve", answers={"q1": "   "}))
+        await resume_run(
+            druks_db,
+            "r1",
+            ResumeRequest(control="approve", answers={"q1": "   "}),
+            is_from_person=False,
+        )
     assert refused.value.status_code == 422
 
 
@@ -171,6 +193,6 @@ async def test_the_route_refuses_an_answer_to_a_round_that_took_another(druks_db
     await _park(druks_db)
 
     with pytest.raises(HTTPException) as refused:
-        await resume_run(druks_db, "r1", ResumeRequest(control="approve"))
+        await resume_run(druks_db, "r1", ResumeRequest(control="approve"), is_from_person=False)
 
     assert refused.value.status_code == 409

@@ -33,6 +33,7 @@ from druks.chat.channels.whatsapp.webhooks import WahaEvents
 from druks.chat.constants import (
     CONVERSATION_HEADER,
     INTERNAL_MESSAGES_PROMPT,
+    PARKED_FOR_PERMISSION_MESSAGE,
     PERSON_BEGIN,
     PERSON_END,
     TRANSCRIPTION_FAILED_MESSAGE,
@@ -67,6 +68,7 @@ from druks.user_settings import reads
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks_field_notes.workflows import Summarize
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException
+from pydantic_core import to_json
 from sqlalchemy import func, select
 
 ANA = "41700000001@c.us"
@@ -1305,6 +1307,38 @@ async def test_an_operator_on_a_private_number_keeps_normal_gate_access(druks_db
         assert answer["action"] == "approve"
     # With no admin to decide, the operator's own chat hears the ask.
     assert await bot_service.ask_for_answer(druks_db, run) == conversation.id
+
+
+async def test_an_operator_on_a_private_number_hears_that_only_they_give_a_permission(druks_db):
+    connection = await link(
+        druks_db, await bot_account(druks_db), app="chat", access=BotAccess.PRIVATE
+    )
+    operator = await Account.get_or_create(druks_db, "op@example.com")
+    conversation = await Conversation.get_or_create_for_user(
+        druks_db, connection, operator.id, **user(ANA)
+    )
+    run = await seed_run(
+        druks_db,
+        kind=Summarize.kind,
+        state="parked",
+        input_gate="ask",
+        input_request={
+            "presentation": "in_app",
+            "approver": operator.username,
+            "allows": "profile-1",
+            "controls": [{"id": "continue", "note_required": False}],
+            "questions": [],
+        },
+    )
+    run.conversation_id = conversation.id
+
+    assert await bot_service.ask_for_answer(druks_db, run) == conversation.id
+
+    await druks_db.refresh(conversation, ["messages"])
+    # This installation has no address, so the message names no page.
+    assert conversation.messages[-1].body == PARKED_FOR_PERMISSION_MESSAGE.format(
+        run=run.id, request=to_json(await run.get_ask()).decode(), page=""
+    )
 
 
 async def test_only_the_number_admin_answers_its_questions_or_resumes_its_chats(

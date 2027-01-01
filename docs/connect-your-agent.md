@@ -5,7 +5,7 @@ sidebarTitle: "Connect an assistant"
 
 Use the Model Context Protocol (MCP) to let your assistant call Druks. Choose **one** sign-in method.
 
-- **Work as your Druks account** with a [personal access token](/connect/tokens). The assistant has your access to [operator tools](/connect/tools).
+- **Work as your Druks account** with a [personal access token](/connect/tokens). The assistant has your access to [operator tools](/connect/tools). Only you can [allow a workflow to use a login](/use/workflow-browser).
 - **Use a public app’s tools** with [browser sign-in](/connect/mcp-identity). An admin must [enable the app](/operate/mcp-access) first.
 
 ## Choose the address

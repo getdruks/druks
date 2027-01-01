@@ -5,6 +5,8 @@ sidebarTitle: "Browser in workflows"
 
 An agent’s [browser step](/build/yaml/browser) asks before using your profile for the first time. A [Python app that borrows a browser directly](/build/python/browser) can use a ready profile without asking.
 
+Only you can answer this question. Answer it signed in to Druks, or with the **Allow** button when a Slack or Teams chat shows the question. Druks refuses an answer sent with a [personal access token](/connect/tokens) or by an agent that works for you, such as your Chat agent. The agent sends you to the run instead.
+
 1. Open the question in **Inbox → Needs you** or the run. Check the workflow and site.
 2. Select **Allow** for a saved login. If the question links to a sign-in window, sign in and select **Save**.
 3. Check the run. **The step starts again from the beginning.** The same workflow can use this profile on later runs. Each other workflow asks separately.

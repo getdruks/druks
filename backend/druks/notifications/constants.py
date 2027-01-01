@@ -103,6 +103,12 @@ ACCOUNT_ONLY_MESSAGE = "Only {username} or an admin can answer this run."
 
 # What a person reads when the run works on a row that belongs to another account.
 OWNER_ONLY_MESSAGE = "Only the person who owns {key} can answer this run."
+# What a key, an agent and a link read when the answer gives a workflow a permission.
+PERSON_ONLY_MESSAGE = (
+    "This question gives the workflow a permission, so only the person can answer it. No "
+    "key and no agent answers it for them. Tell the person to answer it on the page of "
+    "the workflow in Druks."
+)
 # What a person reads who answers a notification that has no question.
 NO_ANSWER_MESSAGE = (
     "This notification takes no answer. Answer only a notification that offers a choice or a field."

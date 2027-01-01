@@ -60,6 +60,7 @@ from druks.durable.dbos_state import workflow_status
 from druks.durable.models import Run
 from druks.harnesses.providers import AnthropicProvider
 from druks.mcp.exceptions import MissingEndpointError
+from druks.notifications.constants import PERSON_ONLY_MESSAGE
 from druks.notifications.models import Notification
 from druks.redis import get_client
 from druks.registry import get_instruction, get_workflow
@@ -594,6 +595,55 @@ async def test_one_allow_opens_a_signed_in_page_and_a_public_page_in_one_step(
     assert box.cookies == [("linkedin.com", "login")]
     assert not box.export_count
     assert boxes.released == [box.id]
+
+
+async def test_only_the_signed_in_person_allows_a_workflow_on_their_profile(
+    druks_db, browser_step, news, account, boxes, chat, monkeypatch
+):
+    profile = await make_profile(druks_db, account, "linkedin.com")
+    _, key = await PersonalAccessToken.create(druks_db, account_id=account.id, name="agent")
+    await druks_db.commit()
+    replies = []
+
+    async def keep(self, **reply):
+        replies.append(reply)
+        return True
+
+    async def answer(*args, **kwargs):
+        await druks_db.refresh(news)
+        address = f"/api/gates/{news.id}/answer"
+        allow = {"parkedAt": news.input_requested_at.isoformat(), "control": "continue"}
+        with_key = await chat.post(address, headers={"Authorization": f"Bearer {key}"}, json=allow)
+        assert (with_key.status_code, with_key.json()) == (
+            403,
+            {
+                "code": "GATE_ANSWER_NOT_ALLOWED",
+                "message": (
+                    f"{PERSON_ONLY_MESSAGE} The address of the page: "
+                    f"https://druks.example/runs/{news.id}"
+                ),
+                "retryable": False,
+            },
+        )
+        await druks_db.refresh(profile)
+        assert (replies, profile.workflows) == ([], [])
+        signed_in = await chat.post(address, headers={"X-User": account.username}, json=allow)
+        assert signed_in.json()["result"] == "answered"
+        return replies[0]
+
+    async def read(headers, **kwargs):
+        await chat.post(
+            "/api/browser/navigate", headers=headers, json={"url": "https://www.linkedin.com/feed"}
+        )
+        return make_agent_result({"summary": "News"} if replies else {})
+
+    monkeypatch.setattr(Run, "resume", keep)
+    monkeypatch.setattr(DBOS, "recv_async", answer)
+
+    assert await browser_step(news, read) == {"summary": "News"}
+
+    await druks_db.refresh(profile)
+    assert profile.workflows == ["read-the-news"]
 
 
 async def test_a_step_with_browser_tools_that_opens_no_page_starts_no_browser(

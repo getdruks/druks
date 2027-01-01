@@ -55,6 +55,7 @@ from druks.chat.constants import (
     NO_ANSWER_MESSAGE,
     ONBOARDING_PROMPT,
     PARKED_BUTTONS_MESSAGE,
+    PARKED_FOR_PERMISSION_MESSAGE,
     PERSON_BEGIN,
     PERSON_END,
     TIME_MESSAGE,
@@ -4753,6 +4754,40 @@ async def test_a_parked_run_asks_the_chat_that_started_it(druks_db, conversation
     assert ask.is_internal
     assert f"https://druks.example/runs/{run.id}" in ask.body
     assert "Approve the plan" in ask.body
+
+
+async def test_a_run_that_waits_for_a_permission_sends_the_person_to_its_page(
+    druks_db, conversation
+):
+    run = await seed_run(
+        druks_db,
+        kind="test",
+        state="parked",
+        input_gate="ask",
+        input_request={
+            "presentation": "in_app",
+            "approver": conversation.account.username,
+            "allows": "profile-1",
+            "label": "Allow Morning routine to use your browser profile for linkedin.com?",
+            "controls": [{"id": "continue", "note_required": False}],
+            "questions": [],
+        },
+        account_id=conversation.account_id,
+    )
+    run.conversation_id = conversation.id
+    set_endpoint("https://druks.example")
+
+    assert await bot_service.ask_for_answer(druks_db, run) == conversation.id
+
+    *_, ask = await list_messages(druks_db, conversation)
+    assert (ask.is_internal, ask.body) == (
+        True,
+        PARKED_FOR_PERMISSION_MESSAGE.format(
+            run=run.id,
+            request=to_json(await run.get_ask()).decode(),
+            page=f" Give them the address of the run's page: https://druks.example/runs/{run.id}",
+        ),
+    )
 
 
 async def test_an_approval_that_parks_during_a_turn_starts_no_turn_after_it(

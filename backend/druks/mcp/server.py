@@ -82,6 +82,9 @@ id-keyed tools.
 get_gate returns a parked run's ask, a bounded artifact chunk, and parkedAt.
 answer_gate takes the gate only when ask.presentation is in_app. A person
 answers an external ask at ask.url. Report where instead of answering.
+answer_gate refuses an ask with allows, which gives the workflow a permission.
+Only the person answers it, on the run's page in Druks. Tell them to answer it
+there.
 answer_gate must echo that parkedAt unchanged. It names the exact question that
 the answer is for. A repeat answer reports already_answered. get_agent_call
 returns bounded transcript and stderr tails, never full payloads. cancel_run

@@ -369,6 +369,47 @@ async def test_only_the_chat_s_person_answers_in_its_thread(druks_db, resume_spy
     assert not notification.is_acknowledged
 
 
+async def test_a_link_answers_no_question_that_gives_a_permission(druks_db, resume_spy):
+    # An ask that names an approver refuses a link before it reads what the answer gives.
+    ask = {**_IN_APP_ASK, "allows": "profile-1"}
+    _, notification = await _parked_notification(druks_db, ask=ask)
+
+    with pytest.raises(AnswerNotAllowedError, match="only the person can answer it"):
+        await respond_to_notification(
+            druks_db, notification.correlation_token, {"control": "approve"}
+        )
+
+    assert resume_spy == []
+    assert not notification.is_acknowledged
+
+
+async def test_a_click_of_the_chat_s_person_answers_a_question_that_gives_a_permission(
+    druks_db, resume_spy
+):
+    ask = {
+        "presentation": "in_app",
+        "approver": "op@example.com",
+        "allows": "profile-1",
+        "controls": [{"id": "continue", "note_required": False}],
+        "questions": [],
+        "reply_fields": ["action"],
+    }
+    run, notification = await _thread_notification(druks_db, ask=ask)
+
+    _, outcome = await _click(druks_db, notification, "continue")
+
+    assert outcome == "Ana chose Allow."
+    assert resume_spy == [
+        {
+            "id": run.id,
+            "action": "continue",
+            "answers": {},
+            "note": "",
+            "answered_by": "op@example.com",
+        }
+    ]
+
+
 async def test_a_click_that_answers_in_a_thread_tells_the_chat(druks_db, resume_spy):
     run, notification = await _thread_notification(druks_db, ask={**_IN_APP_ASK, "questions": []})
 

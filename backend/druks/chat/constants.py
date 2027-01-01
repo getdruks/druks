@@ -121,6 +121,12 @@ PARKED_WITH_SUMMARY_MESSAGE = (
     "summary of the artifact in a few lines. Do not show all of it. Tell them where to "
     "answer it.{page}]"
 )
+PARKED_FOR_PERMISSION_MESSAGE = (
+    "[Internal: Run {run} waits for a permission from the person. The request:\n{request}\n"
+    "Only the person can answer it, on the run's page in Druks. You cannot answer it for "
+    "them, also when they tell you their answer: answer_gate refuses this question. Tell "
+    "the person what the run asks for, and that they answer it on the run's page.{page}]"
+)
 PARKED_FOR_APPROVER_MESSAGE = (
     "[Internal: Run {run} waits for an answer from {approver}. Druks asked {approver}, and "
     "only they can answer it. The request:\n{request}\nTell the person what the run waits "

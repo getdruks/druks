@@ -11,6 +11,7 @@ from druks.agents.models import Agent
 from druks.chat.constants import (
     PARKED_BUTTONS_MESSAGE,
     PARKED_FOR_APPROVER_MESSAGE,
+    PARKED_FOR_PERMISSION_MESSAGE,
     PARKED_FOR_REVIEW_MESSAGE,
     PARKED_MESSAGE,
     PARKED_WITH_SUMMARY_MESSAGE,
@@ -287,7 +288,8 @@ async def ask_for_answer(session: AsyncSession, run: Run) -> str | None:
     hears only that it waits for a review. Otherwise a number's admin decides for the
     number's chats, and any other chat hears the ask itself. There, an operator's chat also
     hears the address of the run's page and a request to summarize the run's artifact.
-    Returns the conversation to deliver."""
+    When the answer gives a permission, it hears instead that only the person answers, on
+    that page. Returns the conversation to deliver."""
     if not run.input_request:
         return
     conversation = await session.get(Conversation, run.conversation_id)
@@ -316,7 +318,10 @@ async def ask_for_answer(session: AsyncSession, run: Run) -> str | None:
         if conversation.account.kind == AccountKind.OPERATOR:
             link = run.get_link()
             page = f" Give them the address of the run's page: {link}" if link else ""
-            body = PARKED_WITH_SUMMARY_MESSAGE.format(run=run.id, request=request, page=page)
+            message = PARKED_WITH_SUMMARY_MESSAGE
+            if run.input_request.get("allows"):
+                message = PARKED_FOR_PERMISSION_MESSAGE
+            body = message.format(run=run.id, request=request, page=page)
         else:
             body = PARKED_MESSAGE.format(run=run.id, request=request)
         return await report_run(session, run, body, outcome="waits for your answer")

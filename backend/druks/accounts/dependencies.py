@@ -107,8 +107,14 @@ async def _enroll_operator(session: AsyncSession, username: str) -> Account:
     return account
 
 
+def is_from_person(connection: HTTPConnection) -> bool:
+    """Whether the signed-in person sends the request themself. A request with a key is
+    not theirs, and neither is a request that Druks makes as an account."""
+    return "Authorization" not in connection.headers and ACCOUNT_SCOPE_KEY not in connection.scope
+
+
 def _require_no_bearer(connection: HTTPConnection) -> None:
-    if "Authorization" in connection.headers or ACCOUNT_SCOPE_KEY in connection.scope:
+    if not is_from_person(connection):
         raise HTTPException(
             status_code=401,
             detail="This API accepts your edge or local operator identity only, "
