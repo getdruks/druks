@@ -4,8 +4,7 @@ from unittest.mock import AsyncMock
 from conftest import IDENTITY_HEADER, header_client
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
-from druks.chat.enums import ConversationKind
-from druks.chat.models import Conversation
+from druks.chat.channels.slack.channel import SlackChannel
 from druks.schedules.models import Schedule
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
@@ -435,9 +434,7 @@ async def test_an_agent_takes_enabled_skills_and_a_harness_that_runs_it(tmp_path
     assert wrong_model.status_code == 422
 
 
-async def test_an_agent_lists_the_schedules_set_in_its_conversations(
-    tmp_path: Path, druks_db, monkeypatch
-):
+async def test_an_agent_lists_its_room_schedules(tmp_path: Path, druks_db, monkeypatch):
     await Account.get_or_create(druks_db, "admin@example.com")
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     member = await Account.get_or_create(druks_db, "member@example.com")
@@ -453,16 +450,12 @@ async def test_an_agent_lists_the_schedules_set_in_its_conversations(
         ).json()
         schedules = []
         for agent_id in (agent["id"], None):
-            conversation = await Conversation.create(
-                druks_db, account_id=owner.id, body="Scan payments", agent_id=agent_id
-            )
-            # The schedule reports in its conversation at the top of a room.
-            conversation.kind, conversation.title = ConversationKind.SCHEDULE, "#eng"
-            conversation.source, conversation.thread_id = "slack", "C1"
             schedule = await Schedule.create(
                 druks_db,
                 account=owner,
-                conversation_id=conversation.id,
+                agent_id=agent_id,
+                source="slack",
+                room_id="C1",
                 tool="field_notes_jot_note",
                 arguments={"body": "Scan payments"},
                 for_each=[{"body": "Contoso"}],
@@ -470,6 +463,9 @@ async def test_an_agent_lists_the_schedules_set_in_its_conversations(
                 tool_names=["field_notes_jot_note"],
             )
             schedules.append(schedule)
+        monkeypatch.setattr(
+            SlackChannel, "list_channel_names", AsyncMock(return_value={"C1": "eng"})
+        )
         monkeypatch.setattr(
             "dbos.DBOS.list_schedules_async",
             AsyncMock(

@@ -75,6 +75,7 @@ from druks.chat.service import (
     report_result,
     report_resume,
     report_wait,
+    start_workflow_conversation,
 )
 from druks.db import db_session
 from druks.durable.activity import set_run_phase
@@ -295,6 +296,7 @@ _hooked_workspace: ContextVar[Workspace | None] = ContextVar("_hooked_workspace"
 # A body parameter must not use these reserved names.
 _ACCOUNT_INPUT_KEY = "__account_id__"
 _CONVERSATION_INPUT_KEY = "__conversation_id__"
+_SCHEDULE_INPUT_KEY = "__schedule_id__"
 _UNATTENDED_INPUT_KEY = "__unattended__"
 # The name of the sandbox that a ``uses`` step gives the run that it starts. Without it,
 # the agents of that run cannot find the box of the run that called it.
@@ -1254,7 +1256,12 @@ async def _execute_run(
             kind=kind,
             account_id=account_id,
             conversation_id=workflow.conversation_id,
+            schedule_id=workflow._schedule_id,
         )
+        run = await session.get(Run, workflow_id)
+        if run.schedule_id:
+            await session.refresh(run, ["schedule"])
+            workflow._has_room = bool(run.schedule and run.schedule.room_id)
 
     async def record_failed(error: BaseException, code: str) -> None:
         # DBOS records no exception on the workflow's span.
@@ -1262,6 +1269,8 @@ async def _execute_run(
         span.record_exception(error)
         if code:
             span.set_attribute("druks.failure_code", code)
+        if workflow._has_room and not workflow.conversation_id:
+            await workflow.open_conversation(outcome="failed")
         await _record_failure(
             workflow_id,
             subject=subject,
@@ -1272,6 +1281,8 @@ async def _execute_run(
 
     await _emit_run_event(workflow_id, RunState.RUNNING, subject=subject)
     try:
+        if workflow._has_room and workflow._always_reports:
+            await workflow.open_conversation()
         result = await body()
     except (
         dbos_error.DBOSAwaitedWorkflowCancelledError,
@@ -1417,6 +1428,9 @@ class Workflow:
     # subject did not fail too. The loader sets it for a watcher, whose cron would
     # otherwise tell each failed tick of a service that is down.
     _tells_a_failure_once: ClassVar[bool] = False
+    # Every run of the workflow has something to tell, so a run for a room has its
+    # conversation before its body. A task can end with nothing to say.
+    _always_reports: ClassVar[bool] = True
     # The fingerprint of the declaration of a workflow of a file, which start() stamps on
     # each run. At start-up, Druks cancels a live run whose fingerprint is no longer that
     # of the loaded file, before DBOS can replay it. The loader sets it.
@@ -1543,6 +1557,10 @@ class Workflow:
         # The chat conversation of the run: the one whose tool call started the run, or
         # the one that Druks made for a run that no chat started.
         self.conversation_id: str | None = None
+        # The schedule whose call started the run.
+        self._schedule_id: str | None = None
+        # True for a run that a schedule for a room started. Druks makes its conversation.
+        self._has_room = False
         # True for a run that a ``uses`` step started. Its caller takes its outputs.
         self._is_called = False
         # The name of the sandbox that the agents of this run share with the runs that
@@ -1557,6 +1575,26 @@ class Workflow:
         # The run's rig, once a call of this process used it. A replay holds none and never
         # releases a rig that a later call of the run made.
         self._rig: AgentRig | None = None
+
+    async def open_conversation(
+        self,
+        *,
+        agent_id: str | None = None,
+        facts: dict[str, str] | None = None,
+        outcome: str = "",
+    ) -> None:
+        """Make the conversation of a run that no chat started, with a card as its first
+        message. The card names the workflow and what the run is about, with ``facts`` and
+        ``outcome`` under it. ``agent_id`` is the agent of a workflow of a file. The call is
+        a checkpoint, so a replay and a retry get the same conversation."""
+        self.conversation_id = await DBOS.run_step_async(
+            StepOptions(name="chat.start_workflow_conversation"),
+            start_workflow_conversation,
+            self.workflow_id,
+            agent_id,
+            facts or {},
+            outcome=outcome,
+        )
 
     async def announce(self, topic: str, **facts) -> None:
         """Record a domain fact, then notify subscribers in a separate checkpoint. A fact
@@ -2472,6 +2510,9 @@ class Workflow:
                         "This agent was deleted. Start a new chat with another agent."
                     )
                 arguments[_CONVERSATION_INPUT_KEY] = conversation_id
+            if schedule_id := current_schedule_id.get():
+                # A retry is a DBOS fork. It copies the input, so it starts with its schedule.
+                arguments[_SCHEDULE_INPUT_KEY] = schedule_id
             if is_called:
                 arguments[CALLED_INPUT_KEY] = True
             starter = current_workflow.get(None)
@@ -2733,6 +2774,7 @@ def _bind_instance(
     instance._shared_sandbox = input_.pop(_SHARED_SANDBOX_INPUT_KEY, None)
     instance._is_unattended = input_.pop(_UNATTENDED_INPUT_KEY, False)
     instance.conversation_id = input_.pop(_CONVERSATION_INPUT_KEY, None)
+    instance._schedule_id = input_.pop(_SCHEDULE_INPUT_KEY, None)
     # The body's input validates again from its wire dict. A cron fires with no input. A
     # scheduled workflow must then give every parameter a default. Druks also sets the
     # validated input on the instance, for templates and derived properties.

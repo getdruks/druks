@@ -2950,6 +2950,7 @@ async def _make_schedule(runtime, *, agent_id: str | None = None) -> Schedule:
         schedule = await Schedule.create(
             session,
             account=account,
+            agent_id=agent_id,
             conversation_id=conversation.id,
             tool="field_notes_scan",
             arguments={"repo": "payments"},
@@ -3015,6 +3016,7 @@ async def test_a_schedule_needs_a_known_tool_and_a_five_field_cron_that_comes_du
         await Schedule.create(
             SimpleNamespace(),
             account=Account(username="ana"),
+            agent_id=None,
             conversation_id="c",
             tool=tool,
             arguments={},

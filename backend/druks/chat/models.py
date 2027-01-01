@@ -18,6 +18,7 @@ from sqlalchemy.orm import (
     QueryableAttribute,
     aliased,
     column_property,
+    lazyload,
     load_only,
     mapped_column,
     relationship,
@@ -59,6 +60,7 @@ from .constants import (
     ONBOARDING_STEPS,
     ONBOARDING_TITLE,
     SENT_PIECES_SECONDS,
+    SESSION_FILE_DAYS,
     SHOWN_PAGE_ADDRESS,
     TEAMMATE_ONBOARDING_STEPS,
     TEAMMATE_WELCOME_MESSAGE,
@@ -457,6 +459,13 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     __table_args__ = (
         Index("chat_conversations_account_idx", "account_id", "created_at"),
         Index(
+            "chat_conversations_listed_idx",
+            "account_id",
+            postgresql_where=text(
+                "deleted_at IS NULL AND (kind <> 'workflow' OR written_at IS NOT NULL)"
+            ),
+        ),
+        Index(
             "chat_conversations_session_file_idx",
             "session_file",
             postgresql_where=text("session_file IS NOT NULL"),
@@ -509,6 +518,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     kind: Mapped[str] = mapped_column(
         default=ConversationKind.DEFAULT, server_default=text("'default'")
     )
+    written_at: Mapped[datetime | None]
     session_file: Mapped[File | None] = FileField()
     # The saved agent that answers instead of the Bot.
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
@@ -646,11 +656,16 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         )
 
     @classmethod
-    async def get_locked(cls, session: AsyncSession, conversation_id: str) -> "Conversation":
-        """The conversation, read again under a share lock. A delete waits for the lock, so
+    async def get_locked(
+        cls, session: AsyncSession, conversation_id: str, *, for_update: bool = False
+    ) -> "Conversation":
+        """The conversation, read again under a lock. A delete waits for the lock, so
         what the caller writes for an active conversation commits before the delete."""
         return await session.get_one(
-            cls, conversation_id, with_for_update={"read": True, "of": cls}, populate_existing=True
+            cls,
+            conversation_id,
+            with_for_update={"read": not for_update, "of": cls},
+            populate_existing=True,
         )
 
     @classmethod
@@ -855,8 +870,8 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     ) -> "Agent | None":
         """The agent that owns a thread on a channel's connection: the agent of the
         conversation that a person last wrote in there, on the channel. In a thread where
-        no person wrote to an agent, the agent whose message starts the thread, such as a
-        schedule's post at the top of a room. A conversation with the Bot owns nothing."""
+        no person wrote to an agent, the agent whose message starts the thread, such as
+        the card of a run in a room. A conversation with the Bot owns nothing."""
         from druks.agents.models import Agent  # noqa: PLC0415
 
         owners = (
@@ -977,7 +992,12 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         """A message in the conversation. The person's message starts in ``state``:
         pending, or deferred when it waits for a turn that another message starts.
         ``shown_page`` is the address of an app page."""
-        if not (await Conversation.get_locked(session, self.id)).is_active:
+        # Two first messages cannot both upgrade a share lock to write the timestamp.
+        is_from_person = role == MessageRole.USER and not is_internal
+        conversation = await Conversation.get_locked(
+            session, self.id, for_update=is_from_person and not self.written_at
+        )
+        if not conversation.is_active:
             raise PermissionDenied("This agent was deleted. Start a new chat with another agent.")
         if shown_page and not SHOWN_PAGE_ADDRESS.fullmatch(shown_page):
             raise ValueError(
@@ -1001,8 +1021,11 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             source_id=source_id,
             file=file,
             transcript=transcript,
+            created_at=Base.utc_now(),
         )
         session.add(message)
+        if is_from_person and not self.written_at:
+            self.written_at = message.created_at
         # The message box of Set up Druks opens only when a model runs the person's chats,
         # and Druks writes the model message then. So either message ends the step that
         # Set up Druks requires.
@@ -1112,6 +1135,12 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         cls, session: AsyncSession, account_id: str, agent_id: str
     ) -> list[dict]:
         """The chats of this person with the agent, newest first, each with the last reply."""
+        # The durable models load the chat package before Run exists.
+        from druks.durable.models import Run  # noqa: PLC0415
+
+        scheduled_run = select(Run.id).where(
+            Run.conversation_id == cls.id, Run.schedule_id.is_not(None)
+        )
         current_id = (
             cls.current_for_agent(account_id, agent_id)
             .with_only_columns(cls.id)
@@ -1146,7 +1175,12 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
                 cls.account_id == account_id,
                 cls.agent_id == agent_id,
                 cls.is_active,
-                cls.kind.not_in([ConversationKind.SCHEDULE, ConversationKind.PREVIEW]),
+                cls.kind != ConversationKind.PREVIEW,
+                sqlalchemy.or_(
+                    cls.kind != ConversationKind.WORKFLOW,
+                    cls.written_at.is_not(None),
+                    ~scheduled_run.exists(),
+                ),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
         )
@@ -1156,11 +1190,8 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     async def list_for_account(
         cls, session: AsyncSession, account: Account
     ) -> list["Conversation"]:
-        own_message = select(Message.id).where(
-            Message.conversation_id == cls.id,
-            Message.role == MessageRole.USER,
-            Message.is_internal.is_(False),
-        )
+        # A generic Postgres plan needs the literal to match chat_conversations_listed_idx.
+        workflow_kind = sqlalchemy.literal(ConversationKind.WORKFLOW, literal_execute=True)
         return list(
             await session.scalars(
                 select(cls)
@@ -1169,7 +1200,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
                     cls.is_active,
                     cls.in_current_scope(),
                     cls.kind != ConversationKind.PREVIEW,
-                    sqlalchemy.or_(cls.kind != ConversationKind.WORKFLOW, own_message.exists()),
+                    sqlalchemy.or_(cls.kind != workflow_kind, cls.written_at.is_not(None)),
                 )
                 .order_by(cls.last_message_at.desc(), cls.id.desc())
             )
@@ -1437,6 +1468,30 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             previous_file = await session.get(FileRecord, self.session_file.id)
             previous_file.deleted_at = Base.utc_now()
         self.session_file = file
+
+    @classmethod
+    async def release_idle_sessions(cls, session: AsyncSession) -> int:
+        """Release the session files of idle workflow chats that nobody wrote in."""
+        now = Base.utc_now()
+        idle = await session.execute(
+            select(cls, FileRecord)
+            .join(FileRecord, FileRecord.id == cls.session_file)
+            .options(lazyload("*"), load_only(cls.id), load_only(FileRecord.id))
+            .where(
+                cls.is_active,
+                cls.kind == ConversationKind.WORKFLOW,
+                cls.written_at.is_(None),
+                cls.last_message_at < now - timedelta(days=SESSION_FILE_DAYS),
+            )
+            .with_for_update(of=cls, skip_locked=True)
+        )
+        released = 0
+        for conversation, archive in idle:
+            archive.deleted_at = now
+            conversation.session_file = None
+            released += 1
+        await session.flush()
+        return released
 
 
 Conversation.cost_usd = column_property(

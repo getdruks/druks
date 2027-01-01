@@ -178,7 +178,7 @@ describe('AgentPage', () => {
   it('keeps waiting work separate and loads results only when the row opens', async () => {
     const old = { ...run('old'), state: 'parked' as const, inputRequest: { presentation: 'in_app' as const, label: 'Open a fix?' } }
     vi.mocked(api.agentWaiting).mockResolvedValue([old])
-    const result = { runId: 'latest', state: 'finished' as const, text: 'No changes', createdAt: old.createdAt }
+    const result = { runId: 'latest', conversationId: null, threadUrl: null, state: 'finished' as const, text: 'No changes', createdAt: old.createdAt }
     vi.mocked(api.agentSchedules).mockResolvedValue([{ ...schedule, results: [result] }])
     const history = vi.spyOn(api, 'scheduleRuns').mockResolvedValueOnce({ runs: [result], nextCursor: 'before' })
       .mockResolvedValue({ runs: [{ ...result, runId: 'earlier', text: 'One change' }], nextCursor: null })
@@ -192,13 +192,37 @@ describe('AgentPage', () => {
     expect(screen.queryByRole('button', { name: 'Add another' })).toBeNull()
   })
 
+  it('links the latest result and each earlier run to their own chat and Slack thread', async () => {
+    const latest = {
+      runId: 'latest', state: 'finished' as const, text: 'No changes', createdAt: '2026-07-02T08:00:00Z',
+      conversationId: 'new-chat', threadUrl: 'https://slack.com/archives/C1/p17125?cid=C1&thread_ts=1712.5',
+    }
+    const earlier = {
+      ...latest, runId: 'earlier', text: 'One change', createdAt: '2026-07-01T08:00:00Z',
+      conversationId: 'old-chat', threadUrl: 'https://slack.com/archives/C1/p15125?cid=C1&thread_ts=1512.5',
+    }
+    vi.mocked(api.agentSchedules).mockResolvedValue([{ ...schedule, conversationId: null, results: [latest] }])
+    vi.spyOn(api, 'scheduleRuns').mockResolvedValue({ runs: [latest, earlier], nextCursor: null })
+    mount()
+    expect((await screen.findByRole('link', { name: 'Open chat' })).getAttribute('href')).toBe('/chat/new-chat')
+    const slack = screen.getByRole('link', { name: 'Open in Slack' })
+    expect(slack.getAttribute('href')).toBe(latest.threadUrl)
+    expect(slack.getAttribute('target')).toBe('_blank')
+    fireEvent.click(screen.getByRole('button', { name: /No changes/ }))
+    const row = within((await screen.findByText('One change')).closest('li')!)
+    expect(row.getByRole('link', { name: 'Open chat' }).getAttribute('href')).toBe('/chat/old-chat')
+    expect(row.getByRole('link', { name: 'Open in Slack' }).getAttribute('href')).toBe(earlier.threadUrl)
+  })
+
   it('says that a call with a result and no run started no run', async () => {
-    const result = { runId: null, state: 'finished' as const, text: null, createdAt: '2026-07-01T08:00:00Z' }
+    const result = { runId: null, conversationId: null, threadUrl: null, state: 'finished' as const, text: null, createdAt: '2026-07-01T08:00:00Z' }
     vi.mocked(api.agentSchedules).mockResolvedValue([{ ...schedule, results: [result] }])
     vi.spyOn(api, 'scheduleRuns').mockResolvedValue({ runs: [], nextCursor: null })
     mount(member)
     fireEvent.click(await screen.findByRole('button', { name: /Finished/ }))
     expect(await screen.findByText('This call started no run.')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Open chat' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Open in Slack' })).toBeNull()
   })
 
   it('adds an item in place and keeps the other items', async () => {

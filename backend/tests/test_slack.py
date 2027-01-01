@@ -804,11 +804,13 @@ async def test_a_tagged_command_gets_a_reply_in_the_thread_without_an_agent_turn
     else:
         run_tool.assert_awaited_once_with(
             druks_db,
-            conversation,
+            conversation.account_id,
             "software_factory_review",
             {"repo": "acme/api", "prNumber": "12"},
+            scoped_to=conversation.scoped_to,
             allowed_tools=Toolkit.ALL,
             key_name=CHAT_KEY_NAME,
+            conversation_id=conversation.id,
         )
         [note] = notes
         assert note.is_internal and note.state == MessageState.DEFERRED
@@ -1002,9 +1004,8 @@ async def test_an_agents_late_reply_does_not_take_the_thread_back(card, druks_db
     ]
 
 
-async def test_an_agents_post_at_the_top_of_a_room_owns_its_thread(
-    card, druks_db, slack, delivery, monkeypatch
-):
+async def test_an_agents_post_at_the_top_of_a_room_owns_its_thread(druks_db, slack, delivery):
+    card = await install_slack(druks_db, scopes=("chat:write", "chat:write.customize"))
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     ben = await Account.get_or_create(druks_db, "ben@example.com")
     await link_person(druks_db, ana)
@@ -1013,16 +1014,17 @@ async def test_an_agents_post_at_the_top_of_a_room_owns_its_thread(
     designer = await create_agent(druks_db, ana, "Designer")
     helper = await create_agent(druks_db, ana, "Helper")
     bind_ambient_session(druks_db)
-    member_rooms(monkeypatch, {"": [ENG], ANA: [ENG]})
-    # The post goes out as a schedule's report does, at the top of the room.
-    reports = await SlackChannel.create_room_conversation(
-        druks_db, account_id=ana.id, agent_id=scout.id, room="#eng"
-    )
+    reports = await Conversation.create(druks_db, account_id=ana.id, agent_id=scout.id)
+    reports.kind = ConversationKind.WORKFLOW
     post = await reports.create_message(druks_db, "Three merges.", role=MessageRole.ASSISTANT)
-    await SlackChannel.send_reply(druks_db, reports, post)
+    await SlackChannel.start_workflow_thread(druks_db, reports, post, room_id="C1")
+    await druks_db.commit()
+    posts = [(sent["channel"], sent.get("thread_ts"), sent.get("username")) for _, sent in slack]
+    assert posts == [("C1", None, "Scout")]
     room, _, ts = post.source_id.partition(":")
     await bind_channel(druks_db, helper, room)
 
+    await receive(room_event(channel=room, text="Thanks", ts="19.0", thread_ts=ts))
     await receive(room_event(channel=room, text=f"<@{BOT}> which merges?", ts="20.0", thread_ts=ts))
     await receive(
         room_event(
@@ -1046,7 +1048,7 @@ async def test_an_agents_post_at_the_top_of_a_room_owns_its_thread(
         (chat.user_id, chat.agent_id): [message.body for message in chat.messages]
         for chat in in_thread
     } == {
-        (ANA, scout.id): ["which merges?"],
+        (ANA, scout.id): ["Three merges.", "which merges?"],
         ("U200", designer.id): ["Designer chart them"],
         (ANA, designer.id): ["by whom?"],
     }
@@ -1228,8 +1230,8 @@ async def test_slack_instructions_follow_the_agent_outside_its_room_only_in_slac
 
     _, slack_prompt, _ = await service.get_agent(druks_db, thread)
     _, web_prompt, _ = await service.get_agent(druks_db, web)
-    thread.kind = ConversationKind.SCHEDULE
-    _, schedule_prompt, _ = await service.get_agent(druks_db, thread)
+    thread.kind = ConversationKind.WORKFLOW
+    _, workflow_prompt, _ = await service.get_agent(druks_db, thread)
 
     assert (
         f"{agent.prompt}\n\nOn this channel, also follow these instructions:\nLink the thread."
@@ -1237,7 +1239,7 @@ async def test_slack_instructions_follow_the_agent_outside_its_room_only_in_slac
     )
     assert "Ask for a name." not in slack_prompt
     assert "Link the thread." not in web_prompt
-    assert "Link the thread." not in schedule_prompt
+    assert "Link the thread." not in workflow_prompt
 
 
 async def test_a_channel_without_its_agent_returns_to_normal_chat(card, druks_db, slack, delivery):
@@ -1733,7 +1735,6 @@ async def test_chat_read_thread_reads_the_callers_own_conversation(
     thread_reads(monkeypatch, [{"ts": "10.0", "user": ANA, "text": "hi"}])
     conversation = await thread_conversation(druks_db, card, ana)
     direct = await thread_conversation(druks_db, card, ana, thread_id="")
-    room = await thread_conversation(druks_db, card, ana, thread_id="C1")
     web = await Conversation.create(druks_db, account_id=ana.id, body="hi")
     _, token = await PersonalAccessToken.create(druks_db, account_id=ana.id, name="chat")
     await druks_db.commit()
@@ -1745,16 +1746,9 @@ async def test_chat_read_thread_reads_the_callers_own_conversation(
             "/thread", headers={**headers, CONVERSATION_HEADER: conversation.id}
         )
         no_thread = await client.get("/thread", headers={**headers, CONVERSATION_HEADER: direct.id})
-        room_top = await client.get("/thread", headers={**headers, CONVERSATION_HEADER: room.id})
         no_channel = await client.get("/thread", headers={**headers, CONVERSATION_HEADER: web.id})
 
-    statuses = (
-        outside.status_code,
-        no_thread.status_code,
-        room_top.status_code,
-        no_channel.status_code,
-    )
-    assert statuses == (409, 409, 409, 409)
+    assert (outside.status_code, no_thread.status_code, no_channel.status_code) == (409, 409, 409)
     assert [(message["ts"], message["is_from_user"]) for message in thread.json()] == [
         ("10.0", True)
     ]
@@ -1938,8 +1932,8 @@ def member_rooms(monkeypatch, rooms: dict) -> None:
 
 
 @pytest.mark.usefixtures("tmp_data_dir")
-async def test_a_schedule_with_a_room_reports_in_the_rooms_internal_conversation(
-    druks_db, tmp_path, slack, monkeypatch
+async def test_a_schedule_accepts_a_slack_channel_name_mention_or_id(
+    card, druks_db, tmp_path, slack, monkeypatch
 ):
     apply_schedule = AsyncMock()
     monkeypatch.setattr("druks.schedules.service.apply_schedule", apply_schedule)
@@ -1953,7 +1947,6 @@ async def test_a_schedule_with_a_room_reports_in_the_rooms_internal_conversation
         ),
     )
     member_rooms(monkeypatch, {"": [ENG], ANA: [ENG]})
-    card = await install_slack(druks_db, scopes=("chat:write", "chat:write.customize"))
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     await link_person(druks_db, ana)
     agent = await create_agent(druks_db, ana, "Scout")
@@ -1989,32 +1982,17 @@ async def test_a_schedule_with_a_room_reports_in_the_rooms_internal_conversation
             headers=session_headers,
         )
         listed = await client.get("/api/chat/conversations", headers=headers)
-        written = await client.post(
-            f"/api/chat/conversations/{made.json()['conversationId']}/messages",
-            json={"body": "What did you post?"},
-            headers=headers,
-        )
-    room = await druks_db.get(Conversation, made.json()["conversationId"])
-    reply = await room.create_message(druks_db, "Three merges.", role=MessageRole.ASSISTANT)
-    await SlackChannel.send_reply(druks_db, room, reply)
 
-    assert (made.status_code, again.json()["conversationId"]) == (201, room.id)
+    assert (made.status_code, again.status_code, on_page.status_code) == (201, 201, 201)
+    assert made.json()["conversationId"] is None and again.json()["conversationId"] is None
     assert in_chat.json()["conversationId"] == chat.id
-    assert on_page.status_code == 201
-    assert apply_schedule.await_args.args[0].conversation_id == room.id
-    assert (room.title, room.thread_id, room.agent_id, room.kind) == (
-        "#eng",
-        "C1",
-        agent.id,
-        ConversationKind.SCHEDULE,
-    )
-    assert {each["id"]: each["kind"] for each in listed.json()} == {
-        room.id: "schedule",
-        chat.id: "default",
-    }
-    assert written.status_code == 409
-    posts = [(sent["channel"], sent.get("thread_ts"), sent.get("username")) for _, sent in slack]
-    assert posts == [("C1", None, "Scout")]
+    schedules = {call.args[0].id: call.args[0] for call in apply_schedule.await_args_list}
+    for response in (made, again, on_page):
+        schedule = schedules[response.json()["id"]]
+        assert (schedule.source, schedule.room_id, schedule.agent_id) == ("slack", "C1", agent.id)
+        assert schedule.conversation_id is None
+    assert [each["id"] for each in listed.json()] == [chat.id]
+    assert not slack
 
 
 async def test_a_schedule_takes_only_a_room_that_the_bot_and_its_owner_are_in(
@@ -2061,19 +2039,17 @@ async def test_a_schedule_takes_only_a_room_that_the_bot_and_its_owner_are_in(
     assert await Conversation.list_for_connection(druks_db, card.id) == []
 
 
-async def test_at_the_top_of_a_room_the_agent_learns_that_everyone_reads_its_reply(card, druks_db):
+async def test_the_prompt_names_the_person_to_mention_in_the_thread_of_a_run(card, druks_db):
     ana = await Account.get_or_create(druks_db, "ana@example.com")
-    room = await thread_conversation(druks_db, card, ana, thread_id="C1")
-    thread = await thread_conversation(druks_db, card, ana, thread_id="C1:10.0")
-    await druks_db.refresh(room, ["account"])
+    thread = await thread_conversation(druks_db, card, ana)
     await druks_db.refresh(thread, ["account"])
 
-    _, room_prompt, _ = await service.get_agent(druks_db, room)
     _, thread_prompt, _ = await service.get_agent(druks_db, thread)
+    thread.kind = ConversationKind.WORKFLOW
+    _, prompt, _ = await service.get_agent(druks_db, thread)
 
-    assert "This conversation is the top of a room." in room_prompt
-    assert "This is a thread in a room." not in room_prompt
-    assert "This conversation is the top of a room." not in thread_prompt
+    assert f"<@{ANA}>" not in thread_prompt
+    assert f"person for something with <@{ANA}>." in prompt
 
 
 async def test_the_client_lists_the_channels_of_a_slack_user(monkeypatch):

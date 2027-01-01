@@ -442,9 +442,9 @@ async def create_agent_schedule(
 ) -> dict[str, str]:
     agent = await Agent.get_for_account(session, agent_id, account)
     if room:
-        conversation = await schedule_service.get_room_channel().create_room_conversation(
-            session, account_id=account.id, agent_id=agent.id, room=room
-        )
+        channel = schedule_service.get_room_channel()
+        found_room = await channel.check_room(session, account_id=account.id, room=room)
+        destination = {"source": channel.name, "room_id": found_room["id"]}
     else:
         conversation = await session.scalar(Conversation.current_for_agent(account.id, agent.id))
         if not conversation:
@@ -452,10 +452,12 @@ async def create_agent_schedule(
                 session, account_id=account.id, agent_id=agent.id
             )
             conversation.title = f"Schedule reports from {agent.name}"
+        destination = {"conversation_id": conversation.id}
     schedule = await Schedule.create(
         session,
         account=account,
-        conversation_id=conversation.id,
+        agent_id=agent.id,
+        **destination,
         tool=TASK_TOOL,
         arguments={"task": task},
         for_each=[{"item": item} for item in for_each],
@@ -487,7 +489,7 @@ async def list_agent_schedules(
         if schedule.tool in usable_tools
     ]
     states = await Schedule.list_enabled(schedules)
-    rooms = await Channel.list_room_names([schedule.conversation for schedule in schedules])
+    rooms = await schedule_service.list_room_names(schedules)
     readable_schedules = [
         schedule for schedule in schedules if schedule_service.can_read_calls(schedule, account)
     ]
@@ -509,7 +511,7 @@ async def list_agent_schedules(
                 "results": latest_results.get(schedule.id, []),
                 "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
                 "is_enabled": states[schedule.schedule_name],
-                "room": rooms.get(schedule.conversation_id),
+                "room": rooms.get(schedule.id),
             }
         )
     return rows

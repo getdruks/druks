@@ -4,7 +4,6 @@ from typing import ClassVar
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
-from druks.chat.enums import ConversationKind
 from druks.chat.exceptions import ChannelHasNoThreadsError, ChannelStartsNoConversationsError
 from druks.chat.models import Conversation, Message
 from druks.notifications.models import Notification
@@ -39,7 +38,7 @@ class Channel:
     has_account_notifications: ClassVar[bool] = False
     # Whether the channel shows a run's status in one message, which it edits as the run moves.
     has_editable_status: ClassVar[bool] = False
-    # Whether the channel sends messages at the top of a room, in a conversation there.
+    # Whether a schedule can report in a room on this channel.
     has_room_messaging: ClassVar[bool] = False
     # The reaction that acknowledges a person's message, as the channel names it.
     reaction_ack: ClassVar[str]
@@ -60,8 +59,19 @@ class Channel:
         return {}
 
     @classmethod
+    def get_thread_url(cls, conversation: Conversation) -> str | None:
+        """The address where a person opens the thread of the conversation on this channel.
+        A conversation with no thread there has none."""
+        return
+
+    @classmethod
     async def list_conversation_rooms(cls, conversations: list[Conversation]) -> dict[str, str]:
         """Room names by conversation id. Direct conversations have no room."""
+        return {}
+
+    @classmethod
+    async def list_channel_names(cls) -> dict[str, str]:
+        """Room names by room id."""
         return {}
 
     @staticmethod
@@ -74,19 +84,6 @@ class Channel:
                 for conversation in conversations
                 if conversation.source == channel.name
             ]
-            if channel.has_room_messaging:
-                names.update(
-                    {
-                        conversation.id: conversation.title
-                        for conversation in found_conversations
-                        if conversation.kind == ConversationKind.SCHEDULE
-                    }
-                )
-                found_conversations = [
-                    conversation
-                    for conversation in found_conversations
-                    if conversation.kind != ConversationKind.SCHEDULE
-                ]
             if found_conversations:
                 try:
                     names.update(await channel.list_conversation_rooms(found_conversations))
@@ -105,12 +102,17 @@ class Channel:
 
     @classmethod
     async def start_workflow_thread(
-        cls, session: AsyncSession, conversation: Conversation, message: Message
+        cls,
+        session: AsyncSession,
+        conversation: Conversation,
+        message: Message,
+        *,
+        room_id: str | None = None,
     ) -> None:
-        """Post ``message`` where the account of the web conversation gets its
-        notifications, and move the conversation to the thread under it. The person
-        needs no tag there. A person that the channel cannot reach keeps the web
-        conversation."""
+        """Posts ``message`` in the scheduled room and moves the conversation to the
+        thread under it. Without a room, it posts where the account gets notifications.
+        The person needs no tag there. A person that the channel cannot reach keeps the
+        web conversation."""
         raise NotImplementedError
 
     @classmethod
@@ -206,9 +208,6 @@ class Channel:
         raise NotImplementedError
 
     @classmethod
-    async def create_room_conversation(
-        cls, session: AsyncSession, *, account_id: str, agent_id: str | None, room: str
-    ) -> Conversation:
-        """The internal conversation at the top of a room on the channel, under the account
-        and with the agent. Each reply there is a new message in the room."""
+    async def check_room(cls, session: AsyncSession, *, account_id: str, room: str) -> dict:
+        """The id and name of a room that the bot and the account have both joined."""
         raise NotImplementedError

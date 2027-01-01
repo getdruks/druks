@@ -6,6 +6,7 @@ import pytest
 from conftest import CONFIG_PROBE
 from dbos._error import DBOSWorkflowCancelledError
 from druks.accounts.models import Account
+from druks.chat.models import Conversation
 from druks.db import db_session as ambient_session
 from druks.durable.dbos_state import workflow_status
 from druks.durable.enums import RunState
@@ -18,6 +19,7 @@ from druks.harnesses.exceptions import (
     HarnessOverloadedError,
     HarnessSandboxProvisioningError,
 )
+from druks.schedules.models import Schedule
 from druks.signals import subscribe
 from druks.testing import seed_run
 from druks.workflows import (
@@ -35,12 +37,14 @@ from sqlalchemy import select, update
 from uuid_utils import uuid7
 
 
-async def execute_run(*args):
+async def execute_run(workflow_id, *args):
     """Call ``_execute_run`` inside a workflow. ``_execute_run`` reads the conversation
     of the current workflow."""
-    token = current_workflow.set(Workflow())
+    workflow = Workflow()
+    workflow._workflow_id = workflow_id
+    token = current_workflow.set(workflow)
     try:
-        return await _execute_run(*args)
+        return await _execute_run(workflow_id, *args)
     finally:
         current_workflow.reset(token)
 
@@ -142,8 +146,8 @@ async def test_updated_at_folds_in_the_dbos_write(druks_db):
 def _inline_steps():
     # Run each durable step inline — these tests exercise _emit_run_event's step
     # split and _execute_run's exception routing, not DBOS's checkpointing.
-    async def run_inline(_options, fn, *args):
-        return await fn(*args)
+    async def run_inline(_options, fn, *args, **kwargs):
+        return await fn(*args, **kwargs)
 
     # A failed run with no chat queues its owner's notification.
     with (
@@ -215,6 +219,37 @@ async def test_lifecycle_subscribers_get_the_payload_before_dbos_commits(druks_d
     assert payload["subject"] == {"type": "work_item", "id": item.id}
     assert payload["result"] == {"status": "ok"}
     assert "run" not in payload and "kind" not in payload
+
+
+@pytest.mark.asyncio
+async def test_a_python_workflow_from_a_room_schedule_has_its_card_before_the_body(
+    druks_db, _inline_steps
+):
+    note, run = await _item_and_run(druks_db, "running")
+    schedule = await Schedule.create(
+        druks_db,
+        account=run.account,
+        agent_id=None,
+        source="slack",
+        room_id="C41",
+        tool=run.kind,
+        tool_names=[run.kind],
+        arguments={},
+        cron="0 9 * * *",
+    )
+    run.schedule_id = schedule.id
+    await druks_db.commit()
+
+    async def body():
+        await druks_db.refresh(run)
+        assert run.conversation_id == current_workflow.get().conversation_id
+        conversation = await druks_db.get(Conversation, run.conversation_id)
+        await druks_db.refresh(conversation, ["messages"])
+        (card,) = conversation.messages
+        assert run.label in card.body and note.key in card.body
+
+    with mock.patch("druks.workflows.DBOS.start_workflow_async"):
+        await execute_run(run.id, run.kind, note.identity, run.account_id, body)
 
 
 @pytest.mark.asyncio

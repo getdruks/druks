@@ -647,9 +647,7 @@ export function ConversationThread({ id, summary, onSnapshot, onPin, pinPending 
     {error && <div className="chat-error" role="alert">
       <p>{error}</p>
     </div>}
-    {conversation?.kind === 'schedule'
-      ? <p className="chat-notice">A schedule reports here. You cannot write in this chat.</p>
-      : <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
+    <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
       <div className="chat-composer-controls">
         <textarea
           ref={composer}
@@ -676,7 +674,7 @@ export function ConversationThread({ id, summary, onSnapshot, onPin, pinPending 
         {!id && !preview && apps.isSuccess && <p className="chat-apps">{apps.data.length} installed {apps.data.length === 1 ? 'app' : 'apps'}{apps.data.length > 0 && <> · {apps.data.map((app) => appLabel(app.name)).join(', ')}</>}</p>}
         <p id="chat-send-help">Enter to send · Shift + Enter for a new line</p>
       </div>
-    </form>}
+    </form>
   </section>
 }
 

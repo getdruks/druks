@@ -1,16 +1,18 @@
 import json
+from contextlib import suppress
 from datetime import datetime
 
 from dbos import DBOS, StepOptions, WorkflowSerializationFormat, WorkflowStatusString
-from sqlalchemy import Row
+from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import lazyload, load_only
 
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
 from druks.chat.constants import REFUSED_MESSAGE, SKIPPED_MESSAGE
-from druks.chat.enums import ConversationKind, MessageRole
+from druks.chat.enums import MessageRole
 from druks.chat.models import Conversation
 from druks.chat.workflows import RunTask
 from druks.durable.dbos_state import latest_invocations
@@ -19,10 +21,13 @@ from druks.durable.enums import RunState
 from druks.durable.models import Run
 from druks.manifests.spec import make_label
 from druks.manifests.workflow_pages import first_line, list_text_outputs
+from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import ToolCallRefused
 from druks.mcp.server import get_argument_text, list_argument_rows, run_tool
 from druks.models import snake_name
+from druks.notifications.outbox import notify_account
 from druks.registry import channel_registry, workflow_registry
+from druks.services.exceptions import ServiceNotConnectedError
 
 from . import constants
 from .exceptions import ScheduleSkipped
@@ -48,7 +53,7 @@ async def apply_schedule(schedule: Schedule) -> None:
 @DBOS.workflow(name=constants.RUN_SCHEDULE_WORKFLOW)
 async def run_schedule(scheduled_at: datetime, context: dict) -> None:
     """Make the schedule's tool calls at a due time, one for each item. When Druks skips a
-    call, the conversation hears why, and the due time fails after the last item."""
+    call, the owner hears why, and the due time fails after the last item."""
     schedule_id = context["schedule_id"]
     items = await DBOS.run_step_async(
         StepOptions(name=f"{constants.RUN_SCHEDULE_WORKFLOW}.items"), list_items, schedule_id
@@ -92,25 +97,31 @@ async def list_items(schedule_id: str) -> list[dict | None]:
 
 
 async def call_tool(schedule_id: str, item: dict | None = None) -> None:
-    """Call the schedule's tool for ``item``, as its conversation's agent calls it. Raises
+    """Call the schedule's tool for ``item`` as its agent. Raises
     ``ScheduleSkipped`` when the agent no longer answers the owner, or the tool refuses."""
     async with step_session() as session:
         schedule = await Schedule.get_or_none(session, schedule_id)
         if not schedule:
             return
-        conversation = schedule.conversation
         # The agent can change owner or turn private after the schedule was made.
-        if conversation.agent and not conversation.agent.is_visible_to(conversation.account):
-            owner = await session.get(Account, conversation.agent.owner_id)
+        if schedule.agent and not schedule.agent.is_visible_to(schedule.account):
+            owner = await session.get(Account, schedule.agent.owner_id)
             raise ScheduleSkipped(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
+        # Only an operator has a schedule for a room, and the key of an operator allows
+        # every tool.
+        allowed_tools = Toolkit.ALL
+        if schedule.conversation:
+            allowed_tools = chat_service.get_agent_tools(schedule.conversation)
         try:
             await run_tool(
                 session,
-                conversation,
+                schedule.account_id,
                 schedule.tool,
                 schedule.get_arguments(item),
-                allowed_tools=chat_service.get_agent_tools(conversation),
+                scoped_to=schedule.scoped_to,
+                allowed_tools=allowed_tools,
                 key_name=constants.SCHEDULE_KEY_NAME,
+                conversation_id=schedule.conversation_id,
                 schedule_id=schedule_id,
                 schedule_item=item,
             )
@@ -119,15 +130,23 @@ async def call_tool(schedule_id: str, item: dict | None = None) -> None:
 
 
 async def report_skip(schedule_id: str, reason: str) -> str | None:
-    """Tell the schedule's conversation why Druks skipped the call. Returns the
-    conversation to deliver. A schedule that a person stopped since gets no report. When
-    the agent no longer answers the owner, Druks says why itself and no turn runs."""
+    """Tell the owner why Druks skipped the call. Return the chat to deliver when the
+    agent can answer there. A stopped schedule gets no report."""
     async with step_session() as session:
         schedule = await Schedule.get_or_none(session, schedule_id)
         if not schedule:
             return
+        if schedule.room_id:
+            await notify_account(
+                session,
+                schedule.account_id,
+                reason="schedule.skipped",
+                body=REFUSED_MESSAGE.format(tool=schedule.tool, reason=reason),
+                path=f"/agents/{schedule.agent_id}" if schedule.agent_id else "/schedules",
+            )
+            return
         conversation = schedule.conversation
-        if conversation.agent and not conversation.agent.is_visible_to(conversation.account):
+        if schedule.agent and not schedule.agent.is_visible_to(schedule.account):
             notice = await conversation.create_message(
                 session,
                 REFUSED_MESSAGE.format(tool=schedule.tool, reason=reason),
@@ -144,9 +163,30 @@ async def report_skip(schedule_id: str, reason: str) -> str | None:
 
 
 def get_room_channel() -> type[Channel]:
-    """The channel where a schedule can report at the top of a room."""
+    """The channel where a schedule can report in a room."""
     (channel,) = [channel for channel in channel_registry.all() if channel.has_room_messaging]
     return channel
+
+
+async def list_room_names(schedules: list[Schedule]) -> dict[str, str]:
+    """The name of the room where each schedule reports, by the id of the schedule. A
+    schedule for a room shows the id of the room while its channel is not connected."""
+    chat_rooms = await Channel.list_room_names(
+        [schedule.conversation for schedule in schedules if schedule.conversation]
+    )
+    names = {
+        schedule.id: chat_rooms[schedule.conversation_id]
+        for schedule in schedules
+        if schedule.conversation_id in chat_rooms
+    }
+    room_schedules = [schedule for schedule in schedules if schedule.room_id]
+    if room_schedules:
+        rooms = {}
+        with suppress(ServiceNotConnectedError):
+            rooms = await get_room_channel().list_channel_names()
+        for schedule in room_schedules:
+            names[schedule.id] = f"#{rooms.get(schedule.room_id, schedule.room_id)}"
+    return names
 
 
 async def list_usable_tools(account: Account, tool_apps: dict[str, str]) -> set[str]:
@@ -201,15 +241,14 @@ def get_details(schedule: Schedule, account: Account, parameters: dict[str, dict
     return details
 
 
-def get_start_question(schedule: Schedule, destination: Conversation, *, title: str) -> str:
-    """What the person reads before the schedule starts. ``destination`` is where its runs
-    report."""
+def get_start_question(schedule: Schedule, *, title: str, room: str | None = None) -> str:
+    """What the person reads before the schedule starts."""
     rows = list_argument_rows(schedule.arguments)
     # The task says what its tool does.
     if schedule.tool != constants.TASK_TOOL:
         rows.insert(0, f"- Tool: {get_argument_text(schedule.tool)}")
-    if destination.kind == ConversationKind.SCHEDULE:
-        rows.append(f"- Reports in: {get_argument_text(destination.title)}")
+    if room:
+        rows.append(f"- Reports in: {get_argument_text(room)}")
     rows += [
         f"- Next time: {schedule.next_run_at:%A %d %B, %H:%M} ({schedule.account.local_timezone})",
         f"- Cron: `{schedule.cron}`",
@@ -231,17 +270,37 @@ def list_answer_names(kind: str) -> list[str]:
     return []
 
 
-async def add_result_texts(results: list[dict]) -> list[dict]:
-    """Each result with its run, if its call started one, and with the first line of the
-    answer or of the reason that there is none."""
+async def add_result_texts(
+    session: AsyncSession, account: Account, results: list[dict]
+) -> list[dict]:
+    """Each result with its run, the links the account can open, and the first line of
+    the answer or of the reason that there is none."""
     finished = [
         result["id"]
         for result in results
         if result["state"] == RunState.FINISHED and list_answer_names(result["kind"])
     ]
     outputs = await Run.list_outputs(finished) if finished else {}
+    conversation_ids = {row["conversation_id"] for row in results if row["conversation_id"]}
+    conversations = {}
+    if conversation_ids:
+        chats = await session.scalars(
+            select(Conversation)
+            .options(lazyload("*"), load_only(Conversation.source, Conversation.thread_id))
+            .where(
+                Conversation.id.in_(conversation_ids),
+                Conversation.is_active,
+                Conversation.is_visible_to(account),
+                Conversation.in_current_scope(),
+            )
+        )
+        conversations = {chat.id: chat for chat in chats}
     with_texts = []
     for result in results:
+        conversation = conversations.get(result["conversation_id"])
+        thread_url = None
+        if conversation and (channel := conversation.channel):
+            thread_url = channel.get_thread_url(conversation)
         text = None
         if result["state"] in (RunState.FAILED, RunState.ORPHANED, constants.SKIPPED_STATE):
             text = result["reason"]
@@ -253,6 +312,8 @@ async def add_result_texts(results: list[dict]) -> list[dict]:
             {
                 **result,
                 "run_id": result["id"] if result["kind"] else None,
+                "conversation_id": conversation.id if conversation else None,
+                "thread_url": thread_url,
                 "text": first_line(text) if text else None,
             }
         )
@@ -267,7 +328,7 @@ async def list_latest_item_results(
     has None."""
     latest: dict[str, dict[str, dict]] = {schedule.id: {} for schedule in schedules}
     for result in await add_result_texts(
-        await Schedule.list_latest_results(session, account, schedules)
+        session, account, await Schedule.list_latest_results(session, account, schedules)
     ):
         item = json.dumps(result["schedule_item"], sort_keys=True)
         latest[result["schedule_id"]][item] = result
@@ -304,4 +365,11 @@ def get_result_without_run(due_time: Row | None, results: dict[str, dict]) -> di
         state = RunState.FAILED
     else:
         return None
-    return {"run_id": None, "created_at": due_time.created_at, "state": state, "text": None}
+    return {
+        "run_id": None,
+        "conversation_id": None,
+        "thread_url": None,
+        "created_at": due_time.created_at,
+        "state": state,
+        "text": None,
+    }

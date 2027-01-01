@@ -3,7 +3,8 @@ of a run, ``<kind>.run.values``, reads the values that each step reads as ``work
 so a replay reads the same values. A run of a workflow with an ``agent`` then finds that
 saved agent in ``<kind>.run.agent``, so a replay and a retry keep the agent. When the
 workflow has outputs, and the run has no conversation and no caller, the body then starts
-a chat with the agent in ``chat.start_workflow_conversation``. Before each step and after
+a chat with the agent in ``chat.start_workflow_conversation``. A run that a schedule for a
+room started has its chat before the body. Before each step and after
 the last one, such a run shows its steps as its status in that chat, in a checkpoint
 ``report``. A run with a
 repository then reads the commit that it works at in ``<kind>.run.repository``, as
@@ -70,7 +71,6 @@ from druks.accounts.models import Account
 from druks.agents.constants import AGENT_EVENT
 from druks.agents.models import Agent
 from druks.apps import App
-from druks.chat.service import start_workflow_conversation
 from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, RunState
 from druks.durable.engine import autocommit_session, bound_session, step_session
@@ -543,7 +543,7 @@ def declare_steps(
         self.agent_id = None
         # Only the start of a run gives it a conversation, so a replay and a retry make
         # the same choice here.
-        has_status = False
+        has_status = self._has_room
         if workflow.agent:
             self.agent_id = await getattr(self, "run.agent")(values)
             # The page of an agent reads which workflows worked as the agent.
@@ -554,12 +554,8 @@ def declare_steps(
             # started has its conversation. The caller of a called run takes its outputs.
             if workflow.outputs and not self.conversation_id and not self._is_called:
                 has_status = True
-                self.conversation_id = await DBOS.run_step_async(
-                    StepOptions(name="chat.start_workflow_conversation"),
-                    start_workflow_conversation,
-                    self.workflow_id,
-                    self.agent_id,
-                    get_input_lines(workflow.inputs, values),
+                await self.open_conversation(
+                    agent_id=self.agent_id, facts=get_input_lines(workflow.inputs, values)
                 )
         pin = None
         if repository_field or repository_input:

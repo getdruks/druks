@@ -1,11 +1,13 @@
 import asyncio
+import itertools
 import os
 from contextlib import contextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import psycopg
 import pytest
-from conftest import FORM_TEXT, confirmed_start, install_service, set_endpoint
+from conftest import FORM_TEXT, Answer, confirmed_start, install_service, set_endpoint
 from dbos import DBOS
 from druks import registry, ui
 from druks.accounts.context import (
@@ -13,16 +15,20 @@ from druks.accounts.context import (
     current_schedule_id,
 )
 from druks.accounts.models import Account
+from druks.agents.models import Agent
 from druks.apps import App
 from druks.chat import service as chat_service
+from druks.chat.app import Chat
 from druks.chat.channels.slack import channel as slack_channel
 from druks.chat.channels.slack.constants import MARKDOWN_TEXT_LIMIT
 from druks.chat.channels.slack.delivery import get_blocks
 from druks.chat.constants import DELIVER_REPLY_WORKFLOW
-from druks.chat.enums import ConversationSource, MessageRole, MessageState
+from druks.chat.contracts import AnswerOutput
+from druks.chat.enums import ConversationKind, ConversationSource, MessageRole, MessageState
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation, Message
-from druks.database import configure_session, get_session
+from druks.chat.workflows import RunTask
+from druks.database import configure_session, get_session, session_scope
 from druks.db import db_session
 from druks.durable.constants import NOTIFICATIONS_QUEUE
 from druks.durable.engine import (
@@ -46,6 +52,8 @@ from druks.notifications.exceptions import (
 from druks.notifications.models import Notification
 from druks.notifications.outbox import send_notification
 from druks.notifications.services import respond_to_notification
+from druks.schedules.constants import TASK_TOOL
+from druks.schedules.models import Schedule
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services.slack import Slack
@@ -57,7 +65,7 @@ from druks.workflows import Gate, OperatorReply, Run, Workflow, YesNo
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 from slack_sdk.errors import SlackApiError
-from sqlalchemy import NullPool, create_engine, select, text
+from sqlalchemy import NullPool, create_engine, func, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 
@@ -258,6 +266,7 @@ async def runtime():
         yield SimpleNamespace(
             engine=engine,
             schema_engine=schema_engine,
+            slack_timestamps=itertools.count(1),
             InAppFlow=InAppFlow,
             ExternalFlow=ExternalFlow,
             SubjectlessFlow=SubjectlessFlow,
@@ -305,6 +314,7 @@ class _DeliverSpy:
         deep_link=None,
         outcome="",
         question_offset=None,
+        mention=None,
     ):
         self.calls.append(
             {
@@ -321,6 +331,7 @@ class _DeliverSpy:
                 "deep_link": deep_link,
                 "outcome": outcome,
                 "question_offset": question_offset,
+                "mention": mention,
             }
         )
         if self.hold and not message_ts:
@@ -940,10 +951,12 @@ async def test_a_failed_run_with_no_chat_tells_its_owner(runtime, deliver_spy):
 
 async def test_a_failed_run_a_chat_started_sends_no_notification(runtime, deliver_spy):
     async def create():
+        await _install_slack()
         account = await Account.get_default(db_session())
         conversation = Conversation(
             account_id=account.id,
             source=ConversationSource.SLACK,
+            connection=await Slack.get(),
             user_id="U1",
             thread_id="C9:1700000000.000200",
         )
@@ -960,10 +973,12 @@ async def test_a_failed_run_a_chat_started_sends_no_notification(runtime, delive
 
 async def test_a_failed_run_a_schedule_started_in_a_chat_tells_its_owner(runtime, deliver_spy):
     async def create():
+        await _install_slack()
         account = await Account.get_default(db_session())
         conversation = Conversation(
             account_id=account.id,
             source=ConversationSource.SLACK,
+            connection=await Slack.get(),
             user_id="U1",
             thread_id="C9:1700000000.000250",
         )
@@ -983,12 +998,226 @@ async def test_a_failed_run_a_schedule_started_in_a_chat_tells_its_owner(runtime
     assert (notification.account_id, notification.reason) == (run.account_id, "run.failed")
 
 
+@pytest.fixture
+def task_answer(monkeypatch):
+    answer = AnswerOutput(
+        answer="The team merged A and B.", summary="2 merges today.", is_done=True, has_report=True
+    )
+    run_task = AsyncMock(return_value=answer)
+    monkeypatch.setattr(Chat, "run_task", run_task)
+    return run_task
+
+
+@pytest.fixture
+def task_posts(runtime, monkeypatch):
+    """The Slack posts of a task whose chat agent repeats the report."""
+    posts = []
+    start = DBOS.start_workflow_async
+
+    async def answer(workflow, *args, **kwargs):
+        if workflow is not chat_service.deliver:
+            return await start(workflow, *args, **kwargs)
+        async with session_scope(runtime.engine) as session:
+            conversation = await session.get(Conversation, args[0])
+            message = await conversation.get_unanswered_message(session)
+            message.state = MessageState.REPLIED
+            reply = await conversation.create_message(
+                session, message.body, role=MessageRole.ASSISTANT, reply_to=message
+            )
+            await session.commit()
+            await chat_service.send_assistant_message(session, conversation, reply)
+
+    async def post(client, **message):
+        # The database keeps the source ids of earlier tests in this room.
+        posted = Answer(**message, ts=f"{next(runtime.slack_timestamps)}.0")
+        posts.append(posted)
+        return posted
+
+    monkeypatch.setattr(get_settings().urls, "endpoint", "https://druks.example")
+    monkeypatch.setattr(DBOS, "start_workflow_async", answer)
+    monkeypatch.setattr(SlackClient, "chat_postMessage", post)
+    return posts
+
+
+async def _start_room_task(runtime, name, *, as_bot=False):
+    async def create():
+        await _install_slack()
+        session = db_session()
+        account = await Account.get_or_create(session, f"{name}@example.com")
+        await VaultSecret.connect(
+            session,
+            Audience.service("slack"),
+            account_id=account.id,
+            refresh_token="",
+            scopes=["users:read"],
+            identity={"authority": "https://slack.com/T1", "subject": f"U-{name}"},
+        )
+        agent_id = None
+        if not as_bot:
+            agent = Agent(
+                name=name,
+                slug=name,
+                owner_id=account.id,
+                is_private=True,
+                description="Reports merges.",
+                instructions="Read the log.",
+                skills=[],
+                harness="claude",
+                model="anthropic/claude-opus-4-7",
+            )
+            session.add(agent)
+            await session.flush()
+            agent_id = agent.id
+        return await Schedule.create(
+            session,
+            account=account,
+            agent_id=agent_id,
+            source="slack",
+            room_id="C41",
+            tool=TASK_TOOL,
+            tool_names=[TASK_TOOL],
+            arguments={"task": "Check merges\nInclude the authors."},
+            cron="0 9 * * *",
+        )
+
+    schedule = await _seed(runtime, create)
+    token = current_schedule_id.set(schedule.id)
+    try:
+        run_id = await RunTask.start(
+            schedule.arguments, subject=None, account_id=schedule.account_id
+        )
+    finally:
+        current_schedule_id.reset(token)
+    run = await _wait_run(
+        runtime, run_id, lambda run: run.state in (RunState.FINISHED, RunState.FAILED)
+    )
+    return schedule, run
+
+
+async def test_a_task_from_a_room_schedule_posts_a_card_and_reports_under_it(
+    runtime, task_answer, task_posts
+):
+    schedule, run = await _start_room_task(runtime, "merges")
+
+    assert run.state == RunState.FINISHED
+    assert task_answer.await_args.kwargs["agent_id"] == schedule.agent_id
+    card, report = task_posts
+    assert (card["channel"], card["thread_ts"]) == ("C41", None)
+    assert card["text"] == (
+        "### Run task\n\nCheck merges Include the authors.\n\n2 merges today.\n\n"
+        f"[Open the run]({run.get_link()})"
+    )
+    assert (report["channel"], report["thread_ts"]) == ("C41", card["ts"])
+    assert "The team merged A and B." in report["text"]
+    async with get_session(runtime.engine) as session:
+        conversation = await session.get(Conversation, run.conversation_id)
+        assert conversation.thread_id == f"C41:{card['ts']}"
+        assert (conversation.kind, conversation.is_tag_required) == (
+            ConversationKind.WORKFLOW,
+            True,
+        )
+        assert (conversation.account_id, conversation.agent_id) == (
+            schedule.account_id,
+            schedule.agent_id,
+        )
+
+
+async def test_a_task_with_nothing_to_report_posts_nothing_and_makes_no_conversation(
+    runtime, task_answer, task_posts
+):
+    task_answer.return_value.has_report = False
+    count = select(func.count()).select_from(Conversation)
+    async with get_session(runtime.engine) as session:
+        before = await session.scalar(count)
+
+    _, run = await _start_room_task(runtime, "silent")
+
+    assert run.state == RunState.FINISHED
+    assert not task_posts and not run.conversation_id
+    async with get_session(runtime.engine) as session:
+        assert await session.scalar(count) == before
+
+
+async def test_a_failed_task_from_a_room_schedule_posts_a_card_that_says_failed(
+    runtime, task_answer, task_posts
+):
+    task_answer.return_value.is_done = False
+    task_answer.return_value.answer = "The log is missing."
+
+    _, run = await _start_room_task(runtime, "failure")
+
+    assert run.state == RunState.FAILED
+    notification = await _wait_notification(runtime, run.id, "delivered")
+    assert (notification.account_id, notification.reason) == (run.account_id, "run.failed")
+    card, failure = [post for post in task_posts if post["channel"] == "C41"]
+    assert card["text"].startswith("### Run task\n\nCheck merges Include the authors.\n\nfailed")
+    assert "The log is missing." in failure["text"]
+    assert (failure["channel"], failure["thread_ts"]) == ("C41", card["ts"])
+
+
+async def test_a_retry_of_a_task_with_no_conversation_opens_one_when_it_reports(
+    runtime, task_answer, task_posts
+):
+    task_answer.return_value.has_report = False
+    _, first = await _start_room_task(runtime, "quiet-retry")
+    assert not first.conversation_id
+
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, first.id)).retry()
+    retry = await _wait_run(runtime, retry_id, lambda run: run.state == RunState.FINISHED)
+
+    assert retry.conversation_id
+    card, report = task_posts
+    assert (card["channel"], report["thread_ts"]) == ("C41", card["ts"])
+
+
+async def test_a_retry_answers_in_the_thread_of_the_run_it_retries(
+    runtime, task_answer, task_posts, monkeypatch
+):
+    schedule, first = await _start_room_task(runtime, "retry")
+    fork = DBOS.fork_workflow_async
+
+    async def fork_and_wait(*args, **kwargs):
+        # The worker must see the schedule even if it runs before the fork returns.
+        handle = await fork(*args, **kwargs)
+        await asyncio.wait_for(handle.get_result(), timeout=15)
+        return handle
+
+    monkeypatch.setattr(DBOS, "fork_workflow_async", fork_and_wait)
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, first.id)).retry()
+    retry = await _run_snapshot(runtime, retry_id)
+
+    assert task_answer.await_count == 2
+    assert task_answer.await_args.kwargs["agent_id"] == schedule.agent_id
+    assert retry.schedule_id == schedule.id
+    assert retry.conversation_id == first.conversation_id
+    card, _, retry_post = task_posts
+    assert retry_post["thread_ts"] == card["ts"]
+
+
+async def test_a_task_from_a_room_schedule_of_the_bot_runs_and_reports_as_the_bot(
+    runtime, task_answer, task_posts
+):
+    _, run = await _start_room_task(runtime, "bot", as_bot=True)
+
+    assert task_answer.await_args.kwargs["agent_id"] is None
+    async with get_session(runtime.engine) as session:
+        conversation = await session.get(Conversation, run.conversation_id)
+        assert conversation.agent_id is None
+    card, report = task_posts
+    assert not card["username"] and not report["username"]
+    assert report["thread_ts"] == card["ts"]
+
+
 async def test_a_failed_run_whose_chat_was_deleted_tells_its_owner(runtime, deliver_spy):
     async def create():
+        await _install_slack()
         account = await Account.get_default(db_session())
         conversation = Conversation(
             account_id=account.id,
             source=ConversationSource.SLACK,
+            connection=await Slack.get(),
             user_id="U1",
             thread_id="C9:1700000000.000300",
         )
@@ -1142,6 +1371,7 @@ async def test_a_slack_chat_s_review_offers_its_buttons_in_its_thread(runtime, d
         conversation = Conversation(
             account_id=account.id,
             source=ConversationSource.SLACK,
+            connection=await Slack.get(),
             user_id="U1",
             thread_id="C9:1700000000.000100",
         )
@@ -1223,7 +1453,10 @@ async def test_a_review_asks_its_approver_and_only_their_answer_resumes_it(runti
         await approver.update_preferences(notification_channel_id="C-paulo")
         requester = await Account.get_default(db_session())
         conversation = Conversation(
-            account_id=requester.id, source=ConversationSource.SLACK, user_id="U1"
+            account_id=requester.id,
+            source=ConversationSource.SLACK,
+            connection=await Slack.get(),
+            user_id="U1",
         )
         db_session().add(conversation)
         await db_session().flush()
@@ -1273,6 +1506,7 @@ async def test_a_chat_of_the_approver_s_own_account_asks_in_the_chat(runtime, de
         conversation = Conversation(
             account_id=account.id,
             source=ConversationSource.SLACK,
+            connection=await Slack.get(),
             user_id="U1",
             thread_id="C9:1700000000.000900",
         )

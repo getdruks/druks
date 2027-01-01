@@ -212,6 +212,8 @@
 .agents-schedule-row:focus-visible, .agents-add-item:focus-visible { outline: 2px solid var(--druks-color-accent); outline-offset: -2px; }
 .agents-failure { color: var(--druks-color-status-danger); }
 .agents-no-run { color: var(--druks-color-text-tertiary); }
+.agents-result-links { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.agents-schedule-rows > li > .agents-result-links { padding: 0 14px 12px; }
 .agents-history { padding: 0 14px 6px; font-size: 13.5px; line-height: 1.45; }
 .agents-history ul { margin: 0; padding: 0; list-style: none; }
 .agents-history li { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 14px; align-items: baseline; padding: 8px 0; border-top: 1px solid var(--druks-color-border-default); overflow-wrap: anywhere; }

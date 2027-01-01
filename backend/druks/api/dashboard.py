@@ -16,7 +16,6 @@ from druks.api.schemas import (
     DashboardSchedules,
     ScheduledRun,
 )
-from druks.chat.channels.base import Channel
 from druks.chat.models import Reminder
 from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import trigger_schedule
@@ -24,7 +23,7 @@ from druks.durable.exceptions import ScheduleUnavailable
 from druks.registry import get_workflow, workflow_registry
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import ScheduleResponse
-from druks.schedules.service import get_details, list_latest_item_results
+from druks.schedules.service import get_details, list_latest_item_results, list_room_names
 from druks.settings import get_settings
 from druks.teams.dependencies import require_schedule_access
 
@@ -51,7 +50,7 @@ async def list_current_schedules(
         if workflow.every and not workflow.watcher
     ]
     schedules = await Schedule.list_for_account(session, account.id)
-    rooms = await Channel.list_room_names([schedule.conversation for schedule in schedules])
+    rooms = await list_room_names(schedules)
     states = await Schedule.list_enabled(schedules)
     latest_results = await list_latest_item_results(session, account, schedules)
     history = await session.execute(
@@ -87,11 +86,11 @@ async def list_current_schedules(
         schedules=[
             {
                 **ScheduleResponse.model_validate(schedule).model_dump(),
-                "agent": schedule.conversation.agent.name if schedule.conversation.agent else None,
-                "channel": schedule.conversation.channel_title,
+                "agent": schedule.agent.name if schedule.agent else None,
+                "channel": schedule.channel_title,
                 "timezone": schedule.account.local_timezone,
                 **get_details(schedule, account, request.app.state.tool_parameters),
-                "room": rooms.get(schedule.conversation_id),
+                "room": rooms.get(schedule.id),
                 "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
                 "is_enabled": states[schedule.schedule_name],
                 "results": latest_results[schedule.id],

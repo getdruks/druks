@@ -7,6 +7,7 @@ import pytest
 from conftest import IDENTITY_HEADER, header_client, seed_note_run
 from dbos import DBOS
 from druks.accounts.models import Account
+from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
@@ -96,6 +97,7 @@ async def test_each_item_of_a_schedule_shows_its_latest_result_and_pages_its_run
     schedule = await Schedule.create(
         druks_db,
         account=owner,
+        agent_id=agent.id,
         conversation_id=chat.id,
         tool="chat_run_task",
         tool_names=["chat_run_task"],
@@ -146,14 +148,116 @@ async def test_each_item_of_a_schedule_shows_its_latest_result_and_pages_its_run
         ).json()
     ready, refused = shown["results"]
     assert (ready["runId"], ready["text"]) == (runs[5].id, "Merged one.")
+    assert (ready["conversationId"], ready["threadUrl"]) == (chat.id, None)
     # A run from before the summary shows the first line of its answer.
     assert first["runs"][1]["text"] == "Ready"
     assert (refused["state"], refused["text"]) == ("skipped", "Access denied.")
     assert not refused["runId"]
+    assert (refused["conversationId"], refused["threadUrl"]) == (None, None)
     assert [row["runId"] for row in first["runs"] + rest["runs"]] == [
         run.id for run in reversed(runs[:6])
     ]
     assert not rest["nextCursor"]
+
+
+@pytest.fixture
+async def scheduled_run(druks_db, page_agent):
+    agent, owner = page_agent
+    schedule = await Schedule.create(
+        druks_db,
+        account=owner,
+        agent_id=agent.id,
+        source="slack",
+        room_id="C1",
+        tool="chat_run_task",
+        tool_names=["chat_run_task"],
+        arguments={"task": "Check releases"},
+        cron="0 9 * * *",
+    )
+    run = await seed_run(druks_db, kind="chat.run_task", account_id=owner.id)
+    run.schedule_id = schedule.id
+    await druks_db.flush()
+    return run
+
+
+@pytest.fixture
+async def workflow_chat(druks_db, page_agent):
+    agent, owner = page_agent
+    conversation = await Conversation.create(druks_db, account_id=owner.id, agent_id=agent.id)
+    conversation.kind = ConversationKind.WORKFLOW
+    await conversation.create_message(druks_db, "Check releases", role=MessageRole.ASSISTANT)
+    return conversation
+
+
+async def test_a_run_of_a_schedule_links_to_its_chat_and_its_thread(
+    tmp_path, druks_db, page_agent, scheduled_run, workflow_chat, monkeypatch
+):
+    agent, owner = page_agent
+    workflow_chat.source = ConversationSource.SLACK
+    workflow_chat.thread_id = "C1:1712.5"
+    scheduled_run.conversation_id = workflow_chat.id
+    await druks_db.flush()
+    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr(SlackChannel, "list_channel_names", AsyncMock(return_value={"C1": "eng"}))
+    headers = {IDENTITY_HEADER: owner.username}
+    with header_client(tmp_path) as client:
+        [schedule] = client.get(f"/api/agents/{agent.id}/schedules", headers=headers).json()
+        [run] = client.get(
+            f"/api/schedules/{scheduled_run.schedule_id}/runs", headers=headers
+        ).json()["runs"]
+    assert schedule["results"] == [run]
+    assert run["conversationId"] == workflow_chat.id
+    assert run["threadUrl"] == "https://slack.com/archives/C1/p17125?cid=C1&thread_ts=1712.5"
+
+
+async def test_a_run_with_no_conversation_links_to_nothing(tmp_path, page_agent, scheduled_run):
+    _, owner = page_agent
+    with header_client(tmp_path) as client:
+        [run] = client.get(
+            f"/api/schedules/{scheduled_run.schedule_id}/runs",
+            headers={IDENTITY_HEADER: owner.username},
+        ).json()["runs"]
+    assert (run["conversationId"], run["threadUrl"]) == (None, None)
+
+
+async def test_a_visible_run_does_not_link_to_another_accounts_chat(
+    tmp_path, druks_db, scheduled_run, workflow_chat
+):
+    viewer = await Account.get_or_create(druks_db, "viewer@example.com")
+    workflow_chat.source = ConversationSource.SLACK
+    workflow_chat.thread_id = "C1:1712.5"
+    scheduled_run.conversation_id = workflow_chat.id
+    await druks_db.flush()
+    with header_client(tmp_path) as client:
+        [run] = client.get(
+            f"/api/schedules/{scheduled_run.schedule_id}/runs",
+            headers={IDENTITY_HEADER: viewer.username},
+        ).json()["runs"]
+    assert run["runId"] == scheduled_run.id
+    assert (run["conversationId"], run["threadUrl"]) == (None, None)
+
+
+async def test_the_chat_of_a_scheduled_run_is_a_chat_of_the_agent_only_after_its_person_writes(
+    druks_db, page_agent, scheduled_run, workflow_chat
+):
+    agent, owner = page_agent
+    scheduled_run.conversation_id = workflow_chat.id
+    await druks_db.flush()
+    assert await Conversation.list_for_agent(druks_db, owner.id, agent.id) == []
+    await workflow_chat.create_message(druks_db, "Which releases?")
+    chats = await Conversation.list_for_agent(druks_db, owner.id, agent.id)
+    assert [chat["id"] for chat in chats] == [workflow_chat.id]
+
+
+async def test_a_workflow_chat_with_no_schedule_stays_a_chat_of_the_agent(
+    druks_db, page_agent, workflow_chat
+):
+    agent, owner = page_agent
+    run = await seed_run(druks_db, kind="chat.run_task", account_id=owner.id)
+    run.conversation_id = workflow_chat.id
+    await druks_db.flush()
+    chats = await Conversation.list_for_agent(druks_db, owner.id, agent.id)
+    assert [chat["id"] for chat in chats] == [workflow_chat.id]
 
 
 async def test_a_schedule_uses_the_current_chat_or_creates_an_empty_one(
@@ -198,6 +302,31 @@ async def test_a_schedule_uses_the_current_chat_or_creates_an_empty_one(
         assert len(chats) == 3
 
 
+async def test_a_room_schedule_shows_its_room_on_the_agent_page(
+    tmp_path, druks_db, page_agent, monkeypatch
+):
+    agent, owner = page_agent
+    headers = {IDENTITY_HEADER: owner.username}
+    monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
+    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        SlackChannel, "check_room", AsyncMock(return_value={"id": "C1", "name": "eng"})
+    )
+    monkeypatch.setattr(SlackChannel, "list_channel_names", AsyncMock(return_value={"C1": "eng"}))
+    url = f"/api/agents/{agent.id}/schedules"
+    with header_client(tmp_path) as client:
+        made = client.post(
+            url,
+            headers=headers,
+            json={"task": "Check releases", "for_each": [], "cron": "0 9 * * *", "room": "C1"},
+        )
+        assert made.status_code == 201
+        [row] = client.get(url, headers=headers).json()
+        assert (row["room"], row["channel"], row["conversationId"]) == ("#eng", "Slack", None)
+        assert client.get(f"/api/schedules/{row['id']}/runs", headers=headers).json()["runs"] == []
+    assert not await druks_db.scalar(select(Conversation).where(Conversation.agent_id == agent.id))
+
+
 async def test_agent_reads_keep_other_chats_and_hidden_runs_private(
     tmp_path: Path, druks_db, page_agent, monkeypatch
 ):
@@ -210,6 +339,7 @@ async def test_agent_reads_keep_other_chats_and_hidden_runs_private(
     schedule = await Schedule.create(
         druks_db,
         account=owner,
+        agent_id=agent.id,
         conversation_id=conversation.id,
         tool="chat_run_task",
         arguments={"task": "Private task", "secret": "Private argument"},
@@ -288,6 +418,34 @@ async def test_only_its_account_sees_a_task_of_a_private_agent(
         assert await read_as(owner) == [200, 200]
 
 
+@pytest.mark.parametrize("kind", [AgentKind.PUBLISHED, AgentKind.DRAFT])
+async def test_the_task_of_a_private_agent_from_a_room_schedule_is_hidden_from_others(
+    druks_db, page_agent, kind
+):
+    agent, owner = page_agent
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    agent.kind = kind
+    agent.is_private = kind == AgentKind.PUBLISHED
+    schedule = await Schedule.create(
+        druks_db,
+        account=owner,
+        agent_id=agent.id,
+        source="slack",
+        room_id="C1",
+        tool="chat_run_task",
+        tool_names=["chat_run_task"],
+        arguments={"task": "Check releases"},
+        cron="0 9 * * *",
+    )
+    run = await seed_run(druks_db, kind="chat.run_task", account_id=owner.id)
+    run.schedule_id = schedule.id
+    await druks_db.flush()
+
+    assert run.conversation_id is None
+    assert list(await druks_db.scalars(select(Run.id).where(Run.is_visible_to(other)))) == []
+    assert list(await druks_db.scalars(select(Run.id).where(Run.is_visible_to(owner)))) == [run.id]
+
+
 async def test_schedule_switch_admits_its_owner_and_admin_but_not_the_agent_owner(
     tmp_path: Path, druks_db, page_agent, monkeypatch
 ):
@@ -301,6 +459,7 @@ async def test_schedule_switch_admits_its_owner_and_admin_but_not_the_agent_owne
     schedule = await Schedule.create(
         druks_db,
         account=setter,
+        agent_id=agent.id,
         conversation_id=conversation.id,
         tool="list_schedules",
         arguments={},
@@ -335,18 +494,20 @@ async def test_schedules_keep_their_source_without_slack_or_a_task(
     tmp_path: Path, druks_db, page_agent, monkeypatch, is_room: bool
 ):
     agent, owner = page_agent
-    conversation = await Conversation.create(
-        druks_db, account_id=owner.id, body="Private DM", agent_id=agent.id
-    )
-    conversation.source = ConversationSource.SLACK
-    conversation.kind = ConversationKind.SCHEDULE if is_room else ConversationKind.DEFAULT
-    conversation.thread_id = "C1" if is_room else "D1:123"
     if is_room:
-        conversation.title = "#security"
+        destination = {"source": "slack", "room_id": "C1"}
+    else:
+        conversation = await Conversation.create(
+            druks_db, account_id=owner.id, body="Private DM", agent_id=agent.id
+        )
+        conversation.source = ConversationSource.SLACK
+        conversation.thread_id = "D1:123"
+        destination = {"conversation_id": conversation.id}
     schedule = await Schedule.create(
         druks_db,
         account=owner,
-        conversation_id=conversation.id,
+        agent_id=agent.id,
+        **destination,
         tool="list_schedules",
         arguments={},
         cron="0 9 * * *",
@@ -365,7 +526,7 @@ async def test_schedules_keep_their_source_without_slack_or_a_task(
     assert response.status_code == 200
     [row] = response.json()
     assert row["channel"] == "Slack"
-    assert row["room"] == ("#security" if is_room else None)
+    assert row["room"] == ("#C1" if is_room else None)
     assert not row["task"]
     assert "Private DM" not in response.text
 

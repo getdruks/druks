@@ -7,7 +7,7 @@ export interface ConversationSummary {
   id: string
   title: string | null
   isPinned: boolean
-  kind: 'default' | 'workflow' | 'schedule' | 'onboarding' | 'preview'
+  kind: 'default' | 'workflow' | 'onboarding' | 'preview'
   source: ChannelSource
   userId: string | null
   userName: string
@@ -131,10 +131,8 @@ export function onboardingSteps(account: Account): string[] {
     : ['Choose a model', 'Choose a first job']
 }
 
-// A channel's conversation can have no title. Then the page shows the person's name. A
-// schedule's conversation holds the reports of the schedules of its room.
+// A channel's conversation can have no title. Then the page shows the person's name.
 export function conversationTitle(conversation: ConversationSummary): string {
-  if (conversation.kind === 'schedule') return `Schedule reports in ${conversation.title}`
   return conversation.title ?? (conversation.userName || conversation.userId || 'New conversation')
 }
 

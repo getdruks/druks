@@ -20,7 +20,7 @@ from druks.chat.models import Automation, Conversation, Message
 from druks.chat.service import deliver
 from druks.exceptions import ValidationError
 from druks.files.datastructures import File
-from druks.notifications.constants import CLOSED_MESSAGE
+from druks.notifications.constants import CLOSED_MESSAGE, STATUS_REASON
 from druks.notifications.exceptions import ChannelUnavailableError, DeliveryError
 from druks.notifications.models import Notification, mint_correlation_token
 from druks.prompts import render_prompt
@@ -72,6 +72,13 @@ class SlackChannel(Channel):
     has_editable_status = True
     has_room_messaging = True
     reaction_ack = "eyes"
+
+    @classmethod
+    def get_thread_url(cls, conversation: Conversation) -> str | None:
+        room, _, thread_ts = conversation.thread_id.partition(":")
+        if thread_ts:
+            message = thread_ts.replace(".", "")
+            return f"https://slack.com/archives/{room}/p{message}?cid={room}&thread_ts={thread_ts}"
 
     @classmethod
     async def get_user_id(cls, session: AsyncSession, account_id: str) -> str | None:
@@ -284,13 +291,26 @@ class SlackChannel(Channel):
         return conversation
 
     @classmethod
-    async def get_prompt_context(cls, session: AsyncSession, conversation: Conversation) -> dict:
-        """Whether the conversation is the top of a room, whether other people write in
-        its thread, and whether the person must tag the bot there. The agent's prompt
-        reads them. A thread in a direct message has only its person."""
+    def get_mention(cls, conversation: Conversation) -> str | None:
+        """The Slack user that a question in the conversation mentions: the person of a
+        run, in its thread in a room. Slack tells a person of a reply in a thread only
+        when it mentions them, or when they wrote in the thread."""
         room, _, thread_ts = conversation.thread_id.partition(":")
+        if (
+            conversation.kind == ConversationKind.WORKFLOW
+            and thread_ts
+            and not room.startswith("D")
+        ):
+            return conversation.user_id
+
+    @classmethod
+    async def get_prompt_context(cls, session: AsyncSession, conversation: Conversation) -> dict:
+        """Whether other people write in the conversation's thread, whether the person
+        must tag the bot there, and whom a question there mentions. The agent's prompt
+        reads them. A thread in a direct message has only its person."""
+        room = conversation.thread_id.partition(":")[0]
         return {
-            "is_room": bool(room and not thread_ts),
+            "mention": cls.get_mention(conversation),
             # The id of a direct message starts with D.
             "is_shared_thread": bool(room and not room.startswith("D")),
             "is_tag_required": await Conversation.is_tag_required_for_user(
@@ -409,7 +429,12 @@ class SlackChannel(Channel):
 
     @classmethod
     async def start_workflow_thread(
-        cls, session: AsyncSession, conversation: Conversation, message: Message
+        cls,
+        session: AsyncSession,
+        conversation: Conversation,
+        message: Message,
+        *,
+        room_id: str | None = None,
     ) -> None:
         account = conversation.account
         user_id = await cls.get_user_id(session, account.id)
@@ -424,7 +449,10 @@ class SlackChannel(Channel):
             account=account,
             **await cls.get_sender(conversation),
         )
-        rooms = [room for room in (account.notification_channel_id, user_id) if room]
+        if room_id:
+            rooms = [room_id]
+        else:
+            rooms = [room for room in (account.notification_channel_id, user_id) if room]
         try:
             message.source_id = await cls._post_to_rooms(rooms, post)
         except DeliveryError as error:
@@ -437,15 +465,13 @@ class SlackChannel(Channel):
         conversation.user_id = user_id
         # The id of the first message is the id of its thread.
         conversation.thread_id = message.source_id
-        conversation.is_tag_required = False
+        if not room_id:
+            conversation.is_tag_required = False
 
     @classmethod
-    async def create_room_conversation(
-        cls, session: AsyncSession, *, account_id: str, agent_id: str | None, room: str
-    ) -> Conversation:
-        """The internal conversation at the top of the Slack channel that ``room`` names by
-        id or by name. The bot and the person must both be members: Druks posts in a
-        channel for nobody who is not in it."""
+    async def check_room(cls, session: AsyncSession, *, account_id: str, room: str) -> dict:
+        """The Slack channel named by id, name or mention. The bot and the person must
+        both be members."""
         user_id = await cls.get_user_id(session, account_id)
         if not user_id:
             raise ValidationError(
@@ -469,20 +495,7 @@ class SlackChannel(Channel):
                 f"The person is not in #{found_room['name']}. Ask them to join the channel "
                 "first, or choose a channel that they are in."
             )
-        room_conversation = await Conversation.get_or_create_for_user(
-            session,
-            await Slack.get(),
-            account_id,
-            source=ConversationSource.SLACK,
-            user_id=user_id,
-            user_name="",
-            user_phone="",
-            thread_id=found_room["id"],
-            agent_id=agent_id,
-        )
-        room_conversation.title = f"#{found_room['name']}"
-        room_conversation.kind = ConversationKind.SCHEDULE
-        return room_conversation
+        return {"id": found_room["id"], "name": found_room["name"]}
 
     @classmethod
     def validate_fields(cls, fields: list[dict]) -> None:
@@ -536,6 +549,7 @@ class SlackChannel(Channel):
         """Post ``body`` and ``blocks`` as the message of the notification, where
         ``post_buttons`` says. A status gives its content as its message draws it."""
         thread_ts, sender = "", {}
+        mention = None
         fields, actions = await notification.get_inputs(session)
         outcome = ""
         account = await notification.get_account(session)
@@ -546,6 +560,8 @@ class SlackChannel(Channel):
             sender = await cls.get_sender(conversation)
             if notification.is_acknowledged:
                 actions, fields, outcome = None, None, CLOSED_MESSAGE
+            elif notification.reason != STATUS_REASON:
+                mention = cls.get_mention(conversation)
         else:
             user_id = await cls.get_user_id(session, account.id)
             rooms = [room for room in (account.notification_channel_id, user_id) if room]
@@ -559,6 +575,7 @@ class SlackChannel(Channel):
             account=account,
             blocks=blocks,
             thread_ts=thread_ts,
+            mention=mention,
             actions=actions,
             fields=fields,
             token=notification.correlation_token,
@@ -571,17 +588,8 @@ class SlackChannel(Channel):
         # A chat in a thread has the status in that thread already.
         if status and user_id and not thread_ts:
             room, status_ts = status.message_id.split(":")
-            # In a channel, Slack tells a person of a reply only when it mentions them. The
-            # mention joins the first block, so that each action keeps its position.
-            mention = ui.Markdown(f"<@{user_id}>")
-            head = ui.Stack([mention, blocks[0]]).model_dump(mode="json", by_alias=True)
             try:
-                posted = await post(
-                    room,
-                    body=f"{mention.text}\n\n{body}",
-                    blocks=[head, *blocks[1:]],
-                    thread_ts=status_ts,
-                )
+                posted = await post(room, thread_ts=status_ts, mention=user_id)
             except DeliveryError as error:
                 logger.warning("question %s left its thread: %s", notification.id, error)
             else:
@@ -765,7 +773,7 @@ class SlackChannel(Channel):
         room, _, thread_ts = conversation.thread_id.partition(":")
         if not thread_ts:
             raise ChannelHasNoThreadsError(
-                "A direct message outside a thread or the top of a room has no thread to read."
+                "A direct message outside a thread has no thread to read."
             )
         client = SlackClient(token=await Slack.get_bot_token())
         messages = await client.list_replies(

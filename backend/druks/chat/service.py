@@ -22,7 +22,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
-from druks.accounts.context import current_key_scope, current_start_confirmed
+from druks.accounts.context import current_key_scope, current_schedule_id, current_start_confirmed
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
@@ -79,7 +79,7 @@ from druks.notifications.outbox import (
 )
 from druks.prompts import render_prompt
 from druks.redis import get_client
-from druks.registry import get_app, get_workflow, iter_apps, service_registry
+from druks.registry import channel_registry, get_app, get_workflow, iter_apps, service_registry
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import McpServer
@@ -132,8 +132,9 @@ async def check_start_confirmation(
     """Refuse a start by a chat's agent until the person confirms it. Druks asks them
     ``question`` when the turn ends."""
     if not conversation:
-        # An agent has the key of its box, so it left out the header of its chat.
-        if current_key_scope.get():
+        # An agent has the key of its box, so it left out the header of its chat. A
+        # schedule has no chat to name.
+        if current_key_scope.get() and not current_schedule_id.get():
             raise StartConfirmationRequired("Nothing started. Use this tool from a chat.")
         return
     if conversation.workflows_need_confirmation and not current_start_confirmed.get():
@@ -712,11 +713,13 @@ async def deliver_command(
                 )
             result = await run_tool(
                 session,
-                conversation,
+                conversation.account_id,
                 tool,
                 arguments,
+                scoped_to=conversation.scoped_to,
                 allowed_tools=allowed_tools,
                 key_name=constants.CHAT_KEY_NAME,
+                conversation_id=conversation.id,
             )
         except (ToolCallRefused, ValidationError) as error:
             names = parameters["required"]
@@ -771,11 +774,13 @@ async def deliver_confirmation(
             try:
                 result = await run_tool(
                     session,
-                    conversation,
+                    conversation.account_id,
                     start["tool"],
                     start["arguments"],
+                    scoped_to=conversation.scoped_to,
                     allowed_tools=get_agent_tools(conversation),
                     key_name=constants.CHAT_KEY_NAME,
+                    conversation_id=conversation.id,
                 )
             except ToolCallRefused as error:
                 results.append(f"{start['tool']} refused: {error}")
@@ -1602,41 +1607,57 @@ async def finish_turn(
 
 
 async def start_workflow_conversation(
-    workflow_id: str, agent_id: str, inputs: dict[str, str]
+    workflow_id: str, agent_id: str | None, facts: dict[str, str], *, outcome: str = ""
 ) -> str:
-    """Make the conversation of a run that no chat started, with the agent of its
-    workflow, and return its id. Its first message gives the title of the workflow, what
-    the run is about, and the page of the run. A run with no key is about ``inputs``, the
-    inputs of the run that fit on one line, by label. Where the channel of the account's
-    notifications can reach the person, the conversation is a thread under that message
-    there. Otherwise it is a web conversation.
+    """Make the conversation of a run that no chat started, and return its id. Its agent
+    is that of the schedule when a schedule for a room started the run, and else
+    ``agent_id``, the agent of the workflow. Its first message is a card: the title of the
+    workflow, what the run is about, ``outcome``, and the page of the run. A run with no
+    key is about ``facts``, the inputs of the run that fit on one line, by label.
+
+    The conversation is a thread under that message: in the room of the schedule, or
+    where the channel of the account's notifications can reach the person. Otherwise it
+    is a web conversation.
 
     Call it in a step of the run. A start by an event is in the transaction of its
     delivery, and a message that Druks sent there stays when the delivery rolls back."""
     async with step_session() as session:
         run = await session.get(Run, workflow_id)
-        # A retry keeps the conversation of the run that it retries.
+        # A retry keeps the conversation of the run that it retries. It can get here before
+        # the retry has copied that conversation to its row.
+        if run.retry_from and not run.conversation_id:
+            retried = await session.get(Run, run.retry_from)
+            # A write of an empty conversation would flush the run and expire what it reads.
+            if retried.conversation_id:
+                run.conversation_id = retried.conversation_id
         if run.conversation_id:
             return run.conversation_id
+        await session.refresh(run, ["schedule"])
+        room_id, channel = None, get_account_channel()
+        if run.schedule and run.schedule.room_id:
+            agent_id = run.schedule.agent_id
+            room_id = run.schedule.room_id
+            channel = channel_registry.get(run.schedule.source)
         conversation = await Conversation.create(
             session, account_id=run.account_id, agent_id=agent_id
         )
         conversation.kind = ConversationKind.WORKFLOW
         conversation.title = run.label
         # A run with a key is about that key.
-        named = {} if run.subject_key else inputs
+        named = {} if run.subject_key else facts
         body = ui.Card(
             title=run.label,
-            description=run.subject_key or "",
+            description=await run.get_for_display() or "",
             blocks=[ui.Facts([ui.Fact(label, value) for label, value in named.items()])],
         ).to_markdown()
+        if outcome:
+            body += f"\n\n{outcome}"
         if link := run.get_link():
             body += f"\n\n[Open the run]({link})"
         # The message is the assistant's. ``Conversation.create`` saves a body as the person's.
         message = await conversation.create_message(session, body, role=MessageRole.ASSISTANT)
-        channel = get_account_channel()
         if channel.service.is_enabled() and await channel.service.is_connected():
-            await channel.start_workflow_thread(session, conversation, message)
+            await channel.start_workflow_thread(session, conversation, message, room_id=room_id)
         run.conversation_id = conversation.id
         return conversation.id
 

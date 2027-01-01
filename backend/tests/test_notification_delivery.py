@@ -30,7 +30,7 @@ from druks.chat.channels.slack.delivery import (
     get_blocks,
     get_image_block,
 )
-from druks.chat.enums import ConversationSource
+from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.exceptions import FormError
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation
@@ -1672,6 +1672,54 @@ async def test_a_question_after_blocks_too_long_for_slack_stays_whole_with_its_b
     assert buttons["type"] == "actions"
 
 
+async def test_a_question_in_the_thread_of_a_run_in_a_room_mentions_its_person(druks_db, slack):
+    conversation, question = await _question_after_blocks(druks_db)
+    conversation.kind = ConversationKind.WORKFLOW
+
+    await SlackChannel.post_buttons(druks_db, conversation, question)
+
+    (post,) = slack.posts
+    assert (post["channel"], post["thread_ts"]) == ("C1", "1700000000.000100")
+    assert post["text"] == f"<@U1>\n\n{question.body}"
+    reply, facts, question_block, buttons = post["blocks"]
+    assert reply == {"type": "markdown", "text": "<@U1>\n\nI compared both."}
+    assert (facts["type"], buttons["type"]) == ("section", "actions")
+    assert question_block == {"type": "markdown", "text": "Which database?"}
+
+
+async def test_a_status_and_a_report_in_the_thread_mention_nobody(druks_db, slack):
+    conversation = await _slack_chat(druks_db)
+    conversation.kind = ConversationKind.WORKFLOW
+    status = await Notification.create(
+        druks_db,
+        conversation_id=conversation.id,
+        reason="run.status",
+        body="Creating the database.",
+    )
+    report = await conversation.create_message(
+        druks_db, "The database is ready.", role=MessageRole.ASSISTANT
+    )
+
+    await SlackChannel.show_status(druks_db, conversation, status, body=status.body, blocks=[])
+    await SlackChannel.send_reply(druks_db, conversation, report)
+
+    assert [(post["thread_ts"], post["text"]) for post in slack.posts] == [
+        ("1700000000.000100", "Creating the database."),
+        ("1700000000.000100", "The database is ready."),
+    ]
+
+
+async def test_a_question_in_a_thread_of_a_direct_message_mentions_nobody(druks_db, slack):
+    conversation, question = await _form_question(druks_db)
+    conversation.kind = ConversationKind.WORKFLOW
+    conversation.thread_id = "D9:5.0"
+
+    await SlackChannel.post_buttons(druks_db, conversation, question)
+
+    (post,) = slack.posts
+    assert (post["channel"], post["thread_ts"], post["text"]) == ("D9", "5.0", question.body)
+
+
 async def _approval(druks_db, *, is_in_a_chat: bool = False, **ask) -> Notification:
     """The notification that a run's park on a review made. It goes to the run's account, or
     to the thread of a Slack chat with U1."""
@@ -1750,8 +1798,8 @@ async def test_an_approval_whose_thread_refuses_it_is_a_message_of_its_own(druks
 
 @pytest.mark.parametrize(
     ("thread_id", "thread_ts"),
-    [("", "5.0"), ("C1", "5.0"), ("C1:1700000000.000100", "1700000000.000100")],
-    ids=["dm", "room", "thread"],
+    [("", "5.0"), ("C1:1700000000.000100", "1700000000.000100")],
+    ids=["dm", "thread"],
 )
 async def test_an_approval_in_a_chat_goes_in_one_thread_with_the_status(
     druks_db, slack, thread_id, thread_ts

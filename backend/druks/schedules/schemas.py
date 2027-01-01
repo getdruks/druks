@@ -10,7 +10,7 @@ class ScheduleResponse(Schema):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    conversation_id: str
+    conversation_id: str | None
     tool: str
     arguments: dict
     for_each: list[dict]
@@ -40,7 +40,7 @@ class AgentScheduleResponse(Schema):
     tool: str
     cron: str
     timezone: str = Field(validation_alias=AliasPath("account", "local_timezone"))
-    channel: str | None = Field(validation_alias=AliasPath("conversation", "channel_title"))
+    channel: str | None = Field(validation_alias="channel_title")
 
 
 class ToolField(Schema):
@@ -52,6 +52,8 @@ class ToolField(Schema):
 
 class ScheduleResult(Schema):
     run_id: str | None
+    conversation_id: str | None
+    thread_url: str | None
     created_at: datetime
     state: str
     text: str | None
