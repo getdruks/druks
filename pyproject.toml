@@ -179,13 +179,15 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Body"]
 testpaths = ["backend/tests"]
 asyncio_mode = "auto"
 pythonpath = ["backend", "backend/tests"]
-# A parked await hangs a run silently (the suite normally finishes in ~90s).
-# thread method: dump EVERY thread's stack — DBOS workers included — then
-# exit from inside the process, so CI ends the step normally and keeps the
-# dump. Covers fixture setup, re-arms per test, survives pytest's own
-# faulthandler cancellations.
+# A parked await hangs a run silently. thread method: exit from inside the process, so
+# CI ends the step normally. Covers fixture setup, re-arms per test. Its dump of the
+# stacks goes to stdout, which an xdist worker does not have.
 timeout = 180
 timeout_method = "thread"
+# Before that exit, pytest writes the stack of every thread — DBOS workers included — to
+# stderr, which an xdist worker keeps, and `backend/tests/conftest.py` adds where each
+# asyncio task waits.
+faulthandler_timeout = 170
 
 [tool.pyright]
 pythonVersion = "3.11"

@@ -3096,7 +3096,7 @@ async def test_a_call_whose_box_is_gone_after_a_stop_starts_again_in_a_new_box(
     assert not box.run_agent.await_args_list[1].args[0].continued_session
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def scout(runtime):
     """The saved agent that the Workflow file ``scout-a-peer`` names, for one test."""
     async with get_session(runtime.engine) as session:
@@ -3121,7 +3121,7 @@ async def scout(runtime):
         await session.commit()
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def reviewer(runtime, scout):
     agent = Agent(
         name="Code reviewer",
@@ -6860,7 +6860,7 @@ TRIAGE_MAIL = "triage_mail.triage"
 REFRESH = OauthClient._refresh
 
 
-@pytest.fixture
+@pytest_asyncio.fixture(loop_scope="module")
 async def inboxes(runtime, box, monkeypatch):
     """No position of a watcher, and no sign-in that lists an app. A sign-in to mailhost
     gets the token ``token-<its id>``, and each script ends well."""
