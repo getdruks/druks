@@ -1,11 +1,10 @@
-import { Page } from '@druks/ui'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useMemo, useState } from 'react'
+import { EmptyState, Page } from '@druks/ui'
+import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { Link, useLocation } from 'wouter'
 
 import { subjectApi } from '../../api/client'
-import { useSSE } from '../../api/sse'
 import { buildApi } from './api'
 import type { Resolution, WorkItemDetail, WorkItemSummary } from './api'
 import type {
@@ -30,6 +29,7 @@ import { parkedLine, runSubLine, statusLine } from './statusLine'
 import { agentCallPath, workItemPath } from './slug'
 import { useRawLocation } from '../../lib/useRawLocation'
 import { useCanonicalPath } from '../../lib/useCanonicalPath'
+import { useSubject } from '../../lib/useSubject'
 import { useTicker } from '../../lib/useTicker'
 import { useTimezone } from '../../lib/preferences'
 
@@ -39,38 +39,23 @@ interface Props {
 
 export function WorkItemPage({ workItemId }: Props) {
   const { search } = useRawLocation()
-  const queryClient = useQueryClient()
-  const query = useQuery({
-    queryKey: ['work-item', workItemId],
-    queryFn: () => buildApi.workItem(workItemId),
-  })
+  // A completed item can receive another run, so its stream stays open.
+  const { query, isGone } = useSubject(
+    ['work-item', workItemId],
+    () => buildApi.workItem(workItemId),
+    buildApi.subjectStreamUrl(workItemId),
+  )
   const data = query.data
   useCanonicalPath(
     data ? workItemPath(data.summary.id, data.summary.ticketKey, data.summary.title) : null,
   )
 
-  const queryKey = useMemo(() => ['work-item', workItemId] as const, [workItemId])
-
-  const patchSnapshot = useCallback(
-    (payload: unknown) => {
-      queryClient.setQueryData<WorkItemDetail>(queryKey, payload as WorkItemDetail)
-      void queryClient.invalidateQueries({ queryKey: ['gate'] })
-    },
-    [queryClient, queryKey],
-  )
-
-  // A completed item can receive another run, so its stream stays open.
-  useSSE(buildApi.subjectStreamUrl(workItemId), {
-    handlers: useMemo(() => ({ snapshot: patchSnapshot }), [patchSnapshot]),
-    onError: () => {
-      queryClient.invalidateQueries({ queryKey: ['work-item', workItemId] }).catch(() => {})
-    },
-  })
-
-  const gate = queryGate(query, {
-    loadingMsg: 'loading work item',
-    errorMsg: 'could not load work item',
-  })
+  const gate = isGone
+    ? <EmptyState glyph="∅" msg="This work item does not exist" />
+    : queryGate(query, {
+        loadingMsg: 'loading work item',
+        errorMsg: 'could not load work item',
+      })
   if (gate)
     return (
       <Page scroll="internal" className="ins">

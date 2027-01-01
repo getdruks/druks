@@ -299,7 +299,9 @@ export function ConversationThread({ id, summary, onSnapshot, onPin, pinPending 
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, enabled: !id && !preview })
   const talkableAgents = agents.data ?? []
   const chosenAgent = talkableAgents.find((agent) => agent.id === agentId)
-  const waitingForAgent = !preview && !id && Boolean(agentId) && !agents.isSuccess
+  const isWithoutAgents = !preview && !id && !agents.data
+  // A link that names an agent waits for the list. Any other new chat can go to Druks.
+  const waitingForAgent = isWithoutAgents && Boolean(agentId)
   // A run's state sends no events. The page reads its active runs again.
   const activeRuns = useQuery({ queryKey: ['chat', 'active-runs', id], queryFn: () => chatApi.listActiveRuns(id!), enabled: Boolean(id) && !state.conversation?.deletedAt, refetchInterval: 2_000 })
   // A report sends no events either. The page reads the run statuses again.
@@ -638,9 +640,9 @@ export function ConversationThread({ id, summary, onSnapshot, onPin, pinPending 
     {!isAtBottom && messages.length > 0 && <div className="chat-jump">
       <button className="druks-button druks-button--compact" onClick={() => void scrollToBottom()}><ArrowDown size={16} aria-hidden="true" /> Latest message</button>
     </div>}
-    {waitingForAgent && (agents.isError
+    {isWithoutAgents && agents.isError
       ? <p role="alert">Could not load agents. <Button onClick={() => void agents.refetch()}>Try again</Button></p>
-      : <p role="status">Loading agent…</p>)}
+      : waitingForAgent && <p role="status">Loading agent…</p>}
     {preview?.disabledReason && <p className="chat-notice" role="status">{preview.disabledReason}</p>}
     {error && <div className="chat-error" role="alert">
       <p>{error}</p>
