@@ -3,12 +3,15 @@ import os
 
 import httpx
 from fastapi import FastAPI, WebSocket
+from opentelemetry import trace
 
 from .call import Call
+from .tracing import init_tracing
 
 # A public number is a paid minute for anyone who dials it, so the live calls have a cap.
 MAX_CALLS = 10
 
+init_tracing()
 app = FastAPI()
 call_slots = asyncio.Semaphore(MAX_CALLS)
 
@@ -19,6 +22,7 @@ async def get_health() -> dict:
 
 
 @app.websocket("/_calls/{token}")
+@trace.get_tracer(__name__).start_as_current_span("call")
 async def take_call(websocket: WebSocket, token: str) -> None:
     """Run the call of a Twilio stream when Druks picks it up. Druks checks the token and
     Twilio's signature on the handshake."""
