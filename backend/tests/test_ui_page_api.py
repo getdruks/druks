@@ -313,9 +313,10 @@ async def test_the_history_page_shows_the_domain_and_points_at_the_platform(
 ):
     page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
 
-    activity, timeline, progress, pointer = page["blocks"]
+    activity, timeline, chart, progress, pointer = page["blocks"]
     assert activity["lines"] == []
     assert timeline["items"][0]["title"] == "Captured"
+    assert chart["series"][0]["points"] == [len(note.body), None]
     assert timeline["items"][0]["status"] is None
     # The note has no gist yet, and the page says so.
     assert progress["completed"] == 0.0

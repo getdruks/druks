@@ -7,7 +7,7 @@ import { readPost } from './posts'
 
 const CAPTION_LENGTH = 125
 
-export function InstagramPost({ account, values }: PreviewProps) {
+export function InstagramPost({ account, values, grouped }: PreviewProps) {
   const { text, file, cover } = readPost(values)
   const [isExpanded, setIsExpanded] = useState(false)
   let caption = text
@@ -20,6 +20,7 @@ export function InstagramPost({ account, values }: PreviewProps) {
     <PostPreview
       network="Instagram"
       account={account}
+      grouped={grouped}
       note="Instagram cuts a long text at “more”, and a link in the text does not open."
     >
       {file ? <PostMedia network="Instagram" file={file} cover={cover} /> : <div className="dui-post-empty dim">No file yet</div>}

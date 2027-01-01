@@ -91,7 +91,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
   const isRefused = workflow.problems.length > 0
   const when = [
     workflow.schedule && timetable(workflow.schedule, workflow.timezone),
-    ...Object.keys(manifest.runs?.onEvent ?? {}).map((event) => eventWords([event], labels.data, true)),
+    ...Object.keys(manifest.runs?.onEvent ?? {}).map((event) => eventWords([event], labels.data)),
     ...(manifest.runs?.onWorkflowFinished ?? []).map((other) => `After “${workflowLabel(other)}”`),
   ].filter((line): line is string => Boolean(line))
 

@@ -5,6 +5,7 @@ import { InstagramPost } from './meta/InstagramPost'
 
 /** What a drawing takes: the name of the account, and the value of each of its inputs. */
 export interface PreviewProps {
+  grouped?: boolean
   account: string
   values: Record<string, unknown>
 }

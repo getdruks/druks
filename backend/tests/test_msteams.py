@@ -1454,6 +1454,20 @@ async def test_a_reply_draws_headings_tables_quotes_and_code_in_order(thread, dr
     assert reply.source_id == f"{THREAD}:1000"
 
 
+@pytest.mark.parametrize(("kind", "point"), [("pie", 0), ("pie", -1), ("line", None)])
+async def test_teams_keeps_gaps_and_signed_pies_in_a_table(thread, druks_db, teams, kind, point):
+    chart = ui.Chart(
+        kind=kind,
+        title="Answers",
+        categories=["Web", "Mail"],
+        series=[ui.ChartSeries(label="Replies", points=[10, point])],
+    )
+    await ask(druks_db, thread, chart)
+    body = card_body(teams[0])[0]
+    assert body["type"] == "Container"
+    assert body["items"][1]["type"] == "Table"
+
+
 async def test_a_table_and_a_chart_keep_their_values_and_the_chart_has_a_text_form(
     thread, druks_db, teams
 ):

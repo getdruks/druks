@@ -35,7 +35,7 @@ READINGS += "navigation: [Product, Reading]\n"
 
 
 async def test_a_list_chart_orders_each_point_by_category(manifests, declared_services, druks_db):
-    """Equal categories keep both readings and each series keeps its field label."""
+    """Equal categories combine both readings and each series keeps its field label."""
     tracker = READINGS.replace("    views:", "    views:\n      - calendar: {time: read_at}")
     records = await load_records(manifests, druks_db, "reading_points", tracker)
     for code, hour, stars, forks in [("A", 12, 9, 3), ("B", 2, 4, 0), ("C", 2, 6, 1)]:
@@ -49,11 +49,31 @@ async def test_a_list_chart_orders_each_point_by_category(manifests, declared_se
     assert page["filters"][0]["value"] == "chart"
     assert (chart["block"], chart["kind"]) == ("chart", "line")
     assert chart["categoryLabel"] == "Hours since release"
-    assert chart["categories"] == ["2", "2", "12"]
+    assert chart["categories"] == ["2", "12"]
+    assert page["chartOptions"]["range"] == "3 readings added up"
     assert chart["series"] == [
-        {"label": "Total stars", "points": [4, 6, 9]},
-        {"label": "Forks", "points": [0, 1, 3]},
+        {"label": "Total stars", "points": [10, 9]},
+        {"label": "Forks", "points": [1, 3]},
     ]
+
+
+async def test_a_chart_links_the_category_to_its_row(manifests, declared_services, druks_db):
+    app_file = READINGS.replace("categories: hour", "categories: product").replace(
+        "      - {name: period,", "      - {name: product, type: Product}\n      - {name: period,"
+    )
+    records = await load_records(manifests, druks_db, "by_product", app_file)
+    product = await add_row(druks_db, records.Product, {"name": "Desk"})
+    await add_row(druks_db, records.Reading, {"code": "A", "product": product, "stars": 2})
+    await add_row(druks_db, records.Reading, {"code": "B", "stars": 5})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/by_product/pages/reading")).json()
+
+    [chart] = page["blocks"][0]["blocks"]
+    assert chart["categories"] == ["Desk", "No product"]
+    link, absent = page["chartOptions"]["links"]
+    assert link["subject"]["subjectId"] == str(product)
+    assert not absent
 
 
 async def test_a_counted_field_gives_one_point_per_lead(manifests, declared_services, druks_db):
@@ -77,10 +97,10 @@ async def test_a_counted_field_gives_one_point_per_lead(manifests, declared_serv
     assert chart["series"] == [{"label": "Minutes", "points": [10, 5]}]
 
 
-async def test_a_chart_of_one_series_has_the_label_of_the_series_as_its_title(
+async def test_the_chart_title_names_the_series_and_the_category(
     manifests, declared_services, druks_db
 ):
-    """The legend names the series of a chart with two."""
+    """The first series starts the sentence."""
     records = await load_records(manifests, druks_db, "reading_title", READINGS)
     await add_row(druks_db, records.Reading, {"code": "A", "hour": 1, "stars": 4, "forks": 2})
     path = "/api/reading_title/pages/reading"
@@ -92,7 +112,10 @@ async def test_a_chart_of_one_series_has_the_label_of_the_series_as_its_title(
     async with asgi_client(mount_app_files()) as client:
         [one_series] = (await client.get(path)).json()["blocks"][0]["blocks"]
 
-    assert (one_series["title"], two_series["title"]) == ("Total stars", "")
+    assert (one_series["title"], two_series["title"]) == (
+        "Total stars by hours since release",
+        "Total stars and forks by hours since release",
+    )
 
 
 async def test_a_list_chart_shows_the_last_100_readings(manifests, declared_services, druks_db):
@@ -107,10 +130,89 @@ async def test_a_list_chart_shows_the_last_100_readings(manifests, declared_serv
 
     [chart] = page["blocks"][0]["blocks"]
     assert chart["categories"] == [str(hour) for hour in range(1, 101)]
+    assert page["chartOptions"]["range"] == "Last 100 of 101 readings"
 
 
-async def test_a_pie_has_no_share_for_a_reading_at_zero(manifests, declared_services, druks_db):
-    """``ui.Chart`` refuses a pie with a point of zero, so the page would fail with one."""
+async def test_a_chart_of_names_keeps_its_first_100_categories(
+    manifests, declared_services, druks_db
+):
+    """Bars run highest first, so the cut leaves out the lowest. The database adds up
+    the rows of a category, and the notice names eight of the rows with no number."""
+    tracker = READINGS.replace(
+        "kind: line, categories: hour, series: [stars, forks]",
+        "kind: bar, categories: period, series: [stars]",
+    ).replace("{name: period, choices: [morning, evening]}", "{name: period, type: text}")
+    tracker = tracker.replace("group: period, ", "")
+    records = await load_records(manifests, druks_db, "reading_names", tracker)
+    for number in range(101):
+        for half in ("a", "b"):
+            values = {"code": f"{number}{half}", "period": f"p{number}x", "stars": number}
+            await add_row(druks_db, records.Reading, values)
+    for number in range(9):
+        await add_row(druks_db, records.Reading, {"code": f"none {number}", "period": "p0x"})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/reading_names/pages/reading")).json()
+
+    [chart] = page["blocks"][0]["blocks"]
+    assert chart["categories"] == [f"p{number}x" for number in range(100, 0, -1)]
+    assert chart["series"][0]["points"][:2] == [200, 198]
+    assert page["chartOptions"]["range"] == "211 readings added up · First 100 of 101 categories"
+    [missing] = page["missingValues"]
+    assert missing["message"] == "“Total stars” is not set on 9 readings:"
+    assert len(missing["rows"]) == 8 and missing["total"] == 9
+
+
+async def test_codes_with_one_start_run_by_their_number(manifests, declared_services, druks_db):
+    """A text category of codes is an ordered axis: "W2" comes before "W10", and the
+    chart keeps the last 100."""
+    tracker = READINGS.replace(
+        "kind: line, categories: hour, series: [stars, forks]",
+        "kind: line, categories: period, series: [stars]",
+    ).replace("{name: period, choices: [morning, evening]}", "{name: period, type: text}")
+    tracker = tracker.replace("group: period, ", "")
+    records = await load_records(manifests, druks_db, "reading_codes", tracker)
+    for number in range(1, 103):
+        values = {"code": str(number), "period": f"W{number}", "stars": number}
+        await add_row(druks_db, records.Reading, values)
+    await add_row(druks_db, records.Reading, {"code": "none", "stars": 5})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/reading_codes/pages/reading")).json()
+
+    [chart] = page["blocks"][0]["blocks"]
+    assert chart["categories"] == [f"W{number}" for number in range(3, 103)]
+    assert page["chartOptions"]["range"] == "W3 to W102 · Last 100 of 102 readings"
+    [missing] = page["missingValues"]
+    assert missing["message"] == "“Period” is not set on 1 reading:"
+
+
+async def test_a_number_below_one_hundredth_is_not_named_zero(
+    manifests, declared_services, druks_db
+):
+    tracker = await load_records(manifests, druks_db, "tiny_hours", READINGS)
+    for code, hour in [("A", 0), ("B", 0.0000001)]:
+        await add_row(druks_db, tracker.Reading, {"code": code, "hour": hour, "stars": 1})
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/tiny_hours/pages/reading")).json()
+    assert page["blocks"][0]["blocks"][0]["categories"] == ["0.00", "0.0000001"]
+
+
+async def test_a_missing_hour_keeps_the_row_link_outside_the_range(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "missing_hours", READINGS)
+    for code, hour, stars in [("A", None, 42), ("B", None, 3), ("C", 0, 0)]:
+        await add_row(druks_db, records.Reading, {"code": code, "hour": hour, "stars": stars})
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/missing_hours/pages/reading")).json()
+    assert page["chartOptions"]["range"] == ""
+    assert page["blocks"][0]["blocks"][0]["categories"] == ["0"]
+    assert {row["text"] for row in page["missingValues"][0]["rows"]} == {"A", "B"}
+
+
+async def test_a_pie_keeps_zero_and_marks_an_absent_reading(manifests, declared_services, druks_db):
+    """A zero is a share. A missing number is a gap."""
     tracker = READINGS.replace(
         "kind: line, categories: hour, series: [stars, forks]",
         "kind: pie, categories: code, series: [stars]",
@@ -123,8 +225,9 @@ async def test_a_pie_has_no_share_for_a_reading_at_zero(manifests, declared_serv
         page = (await client.get("/api/reading_shares/pages/reading")).json()
 
     [chart] = page["blocks"][0]["blocks"]
-    assert chart["categories"] == ["A"]
-    assert chart["series"] == [{"label": "Total stars", "points": [3]}]
+    assert chart["categories"] == ["A", "B", "C"]
+    assert chart["series"] == [{"label": "Total stars", "points": [3, 0, None]}]
+    assert page["missingValues"][0]["rows"][0]["text"] == "C"
 
 
 async def test_a_time_category_shows_the_callers_day_and_time(
@@ -148,7 +251,7 @@ async def test_a_time_category_shows_the_callers_day_and_time(
         async with call_as(ana) as client:
             page = (await client.get("/api/reading_times/pages/reading")).json()
 
-    assert page["blocks"][0]["blocks"][0]["categories"] == ["Today, 01:05"]
+    assert page["blocks"][0]["blocks"][0]["categories"] == ["1 Jan, 01:05"]
 
 
 async def test_a_hidden_reading_gives_no_point(manifests, declared_services, druks_db, monkeypatch):
@@ -182,8 +285,8 @@ async def test_a_tab_charts_only_the_readings_of_its_product(
         page = (await client.get(f"/api/product_chart/pages/product/{product}/readings")).json()
 
     [chart] = page["blocks"][0]["blocks"]
-    assert chart["categories"] == ["3"]
-    assert [series["points"] for series in chart["series"]] == [[8], [5]]
+    assert chart["categories"] == ["2", "3"]
+    assert [series["points"] for series in chart["series"]] == [[8, 8], [None, 5]]
     assert page["tabCounts"] == {"product.readings": 2}
 
 
@@ -273,7 +376,7 @@ async def test_a_tab_without_views_lists_visible_rows_newest_first(
         (
             "kind: bar, categories: notes, series: [minutes]",
             "categories: 'notes' gives no single category. Name a field that holds one text, "
-            "number or time. A markdown field gives no category.",
+            "number, time, user or linked row. A markdown field gives no category.",
         ),
         (
             "kind: pie, categories: city, series: [minutes, minutes]",

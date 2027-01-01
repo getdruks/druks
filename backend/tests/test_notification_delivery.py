@@ -2346,6 +2346,19 @@ def test_a_chart_goes_out_as_slack_s_chart_of_its_kind_with_a_point_for_each_cat
     }
 
 
+@pytest.mark.parametrize(("kind", "point"), [("pie", 0), ("pie", -1), ("line", None)])
+def test_slack_keeps_gaps_and_signed_pies_in_a_table(kind, point):
+    chart = ui.Chart(
+        kind=kind,
+        title="Answers",
+        categories=["Web", "Mail"],
+        series=[ui.ChartSeries(label="Replies", points=[10, point])],
+    )
+    [block] = get_blocks("text", blocks=[chart])
+    assert block["type"] == "markdown"
+    assert block["text"] == chart.to_markdown()
+
+
 def test_a_pie_goes_out_as_slack_s_pie_with_a_segment_for_each_category():
     # The categories are not in the order of their names. A pie has no axes. The block holds
     # neither its category label nor its value label.

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 import pydantic
@@ -48,9 +48,12 @@ class RowTitle(ui.TextValue):
 
 
 class RowItem(ui.TimelineItem):
-    """The entry of a row in a timeline, with the small line of a ``RowTitle``."""
+    """A calendar or timeline entry with the choice and work of its row."""
 
-    description_link: ui.Link | None = pydantic.Field(None, exclude_if=lambda link: not link)
+    choice: str = pydantic.Field("", exclude_if=lambda value: not value)
+    meta: str = pydantic.Field("", exclude_if=lambda value: not value)
+    related: list[ui.StatusValue] = pydantic.Field([], exclude_if=lambda value: not value)
+    stopped: bool = pydantic.Field(False, exclude_if=lambda value: not value)
 
 
 class InputOptions(Schema):
@@ -93,6 +96,32 @@ class FormOptions(Schema):
     inputs: dict[str, InputOptions] = {}
 
 
+class MissingValues(Schema):
+    """Visible rows omitted from a view or missing one of its numbers: how many they are,
+    and the first of them."""
+
+    message: str
+    rows: list[ui.TextValue]
+    total: int
+
+
+class ChartOptions(Schema):
+    """What the category field and the rows behind a chart tell the reader."""
+
+    axis: Literal["name", "ordered", "time"]
+    label: str
+    range: str
+    noun: str
+    empty: str
+    links: list[ui.Link | None] = []
+
+
+class CalendarOptions(Schema):
+    nearest: date | None = None
+    label: str = ""
+    choices: dict[str, int] = {}
+
+
 class ListPage(ui.Page):
     """The pager names the rows even on a view with a different title.
     Refresh the page with the dock when no stream reports a
@@ -103,7 +132,13 @@ class ListPage(ui.Page):
 
     forms: dict[str, FormOptions] = pydantic.Field({}, exclude_if=lambda value: not value)
     overview: bool = pydantic.Field(False, exclude_if=lambda value: not value)
+    chart_options: ChartOptions | None = pydantic.Field(None, exclude_if=lambda value: not value)
+    calendar_options: CalendarOptions | None = pydantic.Field(
+        None, exclude_if=lambda value: not value
+    )
+    missing_values: list[MissingValues] = pydantic.Field([], exclude_if=lambda value: not value)
     list_total: int = pydantic.Field(0, exclude_if=lambda value: not value)
+    dated_total: int = pydantic.Field(0, exclude_if=lambda value: not value)
     list_sort: dict[str, str] = pydantic.Field({}, exclude_if=lambda value: not value)
     list_layout: str = pydantic.Field("", exclude_if=lambda value: not value)
     disabled_starts: dict[str, str] = pydantic.Field({}, exclude_if=lambda value: not value)
@@ -400,7 +435,13 @@ class MappedWorkflow(Schema):
     ``uses`` step runs, by the name of the step."""
 
     name: str
+    label: str
+    timezone: str
+    schedule: str | None = None
+    is_paused: bool = False
     record: str | None
+    record_labels: dict[str, str] = {}
+    schedule_label: str = ""
     runs: dict
     steps: dict[str, str]
     uses: list[str]
@@ -417,6 +458,12 @@ class WorkflowMapPart(Schema):
     description: str | None
     file: str | None = None
     problems: int = 0
+    reasons: list[str] = []
+    icon: str | None = None
+    chosen_by: str | None = None
+    schedule: str | None = None
+    timezone: str | None = None
+    is_paused: bool = False
     uses: list[str] = []
     live: int = 0
     workflows: list[MappedWorkflow] = []

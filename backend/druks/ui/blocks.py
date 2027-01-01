@@ -1104,14 +1104,13 @@ class Files(PageBlock):
 
 class ChartSeries(Schema):
     label: str
-    points: list[Annotated[float, Field(allow_inf_nan=False)]]
+    points: list[Annotated[float, Field(allow_inf_nan=False)] | None]
 
 
 class Chart(PageBlock):
     """Numbers over categories. Every series carries one point for each
-    category. The shell then reads the same table that the chart draws. A pie
-    draws each point of its one series as a share of the whole. Each point of a
-    pie is more than zero."""
+    category. The shell then reads the same table that the chart draws. None is a gap.
+    A pie has one series. When shares would be misleading it uses bars."""
 
     block: Literal["chart"] = "chart"
     kind: Literal["line", "bar", "area", "pie"] = "line"
@@ -1133,21 +1132,13 @@ class Chart(PageBlock):
         return self
 
     @model_validator(mode="after")
-    def _pie_is_one_series_above_zero(self) -> "Chart":
+    def _pie_is_one_series(self) -> "Chart":
         if self.kind == "pie":
             name = repr(self.title) if self.title else f"of categories {self.categories}"
             if len(self.series) != 1:
                 raise ValueError(
                     f"pie chart {name} has {len(self.series)} series. A pie draws one "
                     "series. Give it one series."
-                )
-            points = zip(self.categories, self.series[0].points, strict=True)
-            categories_at_or_below_zero = [category for category, point in points if point <= 0]
-            if categories_at_or_below_zero:
-                raise ValueError(
-                    f"pie chart {name} has a point of zero or less for the categories "
-                    f"{categories_at_or_below_zero}. A pie draws each point as a share of "
-                    "the whole. Give each point a number more than zero."
                 )
         return self
 
@@ -1156,7 +1147,10 @@ class Chart(PageBlock):
         title = " — ".join(part for part in [self.title, self.value_label] if part)
         header = [self.category_label or "category", *(one.label for one in self.series)]
         points = zip(self.categories, *(one.points for one in self.series), strict=True)
-        rows = [[category, *map(_number, values)] for category, *values in points]
+        rows = [
+            [category, *("Not set" if point is None else _number(point) for point in values)]
+            for category, *values in points
+        ]
         return _join([_heading(title), _table(header, rows, ["start"] * len(header))])
 
 

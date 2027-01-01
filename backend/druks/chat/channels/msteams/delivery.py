@@ -221,12 +221,14 @@ def get_button(action: ui.Action, verb: str) -> cards.Action:
 def get_chart(chart: ui.Chart) -> cards.CardElement:
     # Microsoft does not say that each client of Teams draws charts.
     fallback = cards.Container(items=draw_markdown(chart.to_markdown()))
-    if not chart.categories or not chart.series:
+    if not chart.categories or not chart.series or any(None in one.points for one in chart.series):
         return fallback
     title = chart.title
     first = chart.series[0]
     points = list(zip(chart.categories, first.points, strict=True))
     if chart.kind == "pie":
+        if not all(value and value > 0 for _, value in points):
+            return fallback
         labels = [title, chart.category_label, first.label, chart.value_label]
         return cards.PieChart(
             title=" — ".join(filter(bool, labels)),

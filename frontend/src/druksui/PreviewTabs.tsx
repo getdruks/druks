@@ -18,16 +18,16 @@ export function PostFigure({ accounts, values, markdown, children }: {
     {accounts.length > 1 && <figcaption>{PREVIEWS[post.service]!.label}
       {accounts.map(({ account }, i) => <span className="dui-chip" key={i}>{account}</span>)}
     </figcaption>}
-    <AccountDrawing preview={post} values={shown} />
+    <AccountDrawing grouped={accounts.length > 1} preview={post} values={shown} />
     {children}
   </figure>
 }
 
 /** ``preview`` as its service draws it, from ``values``, the values by the name of their field. */
-function AccountDrawing({ preview, values }: { preview: AccountPreview; values: Record<string, unknown> }) {
+function AccountDrawing({ preview, values, grouped }: { grouped: boolean; preview: AccountPreview; values: Record<string, unknown> }) {
   const { Preview } = PREVIEWS[preview.service]!
   const inputs = Object.entries(preview.fields).map(([input, field]) => [input, values[field]] as const)
-  return <Preview account={preview.account} values={Object.fromEntries(inputs)} />
+  return <Preview grouped={grouped} account={preview.account} values={Object.fromEntries(inputs)} />
 }
 
 function hasValue(value: unknown) {

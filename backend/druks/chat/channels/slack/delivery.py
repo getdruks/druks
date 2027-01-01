@@ -615,6 +615,7 @@ def get_parts(
             and room["charts"]
             and 0 < len(series) <= slack.CHART_SERIES_LIMIT
             and 0 < len(categories) <= slack.CHART_POINTS_LIMIT
+            and all(None not in one.points for one in series)
         ):
             heading = cut_text(title or value_label, slack.CHART_TITLE_LIMIT)
             labels = [
@@ -659,6 +660,7 @@ def get_parts(
             parent != "container"
             and room["charts"]
             and 0 < len(categories) <= slack.CHART_SEGMENTS_LIMIT
+            and all(point and point > 0 for point in one.points)
             # A cut label can hide the category of a share. Druks cuts no label of a pie.
             and all(len(category) <= slack.CHART_LABEL_LIMIT for category in categories)
         ):

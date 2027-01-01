@@ -137,16 +137,20 @@ export function calendarDaysSince(date: Date, timeZone: string, now = new Date()
 }
 
 /** Relative days are local calendar dates, even across a clock change. */
-export function pageTime(iso: string, timeZone: string, inline = false): string {
+export function pageDay(iso: string, timeZone: string, inline = false): string {
   const date = new Date(iso)
   const now = new Date()
   const day = zonedParts(date, timeZone)
   const weekday = _formatter('en-GB', { timeZone, weekday: 'short' }).format(date)
   const year = day.year === zonedParts(now, timeZone).year ? '' : ` ${day.year}`
   const relative = ['Tomorrow', 'Today', 'Yesterday'][calendarDaysSince(date, timeZone, now) + 1]
-  const label = relative
+  return relative
     ? inline ? relative.toLowerCase() : relative
     : `${weekday} ${day.day} ${_MONTHS[day.month - 1]}${year}`
+}
+
+export function pageTime(iso: string, timeZone: string, inline = false): string {
+  const label = pageDay(iso, timeZone, inline)
   const clock = clockTime(iso, timeZone)
   return clock === '00:00' ? label : `${label}, ${clock}`
 }

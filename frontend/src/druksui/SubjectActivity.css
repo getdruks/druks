@@ -64,3 +64,29 @@
   font: inherit;
   text-decoration: underline;
 }
+
+.dui-timeline-items { max-width: 880px; padding: 0; margin: 0; list-style: none; overflow-wrap: anywhere; }
+.dui-timeline-day h3 { margin: 0; padding: 8px 0; font-size: 15px; }
+.dui-timeline-item + .dui-timeline-day { padding-top: 12px; }
+.dui-timeline-item { display: grid; grid-template-columns: 152px 9px minmax(0, 1fr) auto; gap: 0 16px; align-items: start; }
+.dui-timeline-items[data-grouped] .dui-timeline-item { grid-template-columns: 48px 9px minmax(0, 1fr) auto; }
+.dui-timeline-at { padding-top: 2px; font-size: var(--druks-typography-meta-size); line-height: 20px; font-variant-numeric: tabular-nums; }
+.dui-timeline-mark { align-self: stretch; position: relative; }
+.dui-timeline-mark::before { content: ''; position: absolute; left: 4px; inset-block: 0; border-left: 1px solid var(--druks-color-border-strong); }
+.dui-timeline-mark::after { content: ''; position: absolute; top: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--druks-color-border-control); box-shadow: 0 0 0 3px var(--druks-color-background); }
+.dui-timeline-item[data-tone="warning"] .dui-timeline-mark::after { background: var(--druks-color-status-warning); }
+.dui-timeline-item[data-tone="danger"] .dui-timeline-mark::after { background: var(--druks-color-status-danger); }
+.dui-timeline-item:first-child .dui-timeline-mark::before, .dui-timeline-day + li .dui-timeline-mark::before { top: 12px; }
+.dui-timeline-item:is(:last-child, :has(+ .dui-timeline-day)) .dui-timeline-mark::before { bottom: calc(100% - 12px); }
+.dui-timeline-item > div { padding-bottom: 16px; }
+.dui-timeline-title, .dui-timeline-title .dui-link { font-size: 14.5px; font-weight: 600; }
+.dui-timeline-desc { display: block; font-size: var(--druks-typography-control-size); line-height: 20px; color: var(--druks-color-text-secondary); }
+.dui-timeline-item .dui-activity-detail { display: block; margin-top: 2px; }
+@media (max-width: 649px) {
+  .dui-timeline .dui-timeline-items .dui-timeline-item { grid-template-columns: 9px minmax(0, 1fr); }
+  .dui-timeline-mark { grid-column: 1; grid-row: 1 / span 3; }
+  .dui-timeline-item > :not(.dui-timeline-mark) { grid-column: 2; }
+  .dui-timeline-at:empty { display: none; }
+  .dui-timeline-item > .dui-status { justify-self: start; margin: -8px 0 16px; }
+  .dui-timeline-title .dui-link { display: inline-flex; align-items: center; min-height: var(--druks-size-touch-target); }
+}

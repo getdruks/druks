@@ -7,7 +7,7 @@ title: "Charts, metrics and lists"
 ```python
 class ChartSeries:
     label: str
-    points: list[float]
+    points: list[float | None]
 
 class Chart:
     block: Literal["chart"] = "chart"
@@ -19,7 +19,7 @@ class Chart:
     value_label: str = ""
 ```
 
-Supply one finite number per category in each series. Screen readers can read the same data in a table. Line, bar and area charts use axes. A pie shows each category’s share of the total.
+Give each series a name and one finite number per category, in category order. Pass `None` for a missing reading. The dashboard leaves a gap in the line and writes **Not set** in the table. Use `0` for a measured zero.
 
 ```python
 ui.Chart(
@@ -30,13 +30,9 @@ ui.Chart(
 )
 ```
 
-A pie has one series. Each of its points is more than zero. Druks refuses another
-shape when it builds the block. The error names the chart by its title,
-or by its categories when it has no title.
+A pie takes one series. With two to six categories, a positive total and no negative values, it shows a ring with a table of amounts and shares. More categories give horizontal bars. Negative values or a zero total give bars without percentages.
 
-The dashboard colors the slices with the four chart series colors in turn,
-clockwise from the top. A line in the color of the surface separates two slices.
-The legend shows the color, the category, and the value of each slice.
+The dashboard lists the exact values for every chart. One category gives a figure for each series. Seven or more series get separate plots on the same scale.
 
 ## Metrics
 

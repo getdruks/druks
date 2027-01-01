@@ -13,6 +13,7 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.durable import Run
 from druks.durable.enums import ACTIVE_STATES
+from druks.settings import get_settings
 
 from . import spec
 from .events import get_event_service, list_webhook_events
@@ -151,6 +152,7 @@ def list_file_parts(
         }
         parts[f"{manifest.kind}:{manifest.name}"] = part
         workflows = {}
+        records = {}
         match manifest.kind:
             case "Step":
                 part["uses"] |= list_value_links(manifest.inputs)
@@ -160,6 +162,8 @@ def list_file_parts(
             case "Watcher":
                 part["uses"] |= list_service_links([manifest.watches, *manifest.access])
                 part["event"] = manifest.emits.name
+                part["schedule"] = manifest.runs.on_schedule
+                part["timezone"] = get_settings().timezone
                 part["live"] = live.get(manifest.name, 0)
             case "Workflow":
                 workflows = {manifest.name: manifest}
@@ -167,7 +171,9 @@ def list_file_parts(
                 part["outputs"] = manifest.list_typed_outputs(step_files, workflow_files)
             case "App":
                 workflows = {f"{manifest.name}.{one.name}": one for one in manifest.workflows}
+                records = {record.name: record for record in manifest.records}
                 part["title"] = spec.make_label(manifest.name, app=True)
+                part["icon"] = manifest.icon
                 part["records"] = {
                     record.name: [field.name for field in record.fields]
                     for record in manifest.records
@@ -179,28 +185,44 @@ def list_file_parts(
                             events[name] for name in record.saves.on_event if name in events
                         }
         if workflows:
+            part["workflows"] = []
             for kind, workflow in workflows.items():
                 if source := workflow.agent_source:
                     parts[f"Agent:{kind}:{source}"] = {
                         "kind": "Agent",
                         "name": source,
-                        "title": f"From {workflow.agent_source_label}",
+                        "chosen_by": workflow.get_label(),
+                        "title": f"From the {workflow.agent_source_label}",
                         "description": None,
                         "uses": set(),
                     }
-            part["workflows"] = [
-                {
-                    "name": workflow.name,
-                    "record": workflow.record,
-                    "runs": workflow.runs.model_dump(by_alias=True, exclude_defaults=True),
-                    "steps": {
-                        step.name: files[step.uses] for step in workflow.steps if step.uses in files
-                    },
-                    "uses": list_workflow_links(workflow, kind, files, events),
-                    "live": live.get(kind, 0),
-                }
-                for kind, workflow in workflows.items()
-            ]
+                record = records.get(workflow.record)
+                field = record.fields_by_name.get(workflow.runs.on_schedule) if record else None
+                changed = {key.partition(".")[0] for key in workflow.runs.on_record_change}
+                part["workflows"].append(
+                    {
+                        "name": workflow.name,
+                        "label": workflow.get_label(),
+                        "timezone": get_settings().timezone,
+                        "record": workflow.record,
+                        "record_labels": {
+                            name: record.get_singular()
+                            for name, record in records.items()
+                            if name == workflow.record or name in changed
+                        },
+                        "schedule_label": (
+                            spec.in_sentence(field.get_label(workflow.record)) if field else ""
+                        ),
+                        "runs": workflow.runs.model_dump(by_alias=True, exclude_defaults=True),
+                        "steps": {
+                            step.name: files[step.uses]
+                            for step in workflow.steps
+                            if step.uses in files
+                        },
+                        "uses": list_workflow_links(workflow, kind, files, events),
+                        "live": live.get(kind, 0),
+                    }
+                )
             part["uses"] |= set().union(*(one["uses"] for one in part["workflows"]))
             part["live"] = sum(one["live"] for one in part["workflows"])
     return parts
@@ -240,6 +262,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
                 "kind": "App",
                 "name": app.name,
                 "title": app.title,
+                "icon": app.icon,
                 "description": app.description or None,
                 "live": sum(live.get(workflow.kind, 0) for workflow in app.workflows.all()),
                 "uses": {f"Service:{slug}" for slug, names in used_by.items() if app.name in names},
@@ -253,40 +276,54 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
     for key, part in list(parts.items()):
         if part.get("event"):
             part["is_idle"] = key not in used
+            # A watcher of Druks that starts nothing is no part of this installation's work.
             if part["is_idle"] and not part["file"]:
                 del parts[key]
-    used = set().union(*(part["uses"] for part in parts.values()))
+                continue
+            loaded = registry.get_workflow(part["name"])
+            if loaded and loaded.every:
+                part["schedule"] = await loaded.get_schedule(session)
+                part["is_paused"] = not await loaded.has_enabled_schedule(session)
+        for workflow in part.get("workflows", []):
+            name = workflow["name"]
+            kind = f"{part['name']}.{name}" if part["kind"] == "App" else name
+            loaded = registry.get_workflow(kind)
+            if loaded and loaded.every:
+                workflow["schedule"] = await loaded.get_schedule(session)
+                workflow["is_paused"] = not await loaded.has_enabled_schedule(session)
     for agent in await Agent.list_for_account(session, account):
-        if f"Agent:{agent.slug}" in used:
-            parts[f"Agent:{agent.slug}"] = {
-                "kind": "Agent",
-                "name": agent.slug,
-                "title": spec.without_group(agent.name),
-                "description": agent.description or None,
-                "agent_id": agent.id,
-                "uses": set(),
-            }
+        parts[f"Agent:{agent.slug}"] = {
+            "kind": "Agent",
+            "name": agent.slug,
+            "title": spec.without_group(agent.name),
+            "description": agent.description or None,
+            "agent_id": agent.id,
+            "uses": set(),
+        }
+    problems = {file.file_name: file.problems for file in files if file.file_name}
+    used = set().union(*(part["uses"] for part in parts.values()))
     for slug, service in services.items():
         key = f"Service:{slug}"
-        if key in used:
-            parts[key] = {
-                "kind": "Service",
-                "name": slug,
-                "title": service.title,
-                "description": service.description or None,
-                "file": parts[key]["file"] if key in parts else None,
-                "has_sign_in": await service.has_sign_in(session),
-                "is_connected": await service.is_connected(),
-                "uses": set(),
-            }
-    problems = {file.file_name: len(file.problems) for file in files if file.file_name}
-    listed = {}
-    for key, part in parts.items():
-        part["problems"] = problems.get(part.get("file"), 0)
-        if part["kind"] != "Service" or key in used or part["problems"]:
-            listed[key] = part
-    for part in listed.values():
-        part["uses"] = sorted(part["uses"] & listed.keys())
+        file = parts[key]["file"] if key in parts else None
+        # A service that nothing uses is on Connections. The map shows it only when its
+        # file is not valid.
+        if key not in used and not problems.get(file):
+            parts.pop(key, None)
+            continue
+        parts[key] = {
+            "kind": "Service",
+            "name": slug,
+            "title": service.title,
+            "description": service.description or None,
+            "file": file,
+            "has_sign_in": await service.has_sign_in(session),
+            "is_connected": await service.is_connected(),
+            "uses": set(),
+        }
+    for part in parts.values():
+        part["reasons"] = problems.get(part.get("file"), [])
+        part["problems"] = len(part["reasons"])
+        part["uses"] = sorted(part["uses"] & parts.keys())
         for workflow in part.get("workflows", []):
-            workflow["uses"] = sorted(workflow["uses"] & listed.keys())
-    return {key: WorkflowMapPart.model_validate(part) for key, part in listed.items()}
+            workflow["uses"] = sorted(workflow["uses"] & parts.keys())
+    return {key: WorkflowMapPart.model_validate(part) for key, part in parts.items()}

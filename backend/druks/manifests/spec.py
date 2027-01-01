@@ -813,8 +813,8 @@ class Calendar(Part):
 
 
 class Chart(Part):
-    """The list of a record as a chart, with the parameters of ``ui.Chart``. Each row
-    is one point: ``categories`` names the field that gives its category, and each name
+    """The list of a record as a ``ui.Chart``. Rows with the same category
+    contribute to one point: ``categories`` names the field that gives its category, and each name
     of ``series`` a number field that gives one of its numbers."""
 
     kind: Literal["line", "bar", "area", "pie"]
@@ -823,7 +823,7 @@ class Chart(Part):
 
 
 class Timeline(Part):
-    """The list of a record as one entry for each row, oldest first. ``time`` names the
+    """The list of a record as one entry for each dated row. ``time`` names the
     time field of the record that gives the time of a row."""
 
     time: str = pydantic.Field(min_length=1)

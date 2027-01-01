@@ -1,69 +1,61 @@
-.dui-calendar { min-width: 0; }
-.dui-month { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
-.dui-month h2 { margin: 0; font-size: 16px; font-weight: 600; }
-
-.dui-weeks {
-  overflow-x: auto;
-  border: 1px solid var(--druks-color-border-default);
-  border-radius: var(--druks-radius-large);
-  background: var(--druks-color-surface);
-  color: var(--druks-color-text-tertiary);
-  font-size: 12.5px;
-}
-
-.dui-weeks table { width: 100%; min-width: 700px; table-layout: fixed; border-spacing: 0; }
-.dui-weeks th {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--druks-color-border-default);
-  font-weight: 400;
-  text-align: left;
-}
-
-.dui-weeks td {
-  height: 118px;
-  padding: 8px;
-  border-top: 1px solid var(--druks-color-border-subtle);
-  vertical-align: top;
-}
-
-.dui-weeks td + td { border-left: 1px solid var(--druks-color-border-subtle); }
+.dui-calendar-bar, .dui-month { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.dui-calendar-bar { gap: 8px 24px; }
+.dui-month h2 { min-width: 148px; text-align: center; }
+.dui-month .dui-link { margin-left: 12px; }
+.dui-month-empty { margin-bottom: 0; color: var(--druks-color-text-secondary); }
+.dui-weeks { color: var(--druks-color-text-tertiary); font-size: var(--dui-small-size); }
+.dui-weeks table { width: 100%; table-layout: fixed; border-spacing: 0; border-bottom: 1px solid var(--druks-color-border-strong); }
+.dui-weeks th { padding: 8px; border-bottom: 1px solid var(--druks-color-border-strong); font-weight: 500; text-align: left; }
+.dui-weeks td { height: 58px; padding: 5px 6px 8px; vertical-align: top; }
+.dui-weeks tr + tr td { border-top: 1px solid var(--druks-color-border-default); }
+.dui-weeks td + td { border-left: 1px solid var(--druks-color-border-default); }
 .dui-weeks [data-outside] { background: var(--druks-color-surface-subtle); }
+.dui-weeks time { display: inline-block; line-height: 20px; font-variant-numeric: tabular-nums; }
+.dui-weekday { display: none; }
 .dui-weeks [aria-current="date"] {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--druks-color-text-primary);
-  color: var(--druks-color-surface);
-  font-weight: 600;
+  min-width: 20px; padding: 0 5px; border-radius: var(--druks-radius-pill);
+  background: var(--druks-color-accent); color: var(--druks-color-on-accent); font-weight: 600; text-align: center;
 }
-
 .dui-calendar-entry {
-  position: relative;
-  margin-top: 6px;
-  padding: 6px 8px;
-  border: 1px solid var(--druks-color-border-default);
-  border-radius: var(--druks-radius-surface);
-  background: var(--druks-color-surface);
-  color: var(--druks-color-text-primary);
-  font-size: 13px;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
+  position: relative; margin-top: 4px; padding: 4px 7px 5px;
+  border: 1px solid transparent; border-left: 3px solid var(--dui-series, var(--druks-color-accent));
+  border-radius: var(--druks-radius-small);
+  background: color-mix(in srgb, var(--dui-series, var(--druks-color-accent)) 10%, var(--druks-color-field-background));
+  color: var(--druks-color-text-secondary); line-height: 17px; overflow-wrap: anywhere;
 }
-
-.dui-calendar-entry:focus-within {
-  outline: 2px solid var(--druks-color-accent);
-  outline-offset: -2px;
+.dui-calendar-entry span { display: block; font-variant-numeric: tabular-nums; }
+.dui-calendar-entry span:first-child { font-weight: 500; }
+.dui-event-title {
+  color: var(--druks-color-text-primary); font-weight: 600; text-decoration: none;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
-
-.dui-calendar-entry[data-tone="warning"] { border-color: var(--druks-color-status-warning); }
-.dui-calendar-entry[data-tone="danger"] { border-color: var(--druks-color-status-danger); }
-.dui-calendar-entry .dui-link { display: inline; color: inherit; font-weight: inherit; }
-.dui-calendar-entry a::after { content: ""; position: absolute; inset: 0; }
-.dui-calendar-entry small {
-  display: block;
-  margin-top: 4px;
-  color: var(--druks-color-text-tertiary);
-  font-size: 12px;
+a.dui-event-title::after { content: ''; position: absolute; inset: 0; }
+.dui-calendar-entry:focus-within { outline: 2px solid var(--druks-color-accent); }
+.dui-calendar-entry[data-series="0"], .dui-calendar [data-series="0"] { --dui-series: var(--druks-color-border-control); }
+.dui-calendar-entry[data-unset]:not([data-tone]) { --dui-series: var(--druks-color-border-strong); background: var(--druks-color-surface); }
+.dui-calendar [data-tone="warning"] { --dui-series: var(--druks-color-status-warning); }
+.dui-calendar [data-tone="danger"] { --dui-series: var(--druks-color-status-danger); }
+.dui-calendar [data-tone="active"] { --dui-series: var(--druks-color-status-info); }
+.dui-calendar [data-tone="success"] { --dui-series: var(--druks-color-status-success); }
+.dui-calendar-entry:is([data-tone="warning"], [data-tone="danger"]), .dui-calendar-entry:has(a):hover { border-color: var(--dui-series, var(--druks-color-accent)); }
+.dui-calendar-entry:is([data-tone="warning"], [data-tone="danger"]) span:first-child { color: var(--dui-series); font-weight: 600; }
+.dui-calendar .dui-chart-key[data-tone] { background: transparent; border: 2px solid var(--dui-series); }
+.dui-weeks summary { min-height: 24px; cursor: pointer; color: var(--druks-color-accent); }
+@container (max-width: 609px) {
+  .dui-month { width: 100%; }
+  .dui-month a, .dui-weeks summary, .dui-month-empty a { display: inline-flex; align-items: center; min-height: var(--druks-size-touch-target); min-width: var(--druks-size-touch-target); }
+  .dui-weeks table, .dui-weeks tbody { display: block; border: 0; }
+  .dui-weeks tr { display: contents; }
+  .dui-weeks thead, .dui-weeks td:not(:has(.dui-calendar-entry)) { display: none; }
+  .dui-weeks tr td:has(.dui-calendar-entry) {
+    display: block; position: relative; min-height: 72px; height: auto; padding: 8px 0 12px 76px;
+    background: transparent; border: 0; border-bottom: 1px solid var(--druks-color-border-default);
+  }
+  .dui-weeks time, .dui-weekday { display: block; position: absolute; left: 0; top: 8px; }
+  .dui-weeks time { font-size: 19px; line-height: 26px; font-weight: 500; }
+  .dui-weeks time[aria-current] { font-size: 15px; }
+  .dui-weekday { top: 36px; }
+  .dui-calendar-entry { min-height: var(--druks-size-touch-target); margin-top: 0; padding: 5px 10px; }
+  .dui-calendar-entry + .dui-calendar-entry { margin-top: 6px; }
+  .dui-event-title { font-size: var(--druks-typography-control-size); line-height: 19px; }
 }

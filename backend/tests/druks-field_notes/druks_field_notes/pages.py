@@ -232,6 +232,17 @@ async def note_history(note_id: int):
             ui.Timeline(
                 [ui.TimelineItem(when=found.created_at, title="Captured")], title="This note"
             ),
+            ui.Chart(
+                kind="bar",
+                title="Length in characters",
+                categories=["Note", "Gist"],
+                series=[
+                    ui.ChartSeries(
+                        label="Characters",
+                        points=[len(found.body), len(found.gist) if found.gist else None],
+                    )
+                ],
+            ),
             ui.Progress("Summarized", completed=1 if found.gist else 0, total=1),
             ui.Link("Everything druks did about this note", subject=found),
         ],

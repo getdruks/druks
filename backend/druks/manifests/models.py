@@ -16,6 +16,7 @@ from sqlalchemy import (
     cast,
     func,
     inspect,
+    null,
     select,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -302,6 +303,28 @@ class RecordRow:
         """Order every visible row before the cut. Explicit groups stay together,
         even when work is waiting inside one of them."""
         rows = cls.get_visible_rows(account, owner)
+        order, joins = cls.get_list_order(
+            account, rows, work, table, owner, capped=capped, related=related
+        )
+        statement = select(aliased(cls, rows)).order_by(*order)
+        for target, condition in joins:
+            statement = statement.outerjoin(target, condition)
+        return statement
+
+    @classmethod
+    def get_list_order(
+        cls,
+        account: Account | None,
+        rows: Subquery,
+        work: Subquery,
+        table: spec.Table,
+        owner: StoredSubject | None,
+        *,
+        capped: bool,
+        related: Select | None,
+    ) -> tuple[list[ColumnElement], list[tuple[FromClause, ColumnElement]]]:
+        """The order of ``rows`` in the list, and each table that the order reads with
+        the condition that joins it to ``rows``."""
         fields = cls.record.fields_by_name
         order = []
         joins = []
@@ -357,24 +380,57 @@ class RecordRow:
             order.append(case((work.c.needs_answer, work.c.input_requested_at)).nulls_last())
             if not table.sort:
                 order.extend([rows.c.updated_at.desc(), rows.c.id.desc()])
-        statement = select(aliased(cls, rows)).order_by(*order, rows.c.id)
+        return [*order, rows.c.id], joins
+
+    @classmethod
+    def select_chart_rows(
+        cls,
+        account: Account | None,
+        chart: spec.Chart,
+        work: Subquery,
+        table: spec.Table,
+        owner: StoredSubject | None,
+    ) -> Subquery:
+        """One row for each visible row: its ``id``, its ``place`` in the list, its stored
+        category as ``key``, and its number for each series as ``n0``, ``n1`` and so on.
+        An empty text is no category."""
+        fields = cls.record.fields_by_name
+        rows = cls.get_visible_rows(account, owner)
+        order, joins = cls.get_list_order(
+            account, rows, work, table, owner, capped=False, related=None
+        )
+        category = fields[chart.categories]
+        key = cls.get_field_value(category, rows, account)
+        if not category.is_counted and category.type not in (
+            "number",
+            "time",
+            "user",
+            *cls.records,
+        ):
+            key = func.nullif(key, "")
+        numbers = [
+            cls.get_field_value(fields[name], rows, account).label(f"n{index}")
+            for index, name in enumerate(chart.series)
+        ]
+        statement = select(
+            rows.c.id,
+            func.row_number().over(order_by=order).label("place"),
+            key.label("key"),
+            *numbers,
+        )
         for target, condition in joins:
             statement = statement.outerjoin(target, condition)
-        return statement
+        return statement.subquery()
 
     @classmethod
     def select_calendar_rows(
         cls,
         account: Account | None,
         calendar: spec.Calendar,
-        start: datetime.datetime,
-        end: datetime.datetime | None = None,
         owner: StoredSubject | None = None,
     ) -> Select:
-        """Each row that ``account`` sees with each different time that ``calendar``
-        gives it from ``start``, soonest first. With ``end``, only the times before it. A
-        tab shows only the rows that ``owner`` lists. A path reads only the listed rows
-        that ``account`` sees."""
+        """One visible row, localizable moment and optional listed row per event.
+        A left join keeps owners without a dated, visible child for the undated list."""
         visible = cls.get_visible_rows(account, owner)
         row = aliased(cls, visible)
         first, dot, last = calendar.time.partition(".")
@@ -383,16 +439,13 @@ class RecordRow:
             rows = listed.get_visible_rows(account)
             link = rows.c[cls.record.link_column]
             value = rows.c[last]
-            times = select(link.label("owner"), value.label("moment")).distinct().subquery()
-            value = times.c.moment
-            statement = select(row, value).join(times, times.c.owner == visible.c.id)
-        else:
-            value = visible.c[first]
-            statement = select(row, value)
-        statement = statement.where(value >= start)
-        if end:
-            statement = statement.where(value < end)
-        return statement.order_by(value, visible.c.id)
+            return (
+                select(row, value.label("moment"), aliased(listed, rows))
+                .outerjoin(rows, (link == visible.c.id) & value.is_not(None))
+                .order_by(value, visible.c.id, rows.c.id)
+            )
+        value = visible.c[first]
+        return select(row, value.label("moment"), null()).order_by(value, visible.c.id)
 
     @classmethod
     def get_visible_rows(

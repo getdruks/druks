@@ -1,5 +1,6 @@
 .dui-post-preview {
-  max-width: 420px;
+  max-width: 360px;
+  container-type: inline-size;
   min-width: 0;
   overflow-wrap: anywhere;
   font-size: var(--druks-typography-control-size);
@@ -12,7 +13,7 @@
   background: var(--druks-color-surface);
   overflow: clip;
 }
-.dui-post-preview header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; }
+.dui-post-preview header { display: flex; align-items: center; gap: 10px; padding: 12px; }
 .dui-post-preview strong { font-weight: 600; }
 .dui-post-preview header > span {
   flex: none;
@@ -21,18 +22,29 @@
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background: var(--druks-color-text-primary);
-  color: var(--druks-color-surface);
+  background: color-mix(in srgb, var(--druks-color-accent) 10%, var(--druks-color-surface));
+  color: var(--druks-color-accent);
   font-weight: 600;
 }
-.dui-post-preview article p { margin: 0; padding: 0 14px 12px; white-space: pre-wrap; }
-.dui-post-preview :is(img, video) { display: block; width: 100%; }
+.dui-post-preview article p { margin: 0; padding: 0 12px 12px; white-space: pre-wrap; }
+.dui-post-preview :is(img, video):not([hidden]) { display: block; width: 100%; max-height: 125cqw; object-fit: cover; }
+.dui-post-film { position: relative; }
+.dui-post-film svg {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  padding: 8px; width: 40px; height: 40px; border-radius: 50%;
+  color: var(--druks-color-surface); background: var(--druks-color-text-primary);
+}
+.dui-post-film .dui-post-empty { align-items: end; padding: 12px; }
+@media (max-width: 649px) {
+  .dui-decision .dui-post-preview :is(img, video):not([hidden]) { max-height: 200px; object-fit: contain; }
+}
 .dui-post-empty { display: grid; place-items: center; aspect-ratio: 16 / 9; background: var(--druks-color-surface-subtle); }
 .dui-post-actions {
   display: flex;
   justify-content: space-around;
   border-top: 1px solid var(--druks-color-border-subtle);
-  padding: 10px 14px;
+  margin: 0 12px;
+  padding: 8px 0;
 }
 .dui-post-icons { display: flex; gap: 14px; padding: 12px 14px 8px; }
 .dui-post-icons svg { width: 22px; height: 22px; stroke-width: 1.7; }
@@ -46,4 +58,4 @@
   font-size: var(--druks-typography-meta-size);
   line-height: 1.45;
 }
-.dui-post-preview > p { margin: 12px 0 0; }
+.dui-post-preview > p { margin: 8px 0 0; }

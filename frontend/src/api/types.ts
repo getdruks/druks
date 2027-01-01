@@ -581,8 +581,10 @@ export interface TimelineItem {
   when: string
   title: string
   description: string
-  // Druks sets it when the description names another row.
-  descriptionLink?: Link
+  choice?: string
+  meta?: string
+  related?: StatusValue[]
+  stopped?: boolean
   status: StatusValue | null
   link: Link | null
 }
@@ -660,7 +662,7 @@ export type Value =
 
 export interface ChartSeries {
   label: string
-  points: number[]
+  points: (number | null)[]
 }
 
 export interface Metric {
@@ -967,7 +969,18 @@ export interface PageSnapshot {
   external?: Link
   cost?: number
   drawings?: { label: string; markdown?: boolean; accounts: AccountPreview[]; values: Record<string, unknown> }[]
+  chartOptions?: {
+    axis: 'name' | 'ordered' | 'time'
+    label: string
+    range: string
+    noun: string
+    empty: string
+    links: (Link | null)[]
+  }
+  calendarOptions?: { nearest: string | null; label: string; choices: Record<string, number> }
+  missingValues?: { message: string; rows: TextValue[]; total: number }[]
   listTotal?: number
+  datedTotal?: number
   listSort?: Record<string, 'ascending' | 'descending'>
   listLayout?: 'items' | 'ledger' | 'wide' | 'sheet'
   editTitle?: string
@@ -1138,7 +1151,13 @@ export interface WatcherRow extends WorkflowWatcher {
 
 export interface MappedWorkflow {
   name: string
+  label?: string
+  timezone?: string
+  schedule?: string | null
+  isPaused?: boolean
   record: string | null
+  recordLabels?: Record<string, string>
+  scheduleLabel?: string
   runs: NonNullable<WorkflowManifest['runs']>
   steps: Record<string, string>
   uses: string[]
@@ -1152,6 +1171,12 @@ export interface WorkflowMapPart {
   description: string | null
   file: string | null
   agentId: string | null
+  reasons?: string[]
+  icon?: string | null
+  chosenBy?: string | null
+  schedule?: string | null
+  timezone?: string | null
+  isPaused?: boolean
   problems: number
   uses: string[]
   live: number

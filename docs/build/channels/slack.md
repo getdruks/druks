@@ -22,7 +22,7 @@ A table with row selection or no complete row uses text. Otherwise Slack support
 
 ## Charts
 
-Slack displays the first two valid charts. Set a title or a value label. Druks shortens titles and axis titles to 50 characters.
+Slack displays the first two valid charts. Druks sends a text table for a chart with missing points or a pie with a zero or negative value. Set a title or a value label. Druks shortens titles and axis titles to 50 characters.
 
 - Line, bar and area charts need 1–12 series and 1–20 categories. Keep series and category labels distinct in their first 20 characters.
 - A pie needs 1–12 categories. Each label must fit in 20 characters.

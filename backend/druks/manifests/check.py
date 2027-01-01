@@ -933,7 +933,7 @@ class Installation:
                 if view.table:
                     tables.append((record, view.table, view_key))
                 elif view.chart:
-                    yield from self.check_chart(record, view.chart, view_key)
+                    yield from self.check_chart(record, view.chart, view_key, records)
                 elif view.timeline:
                     yield from self.check_timeline(record, view.timeline, view_key)
                 else:
@@ -960,20 +960,25 @@ class Installation:
         for record, table, key in tables:
             yield from self.check_table(record, table, key, records, subjects)
 
-    def check_chart(self, record, chart, key):
+    def check_chart(self, record, chart, key, records):
         """A chart needs one category field and one or more number fields, each named
         once. A pie takes one number field."""
         fields = record.fields_by_name
         category = fields.get(chart.categories)
         if (
             not category
-            or not category.holds_one_plain_value
+            or not (
+                category.holds_one_plain_value
+                or not category.many
+                and category.type in {"user", *records}
+            )
             or category.type in ("boolean", "markdown")
         ):
             yield (
                 f"{key}.categories",
                 f"'{chart.categories}' gives no single category. Name a field "
-                "that holds one text, number or time. A markdown field gives no category.",
+                "that holds one text, number, time, user or linked row. "
+                "A markdown field gives no category.",
             )
         if chart.kind == "pie" and len(chart.series) != 1:
             yield f"{key}.series", "A pie takes one series. Name one number field."

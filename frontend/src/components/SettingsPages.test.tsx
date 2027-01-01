@@ -1338,7 +1338,7 @@ describe('App file settings', () => {
           { ...workflow, name: 'read_note', runs: { onRecordAdd: true, onDemand: true } },
           { ...workflow, name: 'tag_note', runs: { onRecordAdd: true, onRecordChange: ['Note.title', 'Note.text'] } },
           { ...workflow, name: 'send_note', runs: { onDemand: true } },
-          { ...workflow, name: 'archive', runs: { onSchedule: 'archive_at' } },
+          { ...workflow, name: 'archive', scheduleLabel: 'archive date', runs: { onSchedule: 'archive_at' } },
           { ...workflow, name: 'count_notes', runs: { onSchedule: '0 9 * * *', onRecordChange: ['Tag.name'] } },
           { ...workflow, name: 'keep', runs: {} },
         ],
@@ -1347,12 +1347,12 @@ describe('App file settings', () => {
     renderSettings('/apps/field_notes/settings/details')
     const workflows = within((await screen.findByRole('heading', { name: 'Workflows inside 6' })).closest('section')!)
     for (const [name, start] of [
-      ['Read note', 'When a Note is added, or from Start'],
-      ['Tag note', 'When a Note is added or changed'],
-      ['Send note', 'From Start, on a note'],
-      ['Archive', 'At the time in archive_at'],
-      ['Count notes', 'When a Tag changes · Every day at 09:00'],
-      ['Keep', 'Has no start'],
+      ['Read note', 'When a note is added, or when a person starts it'],
+      ['Tag note', 'When a note is added, or when a note changes'],
+      ['Send note', 'Only when a person starts it'],
+      ['Archive', 'At the archive date of each note'],
+      ['Count notes', 'When a tag changes, or every day at 09:00 (UTC)'],
+      ['Keep', 'Nothing starts it'],
     ] as const) {
       const row = workflows.getByText(name).closest('li')!
       expect(within(row).getByText(start)).toBeTruthy()

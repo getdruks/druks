@@ -1,9 +1,10 @@
 import { File } from 'lucide-react'
-import { useContext, useState } from 'react'
+import { Fragment, useContext, useState } from 'react'
 
 import type { ActivityLine, FileSummary, ProgressStep, StatusValue, TimelineItem } from '../api/types'
 import { Markdown } from '../components/Markdown'
-import { pageTime } from '../lib/format'
+import { pageDay, pageNumber, pageTime, zonedInput } from '../lib/format'
+import { MissingValues } from './DataBlocks'
 import { PagesContext } from './pages'
 import { useFormatters } from '../lib/preferences'
 import { LinkControl } from './LinkControl'
@@ -29,21 +30,30 @@ export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
   if (!lines) return null
   const page = Math.min(requested, Math.floor((lines.length - 1) / 20))
   if (!lines.length) return <p className="dui-activity dui-text dim">Nothing happened yet.</p>
+  const shown = snapshot?.tabCounts ? lines.slice(page * 20, page * 20 + 20) : lines
+  const shared = manifest && shown.every(line => line.workflow === shown[0]!.workflow)
+  const times = shown.map(line => manifest ? pageTime(line.when, timezone) : dayAndTime(line.when))
   return (
     <>
       <ol className="dui-activity">
-        {(snapshot?.tabCounts ? lines.slice(page * 20, page * 20 + 20) : lines).map((line, index) => (
-          <li key={index} data-mark={line.mark}>
-            {/* Only a fact that a workflow announced has a workflow, and its text is Markdown. */}
-            {line.workflow ? <Markdown source={line.text} /> : line.text}
-            {line.note && <blockquote>{line.note}</blockquote>}
-            <div className="dui-activity-detail">
-              <time dateTime={line.when}>{manifest ? pageTime(line.when, timezone) : dayAndTime(line.when)}</time>
-              {line.workflow && ` · ${line.workflow}`}
-              {line.row && <> · <LinkControl link={line.row} /></>}
-            </div>
-          </li>
-        ))}
+        {shown.map((line, index) => {
+          const time = (!manifest || times[index] !== times[index - 1]) && times[index]
+          const workflow = !shared && line.workflow
+          const [first, ...rest] = manifest && line.mark === 'failure' ? line.text.split(/\n\s*\n/u) : [line.text]
+          return (
+            <li key={index} data-mark={line.mark}>
+              {/* Only a fact that a workflow announced has a workflow, and its text is Markdown. */}
+              {line.workflow ? <Markdown source={line.text} /> : first}
+              {!!rest.length && <details><summary>Technical details</summary>{rest.map((text, i) => <p key={i}>{text}</p>)}</details>}
+              {line.note && <blockquote>{line.note}</blockquote>}
+              {(time || workflow || line.row) && <div className="dui-activity-detail">
+                {time && <time dateTime={line.when}>{time}</time>}
+                {workflow && <>{time && ' · '}{workflow}</>}
+                {line.row && <>{(time || workflow) && ' · '}<LinkControl link={line.row} /></>}
+              </div>}
+            </li>
+          )
+        })}
       </ol>
       {snapshot?.tabCounts && lines.length > 20 && <nav className="dui-table-pager" aria-label="Activity pages">
         <span>{page * 20 + 1} to {Math.min(lines.length, page * 20 + 20)} of {lines.length}</span>
@@ -54,34 +64,70 @@ export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
   )
 }
 
-/** The items, oldest first, as Druks ordered them. */
+/** The wire order is stable at microsecond precision, even for equal local minutes. */
 export function Timeline({ title, items }: { title: string; items: TimelineItem[] }) {
-  const { absTime, dayAndTime, timezone } = useFormatters()
-  const { manifest } = useContext(PagesContext)
-  if (!items.length) return null
+  const { absTime, timezone, clockTime } = useFormatters()
+  const { snapshot } = useContext(PagesContext)
+  const [requested, setPage] = useState(0)
+  if (!items.length) return snapshot?.missingValues ? <MissingValues /> : <p className="dim">Nothing happened yet.</p>
+  const now = new Date()
+  const dated = items.map(item => ({
+    item, day: zonedInput(item.when, timezone).slice(0, 10), future: new Date(item.when) > now,
+  }))
+  const grouped = new Set(dated.map(entry => entry.day)).size < items.length
+  const mixed = dated[0]!.future !== dated.at(-1)!.future
+  const today = zonedInput(now.toISOString(), timezone).slice(0, 10)
+  // What is ahead runs soonest first, and what is behind newest first. Two items of one
+  // day do not turn the page around: the days keep that order, and the times of a day rise.
+  const ordered = grouped ? [
+    ...dated.filter(entry => entry.day >= today),
+    ...dated.filter(entry => entry.day < today).sort((a, b) => b.day.localeCompare(a.day)),
+  ] : [
+    ...dated.filter(entry => entry.future),
+    ...dated.filter(entry => !entry.future).sort((a, b) => Date.parse(b.item.when) - Date.parse(a.item.when)),
+  ]
+  const page = Math.min(requested, Math.floor((items.length - 1) / 20))
+  const start = page * 20
+  const visible = ordered.slice(start, start + 20)
   return (
     <div className="dui-timeline">
       {title && <h2 className="dui-block-title">{title}</h2>}
-      <ol className="dui-timeline-items">
-        {items.map((item, index) => (
-          <li key={index} className="dui-timeline-item">
-            <time className="dui-timeline-at dim" dateTime={item.when} title={absTime(item.when)}>
-              {manifest ? pageTime(item.when, timezone) : dayAndTime(item.when)}
-            </time>
-            <span className="dui-timeline-title">
-              {item.link ? <LinkControl link={item.link} label={item.title} /> : item.title}
-            </span>
-            {item.status && <Status status={item.status} />}
-            {item.description && (
-              <span className="dui-timeline-desc dim">
-                {item.descriptionLink ? (
-                  <LinkControl link={item.descriptionLink} label={item.description} />
-                ) : item.description}
-              </span>
-            )}
-          </li>
-        ))}
+      <ol className="dui-timeline-items" data-grouped={grouped || undefined}>
+        {visible.map(({ item, day, future }, index) => {
+          const previous = visible[index - 1]
+          const clock = clockTime(item.when)
+          const when = pageTime(item.when, timezone)
+          const heading = grouped ? previous?.day !== day && pageDay(item.when, timezone) :
+            mixed && previous?.future !== future && (future ? 'Coming up' : 'Earlier')
+          return <Fragment key={index}>
+            {heading && <li className="dui-timeline-day"><h3>{heading}</h3></li>}
+            <li className="dui-timeline-item" data-tone={item.status?.tone}>
+              <time className="dui-timeline-at dim" dateTime={item.when} title={absTime(item.when)}>
+                {grouped ? clock !== '00:00' && clock : when}
+              </time>
+              <span className="dui-timeline-mark" aria-hidden="true" />
+              <div>
+                <span className="dui-timeline-title">
+                  {item.link ? <LinkControl link={item.link} label={item.title} /> : item.title}
+                </span>
+                {item.description && <span className="dui-timeline-desc">{item.description}</span>}
+                {item.meta && <span className="dui-activity-detail">{item.meta}</span>}
+                {item.related?.map((status, i) => <Status status={status} key={i} />)}
+              </div>
+              {item.status && <Status status={item.stopped ? { ...item.status, tone: 'stopped' } : item.status} />}
+            </li>
+          </Fragment>
+        })}
       </ol>
+      {items.length > 20 && <nav className="dui-table-pager" aria-label="Timeline pages">
+        <span>{start + 1} to {start + visible.length} of {items.length} {snapshot?.listPlural}</span>
+        {page > 0 && <button className="druks-button" onClick={() => setPage(page - 1)}>Previous</button>}
+        {start + 20 < items.length && <button className="druks-button" onClick={() => setPage(page + 1)}>Next</button>}
+      </nav>}
+      {!!snapshot?.datedTotal && <p className="dui-list-note">
+        Only {pageNumber(items.length)} of {pageNumber(snapshot.datedTotal)} {snapshot.listPlural} are listed.
+      </p>}
+      <MissingValues />
     </div>
   )
 }

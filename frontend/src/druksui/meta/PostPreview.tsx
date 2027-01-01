@@ -1,11 +1,13 @@
-import { useRef, type ReactNode } from 'react'
+import { Play } from 'lucide-react'
+import { useRef, useState, type ReactNode } from 'react'
 
 import { usePickedFile } from '../../lib/usePickedFile'
 import type { PostFile } from './posts'
 import './PostPreview.css'
 
 /** The frame of a post: who posts it, and a note on what the network can draw another way. */
-export function PostPreview({ network, account, audience, note, children }: {
+export function PostPreview({ network, account, audience, note, children, grouped }: {
+  grouped?: boolean
   network: string
   account: string
   audience?: ReactNode
@@ -19,7 +21,9 @@ export function PostPreview({ network, account, audience, note, children }: {
           <span aria-hidden="true">{Array.from(account)[0]}</span>
           <div>
             <strong>{account}</strong>
-            <div className="dui-post-audience">{network}{audience && <> · {audience}</>}</div>
+            {(!grouped || audience) && <div className="dui-post-audience">
+              {!grouped && network}{!grouped && audience && ' · '}{audience}
+            </div>}
           </div>
         </header>
         {children}
@@ -34,7 +38,7 @@ export function PostMedia({ network, file, cover }: { network: string; file: Pos
   const contentType = file instanceof File ? file.type : file.contentType
   if (contentType === 'video/mp4') return <PostVideo file={file} cover={cover} />
   if (contentType.startsWith('image/')) return <PostImage file={file} />
-  return <p>{network} cannot show {file.name}.</p>
+  return <div className="dui-post-empty">{network} cannot show {file.name}.</div>
 }
 
 // A picked file has no address of its own.
@@ -52,5 +56,13 @@ function PostVideo({ file, cover }: { file: PostFile; cover: PostFile | null }) 
   const video = useRef<HTMLVideoElement>(null)
   usePickedFile(video, 'src', file)
   usePickedFile(video, 'poster', cover)
-  return <video ref={video} controls src={getUrl(file)} poster={getUrl(cover)} aria-label={file.name} />
+  const [unavailable, setUnavailable] = useState<PostFile>()
+  return <>
+    <video ref={video} controls preload="metadata" src={getUrl(file)} poster={getUrl(cover)}
+      aria-label={file.name} hidden={file === unavailable} onError={() => setUnavailable(file)} />
+    {file === unavailable && <div className="dui-post-film" role="img" aria-label={file.name}>
+      {cover ? <PostImage file={cover} /> : <div className="dui-post-empty">{file.name}</div>}
+      <Play aria-hidden />
+    </div>}
+  </>
 }
