@@ -222,8 +222,8 @@ describe('a row header', () => {
     })
 
     const heading = await screen.findByRole('heading', { name: /Note 7/ })
-    const badge = within(heading).getByText(words)
-    if (words === 'Won') expect(badge.className).toBe('druks-badge druks-badge--tinted')
+    const badge = within(heading.parentElement!).getByText(words)
+    if (words === 'Won') expect(badge.className).toBe('dui-status dui-status-neutral')
     expect(screen.getByRole('cell').textContent).toBe(words)
   })
 
@@ -250,8 +250,8 @@ describe('a row header', () => {
 
     const line = await screen.findByRole('link', { name: 'Quote needs you' })
     expect(line.getAttribute('href')).toBe('/field_notes/reply/4')
-    expect(line.parentElement?.previousElementSibling?.tagName).toBe('H1')
-    expect(within(screen.getByRole('heading', { name: /Note 7/ })).getByText('Won')).toBeTruthy()
+    expect(line.parentElement?.previousElementSibling?.querySelector('h1')?.textContent).toBe('Note 7')
+    expect(within(screen.getByRole('heading', { name: /Note 7/ }).parentElement!).getByText('Won')).toBeTruthy()
     const cell = within(screen.getByRole('rowheader'))
     expect(cell.getByRole('link', { name: 'Quote failed' }).getAttribute('href')).toBe('/field_notes/reply/4')
   })
@@ -606,7 +606,7 @@ describe('a row header', () => {
     renderPage(row({}, 'Ready to review'))
 
     const description = await screen.findByText('Ready to review')
-    expect(description.previousElementSibling?.tagName).toBe('H1')
+    expect(description.previousElementSibling?.querySelector('h1')?.textContent).toBe('Note 7')
     expect(description.nextElementSibling?.textContent).toBe('Make roadmap · started just now')
   })
 
@@ -628,10 +628,10 @@ describe('a row header', () => {
     expect(await screen.findAllByText(/Make roadmap · started/)).toHaveLength(2)
   })
 
-  it('replaces the working badge and start time when the workflow finishes', async () => {
+  it('replaces the working status and start time when the workflow finishes', async () => {
     renderPage(row({ phase: 'queued_for_vm' }))
     const heading = await screen.findByRole('heading', { name: /Note 7/ })
-    expect(within(heading).getByText('Working')).toBeTruthy()
+    expect(within(heading.parentElement!).getByText('Working')).toBeTruthy()
     expect(screen.getByText(/Make roadmap · started/).textContent).toBe('Make roadmap · started just now')
 
     readPage.mockResolvedValue(row({ state: 'finished', finishedAt: '2026-12-22T15:56:00Z' }))
@@ -645,10 +645,10 @@ describe('a row header', () => {
   it.each([
     ['parked', 'review', 'Needs you'],
     ['failed', null, 'Failed'],
-  ] as const)('shows a badge without a workflow line for a %s run', async (state, gate, label) => {
+  ] as const)('shows a status without a workflow line for a %s run', async (state, gate, label) => {
     renderPage(row({ state, gate, failure: 'Stopped.' }))
     const heading = await screen.findByRole('heading', { name: /Note 7/ })
-    expect(within(heading).getByText(label)).toBeTruthy()
+    expect(within(heading.parentElement!).getByText(label)).toBeTruthy()
     expect(screen.queryByText(/Make roadmap/)).toBeNull()
   })
 
@@ -689,7 +689,7 @@ describe('a row header', () => {
 
     await screen.findByText('getdruks/druks')
     expect(readPage).toHaveBeenCalledWith('catalog', '/product/7/peers')
-    expect(await screen.findByRole('heading', { level: 3, name: 'Peers 0' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { level: 2, name: 'Peers 0' })).toBeTruthy()
     const tabs = within(await screen.findByRole('navigation', { name: /page tabs/ }))
     expect(tabs.getAllByRole('link').map((tab) => tab.textContent)).toEqual([
       'Overview', 'Roadmap 25', 'Peers 0',

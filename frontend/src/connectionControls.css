@@ -21,7 +21,6 @@
 .connection-page .nv-path > a { flex: none; }
 .connection-server-heading { grid-template-columns: 44px minmax(0, 1fr); margin-bottom: 24px; }
 .connection-server-heading .br-letter { width: 44px; height: 44px; border-radius: 11px; font-size: 19px; }
-.connection-server-heading h1 { margin: 0; font-size: 26px; font-weight: 500; letter-spacing: -.02em; line-height: 1.25; }
 .connection-server-heading p { margin: 2px 0 0; color: var(--druks-color-text-secondary); font-size: 14px; line-height: 1.5; }
 .connection-page code { font: 13px var(--font-mono); color: var(--druks-color-text-secondary); }
 .connection-page .nv-prefs { margin: 0; border: 1px solid var(--druks-color-border-default); border-radius: var(--druks-radius-surface); background: var(--druks-color-surface); }

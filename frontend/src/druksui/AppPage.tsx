@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronDown, Lock, Pencil, Search, TriangleAlert } from 'lucide-react'
 import {
   useCallback,
   useContext,
@@ -14,7 +15,7 @@ import { Link as RouteLink, useLocation } from 'wouter'
 import { appHome, appLabel } from '../apps/registry'
 import { api, ApiError } from '../api/client'
 import type { Block, Field, Follows, PageEntry, PageSnapshot, RunDetail } from '../api/types'
-import { EmptyState } from '../components/EmptyState'
+import { Button } from '../components/Control'
 import { Page } from '../components/Page'
 import { RelTime } from '../components/RelTime'
 import { CancelRun } from '../components/RunControls'
@@ -26,7 +27,7 @@ import { useRawLocation } from '../lib/useRawLocation'
 import { LOOKS } from '../lib/workflows'
 import { RunResults } from '../pages/RunPage'
 import { AppSurface } from './AppSurface'
-import { Blocks } from './Blocks'
+import { Blocks, EmptyPanel } from './Blocks'
 import { Controls, SubjectStatus, WorkflowLine } from './DataBlocks'
 import { Fields } from './Fields'
 import { formsNeedFreshValues, listForms } from './fieldValues'
@@ -273,20 +274,13 @@ export function AppPage({ app, page }: { app: string; page: string }) {
 
   if (redirect) return null
   if (snapshot.isLoading) {
-    const waiting = `loading ${appLabel(app)}`
-    // The roster gives the tab labels while the page loads.
-    // A cold deeplink has no roster yet and waits bare.
-    if (!pages.length) {
-      return (
-        <Page inset className="dui-page">
-          <EmptyState glyph="…" msg={waiting} />
-        </Page>
-      )
-    }
     return (
       <Page inset className="dui-page">
-        <PageChrome {...chrome} />
-        <EmptyState glyph="…" msg={waiting} />
+        {!!pages.length && <PageChrome {...chrome} />}
+        <div aria-busy="true">
+          <span className="dim">loading {appLabel(app)}</span>
+          <div className="dui-skeleton-row" aria-hidden="true"><span /><span /><span /></div>
+        </div>
       </Page>
     )
   }
@@ -295,10 +289,11 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       // A 404 says what Druks did not find. A 422 names the parameter for a developer.
       const said = snapshot.error.detail
       const reason = typeof said === 'string' ? said : 'Someone deleted it, or the address has a wrong id.'
-      return appError(app, reason, () => snapshot.retry(), 'This page does not exist')
+      return appError(app, reason, () => snapshot.retry(), 'missing')
     }
     const detail = snapshot.error instanceof Error ? snapshot.error.message : ''
-    return appError(app, detail, () => snapshot.retry())
+    const locked = snapshot.error instanceof ApiError && snapshot.error.status === 403
+    return appError(app, detail, () => snapshot.retry(), locked ? 'locked' : 'failed')
   }
 
   let editHref
@@ -343,6 +338,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
   // An address with a run leaves Cancel to the selection.
   const cancellableRun = !run && statusRun && isActiveRun(statusRun) ? statusRun.run : null
+  const narrow = !kind && !tabs.length && !pageFilters?.length && !snapshot.data.previews?.length &&
+    blocks.length > 0 && blocks.every(isReadingBlock)
   const heading = (
     <>
       <PageChrome
@@ -420,7 +417,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       <PagesContext.Provider
         value={{
           app, pages, operations, target, formActionsElement, extraActionsElement, editHref, cancelHref, question,
-          previews: snapshot.data.previews,
+          previews: snapshot.data.previews, icon: installed?.icon,
           isOnPage: true,
         }}
       >
@@ -429,7 +426,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           kind={kind}
           parents={snapshot.data.parents}
           scroll={isSplit ? 'internal' : 'page'}
-          className={isSplit ? 'dui-page dui-page-split' : 'dui-page'}
+          className={isSplit ? 'dui-page dui-page-split' : narrow ? 'dui-page dui-page-narrow' : 'dui-page'}
           header={isSplit ? heading : undefined}
         >
           {!isSplit && heading}
@@ -471,7 +468,7 @@ export function AppPagesProvider({ app, path, children }: { app?: string | null;
   const installed = roster.data?.find((entry) => entry.name === app)
   return (
     <PagesContext.Provider
-      value={{ app: app ?? '', pages: installed?.pages ?? [], operations: installed?.operations ?? [], path }}
+      value={{ app: app ?? '', icon: installed?.icon, pages: installed?.pages ?? [], operations: installed?.operations ?? [], path }}
     >
       {children}
     </PagesContext.Provider>
@@ -546,21 +543,37 @@ function PageChrome({
   // guessed: a page label would show the wrong words first.
   const { title = '…', description, descriptionLink, controls, status, parents, tabCounts } = snapshot ?? {}
   const { editHref, cancelHref } = useContext(PagesContext)
+  const long = title.length > 80 || /\S{29}/u.test(title)
+  function tabLabel(tab: PageEntry) {
+    const count = tabCounts?.[tab.name]
+    return <>{tab.label}{count !== undefined && <small> {count}</small>}</>
+  }
+  function tabLinks(root: PageEntry, picker = false) {
+    return tabs.map((tab) => (
+      <RouteLink
+        key={tab.name}
+        href={hrefUnder(location, root) + tab.path.slice(root.path.length)}
+        className={picker ? undefined : 'druks-tab'}
+        aria-current={tab.name === page ? 'page' : undefined}
+        onClick={picker ? (event) => { event.currentTarget.closest('details')!.open = false } : undefined}
+      >
+        {tabLabel(tab)}
+      </RouteLink>
+    ))
+  }
   return (
     <>
       {!parents?.length && back && (
         <RouteLink href={back.href} className="breadcrumb dui-parent">
-          {/* The arrow points; it is not part of the link's name. */}
-          <span aria-hidden="true">← </span>
           {back.label}
         </RouteLink>
       )}
       <div className="dui-page-head">
         <div className="dui-page-head-copy">
-          <h1 className="dui-title">
-            {title}
+          <div className="dui-title-row">
+            <h1 className="dui-title" data-long={long || undefined} data-loading={!snapshot || undefined}>{title}</h1>
             {status && <SubjectStatus value={status} isInHeader />}
-          </h1>
+          </div>
           {description && (
             <p className="dui-description">
               {descriptionLink ? <LinkControl link={descriptionLink} label={description} /> : description}
@@ -570,26 +583,37 @@ function PageChrome({
           {cancellableRun && <CancelRun key={cancellableRun} runId={cancellableRun} />}
         </div>
         <div className="dui-page-actions">
-          {editHref && <RouteLink href={editHref} className="dui-action druks-button druks-button--compact">Edit</RouteLink>}
+          {editHref && <RouteLink href={editHref} className="dui-action druks-button"><Pencil aria-hidden="true" />Edit</RouteLink>}
           {!cancelHref && controls && <Controls controls={controls} isInHeader />}
           <div className="dui-form-actions" ref={setExtraActionsElement} />
-          {cancelHref && <RouteLink href={cancelHref} className="dui-action druks-button druks-button--compact">Cancel</RouteLink>}
+          {cancelHref && <RouteLink href={cancelHref} className="dui-action druks-button druks-button--quiet">Cancel</RouteLink>}
           <div className="dui-form-actions" ref={setFormActionsElement} />
         </div>
       </div>
       {tabs.length > 0 && root && (
         <nav className="druks-tabs dui-tabs" aria-label={`${appLabel(app)} page tabs`}>
-          {tabs.map((tab) => (
-            <RouteLink
-              key={tab.name}
-              href={hrefUnder(location, root) + tab.path.slice(root.path.length)}
-              className="druks-tab"
-              aria-current={tab.name === page ? 'page' : undefined}
+          {tabs.length >= 5 && (
+            <details
+              key={page}
+              className="dui-tab-picker"
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.currentTarget.open = false
+                  event.currentTarget.querySelector('summary')?.focus()
+                }
+              }}
             >
-              {tab.label}
-              {tabCounts?.[tab.name] !== undefined && <span> {tabCounts[tab.name]}</span>}
-            </RouteLink>
-          ))}
+              <summary>
+                <span>{tabLabel(tabs.find((tab) => tab.name === page)!)}</span>
+                <span>{tabs.length} sections <ChevronDown size={16} aria-hidden="true" /></span>
+              </summary>
+              <div className="dui-menu">{tabLinks(root, true)}</div>
+            </details>
+          )}
+          {tabLinks(root)}
         </nav>
       )}
     </>
@@ -604,9 +628,8 @@ function PageFilters({ fields }: { fields: Field[] }) {
   const values = Object.fromEntries(
     fields.map((field) => [field.name, 'value' in field ? (field.value ?? '') : '']),
   )
-  const hasOnlySwitches = fields.every((field) => field.field === 'radio')
   return (
-    <div className={hasOnlySwitches ? 'dui-filters dui-switches' : 'dui-filters'} aria-label="Filters">
+    <div className="dui-filters" aria-label="Filters">
       <Fields
         fields={fields}
         values={values}
@@ -622,6 +645,12 @@ function PageFilters({ fields }: { fields: Field[] }) {
       />
     </div>
   )
+}
+
+function isReadingBlock(block: Block): boolean {
+  if (block.block === 'section' || block.block === 'stack') return block.blocks.every(isReadingBlock)
+  if (block.block === 'form') return block.layout !== 'inplace' || Boolean(block.action.link)
+  return ['text', 'markdown', 'quote', 'divider', 'link', 'action'].includes(block.block)
 }
 
 function hasSplit(blocks: Block[]): boolean {
@@ -640,20 +669,19 @@ function appError(
   app: string,
   detail: string,
   retry: () => void,
-  message = `${appLabel(app)} could not render this page`,
+  kind: 'missing' | 'locked' | 'failed' = 'failed',
 ): ReactNode {
+  const Icon = { missing: Search, locked: Lock, failed: TriangleAlert }[kind]
   return (
     <Page inset className="dui-page">
-      <EmptyState
-        glyph="!"
-        msg={message}
-        sub={detail || undefined}
-        action={
-          <button type="button" className="dui-retry druks-button" onClick={retry}>
-            try again
-          </button>
-        }
-      />
+      <EmptyPanel
+        title={kind === 'missing' ? 'This page does not exist' : `${appLabel(app)} could not render this page`}
+        mark={<Icon size={28} />}
+        failed={kind === 'failed'}
+        description={detail}
+      >
+        <Button variant="primary" onClick={retry}>try again</Button>
+      </EmptyPanel>
     </Page>
   )
 }

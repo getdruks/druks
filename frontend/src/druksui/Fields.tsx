@@ -1,3 +1,4 @@
+import { CircleAlert, File as FileIcon } from 'lucide-react'
 import { useContext, useId, useRef, useState, type ReactNode } from 'react'
 
 import type { Block, Cell, Fact, Field, FileSummary, Option, RowsField } from '../api/types'
@@ -6,7 +7,7 @@ import { Markdown } from '../components/Markdown'
 import { zonedInput, zonedToUtc } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
 import { usePickedFile } from '../lib/usePickedFile'
-import { Datum, ExactTime } from './DataBlocks'
+import { Datum, ExactTime, FactEntry, FactRow } from './DataBlocks'
 import { isTyped } from './fieldValues'
 import { FoldedText } from './FoldedText'
 import { LinkControl } from './LinkControl'
@@ -50,30 +51,25 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
     const isShared = isInPlace && !hasOwnCard
     if (isShared && sharedIndex < 0) sharedIndex = controls.length
     const entries = isShared ? sharedEntries : controls
-    if (isFact || props.isReadOnly) {
-      const value = isFact ? <Datum value={field.value} /> : <FieldValue field={field} />
+    if (isFact) {
+      const fact = <FactRow key={index} fact={field} />
+      entries.push(props.isReadOnly ? fact : <dl key={index} className="dui-fact-list">{fact}</dl>)
+      continue
+    }
+    if (props.isReadOnly) {
+      const value = <FieldValue field={field} />
       if (hasOwnCard) {
         if (hasValue(field)) {
           entries.push(
             <div key={index} className="dui-card">
-              <div className="dui-card-title">{field.label}</div>
+              <h2 className="dui-card-title">{field.label}</h2>
               {field.field === 'text_area' ? <FoldedText>{value}</FoldedText> : value}
             </div>,
           )
         }
-      } else if (!props.isReadOnly) {
+      } else if (field.field !== 'secret') {
         entries.push(
-          <div key={index} className="dui-field">
-            <div className="dui-field-label">{field.label}</div>
-            <div>{value}</div>
-          </div>,
-        )
-      } else if (isFact || field.field !== 'secret') {
-        entries.push(
-          <div key={index} className="dui-fact">
-            <dt className="dui-fact-label dim">{field.label}</dt>
-            <dd className="dui-fact-value">{value}</dd>
-          </div>,
+          <FactEntry key={index} label={field.label} text={fieldText(field)}>{value}</FactEntry>,
         )
       }
       continue
@@ -100,10 +96,10 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
     entries.push(
       <div key={field.name} className={hasOwnCard ? 'dui-card' : 'dui-field'} data-short={isShort || undefined}>
         {hasOwnCard && (
-          <div className="dui-card-title">
+          <h2 className="dui-card-title">
             <label htmlFor={id}>{name}</label>
             {isMarkdown && <span>Markdown</span>}
-          </div>
+          </h2>
         )}
         {isGroup && (
           <div className="dui-field-label" id={`${id}-label`}>
@@ -135,6 +131,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
         )}
         {errors[field.name] && (
           <div className="dui-field-error" role="alert" id={error}>
+            <CircleAlert size={15} aria-hidden="true" />
             {errors[field.name]}
           </div>
         )}
@@ -145,7 +142,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
     return (
       <>
         <section className="dui-card dui-form-add" aria-labelledby={title ? form : undefined}>
-          {title && <h3 className="dui-card-title" id={form}>{title}</h3>}
+          {title && <h2 className="dui-card-title" id={form}>{title}</h2>}
           {controls}
         </section>
         {previews && <PreviewCard previews={previews} fields={fields} values={props.values} />}
@@ -155,7 +152,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   if (sharedEntries.length) {
     controls.splice(sharedIndex, 0,
       <div key={form} className="dui-card dui-form-shared">
-        {title && <div className="dui-card-title">{title}</div>}
+        {title && <h2 className="dui-card-title">{title}</h2>}
         {props.isReadOnly ? <dl className="dui-fact-list">{sharedEntries}</dl> : sharedEntries}
       </div>,
     )
@@ -167,6 +164,19 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
 function hasValue(field: Field) {
   if (field.field === 'text_area' || field.field === 'upload') return Boolean(field.value)
   return field.field === 'multi_upload' && Boolean(field.value?.length)
+}
+
+function fieldText(field: Field, value: unknown = 'value' in field ? field.value : null) {
+  if (value == null) return ''
+  if (field.field === 'select' || field.field === 'radio') {
+    return field.options.find((option) => option.value === value)?.label ?? String(value)
+  }
+  if (field.field === 'multi_select') {
+    const labels = new Map(field.options.map((option) => [option.value, option.label]))
+    return (value as string[]).map((saved) => labels.get(saved) ?? saved).join(', ')
+  }
+  if (field.field === 'text_area' && field.isList) return String(value).split('\n').filter(Boolean).join(', ')
+  return String(value)
 }
 
 /** The value of a field as text, in the form that fits its kind. */
@@ -185,7 +195,7 @@ function FieldValue({ field, value: given }: { field: Field; value?: unknown }) 
       return text
     }
     case 'text_area': {
-      if (field.isList) return String(value).split('\n').filter(Boolean).join(', ')
+      if (field.isList) return fieldText(field, value)
       if (field.isMarkdown) return <Markdown source={String(value)} className="dui-markdown" />
       return <div className="dui-text">{String(value)}</div>
     }
@@ -197,10 +207,8 @@ function FieldValue({ field, value: given }: { field: Field; value?: unknown }) 
       if (!chosen) return String(value)
       return <Datum value={{ value: 'text', text: chosen.label, description: '', link: chosen.link ?? null, image: null }} />
     }
-    case 'multi_select': {
-      const labels = new Map(field.options.map((option) => [option.value, option.label]))
-      return (value as string[]).map((saved) => labels.get(saved) ?? saved).join(', ')
-    }
+    case 'multi_select':
+      return fieldText(field, value)
     case 'checkbox':
       return value ? 'Yes' : 'No'
     case 'number':
@@ -223,7 +231,7 @@ function FieldValue({ field, value: given }: { field: Field; value?: unknown }) 
             {field.value.map((row, index) => (
               <tr key={index}>
                 {columns.map((column) => (
-                  <td key={column.name}><FieldValue field={column} value={row[column.name] ?? null} /></td>
+                  <td key={column.name} data-label={column.label}><FieldValue field={column} value={row[column.name] ?? null} /></td>
                 ))}
               </tr>
             ))}
@@ -240,7 +248,12 @@ function HeldFile({ file }: { file: FileSummary }) {
     return <Image url={file.url} alternativeText={file.name} caption="" />
   }
   if (file.contentType === 'video/mp4') return <Video url={file.url} title={file.name} />
-  return <FileLink file={file} />
+  return (
+    <div className="dui-file">
+      <span className="dui-file-kind"><FileIcon size={16} aria-hidden="true" /></span>
+      <FileLink file={file} />
+    </div>
+  )
 }
 
 function PickedImage({ file }: { file: File }) {
@@ -513,7 +526,7 @@ function Input({
               </div>
             </>
           ) : <span className="dim">No file</span>}
-          <label className="druks-action-link">
+          <label className={file ? 'druks-action-link' : 'druks-button druks-button--compact'}>
             <input
               {...shared}
               key={resets}
@@ -752,7 +765,7 @@ function Rows({
             {rows.map((row, index) => (
               <tr key={index}>
                 {field.fields.map((column) => (
-                  <td key={column.name}>
+                  <td key={column.name} data-label={column.label + (column.isRequired ? ' *' : '')}>
                     <label className="mcp-sr-only" htmlFor={`${id}-${index}-${column.name}`}>
                       {`${column.label}, row ${index + 1}`}
                     </label>

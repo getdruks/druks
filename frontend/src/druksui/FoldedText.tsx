@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
-// Six lines of text at 14px and a line height of 1.6, with the gaps between paragraphs.
-const TEXT_FOLD_HEIGHT = 152.4
+// Six lines of body text and a paragraph gap.
+const TEXT_FOLD_HEIGHT = 6 * 15 * 1.65 + 10
 
 /** A long text shows its first part and "Show more". The text stays open after the
  * press. */

@@ -425,6 +425,7 @@ describe('a declared page', () => {
     )
     expect(screen.getByText('a jotted observation')).toBeTruthy()
     fireEvent.click(write)
+    expect(screen.getByRole('dialog').hasAttribute('data-small')).toBe(true)
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Fan noise' } })
 
     readPage.mockResolvedValue({
@@ -472,11 +473,22 @@ describe('a declared page', () => {
 
     const write = await screen.findByRole('link', { name: 'Write a note' })
     expect(write.classList.contains('druks-button--primary')).toBe(true)
-    expect(write.classList.contains('druks-button--compact')).toBe(true)
+    expect(write.classList.contains('druks-button--compact')).toBe(false)
     const cancel = screen.getByRole('link', { name: 'Cancel' })
     expect(cancel.classList.contains('druks-button--primary')).toBe(false)
     const text = screen.getByRole('link', { name: 'Open composer' })
     expect(text.classList.contains('druks-button--primary')).toBe(false)
+  })
+
+  it.each([
+    ['a'.repeat(28), false],
+    ['b'.repeat(29), true],
+    ['note '.repeat(16) + '1', true],
+  ] as const)('uses the long title size for "%s" when needed', async (title, long) => {
+    renderAt('/field_notes/notes/new', 'new_note', { ...NOTES, title })
+    const heading = await screen.findByText(title)
+    expect(heading.hasAttribute('data-long')).toBe(long)
+    expect(heading.closest('.dui-page-narrow')).toBeTruthy()
   })
 
   it('reads a detail page at its own location', async () => {
@@ -492,9 +504,20 @@ describe('a declared page', () => {
     expect(readPage).toHaveBeenCalledWith('field_notes', '/notes/7')
   })
 
-  it('shows an app-scoped error with a retry, not a broken shell', async () => {
+  it('marks a pending read as busy until the app has supplied the title', async () => {
+    readPage.mockReturnValueOnce(new Promise(() => {}))
+    const { container } = renderAt('/field_notes', 'notes', NOTES)
+    expect(await screen.findByText('loading Field Notes')).toBeTruthy()
+    expect(container.querySelector('[aria-busy="true"] .dui-skeleton-row')).toBeTruthy()
+    await waitFor(() => expect(container.querySelector('h1[data-loading]')).toBeTruthy())
+  })
+
+  it.each([
+    [new Error('page function raised'), true],
+    [new ApiError('Access denied', 403, 'Access denied'), false],
+  ] as const)('shows a retry for %s and reserves the danger mark for a failed read', async (error, failed) => {
     listApps.mockResolvedValue(ROSTER)
-    readPage.mockRejectedValue(new Error('page function raised'))
+    readPage.mockRejectedValue(error)
     const { hook } = memoryLocation({ path: '/field_notes' })
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
@@ -509,6 +532,8 @@ describe('a declared page', () => {
       expect(screen.getByText('Field Notes could not render this page')).toBeTruthy(),
     )
     expect(screen.getByText('try again')).toBeTruthy()
+    expect(screen.getByText(error.message)).toBeTruthy()
+    expect(document.querySelector('.dui-empty-mark')?.hasAttribute('data-failed')).toBe(failed)
   })
 })
 
@@ -581,6 +606,24 @@ describe('a page whose read fails', () => {
 })
 
 describe('tabs', () => {
+  it('offers a phone picker at five tabs and keeps the selected count and destinations', async () => {
+    const pages = ROSTER[0].pages
+    const extra = ['drafts', 'open', 'closed'].map((name, index) => ({
+      ...pages[0]!, name, label: name, path: `/field_notes/${name}`, parent: 'notes', order: index + 2,
+    }))
+    listApps.mockResolvedValueOnce([{ ...ROSTER[0], pages: [...pages, ...extra] }])
+    renderAt('/field_notes/recent', 'recent_notes', { ...NOTES, tabCounts: { recent_notes: 0 } })
+    const tabs = await screen.findByRole('navigation', { name: /page tabs/ })
+    const picker = tabs.querySelector('details')!
+    expect(picker.querySelector('summary')?.textContent).toContain('recent notes 0')
+    expect(picker.querySelectorAll('a')).toHaveLength(5)
+    expect(picker.querySelector('a[aria-current]')?.getAttribute('href')).toBe('/field_notes/recent')
+    picker.open = true
+    fireEvent.keyDown(picker, { key: 'Escape' })
+    expect(picker.open).toBe(false)
+    expect(document.activeElement).toBe(picker.querySelector('summary'))
+  })
+
   it('keeps the count of all rows in the tab and in the table title on the second page, from one read', async () => {
     readPage.mockClear()
     renderAt('/field_notes/recent', 'recent_notes', {
@@ -797,7 +840,7 @@ describe('the parent link', () => {
     }
     renderAt('/field_notes?month=2026-12-01', 'notes', { ...NOTES, filters: [view] })
     const group = await screen.findByRole('radiogroup', { name: 'View' })
-    expect(group.closest('.dui-switches')).toBeTruthy()
+    expect(group.closest('.dui-filters')).toBeTruthy()
     readPage.mockResolvedValue({ ...NOTES, filters: [{ ...view, value: 'calendar' }] })
     fireEvent.click(within(group).getByRole('radio', { name: 'Calendar' }))
     await waitFor(() => expect(readPage).toHaveBeenCalledWith('field_notes', '', 'month=2026-12-01&view=calendar'))

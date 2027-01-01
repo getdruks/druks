@@ -9,6 +9,7 @@ import type { Block, Follows, Link, Operation, PageEntry, PageSnapshot, SubjectS
 // nested block passes it on.
 export const PagesContext = createContext<{
   app: string
+  icon?: string
   target?: SubjectTarget
   pages: PageEntry[]
   operations: Operation[]

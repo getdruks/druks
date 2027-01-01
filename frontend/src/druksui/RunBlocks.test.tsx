@@ -264,7 +264,7 @@ describe('Files', () => {
       },
     ])
 
-    expect(container.querySelector('.dui-file-preview')?.getAttribute('src')).toBe('/api/files/b')
+    expect(container.querySelector('.dui-file-kind img')?.getAttribute('src')).toBe('/api/files/b')
     expect(screen.getByText('900 B')).toBeTruthy()
   })
 })

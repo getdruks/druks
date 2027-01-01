@@ -12,14 +12,12 @@
 .ins-needs > .druks-tabs { margin-bottom: 16px; }
 .review-changes > .druks-tabs { margin-top: 16px; }
 .review-preview > .review-note { grid-column: 1 / -1; margin: 0; }
-.review-preview-details, .review-preview-details .dui-fact-list {
+.review-preview-details {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   margin: 0;
 }
-.review-preview-details .dui-fact { display: block; }
-.review-preview-details .dui-fact-label.dim { padding: 0; }
 .review-preview-details .review-text { margin: 0; }
 .review-preview-details [data-drawn] .review-text-label {
   display: grid;

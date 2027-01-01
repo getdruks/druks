@@ -1,5 +1,5 @@
 import { File, ImageIcon, PanelRightOpen, Play } from 'lucide-react'
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 import type {
   Action,
@@ -17,6 +17,7 @@ import type {
   Value,
 } from '../api/types'
 import { Markdown } from '../components/Markdown'
+import { Button } from '../components/Control'
 import { RelTime } from '../components/RelTime'
 import { secondsUntil, timeAway } from '../lib/format'
 import { phaseLine } from '../lib/phase'
@@ -46,7 +47,7 @@ export function Datum({ value }: { value: Value }) {
       return <TextDatum {...value} />
     case 'number':
       return (
-        <span className={`dui-number mono dui-number-${value.tone}`}>
+        <span className={`dui-number dui-number-${value.tone}`}>
           {/* Grouped for reading, but never rounded. The operator sees the
               app's exact number. */}
           {value.number.toLocaleString(undefined, { maximumFractionDigits: 20 })}
@@ -61,7 +62,7 @@ export function Datum({ value }: { value: Value }) {
       if (!value.when) return <span className="dim">{value.empty}</span>
       if (hasExactTimes) return <ExactTime when={value.when} />
       return (
-        <span className="mono dim" title={absTime(value.when)}>
+        <span title={absTime(value.when)}>
           <RelTime iso={value.when} />
         </span>
       )
@@ -103,40 +104,30 @@ export function SubjectStatus({
   const { timezone } = useFormatters()
   const state = workState(status)
   if (!status || !state || state === 'finished') {
-    if (fallback) {
-      const className = isInHeader ? 'druks-badge druks-badge--tinted' : 'dui-subject-status'
-      return <span className={className}>{fallback}</span>
-    }
-    return null
+    return fallback ? <Status status={{ label: fallback, tone: 'neutral' }} /> : null
   }
 
   const { failure, phase, phaseEndsAt } = status
-  const { label, tone } = {
-    waiting: { label: 'Needs you', tone: 'warning' },
-    stopped: { label: 'Failed', tone: 'danger' },
-    working: { label: working, tone: 'info' },
-  }[state]
-  if (isInHeader) {
-    return <span className={`druks-badge druks-badge--tinted druks-badge--${tone}`}>{label}</span>
-  }
-  if (state === 'waiting') return <span className="dui-subject-status dui-status-warning">{label}</span>
+  if (state === 'waiting') return <Status status={{ label: 'Needs you', tone: 'warning' }} />
   if (state === 'stopped') {
+    const tone = status.state === 'failed' ? 'danger' : 'stopped'
+    const mark = <Status status={{ label: 'Failed', tone }} />
+    if (isInHeader) return mark
     const hasFailureLine = cells?.some((cell) =>
       !Array.isArray(cell) && cell.value === 'text' && cell.description === failure &&
       !!cell.link?.subject && subjectIdentity(cell.link.subject) === subjectIdentity(subject)
     )
     return (
-      <span className="dui-value">
-        <span className="dui-subject-status dui-status-danger" data-failure-line={hasFailureLine || undefined}>
-          {label}
-        </span>
+      <span className="dui-value" data-failure-line={hasFailureLine || undefined}>
+        {mark}
         {failure && !hasFailureLine && <span className="dui-value-desc">{failure}</span>}
       </span>
     )
   }
+  if (isInHeader) return <Status status={{ label: working, tone: 'active' }} />
   return (
     <span className="dui-value">
-      <span className="dui-subject-status">{phaseLine(phase, phaseEndsAt, timezone) ?? label}</span>
+      <Status status={{ label: phaseLine(phase, phaseEndsAt, timezone) ?? working, tone: 'active' }} />
       <WorkflowLine status={status} isInCell />
     </span>
   )
@@ -169,7 +160,7 @@ export function WorkflowLine({ status, isInCell = false }: {
   }
   if (!line) return null
   if (isInCell) return <span className="dui-value-desc">{line}</span>
-  return <p className="dui-description">{line}</p>
+  return <p className={state === 'working' ? 'dui-busy' : 'dui-description'}>{line}</p>
 }
 
 /** The small copy of a picture. A file with no small copy shows the mark of its kind. */
@@ -214,70 +205,32 @@ function TextDatum({ text, description, descriptionLink, link, image }: TextValu
   )
 }
 
-/** One chip for each value of a cell. The cell shows the chips that fit and counts the
- * rest. The count opens them. The first chip always shows. */
 function Chips({ values }: { values: TextValue[] }) {
-  const list = useRef<HTMLSpanElement>(null)
-  const count = useRef<HTMLButtonElement>(null)
-  const [visibleCount, setVisibleCount] = useState(values.length)
   const [isOpen, setIsOpen] = useState(false)
-  const rest = values.slice(visibleCount)
-
-  useLayoutEffect(() => {
-    if (isOpen || !values.length) return
-    const row = list.current!
-    const more = count.current!
-    const chips = Array.from(row.querySelectorAll<HTMLElement>('.dui-chip'))
-    function measure() {
-      const gap = parseFloat(getComputedStyle(row).columnGap) || 0
-      // CSS cuts the name of a chip that stands alone in a cell too narrow for it.
-      // The chip still counts with the full width of its name.
-      const widths = chips.map((chip) => {
-        const name = chip.lastElementChild!
-        return chip.offsetWidth + name.scrollWidth - name.clientWidth
-      })
-      let width = widths.reduce((total, item) => total + item + gap, -gap)
-      if (width > row.clientWidth) {
-        width += more.offsetWidth + gap
-        while (widths.length > 1 && width > row.clientWidth) width -= widths.pop()! + gap
-      }
-      setVisibleCount(widths.length)
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(row)
-    observer.observe(more)
-    for (const chip of chips) observer.observe(chip)
-    return () => observer.disconnect()
-  }, [values, isOpen])
-
+  const rest = values.slice(3)
   if (!values.length) return null
-  const chips = values.map(({ text, link, image }, index) => (
-    <span className="dui-chip" key={index} inert={!isOpen && index >= visibleCount}>
+  const chips = (isOpen ? values : values.slice(0, 3)).map(({ text, link, image }, index) => (
+    <span className="dui-chip" key={index}>
       {image && <Thumbnail key={image.id} file={image} />}
       {link ? <LinkControl link={link} label={text} className="dui-chip-link" /> : <span>{text}</span>}
     </span>
   ))
-  chips.splice(visibleCount, 0,
-    <button
-      key="more"
-      type="button"
-      className="dui-chip-count druks-action-link"
-      ref={count}
-      inert={!rest.length}
-      aria-hidden={!rest.length}
-      aria-expanded={isOpen}
-      title={rest.map((chip) => chip.text).join(', ')}
-      onClick={() => setIsOpen(!isOpen)}
-    >
-      {isOpen ? 'Less' : `+${rest.length}`}
-    </button>,
-  )
-  return (
-    <span className="dui-chips" ref={list} data-open={isOpen || undefined}>
-      {chips}
-    </span>
-  )
+  // The next Tab reaches the first newly opened link.
+  if (rest.length) {
+    chips.splice(3, 0,
+      <button
+        key="more"
+        type="button"
+        className="dui-chip-count druks-action-link"
+        aria-expanded={isOpen}
+        title={rest.map((chip) => chip.text).join(', ')}
+        onClick={() => setIsOpen(!isOpen)}
+      >
+        {isOpen ? 'Less' : `+${rest.length}`}
+      </button>,
+    )
+  }
+  return <span className="dui-chips">{chips}</span>
 }
 
 export function Controls({ controls, isInHeader = false, isInSectionHead = false }: {
@@ -285,10 +238,10 @@ export function Controls({ controls, isInHeader = false, isInSectionHead = false
   isInHeader?: boolean
   isInSectionHead?: boolean
 }) {
-  const linkClass = isInHeader ? 'dui-action druks-button druks-button--compact' : 'dui-action druks-button'
+  const linkClass = 'dui-action druks-button'
   if (controls.length === 0) return null
   return (
-    <div className="dui-links">
+    <div className={isInHeader ? 'dui-head-links' : 'dui-links'}>
       {controls.map((control, index) => {
         switch (control.block) {
           case 'menu':
@@ -299,7 +252,6 @@ export function Controls({ controls, isInHeader = false, isInSectionHead = false
               <ActionButton
                 key={`${control.operation}:${JSON.stringify(control.arguments)}`}
                 action={control}
-                isInHeader={isInHeader}
               />
             )
           case 'link': {
@@ -516,7 +468,7 @@ export function ImageGallery({ title, images }: { title: string; images: ImageBl
   if (!images.length) return null
   return (
     <div className="dui-gallery">
-      {title && <h3 className="dui-block-title">{title}</h3>}
+      {title && <h2 className="dui-block-title">{title}</h2>}
       <ul className="dui-gallery-grid">
         {images.map((image) => (
           <li key={image.url}>
@@ -540,15 +492,15 @@ export function Metrics({ title, metrics }: { title: string; metrics: Metric[] }
   if (!metrics.length) return null
   return (
     <div className="dui-metrics">
-      {title && <h3 className="dui-block-title">{title}</h3>}
+      {title && <h2 className="dui-block-title">{title}</h2>}
       <dl className="dui-metric-row">
         {metrics.map((metric) => (
           <div key={metric.label} className="dui-metric">
             <dt className="dui-metric-label dim">{metric.label}</dt>
-            <dd className="dui-metric-value">
-              <Datum value={metric.value} />
+            <dd>
+              <span className="dui-metric-value"><Datum value={metric.value} /></span>
+              {metric.description && <span className="dui-metric-desc dim">{metric.description}</span>}
             </dd>
-            {metric.description && <dd className="dui-metric-desc dim">{metric.description}</dd>}
           </div>
         ))}
       </dl>
@@ -560,17 +512,32 @@ export function Facts({ title, facts }: { title: string; facts: Fact[] }) {
   if (!facts.length) return null
   return (
     <div className="dui-facts">
-      {title && <h3 className="dui-block-title">{title}</h3>}
+      {title && <h2 className="dui-block-title">{title}</h2>}
       <dl className="dui-fact-list">
         {facts.map((fact) => (
-          <div key={fact.label} className="dui-fact">
-            <dt className="dui-fact-label dim">{fact.label}</dt>
-            <dd className="dui-fact-value">
-              <Datum value={fact.value} />
-            </dd>
-          </div>
+          <FactRow key={fact.label} fact={fact} />
         ))}
       </dl>
+    </div>
+  )
+}
+
+export function FactRow({ fact }: { fact: Fact }) {
+  const { value } = fact
+  const text = value.value === 'text' ? value.text : value.value === 'status' ? value.label : ''
+  return (
+    <FactEntry label={fact.label} text={text}>
+      <Datum value={value} />
+    </FactEntry>
+  )
+}
+
+export function FactEntry({ label, text, children }: { label: string; text: string; children: ReactNode }) {
+  const long = text.length > 40 || text.includes('\n')
+  return (
+    <div className={long ? 'dui-fact dui-fact-block' : 'dui-fact'}>
+      <dt className="dui-fact-label dim">{label}</dt>
+      <dd className="dui-fact-value">{children}</dd>
     </div>
   )
 }
@@ -615,6 +582,16 @@ export function Table({
   }))
   // The title of a row heads it and names it. With no title, its first cell does.
   const headIndex = Math.max(0, titleIndex)
+  const actionIndex = columns.findIndex((column, index) =>
+    index !== headIndex && index === columns.length - 1 && !column.label && column.align === 'end',
+  )
+  const valueColumns = columns.filter((_, index) => {
+    if (index === headIndex || index === actionIndex) return false
+    return rows.some(({ cells }) => {
+      const cell = cells[index]
+      return Array.isArray(cell) || (cell && !['status', 'subject_status', 'controls'].includes(cell.value))
+    })
+  })
   const groups: { group: TableRow['group']; groupRows: TableRow[]; firstIndex: number }[] = []
   pageRows.forEach((row, index) => {
     const last = groups.at(-1)
@@ -632,9 +609,9 @@ export function Table({
     pageRows.find((row) => row.detail)
   const allBox = useRef<HTMLInputElement>(null)
   const heading = title ? (
-    <h3 className="dui-block-title">
+    <h2 className="dui-block-title">
       <span id={titleId}>{title}</span> <span>{rows.length}</span>
-    </h3>
+    </h2>
   ) : null
 
   useEffect(() => {
@@ -649,20 +626,20 @@ export function Table({
         {start + 1} to {start + pageRows.length} of {rows.length}
       </span>
       {page > 1 && (
-        <button type="button" className="druks-action-link" onClick={() => setAsked({ page: page - 1, filters })}>
+        <Button size="compact" onClick={() => setAsked({ page: page - 1, filters })}>
           Previous
-        </button>
+        </Button>
       )}
       {page < lastPage && (
-        <button type="button" className="druks-action-link" onClick={() => setAsked({ page: page + 1, filters })}>
+        <Button size="compact" onClick={() => setAsked({ page: page + 1, filters })}>
           Next
-        </button>
+        </Button>
       )}
     </nav>
   )
 
   const head =
-    title || isSelectable || pager ? (
+    title || isSelectable ? (
       <div className="dui-table-head">
         {heading}
         {isSelectable && (
@@ -677,7 +654,6 @@ export function Table({
             ))}
           </div>
         )}
-        {pager}
       </div>
     ) : null
 
@@ -703,65 +679,65 @@ export function Table({
   const table = (
     <div className="dui-table-block">
       {head}
-      <div className="dui-table-scroll">
-        <table className="dui-table" aria-labelledby={title ? titleId : undefined}>
-          <thead>
-            <tr>
-              {isSelectable && (
-                <th className="dui-table-select" scope="col">
-                  <input
-                    ref={allBox}
-                    className="dui-checkbox"
-                    type="checkbox"
-                    checked={chosenOnPage.length === pageKeys.length}
-                    onChange={(event) => {
-                      const others = chosen.filter((key) => !pageKeys.includes(key))
-                      setPicked(event.target.checked ? [...others, ...pageKeys] : others)
-                    }}
-                    aria-label="Select all rows"
-                  />
-                </th>
-              )}
-              {columns.map((column, index) => (
-                <th
-                  key={index}
-                  scope="col"
-                  data-align={column.align}
-                  data-title={index === titleIndex || undefined}
-                >
-                  {column.label}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          {groups.map(({ group, groupRows, firstIndex }) => (
-            <tbody key={firstIndex}>
-              {group && (
-                <tr>
-                  <th scope="rowgroup" colSpan={columns.length + Number(isSelectable)}>
-                    {typeof group === 'string' ? group : <Datum value={group} />}
-                  </th>
-                </tr>
-              )}
-              {groupRows.map((row, index) => (
-                <Row
-                  key={rowKey(row, firstIndex + index)}
-                  row={row}
-                  columns={columns}
-                  imageColumns={imageColumns}
-                  headIndex={headIndex}
-                  isSelectable={isSelectable}
-                  isSelected={chosen.includes(row.key)}
-                  onSelect={toggle}
-                  isCurrent={row === currentRow}
-                  detailId={detailId}
-                  onShowDetail={() => setDetailKey(rowKey(row, firstIndex + index))}
+      <table className="dui-table" data-wide={valueColumns.length >= 6 || undefined} aria-labelledby={title ? titleId : undefined}>
+        <thead>
+          <tr>
+            {isSelectable && (
+              <th className="dui-table-select" scope="col">
+                <input
+                  ref={allBox}
+                  className="dui-checkbox"
+                  type="checkbox"
+                  checked={chosenOnPage.length === pageKeys.length}
+                  onChange={(event) => {
+                    const others = chosen.filter((key) => !pageKeys.includes(key))
+                    setPicked(event.target.checked ? [...others, ...pageKeys] : others)
+                  }}
+                  aria-label="Select all rows"
                 />
-              ))}
-            </tbody>
-          ))}
-        </table>
-      </div>
+              </th>
+            )}
+            {columns.map((column, index) => (
+              <th
+                key={index}
+                scope="col"
+                data-align={column.align}
+                data-title={index === headIndex || undefined}
+              >
+                {column.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        {groups.map(({ group, groupRows, firstIndex }) => (
+          <tbody key={firstIndex}>
+            {group && (
+              <tr>
+                <th scope="rowgroup" colSpan={columns.length + Number(isSelectable)}>
+                  {typeof group === 'string' ? group : <Datum value={group} />}
+                </th>
+              </tr>
+            )}
+            {groupRows.map((row, index) => (
+              <Row
+                key={rowKey(row, firstIndex + index)}
+                row={row}
+                columns={columns}
+                imageColumns={imageColumns}
+                headIndex={headIndex}
+                actionIndex={actionIndex}
+                isSelectable={isSelectable}
+                isSelected={chosen.includes(row.key)}
+                onSelect={toggle}
+                isCurrent={row === currentRow}
+                detailId={detailId}
+                onShowDetail={() => setDetailKey(rowKey(row, firstIndex + index))}
+              />
+            ))}
+          </tbody>
+        ))}
+      </table>
+      {pager}
     </div>
   )
 
@@ -793,6 +769,7 @@ function Row({
   columns,
   imageColumns,
   headIndex,
+  actionIndex,
   isSelectable,
   isSelected,
   onSelect,
@@ -804,6 +781,7 @@ function Row({
   columns: TableColumn[]
   imageColumns: boolean[]
   headIndex: number
+  actionIndex: number
   isSelectable: boolean
   isSelected: boolean
   onSelect: (key: string, isSelected: boolean) => void
@@ -835,11 +813,18 @@ function Row({
       )}
       {row.cells.map((cell, place) => {
         const isHead = place === headIndex
+        const column = columns[place]
         const Tag = isHead ? 'th' : 'td'
         let content
         if (Array.isArray(cell)) content = <Chips values={cell} />
         else if (cell.value === 'subject_status') content = <SubjectStatus value={cell} cells={row.cells} />
-        else content = <Datum value={cell} />
+        else if (place === actionIndex && cell.value === 'text' && cell.link && !cell.image && !cell.description) {
+          content = (
+            <div className="dui-links">
+              <LinkControl link={cell.link} label={cell.text} className="druks-button druks-button--compact" />
+            </div>
+          )
+        } else content = <Datum value={cell} />
         if (imageColumns[place] && (Array.isArray(cell) || cell.value !== 'text' || !cell.image)) {
           content = (
             <span className="dui-illustrated">
@@ -849,7 +834,14 @@ function Row({
           )
         }
         return (
-          <Tag key={place} scope={isHead ? 'row' : undefined} data-align={columns[place]?.align}>
+          <Tag
+            key={place}
+            scope={isHead ? 'row' : undefined}
+            data-align={column?.align}
+            data-long={(!isHead && !Array.isArray(cell) && cell.value === 'text' && cell.text.length > 40) || undefined}
+            data-linked={(isHead && !Array.isArray(cell) && cell.value === 'text' && !!cell.link?.subject) || undefined}
+            data-label={isHead || (!Array.isArray(cell) && cell.value === 'subject_status') ? undefined : column?.label || undefined}
+          >
             {content}
             {isHead && row.detail && (
               <button
@@ -873,7 +865,7 @@ export function List({ title, items }: { title: string; items: Value[] }) {
   if (!items.length) return null
   return (
     <div className="dui-list-block">
-      {title && <h3 className="dui-block-title">{title}</h3>}
+      {title && <h2 className="dui-block-title">{title}</h2>}
       <ul className="dui-list">
         {items.map((item, index) => (
           <li key={index}>

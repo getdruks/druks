@@ -20,7 +20,6 @@
 .br-kept { margin:14px 2px 0; color:var(--druks-color-text-tertiary); font-size:13px; }
 .br-page .br-back { display:inline-flex; align-items:center; gap:6px; margin-bottom:14px; color:var(--druks-color-text-secondary); font-size:14px; text-decoration:none; }
 .br-head { display:flex; align-items:flex-start; justify-content:space-between; gap:24px; margin-bottom:20px; }
-.br-head h1 { margin:0; font-size:26px; font-weight:500; letter-spacing:-0.02em; line-height:1.25; text-wrap:balance; }
 .br-head p { margin:6px 0 0; color:var(--druks-color-text-secondary); line-height:1.5; }
 .br-head > div:last-child { display:flex; flex:none; gap:8px; }
 .br-player { display:grid; grid-template-columns:minmax(0, 680px) minmax(280px, 1fr); border:1px solid var(--druks-color-border-default); border-radius:var(--druks-radius-surface); background:var(--druks-color-surface); overflow:clip; }
@@ -95,7 +94,6 @@ button.br-step { cursor:pointer; }
   .br-row { grid-template-columns:96px minmax(0, 1fr); gap:4px 14px; }
   .br-row .br-time { display:none; }
   .br-head { flex-direction:column; gap:14px; }
-  .br-head h1 { font-size:23px; }
   .br-head > div:last-child { flex-wrap:wrap; }
   .br-controls { gap:4px; padding-inline:4px; }
   .br-controls .druks-button { min-width:44px; padding-inline:4px; }

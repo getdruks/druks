@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Plus, X } from 'lucide-react'
 import { useContext, useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -32,12 +32,10 @@ import './Form.css'
 // the values the operator gave.
 type Payload = Record<string, unknown>
 
-function actionButtonClass(tone: Action['tone'], isInHeader = false) {
+function actionButtonClass(tone: Action['tone']) {
   const classes = ['druks-button']
   if (tone === 'primary') classes.push('druks-button--primary')
-  if (tone === 'danger') classes.push('druks-button--danger')
-  if (isInHeader) classes.push('druks-button--compact')
-  if (isInHeader && tone === 'danger') classes.push('druks-button--quiet')
+  if (tone === 'danger') classes.push('druks-button--danger', 'druks-button--quiet')
   return classes.join(' ')
 }
 
@@ -74,7 +72,7 @@ function FormInputs({ title, description, fields, action, extraActions, submit, 
   const changedNames = useRef(new Set<string>())
   const heading = (
     <>
-      {title && !isInPlace && <h3 className="dui-block-title">{title}</h3>}
+      {title && !isInPlace && <h2 className="dui-block-title">{title}</h2>}
       {description && <p className="dui-form-desc dim">{description}</p>}
     </>
   )
@@ -113,7 +111,7 @@ function FormInputs({ title, description, fields, action, extraActions, submit, 
     <button
       key={`${extra.operation}:${extra.label}`}
       type="button"
-      className={actionButtonClass(extra.tone, isInPlace)}
+      className={actionButtonClass(extra.tone)}
       disabled={run.blocked}
       aria-busy={run.pending}
       onClick={() => void run.call(extra, getValuesToSend(extra, fieldState.values))}
@@ -124,13 +122,13 @@ function FormInputs({ title, description, fields, action, extraActions, submit, 
   const buttons = !isLive && (
     <div className="dui-form-submit">
       {run.asked ? (
-        <Confirm action={run.asked.action} run={run} isInHeader={isInPlace} />
+        <Confirm action={run.asked.action} run={run} />
       ) : (
         <>
           <button
             type="submit"
             form={formId}
-            className={actionButtonClass(submitTone, isInPlace)}
+            className={actionButtonClass(submitTone)}
             disabled={run.blocked}
             aria-busy={run.pending}
           >
@@ -187,9 +185,7 @@ export function ActionButton({
   action,
   values = {},
   disabled = false,
-  isInHeader = false,
 }: {
-  isInHeader?: boolean
   action: Action
   values?: Record<string, unknown>
   disabled?: boolean
@@ -203,28 +199,26 @@ export function ActionButton({
       </span>
     )
   }
-  if (action.fields.length) return <FieldAction action={action} isInHeader={isInHeader} />
-  return <ImmediateAction action={action} values={values} disabled={disabled} isInHeader={isInHeader} />
+  if (action.fields.length) return <FieldAction action={action} />
+  return <ImmediateAction action={action} values={values} disabled={disabled} />
 }
 
 function ImmediateAction({
   action,
   values,
   disabled,
-  isInHeader,
 }: {
-  isInHeader: boolean
   action: Action
   values: Record<string, unknown>
   disabled: boolean
 }) {
   const run = useAction()
 
-  if (run.asked) return <Confirm action={run.asked.action} run={run} isInHeader={isInHeader} />
+  if (run.asked) return <Confirm action={run.asked.action} run={run} />
   return (
     <button
       type="button"
-      className={actionButtonClass(action.tone, isInHeader)}
+      className={actionButtonClass(action.tone)}
       disabled={run.blocked || disabled}
       aria-busy={run.pending}
       onClick={() => void run.call(action, values)}
@@ -268,13 +262,13 @@ export function ActionMenu({ menu }: { menu: PageMenu }) {
     }
   }
 
-  if (run.asked) return <Confirm action={run.asked.action} run={run} isInHeader />
+  if (run.asked) return <Confirm action={run.asked.action} run={run} />
   return (
     <>
       <button
         type="button"
         ref={trigger}
-        className="druks-button druks-button--primary druks-button--compact"
+        className="druks-button druks-button--primary"
         aria-haspopup="menu"
         aria-expanded={Boolean(anchor)}
         disabled={run.blocked}
@@ -339,7 +333,7 @@ export function ActionMenu({ menu }: { menu: PageMenu }) {
   )
 }
 
-function FieldAction({ action, isInHeader }: { action: Action; isInHeader: boolean }) {
+function FieldAction({ action }: { action: Action }) {
   const [isOpen, setIsOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   return (
@@ -347,9 +341,10 @@ function FieldAction({ action, isInHeader }: { action: Action; isInHeader: boole
       <button
         ref={trigger}
         type="button"
-        className={`${actionButtonClass(action.tone, isInHeader)} dui-dialog-trigger`}
+        className={`${actionButtonClass(action.tone)} dui-dialog-trigger`}
         onClick={() => setIsOpen(true)}
       >
+        {action.operation.startsWith('add_') && <Plus aria-hidden="true" />}
         {action.label}
       </button>
       {isOpen && <ActionDialog action={action} onDismiss={() => {
@@ -387,6 +382,8 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
     <dialog
       ref={dialog}
       className="dui-dialog"
+      data-small={action.fields.length <= 3 || undefined}
+      data-long={action.fields.length >= 7 || undefined}
       aria-labelledby={titleId}
       onCancel={(event) => {
         if (run.pending) event.preventDefault()
@@ -411,12 +408,12 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
         </h2>
         <button
           type="button"
-          className="dui-dialog-close druks-button druks-button--compact druks-button--icon-only"
+          className="dui-dialog-close druks-button druks-button--quiet druks-button--icon-only"
           aria-label={`Close ${action.label}`}
           disabled={run.pending}
           onClick={dismiss}
         >
-          <span aria-hidden="true">×</span>
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
       <form
@@ -426,14 +423,19 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
           void run.call(action, fieldState.values)
         }}
       >
-        <Fields
-          fields={action.fields}
-          values={fieldState.values}
-          errors={run.fieldErrors}
-          resets={fieldState.resets}
-          onChange={fieldState.change}
-        />
+        <div className="dui-dialog-body">
+          <Fields
+            fields={action.fields}
+            values={fieldState.values}
+            errors={run.fieldErrors}
+            resets={fieldState.resets}
+            onChange={fieldState.change}
+          />
+        </div>
         <div className="dui-form-submit">
+          <button type="button" className="druks-button druks-button--quiet" disabled={run.pending} onClick={dismiss}>
+            Cancel
+          </button>
           <button
             type="submit"
             className={actionButtonClass(tone)}
@@ -441,9 +443,6 @@ function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => 
             aria-busy={run.pending}
           >
             {action.label}
-          </button>
-          <button type="button" className="druks-button" disabled={run.pending} onClick={dismiss}>
-            Cancel
           </button>
         </div>
       </form>
@@ -496,24 +495,23 @@ export function useFieldState(fields: Field[]) {
 
 // An action that asks first asks in the page, in the page's own type and
 // colour. The browser's own dialog is the one thing an author cannot restyle.
-function Confirm({ action, run, isInHeader = false }: {
+function Confirm({ action, run }: {
   action: Action
   run: ReturnType<typeof useAction>
-  isInHeader?: boolean
 }) {
   return (
     <span className="dui-confirm">
       <span className="dui-confirm-ask">{action.confirm}</span>
       <button
         type="button"
-        className={actionButtonClass(action.tone, isInHeader)}
+        className={actionButtonClass(action.tone)}
         disabled={run.blocked}
         aria-busy={run.pending}
         onClick={() => void run.confirm()}
       >
         {action.label}
       </button>
-      <button type="button" className={actionButtonClass('default', isInHeader)} disabled={run.blocked} onClick={run.back}>
+      <button type="button" className={actionButtonClass('default')} disabled={run.blocked} onClick={run.back}>
         Back
       </button>
     </span>

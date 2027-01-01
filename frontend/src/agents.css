@@ -1,7 +1,6 @@
 .agents-crumb { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 16px; color: var(--druks-color-text-secondary); font-size: 13px; text-decoration: none; }
 .agents-crumb:hover { color: var(--druks-color-accent); text-decoration: underline; }
 .agents-title { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
-.agents-title h1 { margin: 0; font-size: 26px; font-weight: 500; line-height: 1.3; }
 .agents-tabs { margin-bottom: 20px; }
 .agents-channels { display: grid; gap: 28px; margin: 4px 0; padding: 0; list-style: none; }
 .agents-channels li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 14px; align-items: start; }
@@ -174,7 +173,6 @@
 .agents-detail-columns { display: grid; grid-template-columns: minmax(0, 1fr) 340px; align-items: start; gap: 24px; }
 .agents-detail-main, .agents-detail-aside { display: grid; gap: 16px; min-width: 0; }
 .agents-detail-head { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: center; gap: 20px; margin-bottom: 20px; }
-.agents-detail-head h1 { margin: 0; color: var(--druks-color-text-primary); font-size: 26px; font-weight: 500; letter-spacing: -0.02em; line-height: 1.25; }
 .agents-detail-head p { margin: 4px 0 0; color: var(--druks-color-text-secondary); line-height: 1.5; }
 .agents-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; }
 .agents-week { color: var(--druks-color-text-tertiary); font-size: 13px; }
@@ -278,7 +276,6 @@
 }
 @media (max-width: 649px) {
   .agents-detail-head { gap: 14px; }
-  .agents-detail-head h1 { font-size: 23px; }
   .agents-detail-callout { grid-template-columns: 20px minmax(0, 1fr); }
   .agents-detail-callout > .druks-button { grid-column: 2; justify-self: start; }
   .agents-card, .agents-about { padding: 16px; }

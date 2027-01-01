@@ -1,17 +1,10 @@
-.dui-question.dui-decision,
-.dui-workflow-failure,
 .dui-selected-run {
   padding: 20px 22px;
-  border: 1px solid var(--druks-color-status-warning);
+  border: 1px solid var(--druks-color-border-default);
   border-radius: var(--dui-radius-large);
   background: var(--druks-color-surface);
   overflow-wrap: anywhere;
 }
-
-.dui-workflow-failure { border-color: var(--druks-color-status-danger); }
-.dui-selected-run { border-color: var(--druks-color-border-default); }
-
-.dui-question.dui-decision { max-width: none; }
 
 .dui-question > header,
 .dui-workflow-failure header,
@@ -21,11 +14,9 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 4px 16px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
-.dui-question > header h2,
-.dui-workflow-failure h2,
 .dui-selected-run > header h2 { margin: 0; font-size: var(--druks-typography-section-size); font-weight: 600; }
 .dui-question > header nav,
 .dui-question > time,
@@ -37,9 +28,9 @@
 .dui-question:has(.review-changes) > header { float: right; margin: 0; }
 .dui-question:has(.review-changes) > header h2,
 .dui-question:has(.review-changes) > time { display: none; }
-.dui-workflow-failure p,
-.dui-selected-run > p { margin: 0; font-size: 14px; line-height: 1.55; }
-.dui-workflow-failure button,
+.dui-workflow-failure p { margin: 0; max-width: var(--dui-measure); line-height: 1.55; }
+.dui-workflow-failure button { margin-top: 16px; }
+.dui-selected-run > p { margin: 0; line-height: 1.55; }
 .dui-selected-run > button { margin-top: 16px; }
 .dui-selected-run > header { justify-content: flex-start; }
 .dui-selected-run > header:last-child,

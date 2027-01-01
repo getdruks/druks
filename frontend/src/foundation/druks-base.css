@@ -4,39 +4,49 @@
   --druks-color-accent: #00677b;
   --druks-color-background: #f7f7f7;
   --druks-color-border-control: #698791;
-  --druks-color-border-default: #e7e7e7;
+  --druks-color-border-default: #e0e3e3;
+  --druks-color-border-strong: #b4bec0;
   --druks-color-border-subtle: #e6e9e5;
   --druks-color-brand-mark: #00677b;
-  --druks-color-chart-series-1: #146276;
-  --druks-color-chart-series-2: #6a4e9b;
-  --druks-color-chart-series-3: #226963;
-  --druks-color-chart-series-4: #915320;
+  --druks-color-chart-series-1: #00677b;
+  --druks-color-chart-series-2: #c0621a;
+  --druks-color-chart-series-3: #6a4e9b;
+  --druks-color-chart-series-4: #5a8a2f;
+  --druks-color-chart-series-5: #b5406c;
+  --druks-color-chart-series-6: #8a7414;
+  --druks-color-chart-series-7: #3b5bdb;
   --druks-color-field-background: #ffffff;
   --druks-color-on-accent: #fffcf6;
-  --druks-color-scrim: #173d4847;
+  --druks-color-on-danger: #ffffff;
+  --druks-color-scrim: #173d4859;
   --druks-color-selection-surface: #f2f2f2;
   --druks-color-status-danger: #a33134;
-  --druks-color-status-danger-surface: #fcefed;
+  --druks-color-status-danger-line: #e6bdbb;
+  --druks-color-status-danger-surface: #fbefed;
   --druks-color-status-info: #2a5fa9;
+  --druks-color-status-info-line: #c2d2ee;
   --druks-color-status-info-surface: #e9effa;
   --druks-color-status-success: #286044;
+  --druks-color-status-success-line: #b9d8c4;
   --druks-color-status-success-surface: #eaf5ed;
   --druks-color-status-warning: #81501d;
-  --druks-color-status-warning-surface: #fff1d8;
+  --druks-color-status-warning-line: #e4cfa6;
+  --druks-color-status-warning-surface: #fdf4e2;
   --druks-color-surface: #fcfcfc;
   --druks-color-surface-raised: #e7e7e7;
-  --druks-color-surface-subtle: #eeeeee;
+  --druks-color-surface-subtle: #efefef;
   --druks-color-text-primary: #293638;
   --druks-color-text-secondary: #424e50;
   --druks-color-text-tertiary: #5b6668;
-  --druks-shadow-dialog: 0px 8px 28px 0px #234e5229;
+  --druks-shadow-dialog: 0px 12px 36px 0px #234e5233;
+  --druks-shadow-menu: 0px 8px 28px 0px #234e5229;
   --druks-identity-logo-height: 40px;
   --druks-size-avatar-large: 64px;
   --druks-size-avatar-medium: 40px;
   --druks-size-avatar-small: 24px;
   --druks-size-border-width: 1px;
-  --druks-size-control-height: 44px;
-  --druks-size-control-height-compact: 36px;
+  --druks-size-control-height: 40px;
+  --druks-size-control-height-compact: 34px;
   --druks-size-empty-state-inline-size: 420px;
   --druks-size-field-textarea-min-height: 96px;
   --druks-size-focus-outline-width: 2px;
@@ -53,6 +63,7 @@
   --druks-size-switch-thumb: 12px;
   --druks-size-switch-width: 40px;
   --druks-size-tooltip-inline-size: 128px;
+  --druks-size-touch-target: 44px;
   --druks-spacing-content-gap: 8px;
   --druks-spacing-control-inline: 16px;
   --druks-spacing-control-inline-compact: 12px;
@@ -77,25 +88,39 @@
   --druks-spacing-step-9: 48px;
   --druks-spacing-tooltip-inset-block: 8px;
   --druks-spacing-tooltip-inset-inline: 12px;
-  --druks-radius-control: 8px;
-  --druks-radius-large: 16px;
+  --druks-radius-control: 6px;
+  --druks-radius-large: 12px;
   --druks-radius-pill: 999px;
   --druks-radius-small: 4px;
-  --druks-radius-surface: 12px;
+  --druks-radius-surface: 8px;
+  --druks-typography-box-heading-letter-spacing: -0.01em;
+  --druks-typography-box-heading-line-height: 28px;
+  --druks-typography-box-heading-size: 20px;
+  --druks-typography-box-heading-weight: 600;
   --druks-typography-content-line-height: 1.4;
   --druks-typography-control-line-height: 1;
   --druks-typography-control-size: 14px;
   --druks-typography-control-weight: 500;
   --druks-typography-field-line-height: 1.5;
   --druks-typography-field-weight: 400;
+  --druks-typography-figure-value-line-height: 36px;
+  --druks-typography-figure-value-size: 26px;
+  --druks-typography-figure-value-weight: 500;
   --druks-typography-initials-large: 21px;
   --druks-typography-initials-medium: 14px;
   --druks-typography-initials-small: 10px;
   --druks-typography-initials-weight: 600;
   --druks-typography-meta-size: 13px;
   --druks-typography-meta-weight: 400;
-  --druks-typography-section-line-height: 1.3;
+  --druks-typography-page-title-letter-spacing: -0.02em;
+  --druks-typography-page-title-line-height: 40px;
+  --druks-typography-page-title-line-height-long: 31px;
+  --druks-typography-page-title-size: 30px;
+  --druks-typography-page-title-size-long: 23px;
+  --druks-typography-page-title-weight: 500;
+  --druks-typography-section-line-height: 24px;
   --druks-typography-section-size: 18px;
+  --druks-typography-section-weight: 600;
   --druks-typography-selected-weight: 600;
   --druks-interaction-disabled-content-mix: 38%;
   --druks-interaction-disabled-surface-mix: 12%;
@@ -110,32 +135,42 @@
   --druks-color-accent: #4dd4f4;
   --druks-color-background: #0c0c0c;
   --druks-color-border-control: #878787;
-  --druks-color-border-default: #2b2b2b;
+  --druks-color-border-default: #2a2c2f;
+  --druks-color-border-strong: #4a4f55;
   --druks-color-border-subtle: #232323;
   --druks-color-brand-mark: #4dd4f4;
   --druks-color-chart-series-1: #4dd4f4;
-  --druks-color-chart-series-2: #a78bfa;
-  --druks-color-chart-series-3: #5eead4;
-  --druks-color-chart-series-4: #f5a85c;
-  --druks-color-field-background: #181818;
+  --druks-color-chart-series-2: #f5a85c;
+  --druks-color-chart-series-3: #a78bfa;
+  --druks-color-chart-series-4: #9bd468;
+  --druks-color-chart-series-5: #f48ab4;
+  --druks-color-chart-series-6: #e3cb55;
+  --druks-color-chart-series-7: #91a7ff;
+  --druks-color-field-background: #161616;
   --druks-color-on-accent: #0c0c0c;
-  --druks-color-scrim: #00000080;
+  --druks-color-on-danger: #170809;
+  --druks-color-scrim: #000000a6;
   --druks-color-selection-surface: #1d1d1d;
-  --druks-color-status-danger: #ef4f5b;
-  --druks-color-status-danger-surface: #251313;
-  --druks-color-status-info: #5d97f6;
+  --druks-color-status-danger: #ff6b74;
+  --druks-color-status-danger-line: #66292d;
+  --druks-color-status-danger-surface: #241213;
+  --druks-color-status-info: #7fb0ff;
+  --druks-color-status-info-line: #27406b;
   --druks-color-status-info-surface: #101b30;
   --druks-color-status-success: #4ade80;
+  --druks-color-status-success-line: #24512f;
   --druks-color-status-success-surface: #111f14;
   --druks-color-status-warning: #f4ad63;
-  --druks-color-status-warning-surface: #23190f;
+  --druks-color-status-warning-line: #5c4224;
+  --druks-color-status-warning-surface: #21180e;
   --druks-color-surface: #111111;
   --druks-color-surface-raised: #1c1c1c;
-  --druks-color-surface-subtle: #171717;
+  --druks-color-surface-subtle: #1b1c1d;
   --druks-color-text-primary: #f0f2f7;
   --druks-color-text-secondary: #b4bccd;
   --druks-color-text-tertiary: #99a3b9;
-  --druks-shadow-dialog: 0px 24px 64px 0px #00000080;
+  --druks-shadow-dialog: 0px 24px 64px 0px #000000b3;
+  --druks-shadow-menu: 0px 12px 32px 0px #000000b3;
 }
 @media (prefers-color-scheme: dark) {
 :root:not([data-theme]) {
@@ -143,32 +178,42 @@
   --druks-color-accent: #4dd4f4;
   --druks-color-background: #0c0c0c;
   --druks-color-border-control: #878787;
-  --druks-color-border-default: #2b2b2b;
+  --druks-color-border-default: #2a2c2f;
+  --druks-color-border-strong: #4a4f55;
   --druks-color-border-subtle: #232323;
   --druks-color-brand-mark: #4dd4f4;
   --druks-color-chart-series-1: #4dd4f4;
-  --druks-color-chart-series-2: #a78bfa;
-  --druks-color-chart-series-3: #5eead4;
-  --druks-color-chart-series-4: #f5a85c;
-  --druks-color-field-background: #181818;
+  --druks-color-chart-series-2: #f5a85c;
+  --druks-color-chart-series-3: #a78bfa;
+  --druks-color-chart-series-4: #9bd468;
+  --druks-color-chart-series-5: #f48ab4;
+  --druks-color-chart-series-6: #e3cb55;
+  --druks-color-chart-series-7: #91a7ff;
+  --druks-color-field-background: #161616;
   --druks-color-on-accent: #0c0c0c;
-  --druks-color-scrim: #00000080;
+  --druks-color-on-danger: #170809;
+  --druks-color-scrim: #000000a6;
   --druks-color-selection-surface: #1d1d1d;
-  --druks-color-status-danger: #ef4f5b;
-  --druks-color-status-danger-surface: #251313;
-  --druks-color-status-info: #5d97f6;
+  --druks-color-status-danger: #ff6b74;
+  --druks-color-status-danger-line: #66292d;
+  --druks-color-status-danger-surface: #241213;
+  --druks-color-status-info: #7fb0ff;
+  --druks-color-status-info-line: #27406b;
   --druks-color-status-info-surface: #101b30;
   --druks-color-status-success: #4ade80;
+  --druks-color-status-success-line: #24512f;
   --druks-color-status-success-surface: #111f14;
   --druks-color-status-warning: #f4ad63;
-  --druks-color-status-warning-surface: #23190f;
+  --druks-color-status-warning-line: #5c4224;
+  --druks-color-status-warning-surface: #21180e;
   --druks-color-surface: #111111;
   --druks-color-surface-raised: #1c1c1c;
-  --druks-color-surface-subtle: #171717;
+  --druks-color-surface-subtle: #1b1c1d;
   --druks-color-text-primary: #f0f2f7;
   --druks-color-text-secondary: #b4bccd;
   --druks-color-text-tertiary: #99a3b9;
-  --druks-shadow-dialog: 0px 24px 64px 0px #00000080;
+  --druks-shadow-dialog: 0px 24px 64px 0px #000000b3;
+  --druks-shadow-menu: 0px 12px 32px 0px #000000b3;
 }
 }
 /* Approved Foundation Druks Logo Lockup contract. Generated as part of dist/druks-base.css. */
@@ -301,6 +346,11 @@
   color: var(--druks-color-text-tertiary);
 }
 
+.druks-button--compact {
+  min-block-size: var(--druks-size-control-height-compact);
+  padding-inline: var(--druks-spacing-control-inline-compact);
+}
+
 .druks-button--icon-only {
   inline-size: var(--druks-size-control-height);
   min-inline-size: var(--druks-size-control-height);
@@ -310,11 +360,6 @@
 .druks-button--icon-only > svg {
   inline-size: var(--druks-size-icon-medium);
   block-size: var(--druks-size-icon-medium);
-}
-
-.druks-button--compact {
-  min-block-size: var(--druks-size-control-height-compact);
-  padding-inline: var(--druks-spacing-control-inline-compact);
 }
 
 .druks-button--icon-only.druks-button--compact {
@@ -355,13 +400,14 @@
 }
 
 @media (any-pointer: coarse) {
-  .druks-button--compact {
-    min-block-size: var(--druks-size-control-height);
+  .druks-button {
+    min-block-size: var(--druks-size-touch-target);
   }
 
+  .druks-button--icon-only,
   .druks-button--icon-only.druks-button--compact {
-    inline-size: var(--druks-size-control-height);
-    min-inline-size: var(--druks-size-control-height);
+    inline-size: var(--druks-size-touch-target);
+    min-inline-size: var(--druks-size-touch-target);
   }
 }
 
@@ -480,11 +526,8 @@ select.druks-select:disabled + .druks-select-indicator {
 
 @media (any-pointer: coarse) {
   select.druks-select {
+    min-block-size: var(--druks-size-touch-target);
     font-size: 16px;
-  }
-
-  select.druks-select--compact {
-    min-block-size: var(--druks-size-control-height);
   }
 }
 
@@ -564,7 +607,10 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
 }
 
 @media (any-pointer: coarse) {
-  button.druks-picker-trigger { font-size: 16px; }
+  button.druks-picker-trigger {
+    min-block-size: var(--druks-size-touch-target);
+    font-size: 16px;
+  }
 }
 
 @media (forced-colors: active) {
@@ -670,13 +716,14 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
 }
 
 @media (any-pointer: coarse) {
-  .druks-field--compact {
-    min-block-size: var(--druks-size-control-height);
+  .druks-field {
+    min-block-size: var(--druks-size-touch-target);
   }
 
-  .druks-field--compact > input {
-    min-block-size: calc(var(--druks-size-control-height) - 2 * var(--druks-size-border-width));
+  .druks-field > input {
+    min-block-size: calc(var(--druks-size-touch-target) - 2 * var(--druks-size-border-width));
   }
+
   .druks-field > :is(input, textarea) {
     font-size: 16px;
   }
@@ -873,6 +920,12 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
   border-block-start: var(--druks-size-border-width) solid var(--druks-color-border-default);
 }
 
+@media (any-pointer: coarse) {
+  .druks-disclosure > summary {
+    min-block-size: var(--druks-size-touch-target);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .druks-disclosure__indicator {
     transition: none;
@@ -920,7 +973,7 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
 .druks-prose :is(h1, h2, h3, h4, h5, h6) {
   margin-block: var(--druks-spacing-step-3) var(--druks-spacing-step-2);
   color: var(--druks-color-text-primary);
-  font-weight: var(--druks-typography-selected-weight);
+  font-weight: var(--druks-typography-section-weight);
   line-height: var(--druks-typography-section-line-height);
 }
 
@@ -981,7 +1034,7 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
 
 .druks-prose blockquote {
   padding-inline-start: var(--druks-spacing-step-3);
-  border-inline-start: var(--druks-size-border-width) solid var(--druks-color-border-subtle);
+  border-inline-start: var(--druks-size-border-width) solid var(--druks-color-border-strong);
   color: var(--druks-color-text-secondary);
 }
 
@@ -1131,10 +1184,11 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
 }
 
 .druks-tab {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   min-block-size: var(--druks-size-control-height);
-  padding: var(--druks-spacing-step-3) var(--druks-spacing-control-inline-compact);
+  padding: var(--druks-spacing-step-2) var(--druks-spacing-control-inline-compact);
   border: 0;
   border-radius: var(--druks-radius-control) var(--druks-radius-control) 0 0;
   background: transparent;
@@ -1348,8 +1402,14 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
   gap: var(--druks-spacing-step-3);
 }
 
-.druks-section-header > :is(h2, h3) { margin: 0; }
-.druks-section-header > h2 { font-size: var(--druks-typography-section-size); line-height: var(--druks-typography-section-line-height); }
+.druks-section-header > :is(h2, h3),
+.druks-empty-state > :is(h2, h3) {
+  margin: 0;
+  font-size: var(--druks-typography-section-size);
+  line-height: var(--druks-typography-section-line-height);
+  font-weight: var(--druks-typography-section-weight);
+}
+
 .druks-section-header__actions { display: flex; flex: none; align-items: center; gap: var(--druks-spacing-content-gap); }
 
 .druks-callout {
@@ -1362,10 +1422,10 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
   line-height: var(--druks-typography-content-line-height);
 }
 
-.druks-callout--info { border-color: var(--druks-color-status-info); background: var(--druks-color-status-info-surface); }
-.druks-callout--success { border-color: var(--druks-color-status-success); background: var(--druks-color-status-success-surface); }
-.druks-callout--warning { border-color: var(--druks-color-status-warning); background: var(--druks-color-status-warning-surface); }
-.druks-callout--danger { border-color: var(--druks-color-status-danger); background: var(--druks-color-status-danger-surface); }
+.druks-callout--info { border-color: var(--druks-color-status-info-line); background: var(--druks-color-status-info-surface); }
+.druks-callout--success { border-color: var(--druks-color-status-success-line); background: var(--druks-color-status-success-surface); }
+.druks-callout--warning { border-color: var(--druks-color-status-warning-line); background: var(--druks-color-status-warning-surface); }
+.druks-callout--danger { border-color: var(--druks-color-status-danger-line); background: var(--druks-color-status-danger-surface); }
 .druks-callout > svg { inline-size: var(--druks-size-icon-medium); block-size: var(--druks-size-icon-medium); margin-inline-end: var(--druks-spacing-step-3); vertical-align: middle; stroke-width: var(--druks-size-icon-stroke-medium); }
 
 .druks-loading {
@@ -1422,8 +1482,8 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
   text-align: center;
 }
 
-.druks-empty-state > :is(h2, h3, p) { margin: 0; }
-.druks-empty-state > :is(h2, h3) { color: var(--druks-color-text-primary); font-size: var(--druks-typography-section-size); }
+.druks-empty-state > p { margin: 0; }
+.druks-empty-state > :is(h2, h3) { color: var(--druks-color-text-primary); }
 
 .druks-dialog {
   padding: var(--druks-spacing-dialog-inset-block) var(--druks-spacing-dialog-inset-inline);
@@ -1436,6 +1496,14 @@ button.druks-picker-trigger:disabled .druks-picker-trigger__indicator {
 }
 
 .druks-dialog::backdrop { background: var(--druks-color-scrim); }
+
+@media (any-pointer: coarse) {
+  .druks-nav-item,
+  .druks-tab,
+  .druks-choice {
+    min-block-size: var(--druks-size-touch-target);
+  }
+}
 
 @media (max-width: 650px) {
   .druks-description-list { grid-template-columns: minmax(0, 1fr); }

@@ -174,6 +174,14 @@ describe('values', () => {
     expect(live.getAttribute('title')).toBe('Opens in a new tab')
   })
 
+  it('lets a long status wrap after 24 characters', () => {
+    const short = 'a'.repeat(24)
+    const long = short + 'b'
+    renderBlocks([{ block: 'list', title: '', items: [short, long].map((label) => ({ ...STATUS, label })) }])
+    expect(screen.getByText(short).classList.contains('dui-status-wrap')).toBe(false)
+    expect(screen.getByText(long).classList.contains('dui-status-wrap')).toBe(true)
+  })
+
   it('lets a cell button ask for confirmation without choosing the row', () => {
     const action: Action = {
       block: 'action',
@@ -314,6 +322,20 @@ describe('values', () => {
     expect(screen.getByText('1,234,567.25')).toBeTruthy()
   })
 
+  it('puts only a long or multiline fact under its label', () => {
+    const values = ['a'.repeat(40), 'b'.repeat(41), 'one\ntwo']
+    const { container } = renderBlocks([{
+      block: 'facts', title: '',
+      facts: values.map((text, index) => ({
+        label: String(index),
+        value: { value: 'text', text, description: '', link: null, image: null },
+      })),
+    }])
+
+    expect(Array.from(container.querySelectorAll('.dui-fact-block dd'), (cell) => cell.textContent)).toEqual(values.slice(1))
+    expect(screen.getAllByRole('definition').map((cell) => cell.textContent)).toEqual(values)
+  })
+
   it('leaves the status empty in a fact when work has not started', () => {
     renderBlocks([{ block: 'facts', title: '', facts: [{ label: 'Work', value: subjectStatus({}) }] }])
 
@@ -352,8 +374,8 @@ describe('values', () => {
     renderBlocks([{ block: 'list', title: '', items: [work] }])
 
     const label = screen.getByText('Failed')
-    expect(label.classList.contains('dui-status-danger')).toBe(true)
-    expect(label.classList.contains('dui-status')).toBe(false)
+    expect(label.classList.contains(state === 'failed' ? 'dui-status-danger' : 'dui-status-stopped')).toBe(true)
+    expect(label.classList.contains('dui-status')).toBe(true)
     expect(label.nextElementSibling?.textContent).toBe('The crawl timed out.')
     expect(label.parentElement?.querySelector('time')).toBeNull()
   })
@@ -368,7 +390,7 @@ describe('values', () => {
       renderBlocks([{ block: 'facts', title: '', facts: [{ label: 'Status', value: { ...work, working: 'Working' } }] }])
 
       const label = screen.getByText('Working')
-      expect(label.className).toBe('dui-subject-status')
+      expect(label.className).toBe('dui-status dui-status-active')
       expect(label.nextElementSibling?.textContent).toBe('Scout peer · started 2 min ago')
       const started = screen.getByText('2 min ago')
       expect(started.getAttribute('dateTime')).toBe('2026-08-29T09:14:02Z')
@@ -623,46 +645,22 @@ describe('Table', () => {
     expect(container.querySelector('td .dui-thumbnail')).toBeNull()
   })
 
-  it('counts hidden chips, names them and opens their links to the keyboard', () => {
-    let resize: () => void
-    vi.stubGlobal('ResizeObserver', class {
-      constructor(measure: () => void) { resize = measure }
-      observe() {}
-      disconnect() {}
-    })
-    let cellWidth = 100
-    const innerWidth = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
-      return this.className === 'dui-chips' ? cellWidth : 0
-    })
-    const itemWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
-      return this.tagName === 'BUTTON' ? 20 : 60
-    })
-    try {
-      const chips = [{ ...shop, image: logo }, { ...shop, text: 'Desk' }, { ...shop, text: 'Store' }]
-      renderBlocks([{ ...peers, rows: [{ cells: [chips], group: '', detail: '', key: '' }] }])
-      cellWidth = 200
-      act(() => resize())
-      expect(screen.queryByRole('button', { name: /^\+/ })).toBeNull()
-      // The first chip stays in a cell that is too narrow for it.
-      cellWidth = 40
-      act(() => resize())
-      expect(screen.getByRole('button', { name: '+2' })).toBeTruthy()
-      cellWidth = 100
-      act(() => resize())
-      const more = screen.getByRole('button', { name: '+2' })
-      expect(more.title).toBe('Desk, Store')
-      expect(screen.getByRole('link', { name: 'Shop' }).previousElementSibling?.getAttribute('src'))
-        .toBe('/api/files/logo/thumbnail')
-      fireEvent.click(more)
-      const store = screen.getByRole('link', { name: 'Store' })
-      store.focus()
-      expect(document.activeElement).toBe(store)
-      expect(store.getAttribute('href')).toBe('/field_notes/notes/9')
-    } finally {
-      innerWidth.mockRestore()
-      itemWidth.mockRestore()
-      vi.unstubAllGlobals()
-    }
+  it('shows three chips and opens the remaining links after the count in keyboard order', () => {
+    const chips = [{ ...shop, image: logo }, ...['Market', 'Office', 'Desk', 'Store'].map((text) => ({ ...shop, text }))]
+    renderBlocks([{ ...peers, rows: [{ cells: [chips], group: '', detail: '', key: '' }] }])
+    const more = screen.getByRole('button', { name: '+2' })
+    expect(more.title).toBe('Desk, Store')
+    expect(screen.getAllByRole('link')).toHaveLength(3)
+    expect(screen.getByRole('link', { name: 'Shop' }).previousElementSibling?.getAttribute('src'))
+      .toBe('/api/files/logo/thumbnail')
+    fireEvent.click(more)
+    const desk = screen.getByRole('link', { name: 'Desk' })
+    expect(more.nextElementSibling?.contains(desk)).toBe(true)
+    desk.focus()
+    expect(document.activeElement).toBe(desk)
+    expect(desk.getAttribute('href')).toBe('/field_notes/notes/9')
+    fireEvent.click(screen.getByRole('button', { name: 'Less' }))
+    expect(screen.queryByRole('link', { name: 'Desk' })).toBeNull()
   })
 
   it('shows the app words when it has no rows, and none of its own', () => {
@@ -712,13 +710,13 @@ describe('Table', () => {
       },
     ])
 
-    const heading = screen.getByRole('heading', { level: 3, name: 'Peers 1' })
+    const heading = screen.getByRole('heading', { level: 2, name: 'Peers 1' })
     expect(heading.compareDocumentPosition(screen.getByRole('table', { name: 'Peers' }))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     )
   })
 
-  it('scrolls a wide table inside its own box, headers and all', () => {
+  it('keeps column headers and labels the value cells for the stacked table', () => {
     const { container } = renderBlocks([
       {
         block: 'table',
@@ -734,13 +732,38 @@ describe('Table', () => {
       },
     ])
 
-    expect(container.querySelector('.dui-table-scroll')).toBeTruthy()
+    expect(screen.getByRole('cell').getAttribute('data-label')).toBe('Answers')
+    expect(screen.getByRole('rowheader').hasAttribute('data-label')).toBe(false)
     expect(screen.getAllByRole('columnheader').map((one) => one.textContent)).toEqual([
       'Peer',
       'Answers',
     ])
     expect(screen.getAllByRole('rowheader').map((one) => one.textContent)).toEqual(['peer-7'])
     expect(container.querySelectorAll('td')[0]?.getAttribute('data-align')).toBe('end')
+  })
+
+  it.each([5, 6])('counts %i value columns without the title, run state or trailing action', (count) => {
+    const link = { block: 'link', label: '', page: '', arguments: {}, url: '/runs/7', subject: null } as const
+    const values = Array.from({ length: count }, (_, index) => ({ ...TEXT, text: String(index).repeat(41) }))
+    renderBlocks([{
+      block: 'table', title: '', actions: [], select: '', empty: null,
+      columns: [
+        { label: 'Peer', align: 'start' },
+        ...values.map((_, index) => ({ label: `Value ${index}`, align: 'start' as const })),
+        { label: 'State', align: 'start' },
+        { label: '', align: 'end' },
+      ],
+      rows: [{
+        key: '', group: '', detail: '',
+        cells: [TEXT, ...values, subjectStatus({ state: 'parked', gate: 'ask' }), { ...TEXT, text: 'Open', link }],
+      }],
+    }])
+    expect(screen.getByRole('table').hasAttribute('data-wide')).toBe(count === 6)
+    expect(screen.getByText('0'.repeat(41)).closest('td')?.hasAttribute('data-long')).toBe(true)
+    expect(screen.getByText('Needs you').closest('td')?.hasAttribute('data-label')).toBe(false)
+    const open = screen.getByRole('link', { name: 'Open' })
+    expect(open.getAttribute('href')).toBe('/runs/7')
+    expect(open.classList.contains('druks-button--compact')).toBe(true)
   })
 
   it('opens the first row that has a detail and skips a row without one', () => {
@@ -847,14 +870,14 @@ describe('Table', () => {
       expect(listShownPeers()[0]).toBe('Peer 11')
     })
 
-    it('has no pager for ten rows, and one above a table with no title for eleven', () => {
+    it('has no pager for ten rows, and one below a table with no title for eleven', () => {
       const table = { ...peers, title: '', rows: peerRows(10) }
       const { rerender } = render(<Blocks blocks={[table]} />)
       expect(screen.queryByRole('navigation')).toBeNull()
 
       rerender(<Blocks blocks={[{ ...table, rows: peerRows(11) }]} />)
       const pager = screen.getByRole('navigation', { name: 'Pages of the table' })
-      expect(pager.compareDocumentPosition(screen.getByRole('table'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+      expect(screen.getByRole('table').compareDocumentPosition(pager)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
       fireEvent.click(within(pager).getByRole('button', { name: 'Next' }))
       expect(listShownPeers()).toEqual(['Peer 11'])
     })

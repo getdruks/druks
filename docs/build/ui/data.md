@@ -97,12 +97,12 @@ Give consecutive rows the same `group` for a shared heading. Use a [TextValue](/
 Every row must have one cell for each column. With no rows the shell shows
 `empty`. If the table has a title, the shell shows the title and 0 above
 `empty`. With no rows and no `empty`, the shell shows nothing.
-A wide table scrolls horizontally inside its container.
+A table never scrolls sideways. With six or more value columns, each row shows its title on one line and its values under it, each with its column label. On a narrow screen every table does this.
 
 A cell shows one value with its description or a list of `TextValue` items as chips. Each chip keeps its link and image. Select the count, such as **+2**, to see the rest.
 
 Use `detail` to explain a result or status. The shell shows the detail as Markdown
-in a panel to the right of the table. Below 900 px, the panel goes under the
+in a panel to the right of the table. Below 1100 px, the panel goes under the
 table. The shell selects the first row with a detail. Click a row or use the button in its first cell to read its detail.
 
 `select` names the argument that takes the selected row keys, as a list of
