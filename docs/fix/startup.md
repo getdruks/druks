@@ -22,7 +22,7 @@ For a [model provider key](/operate/provider-key), check that the provider ID ma
 
 ## A manifest fails validation
 
-A bad YAML file can prevent startup. [Check the file](/build/check) and correct the field in the error. Druks skips invalid [Agent files](/build/agent-file) and reports them in **Inbox → Updates**.
+A bad YAML file can prevent startup. [Check the file](/build/check) and correct the field in the error. While Druks still runs, admins see **Not valid** and each problem on the page of the workflow or watcher. **Inbox → Updates** lists every bad file. A new file that Druks cannot read shows only there. Druks skips invalid [Agent files](/build/agent-file) and reports them there too.
 
 ## Postgres or Redis is unreachable
 

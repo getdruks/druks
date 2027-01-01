@@ -27,6 +27,7 @@ function row(name: string, changes: Partial<WorkflowRow> = {}): WorkflowRow {
   return {
     file: `${name}.yaml`,
     state: 'loaded',
+    problems: [],
     manifest: { name, runs: { onDemand: true }, steps: [] },
     schedule: null,
     isPaused: false,
@@ -67,6 +68,14 @@ describe('WorkflowsPage', () => {
     const table = within(await screen.findByRole('table', { name: 'Workflows' }))
     const failed = within(table.getByRole('row', { name: /Summarize support inbox/ }))
     expect(failed.getByText('Failed')).toBeTruthy()
+  })
+
+  it('says that a file is not valid in place of its state, also on a phone', async () => {
+    renderPage({ workflows: [row('send-mail', { state: 'new', problems: ['steps.0.uses: No such step.'] }), row('scan-code', { state: 'new' })] })
+
+    // The table, and the list of a narrow screen.
+    expect(await screen.findAllByText(/^Not valid\./)).toHaveLength(2)
+    expect(screen.getAllByText('Druks runs this workflow after its next start.')).toHaveLength(2)
   })
 
   it('gives a member the workflows to start, and no new workflow', async () => {

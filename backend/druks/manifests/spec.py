@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 
 import jinja2
 import pydantic
+import yaml
 from jinja2 import nodes
 from pydantic import (
     AfterValidator,
@@ -1374,6 +1375,11 @@ class WorkflowPart(Part):
         used = [step_files[step.uses] for step in self.steps if step.uses in step_files]
         return get_fingerprint([self, *used])
 
+    def list_named_files(self) -> set[str]:
+        """The name of each Step file and each Workflow file that the workflow uses or runs
+        after."""
+        return {step.uses for step in self.steps if step.uses} | set(self.runs.on_workflow_finished)
+
 
 class AppWorkflow(WorkflowPart):
     name: Slug
@@ -1545,6 +1551,16 @@ def list_declarations(
 class Manifest(Part):
     api_version: Literal["druks/v1"]
 
+    def get_fingerprint(self, step_files: dict[str, "Step"]) -> str:
+        """The fingerprint that the workflow of this file keeps. ``step_files`` has no part in
+        it, except for a Workflow file."""
+        return get_fingerprint([self])
+
+    def list_named_files(self) -> set[str]:
+        """The name of each Step file and each Workflow file that this file names. Only an App
+        file and a Workflow file name one."""
+        return set()
+
 
 class Channel(Part):
     instructions: str = ""
@@ -1582,6 +1598,12 @@ class Agent(Manifest):
             )
         return parent
 
+    def get_text(self) -> str:
+        """The text of an Agent file that declares this agent."""
+        fields = self.model_dump(by_alias=True, exclude_defaults=True, exclude={"instructions"})
+        frontmatter = yaml.safe_dump(fields, sort_keys=False, allow_unicode=True)
+        return f"---\n{frontmatter}---\n\n{self.instructions}\n"
+
 
 class App(Manifest):
     kind: Literal["App"]
@@ -1598,6 +1620,9 @@ class App(Manifest):
     instructions: Annotated[list[Instruction], AfterValidator(refuse_a_name_twice)] = []
     workflows: Annotated[list[AppWorkflow], AfterValidator(refuse_a_name_twice)] = []
     python: PackageName | None = None
+
+    def list_named_files(self) -> set[str]:
+        return {name for workflow in self.workflows for name in workflow.list_named_files()}
 
     @property
     def subjects(self) -> set[str]:

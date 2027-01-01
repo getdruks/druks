@@ -14,11 +14,14 @@ import { cronWords } from '../lib/cron'
 import { dashboardPoll } from '../lib/dashboard'
 import { absDay, calendarDaysSince, relTimeFromIso, secondsSince, timeAway } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
-import { editPath, uncapitalize, watcherPath, workflowLabel } from '../lib/workflows'
+import { editPath, NOT_VALID, uncapitalize, watcherPath, workflowLabel } from '../lib/workflows'
 import '../agents.css'
 import '../workflows.css'
 
 const watchersKey = ['page', '', 'watchers']
+
+// Two files can give one name. The watcher of a service has no file.
+const rowKey = (watcher: WatcherRow) => watcher.file ?? watcher.name
 
 function targetTitle(target: WatcherRow['targets'][number]) {
   if (target.kind === 'Workflow') return workflowLabel(target.name)
@@ -55,7 +58,7 @@ function LatestPoll({ watcher, username }: { watcher: WatcherRow, username: stri
     </>
   }
   if (watcher.state === 'new' || !latestPoll) {
-    const isWaiting = watcher.state === 'new' && watcher.targets.length > 0
+    const isWaiting = watcher.state === 'new' && watcher.targets.length > 0 && !watcher.problems.length
     return <>
       <span className="wf-state wf-state--none"><CircleDashed size={16} aria-hidden="true" />{watcher.state === 'new' ? 'Does not run' : 'No polls yet'}</span>
       {isWaiting && <span className="wf-sub">Runs after the next start of Druks</span>}
@@ -74,8 +77,9 @@ function LatestPoll({ watcher, username }: { watcher: WatcherRow, username: stri
 function WatcherWindow({ watcher, onClose }: { watcher: WatcherRow, onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const client = useQueryClient()
-  const { name, state, targets, isPaused, latestPoll, nextPollAt } = watcher
+  const { name, state, problems, targets, isPaused, latestPoll, nextPollAt } = watcher
   const isNew = state === 'new'
+  const isRefused = problems.length > 0
   const failure = pollFailure(watcher)
   const change = useMutation({
     mutationFn: () => api.updateAppSettings({ workflowSettings: { [name]: { schedule_enabled: isPaused } } }),
@@ -103,10 +107,11 @@ function WatcherWindow({ watcher, onClose }: { watcher: WatcherRow, onClose: () 
         <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={onClose}><X size={16} aria-hidden="true" /></Button>
       </header>
       <div className="agents-dialog-body">
-        {isNew && (starts.length
-          ? <p>Druks runs this watcher after its next start.</p>
-          : <p className="wf-state--failed">Nothing takes its event</p>)}
-        {state === 'removed' && <p>This watcher was removed, was replaced or is not valid. Druks stops it at its next start.</p>}
+        {isRefused && <div role="alert"><strong className="wf-bad">{NOT_VALID}</strong>{problems.map((problem) => <p key={problem}>{problem}</p>)}</div>}
+        {isNew && !starts.length && <p className="wf-state--failed">Nothing takes its event</p>}
+        {isNew && starts.length > 0 && !isRefused && <p>Druks runs this watcher after its next start.</p>}
+        {state === 'changed' && !isRefused && <p>Druks runs the change after its next start.</p>}
+        {state === 'removed' && <p>This watcher was removed or was replaced. Druks stops it at its next start.</p>}
         {!isNew && (
           <dl>
             <div><dt>Next poll</dt><dd>{isPaused ? 'Paused' : nextPoll}</dd></div>
@@ -139,7 +144,7 @@ export function WatchersPage({ username }: { username: string }) {
   })
   const [search, setSearch] = useState('')
   const [open, setOpen] = useState<string | null>(null)
-  const opened = watchers.data?.find((watcher) => watcher.name === open)
+  const opened = watchers.data?.find((watcher) => rowKey(watcher) === open)
   const query = search.trim().toLowerCase()
   const shown = watchers.data?.filter((watcher) =>
     [watcher.name, workflowLabel(watcher.name), watcher.label, watcher.service, ...watcher.targets.map(targetTitle)]
@@ -170,10 +175,12 @@ export function WatchersPage({ username }: { username: string }) {
               </tr></thead>
               <tbody>
                 {shown.map((watcher) => (
-                  <tr key={watcher.name} onClick={() => setOpen(watcher.name)}>
+                  <tr key={rowKey(watcher)} onClick={() => setOpen(rowKey(watcher))}>
                     <th scope="row">
                       <button type="button" className="wf-name" aria-haspopup="dialog">{workflowLabel(watcher.name)}</button>
-                      <span className="wf-does">{watcher.label}</span>
+                      {watcher.problems.length
+                        ? <span className="wf-does wf-bad">{NOT_VALID}</span>
+                        : <span className="wf-does">{watcher.label}</span>}
                     </th>
                     <td><span className="wf-line">{watcher.service}</span></td>
                     <td><span className="wf-line">{cronWords(watcher.schedule)}</span></td>
@@ -189,7 +196,7 @@ export function WatchersPage({ username }: { username: string }) {
           </div>
         </section>
       ) : <p role="status">{search ? 'No matching watchers.' : 'No watchers yet.'}</p>)}
-      {opened && <WatcherWindow key={opened.name} watcher={opened} onClose={() => setOpen(null)} />}
+      {opened && <WatcherWindow key={rowKey(opened)} watcher={opened} onClose={() => setOpen(null)} />}
     </Page>
   )
 }

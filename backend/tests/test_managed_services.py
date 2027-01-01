@@ -9,6 +9,7 @@ from conftest import bind_ambient_session, connect_service, snapshot_webhooks
 from druks.accounts.models import Account
 from druks.chat.channels.whatsapp.services import Waha
 from druks.manifests.events import list_events
+from druks.manifests.folder import ManifestFile
 from druks.manifests.spec import Watcher
 from druks.mcp.models import McpServer
 from druks.secrets.datastructures import Audience
@@ -193,7 +194,7 @@ async def test_the_editor_offers_a_sign_in_for_an_event_only_with_a_client(ledge
             "call": "ledger.list_entries",
         }
     )
-    files = {"new-entries.yaml": watcher}
+    files = [ManifestFile(manifest=watcher)]
     await ledger.connect({"api_key": "key"})
     assert not (await list_events(druks_db, files))["ledger.new_entry"].sign_in
     await ledger.connect({"client_id": "id", "client_secret": "secret"})

@@ -10,7 +10,7 @@ const pages: WatcherRow = {
   name: 'edited-pages', file: null, isEditable: false,
   label: 'A page changes in Notion', service: 'Notion', schedule: '*/5 * * * *',
   targets: [{ kind: 'App', name: 'marketing', label: 'Notion pages' }],
-  state: 'loaded', isPaused: false, pausedBy: null, pausedAt: null,
+  state: 'loaded', problems: [], isPaused: false, pausedBy: null, pausedAt: null,
   nextPollAt: '2026-12-15T08:01:00Z',
   latestPoll: {
     isFailed: true,
@@ -115,11 +115,19 @@ describe('WatchersPage', () => {
     expect(dialog.queryByRole('button', { name: 'Pause' })).toBeNull()
   })
 
+  it('gives the problems of a file that is not valid, and no promise that it runs', async () => {
+    renderWatchers([{ ...mail, state: 'new', problems: ['runs.onTime: The format has no such key.'], latestPoll: null, nextPollAt: null }])
+    fireEvent.click(await screen.findByText(/^Not valid\./))
+    const alert = within(screen.getByRole('dialog')).getByRole('alert')
+    expect(alert.textContent).toContain('runs.onTime: The format has no such key.')
+    expect(screen.queryByText(/next start of Druks|after its next start/)).toBeNull()
+  })
+
   it('offers the pause and no file for a watcher that has no file now', async () => {
     renderWatchers([{ ...mail, state: 'removed', file: null }])
     fireEvent.click(await screen.findByRole('button', { name: 'New mail' }))
     const dialog = within(screen.getByRole('dialog'))
-    expect(dialog.getByText('This watcher was removed, was replaced or is not valid. Druks stops it at its next start.')).toBeTruthy()
+    expect(dialog.getByText('This watcher was removed or was replaced. Druks stops it at its next start.')).toBeTruthy()
     expect(dialog.getByRole('button', { name: 'Pause' })).toBeTruthy()
     expect(dialog.queryByRole('link', { name: 'Open the file' })).toBeNull()
   })

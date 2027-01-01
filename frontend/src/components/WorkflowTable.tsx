@@ -4,7 +4,7 @@ import { Link } from 'wouter'
 
 import type { WorkflowRow } from '../api/types'
 import { relTimeFromIso } from '../lib/format'
-import { STATE_NOTES, workflowLabel } from '../lib/workflows'
+import { NOT_VALID, STATE_NOTES, workflowLabel } from '../lib/workflows'
 import { RunStateLabel, StartWhen } from './WorkflowParts'
 import '../workflows.css'
 
@@ -17,6 +17,13 @@ export function StartWorkflows({ rows }: { rows: WorkflowRow[] }) {
 
 export function LatestRun({ row }: { row: WorkflowRow }) {
   return <td><RunStateLabel run={row.runs[0]} question={row.question} />{row.runs[0] && <span className="wf-sub">{relTimeFromIso(row.runs[0].updatedAt)}</span>}</td>
+}
+
+/** What the file of a workflow needs, or else what the workflow does. */
+function RowNote({ row, description }: { row: WorkflowRow, description?: string | null }) {
+  if (row.problems.length) return <span className="wf-does wf-bad">{NOT_VALID}</span>
+  const note = STATE_NOTES[row.state] ?? description
+  return note ? <span className="wf-does">{note}</span> : null
 }
 
 /** A table whose whole row opens the workflow. On a phone, each row is a list item. */
@@ -36,7 +43,7 @@ export function WorkflowTable({ id, title, rows, columns, cells }: {
               <tr key={row.file ?? row.manifest.name}>
                 <th scope="row">
                   <Link className="wf-name" href={`/workflows/${row.manifest.name}`}>{workflowLabel(row.manifest.name)}</Link>
-                  <span className="wf-does">{STATE_NOTES[row.state] ?? row.manifest.description}</span>
+                  <RowNote row={row} description={row.manifest.description} />
                 </th>
                 {cells(row)}
                 <td><ChevronRight size={16} aria-hidden="true" /></td>
@@ -50,6 +57,7 @@ export function WorkflowTable({ id, title, rows, columns, cells }: {
           <li key={row.file ?? row.manifest.name}>
             <div>
               <Link className="wf-name" href={`/workflows/${row.manifest.name}`}>{workflowLabel(row.manifest.name)}</Link>
+              <RowNote row={row} />
               <div className="wf-facts">
                 <RunStateLabel run={row.runs[0]} question={row.question} />
                 <StartWhen manifest={row.manifest} schedule={row.schedule} isPaused={row.isPaused} isAdmin={id === 'all'} />

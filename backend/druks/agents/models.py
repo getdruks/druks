@@ -1,4 +1,3 @@
-import asyncio
 import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -30,8 +29,10 @@ from druks.harnesses.exceptions import AgentConfigError, HarnessNotConnectedErro
 from druks.harnesses.providers import provider_label
 from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
-from druks.manifests import folder, spec
+from druks.manifests import spec
 from druks.manifests.constants import FOLDER_LOCK
+from druks.manifests.exceptions import ManifestError
+from druks.manifests.folder import ManifestFile
 from druks.models import Model
 from druks.prompts.resolver import render_prompt
 from druks.registry import app_registry, channel_registry
@@ -342,45 +343,44 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             AgentChannel.check_guest_apps(channel.apps)
 
     @classmethod
-    async def list_file_problems(cls, session: AsyncSession) -> dict[str, list[str]]:
-        """The problems of each Agent file that Druks refuses, that Druks has not loaded,
-        whose parent no agent has, or whose agent has a channel with no address, by file
-        name."""
+    async def list_files_to_fix(cls, session: AsyncSession) -> list[ManifestFile]:
+        """Each Agent file that Druks refuses, that Druks has not loaded, whose parent no
+        agent has, or whose agent has a channel with no address, with its problems."""
         rows = await session.execute(
             select(cls.file_name, cls.file_hash).where(cls.is_active, cls.file_name.is_not(None))
         )
         loaded_hashes = {file_name: file_hash for file_name, file_hash in rows}
-        files, problems = await asyncio.to_thread(folder.read_agent_files, set(loaded_hashes))
-        for file_name, (manifest, file_hash) in files.items():
+        files = await ManifestFile.list_agent_files(set(loaded_hashes))
+        for file in files:
+            if file.problems:
+                continue
+            manifest = file.manifest
             agent = await cls.get_for_slug(session, manifest.name)
             try:
                 await cls.check_manifest(session, manifest, agent=agent)
             except (ValidationError, AgentConfigError) as error:
-                problems[file_name] = [str(error)]
+                file.problems.append(str(error))
                 continue
             # The load refused the file for a reason that is no longer true, or the file
             # changed after the load.
-            if loaded_hashes.get(file_name) != file_hash:
-                problems[file_name] = [
+            if loaded_hashes.get(file.file_name) != file.text_hash:
+                file.problems.append(
                     "Druks has not loaded this file. It loads the file at its next start."
-                ]
+                )
                 continue
-            agent_problems = []
             if manifest.parent and not await cls.get_for_slug(session, manifest.parent):
-                agent_problems.append(
+                file.problems.append(
                     f"No agent has the slug {manifest.parent!r}. Correct parent, or remove it."
                 )
             for name, source in constants.FILE_CHANNEL_SOURCES.items():
                 channel = agent.get_channel(source)
                 if channel and not channel.address:
                     missing = "Slack channel" if source == ConversationSource.SLACK else "number"
-                    agent_problems.append(
+                    file.problems.append(
                         f"The channel {name!r} needs a {missing}. An admin selects it on the "
                         "Channels tab of the agent."
                     )
-            if agent_problems:
-                problems[file_name] = agent_problems
-        return problems
+        return [file for file in files if file.problems]
 
     @classmethod
     async def load_files(cls, session: AsyncSession) -> None:
@@ -391,11 +391,12 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             file_agents = list(
                 await session.scalars(select(cls).where(cls.is_active, cls.file_name.is_not(None)))
             )
-            files, problems = await asyncio.to_thread(
-                folder.read_agent_files, {agent.file_name for agent in file_agents}
-            )
+            files = await ManifestFile.list_agent_files({agent.file_name for agent in file_agents})
             parent_slugs_by_agent = {}
-            for file_name, (manifest, file_hash) in files.items():
+            for file in files:
+                if file.problems:
+                    continue
+                manifest = file.manifest
                 agent = await cls.get_for_slug(session, manifest.name)
                 try:
                     await cls.check_manifest(session, manifest, agent=agent)
@@ -430,19 +431,19 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                         agent.channels.append(channel)
                     channel.instructions = declaration.instructions
                     channel.guest_apps = declaration.apps
-                agent.file_name = file_name
-                agent.file_hash = file_hash
+                agent.file_name = file.file_name
+                agent.file_hash = file.text_hash
                 parent_slugs_by_agent[agent] = manifest.parent
                 # The check of the next file must find the name of this agent.
                 await session.flush()
             # An agent has no file after its file left the folder, or after the file
             # names another agent. A file with a problem keeps its agent, so that a save
             # on the page does not replace the file.
-            slugs_by_file = {name: manifest.name for name, (manifest, _) in files.items()}
+            files_by_name = {file.file_name: file for file in files}
             for agent in file_agents:
-                is_in_folder = agent.file_name in files or agent.file_name in problems
-                slug_of_file = slugs_by_file.get(agent.file_name, agent.slug)
-                if not is_in_folder or slug_of_file != agent.slug:
+                file = files_by_name.get(agent.file_name)
+                names_another_agent = file and not file.problems and file.name != agent.slug
+                if not file or names_another_agent:
                     agent.file_name = None
                     agent.file_hash = None
             # A parent can come from a later file, so the parents come last. A slug that
@@ -530,11 +531,28 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             else:
                 raise ObjectNotFound("agent", {"id": agent_id})
 
+    async def read_file(self) -> ManifestFile:
+        """The Agent file of this agent. Raise ``ValidationError`` when the folder does not
+        hold the bytes that Druks loaded or wrote, so that a save keeps a change that someone
+        made on the server."""
+        path = get_settings().manifests_dir / self.file_name
+        file = await ManifestFile.read(path)
+        if file.text_hash != self.file_hash:
+            raise ValidationError(
+                f"The file {self.file_name} changed on the server. Druks loads it at its next "
+                "start. Then make your change again."
+            )
+        # A new version of Druks can refuse a file that an older one loaded.
+        if file.problems:
+            raise ManifestError("\n".join(file.problems))
+        return file
+
     async def write_file(self, session: AsyncSession) -> None:
         """Put the agent in its Agent file, when it has one. Raise ``ValidationError`` when
         the file changed after Druks loaded it. The caller holds ``lock_with_folder``."""
         if self.file_name:
-            loaded = await asyncio.to_thread(folder.read_agent_file, self.file_name, self.file_hash)
+            file = await self.read_file()
+            loaded = file.manifest
             parent_slug = await session.scalar(
                 select(Agent.slug).where(Agent.id == self.parent_id, Agent.is_active)
             )
@@ -561,9 +579,9 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 },
                 instructions=self.instructions,
             )
-            self.file_hash = await asyncio.to_thread(
-                folder.write_agent_file, self.file_name, manifest
-            )
+            file.text = manifest.get_text()
+            await file.write()
+            self.file_hash = file.text_hash
 
     async def update(self, session: AsyncSession, *, editor: Account, **changes) -> None:
         """Set ``changes``. SQLAlchemy writes only the columns that change, so a save puts no
@@ -607,9 +625,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             # that changed on the server refuses the save.
             for agent in (self, freed_ancestor):
                 if agent and agent.file_name:
-                    await asyncio.to_thread(
-                        folder.read_agent_file, agent.file_name, agent.file_hash
-                    )
+                    await agent.read_file()
             if "channels" in changes:
                 await self.set_channels(session, editor=editor, channels=changes.pop("channels"))
             becomes_private = is_private and not self.is_private
@@ -905,7 +921,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             async with Agent.lock_with_folder(session, self.id):
                 await self.unlink_phone_number(session)
                 if self.file_name:
-                    await asyncio.to_thread(folder.remove_agent_file, self.file_name)
+                    path = get_settings().manifests_dir / self.file_name
+                    path.unlink(missing_ok=True)
                     self.file_name = None
                     self.file_hash = None
         elif not await session.scalar(

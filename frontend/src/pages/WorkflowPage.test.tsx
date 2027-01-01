@@ -17,7 +17,7 @@ function run(index: number): WorkflowRun {
 }
 
 const workflow: WorkflowDetail = {
-  file: 'daily-tip-note.yaml', state: 'loaded', manifest: { name: 'daily-tip-note', steps: [] } as unknown as WorkflowDetail['manifest'],
+  file: 'daily-tip-note.yaml', state: 'loaded', problems: [], manifest: { name: 'daily-tip-note', steps: [] } as unknown as WorkflowDetail['manifest'],
   schedule: null, isPaused: false, agent: null, reconnect: null, question: null,
   runs: Array.from({ length: 10 }, (_, index) => run(index)),
   start: null, operations: [], signIns: {}, lastInputs: null, currentSteps: {}, stepFiles: [], results: {},
@@ -118,6 +118,20 @@ describe('WorkflowPage', () => {
     const next = await screen.findByRole('list', { name: 'Next runs in your timezone (Asia/Tokyo)' })
     expect(within(next).getByText('Dec 27 05:15')).toBeTruthy()
     expect(screen.getByText('Every day at 20:15 (UTC)')).toBeTruthy()
+  })
+
+  it('gives the problems of a file that is not valid, and no promise that the change runs', async () => {
+    const problem = "steps.0.uses: 'send-report' names no Step file and no Workflow file."
+    vi.spyOn(api, 'readWorkflow').mockResolvedValue({ ...workflow, state: 'changed', problems: [problem] })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <Router><WorkflowPage name="daily-tip-note" account={account} /></Router>
+      </QueryClientProvider>,
+    )
+
+    const alert = within(await screen.findByRole('alert'))
+    expect(alert.getByText(problem)).toBeTruthy()
+    expect(screen.queryByText(/Druks runs the change/)).toBeNull()
   })
 
   it('asks for a sign-in, then turns an event workflow on for it', async () => {

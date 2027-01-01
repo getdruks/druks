@@ -3,7 +3,7 @@ import { Circle, CircleCheck, CircleDot, CircleHelp, CircleMinus, CircleSlash, C
 import { appHome } from '../apps/registry'
 import { api } from '../api/client'
 import { cronWords } from './cron'
-import type { AgentListEntry, MappedWorkflow, RunState, RunStep, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRow, WorkflowRun } from '../api/types'
+import type { AgentListEntry, FileState, MappedWorkflow, RunState, RunStep, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRun } from '../api/types'
 
 const capitalize = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 export const uncapitalize = (words: string) => words.charAt(0).toLowerCase() + words.slice(1)
@@ -88,8 +88,10 @@ export const connectPath = (slug: string, name: string) =>
 
 export const isFailed = (run: WorkflowRun) => run.state === 'failed' || run.state === 'orphaned'
 
+export const NOT_VALID = 'Not valid. Druks cannot start again until you fix this file.'
+
 // Druks loads a file only when it starts, so a saved change waits for that start.
-export const STATE_NOTES: Partial<Record<WorkflowRow['state'], string>> = {
+export const STATE_NOTES: Partial<Record<FileState, string>> = {
   new: 'Druks runs this workflow after its next start.',
   changed: 'Druks runs the change after its next start. That start cancels the live runs of this workflow.',
   removed: 'Druks stops this workflow at its next start. That start cancels its live runs.',
