@@ -417,6 +417,7 @@ def manifests(tmp_path, tmp_data_dir, registered_apps):
 # opt out and reset themselves. Every other module gets transaction rollback, the
 # durable unit tests that use the fixtures here included.
 _OWN_DATABASE_MODULES = {
+    "test_account_offboarding_durable",
     "test_durable_sdk",
     "test_lesson_review_durable",
     "test_notifications_durable",

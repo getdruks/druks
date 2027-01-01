@@ -358,7 +358,7 @@ async def test_private_save_needs_no_channel_and_stops_other_accounts_schedules(
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     other = await Account.get_or_create(druks_db, "ana@example.com")
     stopped = AsyncMock()
-    monkeypatch.setattr("druks.schedules.models.DBOS.delete_schedule_async", stopped)
+    monkeypatch.setattr("dbos.DBOSClient.delete_schedule_async", stopped)
     monkeypatch.setattr(
         "druks.chat.channels.slack.channel.SlackChannel.list_rooms",
         AsyncMock(return_value=[{"id": "C1", "name": "security"}]),

@@ -278,7 +278,9 @@ class AgentBrowser:
         finally:
             async with session_scope() as db:
                 await (await PersonalAccessToken.get_for_prefix(db, key_prefix)).revoke()
-                await (await VaultSecret.reload(db, key_id)).revoke("agent call ended")
+                # Offboarding the account can revoke the key while the call runs.
+                if live_key := await VaultSecret.reload(db, key_id):
+                    await live_key.revoke("agent call ended")
 
     @classmethod
     async def _load(cls, record_key: str, seconds: int | None = None) -> "AgentBrowser | None":

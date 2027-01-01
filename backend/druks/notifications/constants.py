@@ -112,6 +112,12 @@ APPROVER_ONLY_MESSAGE = "Only {approver} can answer this run."
 # What a person reads when a run with no subject asked another account.
 ACCOUNT_ONLY_MESSAGE = "Only {username} or an admin can answer this run."
 
+# What a person reads who clicks in a chat whose account is not the one they are linked to.
+CHAT_ACCOUNT_ONLY_MESSAGE = (
+    "You are not connected to the Druks account of this conversation. Connect this service under "
+    "Settings → Connections in that account, then click again."
+)
+
 # What a person reads when the run works on a row that belongs to another account.
 OWNER_ONLY_MESSAGE = "Only the person who owns {key} can answer this run."
 # What a person reads who answers a notification that has no question.

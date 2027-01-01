@@ -17,6 +17,14 @@ class Role(StrEnum):
     MEMBER = "member"
 
 
+class OffboardingStatus(StrEnum):
+    """What ``druks accounts offboard`` did."""
+
+    OFFBOARDED = "offboarded"
+    # The account keeps its sign-ins until an operator moves the unattended work.
+    DEFAULT_ACCOUNT = "default_account"
+
+
 class Theme(StrEnum):
     SYSTEM = "system"
     LIGHT = "light"

@@ -12,6 +12,7 @@ import pytest
 from conftest import MANAGER_KEY, bind_ambient_session, connect_service, set_endpoint
 from druks import ui
 from druks.accounts.models import Account
+from druks.accounts.services import offboard_account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.chat import service
@@ -881,6 +882,7 @@ async def test_the_agent_in_a_team_channel_thread_reads_it_first(card, druks_db)
 @pytest.fixture
 async def thread(card, druks_db):
     ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
     return await create_conversation(druks_db, card, ana, thread_id=f"{TEAM}/{THREAD}")
 
 
@@ -984,6 +986,28 @@ async def test_two_clicks_in_a_thread_give_one_answer(
     assert second.json()["value"] == "This notification was already acknowledged."
     await druks_db.refresh(thread, ["messages"])
     assert [message.body for message in thread.messages] == ["Basic"]
+
+
+async def test_a_click_answers_nothing_after_the_person_was_offboarded(
+    card, druks_db, druks_client, teams, delivery
+):
+    # The first account is the default one, which keeps its sign-ins.
+    await Account.get_or_create(druks_db, "owner@example.com")
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+    thread = await create_conversation(druks_db, card, ana, thread_id=f"{TEAM}/{THREAD}")
+    notice = await ask(druks_db, thread)
+    button = card_body(teams[0])[-1]["actions"][0]
+    await offboard_account(druks_db, ana.username)
+    await druks_db.commit()
+
+    response = await invoke(druks_client, notice, button)
+
+    assert "not connected to the Druks account" in response.json()["value"]
+    await druks_db.refresh(notice)
+    assert not notice.is_acknowledged
+    await druks_db.refresh(thread, ["messages"])
+    assert not thread.messages
 
 
 async def test_another_person_gets_the_reason_and_the_question_stays_open(
@@ -1201,7 +1225,6 @@ async def test_the_last_question_of_an_approval_takes_the_note_of_request_change
 async def test_an_action_in_a_cell_asks_for_confirmation_before_it_runs(
     thread, druks_db, druks_client, teams, delivery, monkeypatch
 ):
-    await link_person(druks_db, thread.account)
     archive = ui.Action(
         label="Archive",
         confirm="Archive this note?",
@@ -1237,7 +1260,6 @@ async def test_an_action_in_a_cell_asks_for_confirmation_before_it_runs(
 async def test_only_the_clicked_actions_fields_reach_its_route(
     thread, druks_db, druks_client, teams, delivery, monkeypatch
 ):
-    await link_person(druks_db, thread.account)
     form = ui.Form(
         fields=[
             ui.CheckboxField(name="notify", label="Notify"),
@@ -1293,8 +1315,10 @@ async def test_only_a_link_to_druks_says_open_in_druks(thread, druks_db, teams, 
 
 
 async def test_an_unlinked_clicker_gets_the_connect_link_only_in_their_personal_chat(
-    thread, druks_db, druks_client, teams, delivery
+    card, druks_db, druks_client, teams, delivery
 ):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    thread = await create_conversation(druks_db, card, ana, thread_id=f"{TEAM}/{THREAD}")
     set_endpoint("https://druks.example")
     action = ui.Action(label="Archive", operation="archive_note", arguments={"note_id": 7})
     notice = await approval(druks_db, thread, action)
@@ -1314,7 +1338,6 @@ async def test_an_unlinked_clicker_gets_the_connect_link_only_in_their_personal_
 async def test_only_the_clicker_gets_a_late_refusal_from_the_app(
     thread, druks_db, druks_client, teams, delivery, monkeypatch
 ):
-    await link_person(druks_db, thread.account)
     action = ui.Action(label="Archive", operation="archive_note", arguments={"note_id": 7})
     notice = await approval(druks_db, thread, action)
     buttons = next(part for part in card_body(teams[0]) if part["type"] == "ActionSet")

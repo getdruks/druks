@@ -257,13 +257,17 @@ async def _account_notification(druks_db, *, ask):
 
 
 async def _click(druks_db, notification, choice, *, user="U1", values=None):
-    """The click of ``user`` on ``choice`` of the notification, with ``values`` in its inputs."""
+    """The click of ``user`` on ``choice`` of the notification, with ``values`` in its inputs.
+    In a chat, the person is linked to its account."""
+    conversation = notification.conversation_id and await druks_db.get(
+        Conversation, notification.conversation_id
+    )
     return await take_choice(
         druks_db,
         notification.correlation_token,
         choice,
         user=user,
-        account_id=None,
+        account_id=conversation.account_id if conversation else None,
         values=values or {},
         person="Ana",
         escape=str,

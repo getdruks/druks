@@ -47,6 +47,14 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Added
 
+- **`druks accounts offboard <username>` ends the access of a person who can no
+  longer sign in.** It revokes their tokens, deletes their schedules and
+  reminders, disconnects what they connected, unpairs their phones from private
+  WhatsApp numbers, deletes their browser profiles, and removes their admin
+  role. The default account keeps its connections, its paired phones, its
+  browser profiles and its role.
+- **A button in a Slack or Teams chat answers only for a person who is still
+  linked to the account of the chat.**
 - **A workflow and the workflows that it calls can work in one sandbox.** A
   workflow of an App file or a Workflow file with `sandbox: shared` gives one box
   and one clone of its repository to its agent steps and to the agent steps of

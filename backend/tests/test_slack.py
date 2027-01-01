@@ -1084,7 +1084,7 @@ async def test_a_click_on_an_agents_question_does_not_take_the_thread_back(
         question.correlation_token,
         "1",
         user=ANA,
-        account_id=None,
+        account_id=ana.id,
         values={},
         person="Ana",
         escape=str,

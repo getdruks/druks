@@ -1147,9 +1147,9 @@ async def test_a_slack_chat_s_review_offers_its_buttons_in_its_thread(runtime, d
         )
         db_session().add(conversation)
         await db_session().flush()
-        return conversation.id
+        return account.id, conversation.id
 
-    conversation_id = await _seed(runtime, create)
+    account_id, conversation_id = await _seed(runtime, create)
     with confirmed_chat(conversation_id):
         workflow_id = await runtime.InAppFlow.start(subject=NotificationProbe(id=9015))
     await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.PARKED)
@@ -1191,6 +1191,7 @@ async def test_a_slack_chat_s_review_offers_its_buttons_in_its_thread(runtime, d
         in_thread.correlation_token,
         {"control": "request_changes"},
         user="U1",
+        account_id=account_id,
         values={"question:q1": "postgres", "note": "Use a queue."},
     )
     await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.FINISHED)
@@ -1278,12 +1279,12 @@ async def test_a_chat_of_the_approver_s_own_account_asks_in_the_chat(runtime, de
         )
         db_session().add(conversation)
         await db_session().flush()
-        return account.username, conversation.id
+        return account, conversation.id
 
-    username, conversation_id = await _seed(runtime, create)
+    account, conversation_id = await _seed(runtime, create)
     with confirmed_chat(conversation_id):
         workflow_id = await runtime.InAppFlow.start(
-            subject=NotificationProbe(id=9023), approver=username
+            subject=NotificationProbe(id=9023), approver=account.username
         )
 
     notification = await _wait_notification(runtime, workflow_id, "delivered")
@@ -1293,7 +1294,11 @@ async def test_a_chat_of_the_approver_s_own_account_asks_in_the_chat(runtime, de
     ]
     assert (notification.account_id, notification.conversation_id) == (None, conversation_id)
     await _respond_in_own_session(
-        runtime, notification.correlation_token, {"control": "approve"}, user="U1"
+        runtime,
+        notification.correlation_token,
+        {"control": "approve"},
+        user="U1",
+        account_id=account.id,
     )
     await _wait_run(runtime, workflow_id, lambda run: run.state == RunState.FINISHED)
 
