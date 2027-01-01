@@ -6,19 +6,24 @@ import json
 import logging
 import random
 import subprocess
+from abc import ABCMeta
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial, wraps
+from types import UnionType
 from typing import (
     TYPE_CHECKING,
+    Any,
     ClassVar,
     Literal,
     Self,
     TypeVar,
+    Union,
     get_args,
+    get_origin,
     get_type_hints,
     overload,
 )
@@ -38,7 +43,8 @@ from dbos import error as dbos_error
 from dbos._dbos import _get_or_create_dbos_registry
 from drukbox_sdk import Secret
 from opentelemetry import trace
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, JsonValue, create_model
+from pydantic_core import to_jsonable_python
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid_utils import uuid7
@@ -103,16 +109,17 @@ from druks.durable.engine import (
     register_task_schedule,
     step_session,
 )
-from druks.durable.enums import AgentCallStatus, RunState, WorkflowEvent
+from druks.durable.enums import AgentCallStatus, FailureKind, RunState, WorkflowEvent
 from druks.durable.exceptions import (
     FatalError,
     GateTimeout,
+    ResultNotJson,
     SubjectlessGate,
     WaitFailed,
     WaitTimeout,
     WorkflowError,
 )
-from druks.durable.models import AgentCall, Artifact, Run
+from druks.durable.models import AgentCall, Artifact, Run, StepResult
 from druks.durable.schemas import (
     AgentCallResponse,
     RunResponse,
@@ -410,6 +417,44 @@ def _input_model_from_signature(
             default = ... if parameter.default is inspect.Parameter.empty else parameter.default
             fields[parameter.name] = (hints[parameter.name], default)
         return create_model(model_name, **fields)
+
+
+def _check_return_type(function: Callable, *, owner: str) -> None:
+    """Refuse a body that declares a result which JSON can never hold, before a run does its
+    work and fails on it. A refusal stops the load of the app. Each type that can hold one
+    JSON value, and each that nothing here can judge, is thus left to
+    ``Workflow._dump_result``."""
+    try:
+        returned = get_type_hints(function).get("return")
+    except Exception:  # noqa: BLE001 — the hint can be a text that only a type checker reads
+        return
+    if not _can_be_json(returned):
+        raise WorkflowError(
+            f"{owner} returns {inspect.formatannotation(returned)}, and Pydantic knows no "
+            "JSON for that type. Druks keeps the result of each run as JSON. Return None, "
+            "a model, or a JSON value."
+        )
+
+
+def _can_be_json(declared: object) -> bool:
+    """Whether JSON can hold a value of the type ``declared``. True for a type that this
+    cannot judge. A list of any type can, because it can be empty."""
+    if get_origin(declared) in (Union, UnionType):
+        return any(_can_be_json(member) for member in get_args(declared))
+    # A protocol and an abstract class say what a value does, and not what it is.
+    # ast-grep-ignore: rule-3
+    if declared is Any or not isinstance(declared, type) or isinstance(declared, ABCMeta):
+        return True
+    unknown = []
+    try:
+        # The dump hands ``fallback`` each value whose type it does not know. Any other
+        # error says that it knows the type, and needs more than an empty value.
+        value = object.__new__(declared)
+        to_jsonable_python(value, fallback=unknown.append)
+        is_known = value not in unknown
+    except Exception:  # noqa: BLE001 — code of the type itself can run here
+        is_known = True
+    return is_known or any(_can_be_json(subclass) for subclass in declared.__subclasses__())
 
 
 class Journal:
@@ -1154,7 +1199,8 @@ async def _log_run_event(
     if isinstance(result, BaseModel):
         facts["result"] = result.model_dump(mode="json")
     elif isinstance(result, dict):  # ast-grep-ignore: rule-3
-        facts["result"] = result
+        # A dict can hold values that are not JSON themselves, such as a time.
+        facts["result"] = to_jsonable_python(result)
     payload = {"run": run.id, "kind": run.kind, **facts}
     # The question is another event, so the answer keeps the approval that it asked for and
     # the questions that it answers. Only the feed reads them, so the payload of a subscriber
@@ -1195,8 +1241,14 @@ async def _record_failure(
     conversation_id: str | None,
     failure: str,
     code: str,
+    kind: FailureKind,
 ) -> None:
-    facts = {**_GATE_CLEARED, "failure": failure, "failure_code": code}
+    facts = {
+        **_GATE_CLEARED,
+        "failure": failure,
+        "failure_code": code,
+        "failure_kind": kind.value,
+    }
     await _emit_run_event(workflow_id, RunState.FAILED, subject=subject, facts=facts)
     if conversation_id:
         post = partial(report_failure, failure=failure)
@@ -1217,6 +1269,7 @@ async def record_step_change(run_id: str) -> None:
         conversation_id=step_change["conversation_id"],
         failure=step_change["failure"],
         code="",
+        kind=FailureKind.STEP_CHANGED,
     )
 
 
@@ -1236,6 +1289,7 @@ async def _execute_run(
     kind: str,
     subject: dict | None,
     account_id: str,
+    input_: dict | None,
     body: Callable,
 ):
     # This creates the row. It then runs the body between its running event and its
@@ -1255,6 +1309,7 @@ async def _execute_run(
             workflow_id=workflow_id,
             kind=kind,
             account_id=account_id,
+            input=input_,
             conversation_id=workflow.conversation_id,
             schedule_id=workflow._schedule_id,
         )
@@ -1263,7 +1318,7 @@ async def _execute_run(
             await session.refresh(run, ["schedule"])
             workflow._has_room = bool(run.schedule and run.schedule.room_id)
 
-    async def record_failed(error: BaseException, code: str) -> None:
+    async def record_failed(error: BaseException, code: str, kind: FailureKind) -> None:
         # DBOS records no exception on the workflow's span.
         span = trace.get_current_span()
         span.record_exception(error)
@@ -1277,6 +1332,7 @@ async def _execute_run(
             conversation_id=workflow.conversation_id,
             failure=str(error),
             code=code,
+            kind=kind,
         )
 
     await _emit_run_event(workflow_id, RunState.RUNNING, subject=subject)
@@ -1284,6 +1340,7 @@ async def _execute_run(
         if workflow._has_room and workflow._always_reports:
             await workflow.open_conversation()
         result = await body()
+        stored_result = workflow._dump_result(result)
     except (
         dbos_error.DBOSAwaitedWorkflowCancelledError,
         dbos_error.DBOSWorkflowCancelledError,
@@ -1294,20 +1351,26 @@ async def _execute_run(
     # parent gets the mismatch of a run that it waited for, and its own steps still fit.
     except dbos_error.DBOSUnexpectedStepError as error:
         if error.inputs[0] != workflow_id:
-            await record_failed(error, code="")
+            await record_failed(error, code="", kind=FailureKind.CRASH)
         raise
     except FatalError as error:
-        await record_failed(error, code=error.code)
+        await record_failed(error, code=error.code, kind=FailureKind.FATAL)
         if error.broadcast_topic:
             await _broadcast_fatal(error)
         raise
     except HarnessError as error:
-        await record_failed(error, code=error.code)
+        await record_failed(error, code=error.code, kind=FailureKind.HARNESS)
         raise
     except Exception as error:
-        await record_failed(error, code="")
+        await record_failed(error, code="", kind=FailureKind.CRASH)
         raise
-    await _emit_run_event(workflow_id, RunState.FINISHED, subject=subject, result=result)
+    await _emit_run_event(
+        workflow_id,
+        RunState.FINISHED,
+        subject=subject,
+        facts={"result": stored_result},
+        result=result,
+    )
     if workflow.conversation_id:
         post = partial(report_result, result=result)
         await _post_to_chat(workflow_id, name="chat.report_result", post=post)
@@ -1512,6 +1575,9 @@ class Workflow:
                 owner=f"{cls.__name__}.{cls._body_method}()",
                 model_name=f"{cls.__name__}Input",
             )
+        _check_return_type(
+            getattr(cls, cls._body_method), owner=f"{cls.__name__}.{cls._body_method}()"
+        )
         if cls._run_input_model:
             reserved_names = {"account_id", "subject"} & set(cls._run_input_model.model_fields)
             if reserved_names:
@@ -2272,6 +2338,18 @@ class Workflow:
         )
 
     @classmethod
+    def _dump_result(cls, result: object) -> JsonValue:
+        """What the body returned, as the JSON that Druks keeps. ``ResultNotJson`` when JSON
+        cannot hold it."""
+        try:
+            dumped = to_jsonable_python(result)
+            # The dump keeps NaN and Infinity, and JSON has neither.
+            json.dumps(dumped, allow_nan=False)
+        except ValueError as error:
+            raise ResultNotJson(cls.kind, str(error)) from error
+        return dumped
+
+    @classmethod
     def _validate_subject(cls, subject: "Subject | StoredSubject | None") -> None:
         # The declaration is the contract. Subscribers derive their subject class from
         # ``workflow=``. It must then be true for every run.
@@ -2651,6 +2729,7 @@ class Workflow:
                 workflow_id=workflow_id,
                 kind=cls.kind,
                 account_id=account_id,
+                input=arguments,
                 conversation_id=conversation_id,
                 schedule_id=current_schedule_id.get(),
                 schedule_item=current_schedule_item.get(),
@@ -2734,8 +2813,17 @@ def _make_step(kind: str, name: str, method: Callable, retries: int) -> Callable
         async def _do():
             token = _in_step.set(True)
             try:
-                async with autocommit_session():
-                    return await method(self, *args, **kwargs)
+                async with autocommit_session() as session:
+                    result = await method(self, *args, **kwargs)
+                    # The tick of a schedule or of a timer has no run that a page shows.
+                    if self.manifest and self._workflow_id:
+                        await StepResult.record(
+                            session,
+                            run_id=self._workflow_id,
+                            function_id=DBOS.step_id,
+                            result=result,
+                        )
+                    return result
             finally:
                 _in_step.reset(token)
 
@@ -2786,7 +2874,9 @@ def _bind_instance(
     return instance, run_kwargs
 
 
-async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict):
+async def _run_instance(
+    cls: type[Workflow], subject: dict | None, input_: dict, *, is_cron: bool = False
+):
     async with step_session() as session:
         account = await Account.get_for_run(session, input_.get(_ACCOUNT_INPUT_KEY))
     instance, run_kwargs = _bind_instance(cls, subject=subject, input_=input_, account=account)
@@ -2817,6 +2907,7 @@ async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict)
             kind=cls.kind,
             subject=subject,
             account_id=instance.account_id,
+            input_=None if is_cron else input_,
             body=lambda: getattr(instance, cls._body_method)(**run_kwargs),
         )
     finally:
@@ -2844,14 +2935,15 @@ async def _run_scheduled_instance(cls: type[Workflow], _context: dict):
         cls,
         subject=None,
         input_={_ACCOUNT_INPUT_KEY: account.id, _UNATTENDED_INPUT_KEY: True},
+        is_cron=True,
     )
 
 
 def _register_entry(cls: type[Workflow]) -> None:
     # The closure binds cls outside the durable arguments. The NAME of the DBOS workflow,
     # the kind, says which class this is. Recovery then binds the class again by name. No
-    # checkpoint ever holds a class object. The workflow's output is the run's result, which
-    # a caller that waits for the run reads with DBOS.get_result_async.
+    # checkpoint ever holds a class object. The workflow's output is the run's result, for
+    # a body that waits for the run. Each other reader takes it from ``Run.result``.
     @DBOS.workflow(name=cls.kind)
     async def _entry(subject: dict | None, input_: dict):
         # DBOS saves the arguments when a run starts. A run from before subjects named

@@ -37,14 +37,14 @@ from sqlalchemy import select, update
 from uuid_utils import uuid7
 
 
-async def execute_run(workflow_id, *args):
+async def execute_run(workflow_id, kind, subject, account_id, body):
     """Call ``_execute_run`` inside a workflow. ``_execute_run`` reads the conversation
     of the current workflow."""
     workflow = Workflow()
     workflow._workflow_id = workflow_id
     token = current_workflow.set(workflow)
     try:
-        return await _execute_run(workflow_id, *args)
+        return await _execute_run(workflow_id, kind, subject, account_id, {}, body)
     finally:
         current_workflow.reset(token)
 

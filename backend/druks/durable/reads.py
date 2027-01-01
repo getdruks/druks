@@ -187,7 +187,7 @@ async def get_run_response(run: Run) -> RunResponse:
     from druks.chat.workflows import RunTask  # noqa: PLC0415
 
     ask = await read_ask(run.session, run) if run.input_request else None
-    tasks = await RunTask.list_tasks([run])
+    tasks = RunTask.list_tasks([run])
     return RunResponse.model_validate(run).model_copy(
         update={"input_request": ask, **tasks.get(run.id, {})}
     )

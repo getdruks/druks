@@ -298,7 +298,7 @@ async def list_workflow_updates(
     reconnects = await workflow_pages.list_reconnects(
         session, account, [get_workflow(kind).manifest for kind in failures], failures
     )
-    tasks = await RunTask.list_tasks([row.Run for row in rows])
+    tasks = RunTask.list_tasks([row.Run for row in rows])
     updates = []
     for row, subject in zip(rows, subjects, strict=True):
         run = row.Run

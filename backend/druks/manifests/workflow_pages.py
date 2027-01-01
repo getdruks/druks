@@ -1,12 +1,12 @@
 import bisect
 import contextlib
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pydantic
 from croniter import CroniterBadDateError, croniter
-from dbos import DBOS, StepInfo
-from sqlalchemy import distinct, func, select, tuple_
+from sqlalchemy import RowMapping, distinct, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import registry, ui
@@ -16,7 +16,7 @@ from druks.apps.schemas import Operation
 from druks.durable import Run
 from druks.durable.dbos_state import workflow_status
 from druks.durable.enums import RunState
-from druks.durable.models import AgentCall
+from druks.durable.models import AgentCall, StepResult
 from druks.exceptions import ObjectNotFound
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
@@ -129,11 +129,10 @@ async def list_reconnects(
     """The service that ``account`` signs in to again, by the name of the workflow, when the
     newest run of the workflow is of ``account``, failed, and took a revoked sign-in."""
     failed = {
-        name: newest.id
+        name: newest.input
         for name, [newest, *_] in runs.items()
         if newest.state == RunState.FAILED and newest.account_id == account.id
     }
-    started = await Run.list_inputs(list(failed.values()))
     revoked = {
         secret.id: secret.audience_name
         for secret in await VaultSecret.list_owned_by(session, account.id)
@@ -142,7 +141,7 @@ async def list_reconnects(
     services = registry.service_registry.list_sign_in_services()
     reconnects = {}
     for manifest in manifests:
-        given = started.get(failed.get(manifest.name)) or {}
+        given = failed.get(manifest.name) or {}
         for entry in manifest.inputs:
             if entry.type in services and revoked.get(given.get(entry.name)) == entry.type:
                 reconnects.setdefault(
@@ -187,15 +186,11 @@ async def get_run_details(
     """What the page shows of each of ``runs`` beside its state, by the id of the run: its
     first input, its result, its current step, and its cost."""
     run_ids = [run.id for run in runs]
-    given = {}
-    if manifest.inputs:
-        started = await Run.list_inputs(run_ids)
-        # The run of a schedule starts with no input.
-        given = {run_id: values for run_id, values in started.items() if values}
+    given = await Run.list_inputs(session, run_ids) if manifest.inputs else {}
     return {
         "inputs": list_first_inputs(manifest, given),
-        "results": await list_results(manifest, runs),
-        "current_steps": await list_current_steps(manifest, runs),
+        "results": await list_results(session, manifest, runs),
+        "current_steps": await list_current_steps(session, manifest, runs),
         "costs": await AgentCall.list_costs(session, run_ids),
     }
 
@@ -250,11 +245,9 @@ async def get_workflow(
         ]
     own_runs = await Run.list_latest_started_by(session, [name], account)
     last_inputs = None
-    if manifest.inputs and (last_run := own_runs.get(name)):
-        started = await Run.list_inputs([last_run.id])
-        # The run of a schedule starts with no input.
-        if values := started.get(last_run.id):
-            last_inputs = await get_form_values(manifest, values, account)
+    # The run of a schedule starts with no input.
+    if manifest.inputs and (last_run := own_runs.get(name)) and last_run.input:
+        last_inputs = await get_form_values(manifest, last_run.input, account)
     next_cursor = None
     if len(row.runs) == RUNS_PAGE:
         older = await list_runs_before(session, account, name, row.runs[-1].id, 1)
@@ -465,20 +458,24 @@ def list_text_outputs(manifest: spec.Workflow) -> list[str]:
     ]
 
 
-async def list_results(manifest: spec.Workflow, runs: list[schemas.WorkflowRun]) -> dict[str, str]:
+async def list_results(
+    session: AsyncSession, manifest: spec.Workflow, runs: list[schemas.WorkflowRun]
+) -> dict[str, str]:
     """The first line of the first text output of each finished run, by the id of the run."""
     names = list_text_outputs(manifest)
     finished = [run.id for run in runs if run.state == RunState.FINISHED]
     results = {}
     if names and finished:
-        for run_id, output in (await Run.list_outputs(finished)).items():
+        for run_id, output in (await Run.list_results(session, finished)).items():
             texts = [output[name].strip() for name in names if output.get(name)]
             if texts and (line := first_line(texts[0])):
                 results[run_id] = line
     return results
 
 
-async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
+async def list_texts(
+    session: AsyncSession, workflow: type[Workflow], run_id: str
+) -> dict[str, str]:
     """The text answers of the steps of a run of ``workflow``, a workflow of a manifest file,
     by name, as ``spec.list_text_answers`` names them. After a request for changes, a text
     that the new answer of its step leaves out is none of them. A text that fills a hidden
@@ -492,8 +489,7 @@ async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
             for step in workflow.manifest.steps
             for part in ("write", "left_out")
         }
-        # DBOS lists the checkpoints in the order of the run.
-        for checkpoint in await DBOS.list_workflow_steps_async(run_id):
+        for checkpoint in await StepResult.list_checkpoints(session, run_id):
             if checkpoint["function_name"] in writes and checkpoint["output"]:
                 # A write of a ``remove`` step or of an older run holds no ``left_out``.
                 left_out = checkpoint["output"].get("left_out", [])
@@ -504,7 +500,7 @@ async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
 
 
 def read_steps(
-    prefix: str, steps: list[spec.WorkflowStep], checkpoints: list[StepInfo]
+    prefix: str, steps: list[spec.WorkflowStep], checkpoints: Sequence[RowMapping]
 ) -> dict[str, dict]:
     """What ``checkpoints``, the checkpoints of a run in its order, say of each of ``steps``
     that the run began, by the name of the step. ``prefix`` starts the name of each
@@ -551,8 +547,7 @@ def read_steps(
                 # A step with a script has no checkpoint before its end. Each other step
                 # starts with a read, which gives nothing for a step that 'needs', 'when'
                 # or 'actor' skip. An empty list of 'forEach' is a read that ran.
-                # ast-grep-ignore: rule-2
-                if part in ("", "read", "actor") and output is None and not checkpoint["error"]:
+                if part in ("", "read", "actor") and checkpoint["is_empty"]:
                     facts["end"] = "skipped"
                 elif part == "write" and output:
                     facts["gave"] |= output["answer"]
@@ -584,7 +579,7 @@ def find_step_at(steps: list[spec.WorkflowStep], began: dict[str, dict]) -> str 
 
 
 async def list_current_steps(
-    manifest: spec.Workflow, runs: list[schemas.WorkflowRun]
+    session: AsyncSession, manifest: spec.Workflow, runs: list[schemas.WorkflowRun]
 ) -> dict[str, str]:
     """The step that each running run is at, by the id of the run. A run that ended each
     step has no entry."""
@@ -594,7 +589,7 @@ async def list_current_steps(
             began = read_steps(
                 f"{manifest.name}.step.",
                 manifest.steps,
-                await DBOS.list_workflow_steps_async(run.id),
+                await StepResult.list_checkpoints(session, run.id),
             )
             if name := find_step_at(manifest.steps, began):
                 current_steps[run.id] = name
@@ -619,7 +614,7 @@ async def list_steps(
     field of the record."""
     record = workflow.records.get(workflow.manifest.record)
     prefix = f"{workflow.kind}.step."
-    checkpoints = await DBOS.list_workflow_steps_async(run.id)
+    checkpoints = await StepResult.list_checkpoints(session, run.id)
     began = read_steps(prefix, workflow.manifest.steps, checkpoints)
     own = [
         checkpoint for checkpoint in checkpoints if checkpoint["function_name"].startswith(prefix)
@@ -639,8 +634,7 @@ async def list_steps(
             select(Run.id, Run.state).where(Run.id.in_(started), Run.is_visible_to(account))
         )
         states = dict(visible.all())
-    # A run whose DBOS row is deleted has no input.
-    given = await Run.list_inputs(started)
+    given = await Run.list_inputs(session, started)
     step_at = find_step_at(workflow.manifest.steps, began)
     listed = []
     for step in workflow.manifest.steps:

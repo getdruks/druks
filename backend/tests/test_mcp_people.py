@@ -2,7 +2,6 @@ import json
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Annotated
-from unittest.mock import AsyncMock
 from urllib.parse import parse_qs
 
 import httpx2
@@ -364,12 +363,10 @@ async def test_identity_refusal_starts_no_run_and_leaves_the_tool_list(
 
 
 async def test_person_reads_run_state_and_result_after_identity_refusal(
-    app, druks_db, sign_in_service, monkeypatch
+    app, druks_db, sign_in_service
 ):
     await Mcp.link(druks_db, People)
     result = {"url": "https://result.example.com"}
-    get_result = AsyncMock(return_value=result)
-    monkeypatch.setattr(server.DBOS, "get_result_async", get_result)
 
     async with app.router.lifespan_context(app), agent_client(app) as client:
         started = await client.call_tool("mcp_people_start_work", {"body": "work"})
@@ -382,8 +379,8 @@ async def test_person_reads_run_state_and_result_after_identity_refusal(
             "result": None,
             "failure": None,
         }
-        get_result.assert_not_awaited()
 
+        run.result = result
         await service.report_result(druks_db, run, result=result)
         conversation = await druks_db.get(Conversation, run.conversation_id)
         [report] = await conversation.list_pending_messages(druks_db)
@@ -399,7 +396,6 @@ async def test_person_reads_run_state_and_result_after_identity_refusal(
         "result": report.body,
         "failure": None,
     }
-    get_result.assert_awaited_once_with(run.id)
     assert sign_in_service["requests"] == []
 
 

@@ -40,6 +40,18 @@ class ArtifactContentMissing(DruksError):
         self.artifact_id = artifact_id
 
 
+class ResultNotJson(FatalError):
+    """The body of a workflow returned a value that JSON cannot hold."""
+
+    code = "result_not_json"
+
+    def __init__(self, kind: str, reason: str) -> None:
+        super().__init__(
+            f"The workflow '{kind}' did its work, and it returned a value that is not JSON: "
+            f"{reason}. Return None, a model, or a JSON value."
+        )
+
+
 class GateTimeout(FatalError):
     code = "gate_timeout"
 

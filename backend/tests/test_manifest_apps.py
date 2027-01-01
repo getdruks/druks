@@ -15,7 +15,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from conftest import connect_service, install_service, snapshot_webhooks
-from dbos import DBOS
 from druks import cli, ui
 from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account, current_session_account
@@ -1279,12 +1278,10 @@ async def test_an_account_on_no_team_can_use_the_workflow_of_a_workflow_file(man
 
 
 async def test_an_account_that_is_no_admin_reads_a_run_of_a_workflow_file(
-    manifests, druks_db, tmp_path, monkeypatch
+    manifests, druks_db, tmp_path
 ):
     (manifests / "osv-scan-dependencies.yaml").write_text(WORKFLOW_FILE)
     loader.load_installed_apps()
-    # The read of a run asks DBOS for the answers of its steps, and no DBOS runs here.
-    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=[]))
     await Account.get_or_create(druks_db, "admin@example.com")
     run = await seed_run(druks_db, kind="osv-scan-dependencies")
     call = await seed_call(druks_db, run, "osv-scan-dependencies.triage")
@@ -3470,10 +3467,8 @@ async def test_home_lists_the_callers_rows_or_opens_their_only_row(
 
 
 async def test_only_the_owner_reads_and_acts_on_a_run_on_a_row_with_a_sign_in(
-    manifests, declared_services, druks_db, monkeypatch
+    manifests, declared_services, druks_db
 ):
-    # The read of a run asks DBOS for the checkpoints of its steps, and no DBOS runs here.
-    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=[]))
     ana, bo, row = await add_mailbox(manifests, druks_db, "mail_runs")
     run = await seed_run(druks_db, kind="mail_runs.sort_mail", subject=row, account_id=ana.id)
     call = await seed_call(druks_db, run, "sort")
@@ -5034,23 +5029,15 @@ async def test_the_run_card_shows_the_row_title(manifests, declared_services, dr
     assert (await get_run_card(run)).description == "Launch video"
 
 
-async def test_the_run_card_of_a_task_shows_its_item_and_its_task_on_one_short_line(
-    druks_db, monkeypatch
-):
-    short, long, unread = [await seed_run(druks_db, kind=RunTask.kind) for _ in range(3)]
-    inputs = {
-        short.id: {"task": "Check for new\nreleases.", "item": "acme/api"},
-        long.id: {"task": "Check " * 30, "item": None},
-    }
-    monkeypatch.setattr(
-        Run,
-        "list_inputs",
-        AsyncMock(
-            side_effect=lambda run_ids: {
-                run_id: inputs[run_id] for run_id in run_ids if run_id in inputs
-            }
-        ),
-    )
+async def test_the_run_card_of_a_task_shows_its_item_and_its_task_on_one_short_line(druks_db):
+    short, long, unread = [
+        await seed_run(druks_db, kind=RunTask.kind, input=task)
+        for task in (
+            {"task": "Check for new\nreleases.", "item": "acme/api"},
+            {"task": "Check " * 30, "item": None},
+            None,
+        )
+    ]
 
     cards = [await get_run_card(run) for run in (short, long, unread)]
 

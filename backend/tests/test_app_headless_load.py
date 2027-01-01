@@ -1,10 +1,11 @@
 import sys
 import textwrap
-from importlib.metadata import EntryPoint
+from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 
 import pytest
 from conftest import snapshot_apps, snapshot_webhooks
+from druks import cli
 from druks.apps import installed as installed_apps
 from druks.apps import loader
 from druks.apps.exceptions import (
@@ -326,3 +327,62 @@ def test_import_error_in_models_raises_app_import_error(tmp_path, monkeypatch):
     with pytest.raises(AppImportError, match="failed to import") as caught:
         load_app("probe")
     assert isinstance(caught.value.__cause__, RuntimeError)
+
+
+def test_the_check_of_an_app_refuses_a_workflow_whose_result_has_no_json(tmp_path, monkeypatch):
+    package = "druks_opaque"
+    _write_package(
+        tmp_path,
+        package,
+        {
+            "app.py": """
+                from druks.apps import App
+
+
+                class Opaque(App):
+                    name = "opaque"
+            """,
+            "workflows.py": """
+                from druks.workflows import Workflow
+
+
+                class Report:
+                    pass
+
+
+                class Inspect(Workflow):
+                    async def run(self) -> Report:
+                        return Report()
+            """,
+        },
+    )
+    entry = EntryPoint(name="opaque", value=f"{package}.app:Opaque", group="druks.apps")
+    monkeypatch.setattr(installed_apps, "entry_points", lambda *, group: [entry])
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["druks", "check", "app", "opaque"])
+    restore_apps = snapshot_apps()
+    try:
+        with pytest.raises(SystemExit) as exited:
+            cli.main()
+    finally:
+        restore_apps()
+        for name in [m for m in sys.modules if m == package or m.startswith(f"{package}.")]:
+            del sys.modules[name]
+
+    assert (
+        "Inspect.run() returns druks_opaque.workflows.Report, and Pydantic knows no JSON for "
+        "that type."
+    ) in exited.value.code
+
+
+def test_every_workflow_of_the_included_apps_loads():
+    """Each class checks the return type of its body when Python defines it, so a refusal
+    would stop the load."""
+    names = [entry.name for entry in entry_points(group="druks.apps")]
+
+    loaded = {name: {each.__name__ for each in load_app(name).workflows.all()} for name in names}
+
+    assert set(loaded) >= {"chat", "core", "field_notes", "skills", "software_factory", "usage"}
+    assert loaded["software_factory"] >= {"Build", "Profile", "PullRequestReview"}
+    assert loaded["chat"] >= {"RunTask", "DraftAgent", "ImproveInstructions", "ProposeLesson"}
+    assert loaded["field_notes"] >= {"Summarize", "Survey"}

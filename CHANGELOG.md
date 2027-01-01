@@ -13,6 +13,10 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   address: a script, a link in an app, and a test of an app that calls its routes.
   The paths of Druks itself, such as `/api/runs` and `/api/workflows`, and the
   static files at `/app/<app>/` do not move.
+- **A Python workflow returns `None`, a model or a JSON value.** Druks keeps the
+  result of each run as JSON. A run that returns something else, such as a row of a
+  table, fails with `result_not_json` after its work is done. An app does not load
+  when the return annotation of a workflow allows only such a value.
 - **An App file with a record named `guest` does not load.** `guest` is now a
   type of a field, and a type is a reserved name for a record. Give the record
   another name.
@@ -168,6 +172,8 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - **A form keeps the text that you typed when a block above it comes or goes.**
   Before, the text was lost when a coworker started or cancelled a workflow on the
   row, or commented on the Software Factory ticket.
+- The page of a workflow shows what each run of its schedule gave, as it does for
+  the other runs.
 
 ## [0.16.0] — 2026-12-24
 

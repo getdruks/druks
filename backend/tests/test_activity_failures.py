@@ -87,7 +87,7 @@ async def test_spend_limit_records_one_terminal_attempt_without_quota_wait(
     token = current_workflow.set(workflow)
     try:
         with pytest.raises(HarnessSpendLimitError):
-            await _execute_run(run.id, run.kind, note.identity, run.account_id, FAILURE_PROBE)
+            await _execute_run(run.id, run.kind, note.identity, run.account_id, {}, FAILURE_PROBE)
     finally:
         current_workflow.reset(token)
 
@@ -119,7 +119,7 @@ async def test_unclassified_application_failure_keeps_its_reason_and_run(
     token = current_workflow.set(Summarize())
     try:
         with pytest.raises(RuntimeError, match="source document"):
-            await _execute_run(run.id, run.kind, note.identity, run.account_id, fail)
+            await _execute_run(run.id, run.kind, note.identity, run.account_id, {}, fail)
     finally:
         current_workflow.reset(token)
 

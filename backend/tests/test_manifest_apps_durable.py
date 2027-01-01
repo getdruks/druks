@@ -2735,6 +2735,25 @@ async def test_the_page_of_a_run_shows_each_step_with_its_state_and_what_it_gave
     assert close["error"] == run.failure
 
 
+async def test_the_page_of_a_retry_shows_what_the_steps_it_kept_gave(runtime, box):
+    box.script = AsyncMock(
+        side_effect=[subprocess.CompletedProcess([], 1, "", "No paper."), printing({})]
+    )
+    _peer, run = await start_pricing(runtime, "getdruks/shown-again", amount=5, currency="eur")
+
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, run.id)).retry()
+    assert (await wait_for_the_end(runtime.engine, retry_id)).state == RunState.FINISHED
+
+    steps = await list_shown_steps(retry_id)
+    assert [(step["name"], step["state"]) for step in steps] == [
+        ("total", "finished"),
+        ("publish", "skipped"),
+        ("close", "finished"),
+    ]
+    assert steps[0]["gave"] == {"price": "5 EUR", "stars": 5, "code": "5"}
+
+
 async def test_the_page_of_a_run_shows_no_value_of_a_hidden_field(runtime, box):
     visit = {"name": "First", "raw": "raw visit"}
     answer = {"summary": "A map.", "script": "read()", "visits": [visit]}
@@ -2747,7 +2766,8 @@ async def test_the_page_of_a_run_shows_no_value_of_a_hidden_field(runtime, box):
     assert (run.state, run.failure) == (RunState.FINISHED, None)
     [step] = await list_shown_steps(run.id)
     assert step["gave"] == {"summary": "A map.", "visits": [{"name": "First"}]}
-    assert await list_texts(read, run.id) == {"summary": "A map."}
+    async with get_session(runtime.engine) as session:
+        assert await list_texts(session, read, run.id) == {"summary": "A map."}
     assert await list_rows(runtime.engine, read.subject, "script", id=place.id) == [("read()",)]
 
 
@@ -4405,7 +4425,9 @@ async def test_a_new_answer_takes_back_the_rows_and_the_texts_of_the_earlier_one
     assert await list_rows(runtime.engine, sighting_class, "place", _product_id=product.id) == [
         ("Oslo",)
     ]
-    assert await list_texts(visit, run_id) == {"summary": "Seen in Oslo", "verdict": "Good"}
+    async with get_session(runtime.engine) as session:
+        texts = await list_texts(session, visit, run_id)
+    assert texts == {"summary": "Seen in Oslo", "verdict": "Good"}
 
     answering_scripts(box, look={"sightings": None})
     await answer_the_ask(runtime.engine, run_id, "request_changes", {}, note="Look again.")
@@ -4413,7 +4435,8 @@ async def test_a_new_answer_takes_back_the_rows_and_the_texts_of_the_earlier_one
 
     # The script gives a null list and no summary, and the note skips the verdict.
     assert await list_rows(runtime.engine, sighting_class, "place", _product_id=product.id) == []
-    assert await list_texts(visit, run_id) == {}
+    async with get_session(runtime.engine) as session:
+        assert await list_texts(session, visit, run_id) == {}
     await answer_the_ask(runtime.engine, run_id, "stop", {})
     await wait_for_the_end(runtime.engine, run_id)
 

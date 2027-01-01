@@ -18,6 +18,10 @@ If the record was deleted, Druks cannot start that run again. Check the record b
 - **“The file of a workflow that called this workflow changed while it worked.”** Druks also [stopped the unfinished calls](/build/yaml/uses#stop-a-workflow). Start the caller again.
 - **“The code of the workflow changed while it worked.”** Replay found a different step at the same position. Compare the recorded and current step names. **Retry** uses the new code from that step and keeps earlier results. Every five minutes, Druks checks for these failures from the past day that nobody has retried.
 
+## The result is not JSON
+
+**“The workflow … did its work, and it returned a value that is not JSON.”** Every step of the run finished. Only its return value is refused, with the code `result_not_json`. Change the entry method of the [Python workflow](/build/python/workflows) to return `None`, a Pydantic model or a JSON value. Install the corrected app, then select **Retry**. Druks runs the last step again and keeps the results of the steps before it. In a workflow with `run()`, that step is all the work.
+
 ## A repository step failed
 
 Druks reads the [repository head](/build/yaml/repository) at startup and uses that commit for each checkout.

@@ -74,14 +74,14 @@ class RunTask(Workflow):
         }
 
     @classmethod
-    async def list_tasks(cls, runs: Sequence[Run]) -> dict[str, dict[str, str | None]]:
+    def list_tasks(cls, runs: Sequence[Run]) -> dict[str, dict[str, str | None]]:
         """The task and the item of each run of this workflow in ``runs``, from its input,
-        by run id. A run whose input DBOS no longer keeps has none."""
-        inputs = await Run.list_inputs([run.id for run in runs if run.kind == cls.kind])
+        by run id."""
         # A run that started before RunTask took an item has no item in its input.
         return {
-            run_id: {"task": arguments["task"], "item": arguments.get("item")}
-            for run_id, arguments in inputs.items()
+            run.id: {"task": run.input["task"], "item": run.input.get("item")}
+            for run in runs
+            if run.kind == cls.kind and run.input
         }
 
 
@@ -128,7 +128,7 @@ class DraftAgent(Workflow):
                         for catalog_model in catalog.models
                     )
         if not choices:
-            raise ValidationError(
+            raise FatalError(
                 "No model can run this agent. Connect a subscription or add a shared API key "
                 "in Settings → Providers."
             )

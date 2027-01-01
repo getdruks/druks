@@ -643,6 +643,8 @@ def direct_steps(monkeypatch):
 
     async def call_through(options, function, *args, **kwargs):
         steps.append(options)
+        # DBOS numbers the steps of a run from one.
+        monkeypatch.setattr(DBOS, "step_id", len(steps))
         return await function(*args, **kwargs)
 
     monkeypatch.setattr(DBOS, "run_step_async", call_through)

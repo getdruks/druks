@@ -1,10 +1,12 @@
 import asyncio
 import contextlib
+import json
 import os
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from operator import attrgetter
 from types import SimpleNamespace
+from typing import Any, Never, NoReturn, Protocol, TypeVar
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -15,7 +17,7 @@ from dbos import DBOS, DBOSClient
 from dbos import error as dbos_error
 from dbos._error import DBOSQueueDeduplicatedError
 from dbos._serialization import DefaultSerializer
-from druks import exceptions, registry
+from druks import exceptions, registry, workflows
 from druks.accounts.context import (
     Delivery,
     current_account_id,
@@ -62,7 +64,8 @@ from druks.durable.engine import (
     shutdown,
     trigger_schedule,
 )
-from druks.durable.enums import AgentCallStatus, WorkflowEvent
+from druks.durable.enums import AgentCallStatus, FailureKind, WorkflowEvent
+from druks.durable.exceptions import ResultNotJson
 from druks.durable.models import AgentCall, Artifact
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied, SessionNotBoundError
@@ -87,7 +90,7 @@ from druks.secrets.models import VaultSecret
 from druks.settings import Settings, Urls, configure_settings, get_settings
 from druks.signals import subscribe
 from druks.teams.models import Team
-from druks.testing import asgi_client, init_db, worker_name
+from druks.testing import asgi_client, init_db, run_workflow, worker_name
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.user_settings.routes import router as settings_router
 from druks.workflows import (
@@ -108,7 +111,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 from pydantic import ValidationError
-from sqlalchemy import NullPool, column, create_engine, delete, func, select, text
+from sqlalchemy import NullPool, column, create_engine, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
 PG_BASE = os.environ.get("DRUKS_TEST_PG", "postgresql://druks:druks@localhost:5432")
@@ -350,9 +353,10 @@ async def runtime():
     class DailySweep(Workflow):
         every = "0 0 1 1 *"
 
-        async def run(self) -> None:
+        async def run(self) -> str:
             SINK.append("swept")
             SINK.append(f"sweep-unattended:{self._is_unattended}")
+            return "Two rows swept"
 
     class ScheduledDispatch(Workflow):
         subject = Widget
@@ -894,6 +898,292 @@ async def test_a_fatal_error_fails_the_run_with_its_reason(runtime):
         runtime.engine, workflow_id, lambda run: run.state == RunState.FAILED
     )
     assert failed.failure == "closed at review"
+    assert failed.failure_kind == FailureKind.FATAL
+
+
+@pytest.mark.parametrize(
+    ("returned", "stored"),
+    [
+        (Decision(action="ok"), {"action": "ok"}),
+        # The keys keep their order, which a page shows.
+        ({"when": datetime(2026, 1, 2, tzinfo=UTC), "a": (1, 2)}, None),
+        (["one", 2], ["one", 2]),
+        ("done", "done"),
+        (0, 0),
+        (None, None),
+    ],
+    ids=["model", "dict", "list", "text", "zero", "nothing"],
+)
+async def test_each_run_keeps_what_it_returned_as_json(
+    runtime, declared_workflows, returned, stored
+):
+    class ReturningFlow(Workflow):
+        async def run_multistep(self) -> object:
+            return returned
+
+    class ReturningOnWidget(Workflow):
+        subject = Widget
+
+        async def run_multistep(self) -> object:
+            return returned
+
+    if type(returned) is dict:
+        stored = {"when": "2026-01-02T00:00:00Z", "a": [1, 2]}
+    finished = []
+    for workflow, subject in ((ReturningFlow, None), (ReturningOnWidget, Widget(id=7))):
+        run_id = await workflow.start(subject=subject)
+        async with get_session(runtime.engine) as session, asyncio.timeout(15):
+            finished.append(await Run.wait_for_end(session, run_id))
+
+    assert [(run.state, run.failure, run.failure_kind) for run in finished] == [
+        (RunState.FINISHED, None, None)
+    ] * 2
+    assert [json.dumps(run.result) for run in finished] == [json.dumps(stored)] * 2
+    async with get_session(runtime.engine) as session:
+        event = await session.scalar(
+            select(Event).where(
+                Event.type == "workflow.finished", Event.payload["run"].astext == finished[1].id
+            )
+        )
+    assert event.payload.get("result") == (stored if type(stored) is dict else None)
+
+
+@pytest.mark.parametrize(
+    ("returned", "reason"),
+    [
+        (Widget(id=1), "Unable to serialize unknown type: <class 'test_durable_sdk.Widget'>"),
+        ({"score": float("nan")}, "Out of range float values are not JSON compliant"),
+        (b"\xff", "'utf-8' codec can't decode byte 0xff in position 0"),
+    ],
+    ids=["row", "nan", "bytes"],
+)
+async def test_a_run_whose_result_is_not_json_fails_with_the_reason(
+    runtime, declared_workflows, returned, reason
+):
+    class OpaqueFlow(Workflow):
+        subject = Widget
+
+        @step
+        async def work(self) -> None:
+            pass
+
+        async def run_multistep(self) -> object:
+            await self.work()
+            return returned
+
+    run_id = await OpaqueFlow.start(subject=Widget(id=4242))
+    async with get_session(runtime.engine) as session, asyncio.timeout(15):
+        failed = await Run.wait_for_end(session, run_id)
+        events = await session.scalars(
+            select(Event).where(Event.payload["run"].astext == run_id).order_by(Event.id)
+        )
+        [_, event] = events
+
+    assert (failed.state, failed.result) == (RunState.FAILED, None)
+    assert (failed.failure_kind, failed.failure_code) == (FailureKind.FATAL, "result_not_json")
+    assert failed.failure.startswith(
+        "The workflow 'durable_sdk.opaque_flow' did its work, and it returned a value that is "
+        f"not JSON: {reason}"
+    )
+    assert failed.failure.endswith(". Return None, a model, or a JSON value.")
+    assert (event.type, event.payload["failure_code"]) == ("workflow.failed", "result_not_json")
+    [notification] = await _wait_for_notifications(runtime.engine, run_id)
+    assert reason in notification.body
+
+
+async def test_a_test_of_a_workflow_fails_on_a_result_that_fails_its_run(
+    runtime, declared_workflows
+):
+    class OpaqueFlow(Workflow):
+        async def run(self) -> object:
+            return Widget(id=1)
+
+    async with session_scope(runtime.engine):
+        with pytest.raises(ResultNotJson, match="Unable to serialize unknown type"):
+            await run_workflow(OpaqueFlow)
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        (HarnessTimeoutError("The model gave no answer."), FailureKind.HARNESS),
+        (RuntimeError("The disk is full."), FailureKind.CRASH),
+    ],
+    ids=["harness", "crash"],
+)
+async def test_a_failed_run_says_what_kind_of_error_stopped_it(
+    runtime, declared_workflows, error, kind
+):
+    class FailingFlow(Workflow):
+        async def run_multistep(self) -> None:
+            raise error
+
+    run_id = await FailingFlow.start(subject=None)
+    async with get_session(runtime.engine) as session, asyncio.timeout(15):
+        failed = await Run.wait_for_end(session, run_id)
+
+    assert (failed.failure_kind, failed.failure) == (kind, str(error))
+
+
+async def test_a_run_and_its_retry_keep_the_arguments_of_the_start(runtime, declared_workflows):
+    class InputFlow(Workflow):
+        async def run(self, repo: str, limit: float = 1.5) -> None:
+            raise FatalError(f"no access to {repo}")
+
+    run_id = await InputFlow.start(subject=None, repo="owner/app", limit=float("inf"))
+    async with session_scope(runtime.engine) as session, asyncio.timeout(15):
+        failed = await Run.wait_for_end(session, run_id)
+        retry_id = await failed.retry()
+    async with get_session(runtime.engine) as session, asyncio.timeout(15):
+        retried = await Run.wait_for_end(session, retry_id)
+
+    # JSON has no Infinity. The body still takes the value that DBOS keeps.
+    assert failed.input == {
+        "repo": "owner/app",
+        "limit": None,
+        "__account_id__": failed.account_id,
+        "__unattended__": True,
+    }
+    assert retried.input == failed.input
+
+
+async def test_a_retry_after_the_recorded_end_keeps_the_result(
+    runtime, declared_workflows, monkeypatch
+):
+    calls = []
+
+    class ReportedFlow(Workflow):
+        @step
+        async def work(self) -> str:
+            calls.append("work")
+            return "the report"
+
+        async def run_multistep(self) -> str:
+            return await self.work()
+
+    async def report_result(session, run, *, result):
+        raise RuntimeError("The chat is offline.")
+
+    account_id = await _get_or_create_account_id(runtime.engine, "op@example.com")
+    async with session_scope(runtime.engine) as session:
+        conversation = await Conversation.create(session, account_id=account_id)
+    token = current_conversation_id.set(conversation.id)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr("druks.workflows.report_result", report_result)
+            patch.setattr("druks.workflows._IO_RETRIES", {})
+            with confirmed_start():
+                run_id = await ReportedFlow.start(subject=None)
+            async with session_scope(runtime.engine) as session, asyncio.timeout(15):
+                failed = await Run.wait_for_end(session, run_id)
+    finally:
+        current_conversation_id.reset(token)
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, run_id)).retry()
+    async with get_session(runtime.engine) as session, asyncio.timeout(15):
+        retried = await Run.wait_for_end(session, retry_id)
+
+    assert (failed.state, failed.result) == (RunState.FAILED, "the report")
+    assert (retried.state, retried.result) == (RunState.FINISHED, "the report")
+    assert calls == ["work"]
+
+
+async def test_a_run_from_before_druks_kept_outcomes_replays_and_keeps_its_result(
+    runtime, declared_workflows
+):
+    class OlderFlow(Workflow):
+        subject = Widget
+
+        @step
+        async def plan(self) -> str:
+            return "the plan"
+
+        async def run_multistep(self) -> str:
+            plan = await self.plan()
+            await Review.wait()
+            return plan
+
+    run_id = await OlderFlow.start(subject=Widget(id=515151))
+    await _wait_for_run(runtime.engine, run_id, lambda run: run.input_gate == "review")
+    await DBOS.cancel_workflow_async(run_id)
+    async with runtime.engine.begin() as connection:
+        await connection.execute(update(Run).where(Run.id == run_id).values(input=None))
+    await DBOS.resume_workflow_async(run_id)
+    parked = await _wait_for_run(runtime.engine, run_id, lambda run: run.state == RunState.PARKED)
+    await parked.resume(action="go")
+    async with get_session(runtime.engine) as session, asyncio.timeout(15):
+        finished = await Run.wait_for_end(session, run_id)
+
+    assert (finished.state, finished.result) == (RunState.FINISHED, "the plan")
+    # A run that waited through an upgrade replays these names in this order. A change of
+    # one fails that run.
+    steps = await DBOS.list_workflow_steps_async(run_id, load_output=False)
+    assert [step["function_name"] for step in steps] == [
+        "run.running",
+        "run.running:propagate",
+        "durable_sdk.older_flow.plan",
+        "review._on_wait",
+        "run.parked",
+        "run.parked:propagate",
+        "notifications.gate_park",
+        "DBOS.recv",
+        "DBOS.sleep",
+        "run.running",
+        "run.running:propagate",
+        "run.finished",
+        "run.finished:propagate",
+    ]
+
+
+async def test_a_run_that_stops_after_its_body_returned_records_its_result_one_time(
+    runtime, declared_workflows, monkeypatch
+):
+    worked, stops = [], []
+
+    class ReportFlow(Workflow):
+        subject = Widget
+
+        @step
+        async def work(self) -> str:
+            worked.append(self.workflow_id)
+            return "the report"
+
+        async def run_multistep(self) -> dict:
+            return {"text": await self.work(), "pages": 2}
+
+    async def stop_once(workflow_id, state, **event):
+        if state == RunState.FINISHED and not stops:
+            stops.append(event["facts"]["result"])
+            # The process stops between the return of the body and the record of the end.
+            raise asyncio.CancelledError
+        await emit(workflow_id, state, **event)
+
+    emit = workflows._emit_run_event
+    monkeypatch.setattr(workflows, "_emit_run_event", stop_once)
+    run_id = await ReportFlow.start(subject=Widget(id=616161))
+    await _wait_for_run(runtime.engine, run_id, lambda run: stops)
+    async with get_session(runtime.engine) as session, asyncio.timeout(15):
+        assert await Run.list_results(session, [run_id]) == {}
+        await DBOS.resume_workflow_async(run_id)
+        finished = await Run.wait_for_end(session, run_id)
+        events = await session.scalars(
+            select(Event.payload["result"]).where(
+                Event.type == "workflow.finished", Event.payload["run"].astext == run_id
+            )
+        )
+
+        assert finished.state == RunState.FINISHED
+        assert json.dumps(finished.result) == json.dumps(stops[0])
+        assert events.all() == stops
+    assert worked == [run_id]
+    steps = await DBOS.list_workflow_steps_async(run_id, load_output=False)
+    assert [step["function_name"] for step in steps] == [
+        "run.running",
+        "run.running:propagate",
+        "durable_sdk.report_flow.work",
+        "run.finished",
+        "run.finished:propagate",
+    ]
 
 
 async def _replay_on(workflow_id: str, flow: type[Workflow], body, monkeypatch) -> None:
@@ -985,6 +1275,7 @@ async def test_a_run_whose_steps_changed_while_it_waited_fails_with_the_reason(
     await record.get_result()
     failed = await _get_run(runtime.engine, workflow_id)
     assert failed.input_gate is None
+    assert failed.failure_kind == FailureKind.STEP_CHANGED
     assert failed.failure == STEP_CHANGED_FAILURE.format(
         recorded="durable_sdk.changed_flow.plan",
         expected="durable_sdk.changed_flow.implement",
@@ -1931,6 +2222,10 @@ async def test_apply_schedules_resolves_operator_overrides(runtime):
     assert "swept" in SINK
     # No person stands behind a run of a cron.
     assert "sweep-unattended:True" in SINK
+    async with get_session(runtime.engine) as session:
+        swept = await Run.wait_for_end(session, invocation)
+    # No start gave it an input.
+    assert (swept.input, swept.result) == (None, "Two rows swept")
     async with session_scope(runtime.engine) as session:
         history = await session.execute(latest_invocations(["durable_sdk.daily_sweep"], limit=8))
     assert [row.run for row in history] == [invocation]
@@ -2035,6 +2330,75 @@ async def test_run_signature_is_enforced(runtime):
 
         class UntypedMultistepFlow(Workflow):
             async def run_multistep(self, repo) -> None: ...
+
+
+class Opaque:
+    """A value that JSON cannot hold."""
+
+
+class Shape(Protocol):
+    def get_area(self) -> float: ...
+
+
+@dataclass
+class Outcome:
+    text: str
+    raw: Opaque | None = None
+
+
+class Ending:
+    """A value that JSON cannot hold, and the base of one that it can."""
+
+
+@dataclass
+class GoodEnding(Ending):
+    text: str
+
+
+class Title(str):
+    pass
+
+
+Answer = TypeVar("Answer")
+
+
+@pytest.mark.parametrize("returned", [Widget, Opaque, Widget | Opaque], ids=str)
+async def test_a_workflow_that_returns_a_type_with_no_json_is_refused(runtime, returned):
+    with pytest.raises(WorkflowError, match="Return None, a model, or a JSON value"):
+
+        class OpaqueFlow(Workflow):
+            async def run(self) -> returned: ...
+
+
+# A refusal stops the load of the app, so the check leaves each of these to the run.
+@pytest.mark.parametrize(
+    "returned",
+    [
+        None,
+        Decision | None,
+        dict[str, datetime],
+        Title,
+        object,
+        Any,
+        Answer,
+        NoReturn,
+        Never,
+        Widget | None,
+        list[Widget],
+        Shape,
+        Outcome,
+        Ending,
+        "TypeOnlyImport",
+        "asyncio.NoSuchName",
+        "list[",
+    ],
+    ids=str,
+)
+async def test_a_workflow_that_can_return_json_is_accepted(runtime, declared_workflows, returned):
+    class ReadableFlow(Workflow):
+        async def run(self) -> returned: ...
+
+    assert ReadableFlow.kind == "durable_sdk.readable_flow"
 
 
 async def test_a_workflow_declares_exactly_one_body(runtime):

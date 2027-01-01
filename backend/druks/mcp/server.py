@@ -10,7 +10,6 @@ from functools import partial
 from urllib.parse import urlsplit
 
 import httpx2
-from dbos import DBOS
 from fastapi import FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
 from fastmcp import FastMCP
@@ -28,6 +27,7 @@ from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.types import CallToolRequestParams, ToolAnnotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
 from starlette.routing import Route
 
 from druks.accounts.context import (
@@ -621,6 +621,7 @@ async def get_run(run_id: str) -> dict:
                 Conversation.source == ConversationSource.MCP,
                 Conversation.user_id == person["id"],
             )
+            .options(undefer(Run.result))
         )
         if not run:
             raise RunNotFound(run_id)
@@ -629,7 +630,7 @@ async def get_run(run_id: str) -> dict:
         failure = None
 
         if state == RunState.FINISHED:
-            result = await get_result_message(run, result=await DBOS.get_result_async(run.id))
+            result = await get_result_message(run, result=run.result)
         elif state == RunState.FAILED:
             failure = RUN_FAILED_MESSAGE
         elif state == RunState.CANCELLED:

@@ -280,7 +280,7 @@ async def add_result_texts(
         for result in results
         if result["state"] == RunState.FINISHED and list_answer_names(result["kind"])
     ]
-    outputs = await Run.list_outputs(finished) if finished else {}
+    outputs = await Run.list_results(session, finished)
     conversation_ids = {row["conversation_id"] for row in results if row["conversation_id"]}
     conversations = {}
     if conversation_ids:

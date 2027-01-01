@@ -153,6 +153,7 @@ async def test_the_end_of_a_run_gives_each_step_in_progress_its_outcome(
             kind=run.kind,
             subject=summarize._subject,
             account_id=run.account_id,
+            input_={},
             body=body,
         )
 

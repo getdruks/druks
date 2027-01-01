@@ -449,7 +449,10 @@ async def run_workflow(
     token = current_workflow.set(instance)
     account_token = current_account_id.set(account.id)
     try:
-        return await body.__wrapped__(instance, **run_kwargs)
+        result = await body.__wrapped__(instance, **run_kwargs)
+        # A run fails on a result that is not JSON, so a test of the workflow does too.
+        workflow_class._dump_result(result)
+        return result
     finally:
         current_account_id.reset(account_token)
         current_workflow.reset(token)
@@ -466,6 +469,8 @@ async def seed_run(
     input_request: dict | None = None,
     failure: str | None = None,
     account_id: str | None = None,
+    input: dict | None = None,
+    result: object = None,
 ) -> Run:
     if state == "parked" and not input_gate:
         raise ValueError("input_gate is required for a parked run")
@@ -480,6 +485,8 @@ async def seed_run(
         input_requested_at=Base.utc_now() if input_gate else None,
         failure=failure,
         account_id=account_id,
+        input=input,
+        result=result,
     )
     session.add(run)
     await session.flush()

@@ -250,10 +250,7 @@ async def test_a_coworkers_run_does_not_end_the_failure_of_my_workflow_without_a
     assert updates(client) == []
 
 
-async def test_a_task_does_not_end_the_failure_of_another_item_or_another_chat(
-    client, druks_db, monkeypatch
-):
-    monkeypatch.setattr(Run, "list_inputs", AsyncMock(return_value={}))
+async def test_a_task_does_not_end_the_failure_of_another_item_or_another_chat(client, druks_db):
     account = await Account.get_or_create(druks_db, "op@example.com")
     first, second = [await Conversation.create(druks_db, account_id=account.id) for _ in range(2)]
 
@@ -276,9 +273,8 @@ async def test_a_task_does_not_end_the_failure_of_another_item_or_another_chat(
 
 
 async def test_a_later_task_of_a_schedule_ends_the_failure_of_its_item_in_another_chat(
-    client, druks_db, monkeypatch
+    client, druks_db
 ):
-    monkeypatch.setattr(Run, "list_inputs", AsyncMock(return_value={}))
     account = await Account.get_or_create(druks_db, "op@example.com")
 
     for state, expected_updates in (("failed", 1), ("finished", 0)):
@@ -290,25 +286,19 @@ async def test_a_later_task_of_a_schedule_ends_the_failure_of_its_item_in_anothe
         assert len(updates(client)) == expected_updates
 
 
-async def test_the_update_of_a_failed_task_names_its_task_and_its_item(
-    client, druks_db, monkeypatch
-):
+async def test_the_update_of_a_failed_task_names_its_task_and_its_item(client, druks_db):
     for_item, for_all = [
-        await seed_run(druks_db, kind=RunTask.kind, state="failed") for _ in range(2)
+        await seed_run(druks_db, kind=RunTask.kind, state="failed", input=task)
+        for task in (
+            {"task": "Check for new releases.", "item": "acme/api"},
+            {"task": "Send me the price.", "item": None},
+        )
     ]
     for task in (for_item, for_all):
         chat = await Conversation.create(druks_db, account_id=task.account_id)
         task.conversation_id = chat.id
     workflow = await seed_run(druks_db, kind=Summarize.kind, state="failed")
     await druks_db.flush()
-    inputs = {
-        for_item.id: {"task": "Check for new releases.", "item": "acme/api"},
-        for_all.id: {"task": "Send me the price.", "item": None},
-    }
-    list_inputs = AsyncMock(
-        side_effect=lambda run_ids: {run_id: inputs[run_id] for run_id in run_ids}
-    )
-    monkeypatch.setattr(Run, "list_inputs", list_inputs)
 
     named = {item["run"]: (item["task"], item["item"]) for item in updates(client)}
 
@@ -317,9 +307,6 @@ async def test_the_update_of_a_failed_task_names_its_task_and_its_item(
         for_all.id: ("Send me the price.", None),
         workflow.id: (None, None),
     }
-    # One read gives the inputs of every task in the list.
-    [read] = [call.args[0] for call in list_inputs.await_args_list if call.args[0]]
-    assert sorted(read) == sorted(inputs)
 
 
 async def test_updates_show_a_run_that_dbos_lost_and_the_last_error_of_an_agent(client, druks_db):

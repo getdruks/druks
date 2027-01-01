@@ -26,7 +26,7 @@ Installing Druks registers these fixtures automatically.
 
 ## Test a workflow
 
-Use `run_workflow` with `druks_db` for a single-operation `run()` workflow. The fixture supplies the session for the test account. The helper runs the body without checkpoints, lifecycle events or retries.
+Use `run_workflow` with `druks_db` for a single-operation `run()` workflow. The fixture supplies the session for the test account. The helper runs the body without checkpoints, lifecycle events or retries. It raises `ResultNotJson` for a result that fails a real run.
 
 ```python
 from druks.testing import run_workflow

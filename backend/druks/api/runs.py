@@ -56,7 +56,7 @@ async def get_run(
     # Only the workflow of a manifest file names its steps and the types of their answers.
     texts, steps = {}, []
     if workflow and workflow.manifest:
-        texts = await list_texts(workflow, run.id)
+        texts = await list_texts(session, workflow, run.id)
         steps = await list_steps(session, workflow, run, account)
     return RunDetailResponse(
         subject=await run.get_subject(),

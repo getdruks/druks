@@ -131,16 +131,13 @@ async def test_each_item_of_a_schedule_shows_its_latest_result_and_pages_its_run
         )
     )
     await druks_db.flush()
-    old = {"answer": "## Ready\nMore"}
-    outputs = AsyncMock(
-        return_value={runs[5].id: {**old, "summary": "Merged one."}, runs[4].id: old}
-    )
-    monkeypatch.setattr(Run, "list_outputs", outputs)
+    runs[4].result = {"answer": "## Ready\nMore"}
+    runs[5].result = {**runs[4].result, "summary": "Merged one."}
+    await druks_db.flush()
     monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
     headers = {IDENTITY_HEADER: owner.username}
     with header_client(tmp_path) as client:
         [shown] = client.get(f"/api/agents/{agent.id}/schedules", headers=headers).json()
-        outputs.assert_awaited_once_with([runs[5].id])
         url = f"/api/schedules/{schedule.id}/runs"
         first = client.get(url, params={"index": 0}, headers=headers).json()
         rest = client.get(
@@ -384,9 +381,8 @@ async def test_agent_reads_keep_other_chats_and_hidden_runs_private(
 
 
 async def test_only_its_account_sees_a_task_of_a_private_agent(
-    tmp_path: Path, druks_db, page_agent, monkeypatch
+    tmp_path: Path, druks_db, page_agent
 ):
-    monkeypatch.setattr(Run, "list_inputs", AsyncMock(return_value={}))
     agent, _ = page_agent
     owner = await Account.get_or_create(druks_db, "asker@example.com")
     admin = await Account.get_or_create(druks_db, "admin@example.com")

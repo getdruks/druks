@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
+from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +20,8 @@ from druks.chat.enums import BotAccess, ConversationSource
 from druks.chat.models import Conversation
 from druks.chat.schemas import ConversationDetailResponse
 from druks.chat.workflows import DraftAgent, ImproveInstructions, RunTask
+from druks.durable.enums import FailureKind, RunState
+from druks.durable.exceptions import WorkflowError
 from druks.durable.models import Run
 from druks.durable.schemas import RunResponse
 from druks.exceptions import PermissionDenied, ValidationError
@@ -213,12 +216,7 @@ async def draft_agent_from_prompt(
     run_id = await DraftAgent.start(
         subject=None, prompt=prompt, harness=harness, model=model, is_private=is_private
     )
-    # The run enters the queue when the request's transaction commits.
-    await session.commit()
-    try:
-        return await DBOS.get_result_async(run_id)
-    except HarnessError as error:
-        raise ValidationError(f"Could not draft the agent: {error}") from error
+    return await wait_for_answer(session, run_id, refusal="Could not draft the agent")
 
 
 @router.post("/improve-instructions", dependencies=[Depends(current_session_account)])
@@ -228,12 +226,23 @@ async def improve_agent_instructions(
     if not instructions.strip():
         raise ValidationError("The instructions are empty. Write instructions first.")
     run_id = await ImproveInstructions.start(subject=None, instructions=instructions)
+    improved = await wait_for_answer(session, run_id, refusal="Could not improve the instructions")
+    return {"instructions": improved}
+
+
+async def wait_for_answer(session: AsyncSession, run_id: str, *, refusal: str) -> JsonValue:
+    """What the run ``run_id``, which this request started, returned. ``refusal`` starts the
+    reason that the person reads when the agent call failed."""
     # The run enters the queue when the request's transaction commits.
     await session.commit()
-    try:
-        return {"instructions": await DBOS.get_result_async(run_id)}
-    except HarnessError as error:
-        raise ValidationError(f"Could not improve the instructions: {error}") from error
+    run = await Run.wait_for_end(session, run_id)
+    if run.failure_kind == FailureKind.HARNESS:
+        raise ValidationError(f"{refusal}: {run.failure}")
+    if run.failure_kind == FailureKind.FATAL:
+        raise ValidationError(run.failure)
+    if run.state != RunState.FINISHED:
+        raise WorkflowError(f"The run {run.id} is {run.state}, so it has no answer.")
+    return run.result
 
 
 async def check_channels(
@@ -401,7 +410,7 @@ async def list_agent_waiting_runs(
             )
         )
     }
-    tasks = await RunTask.list_tasks(runs)
+    tasks = RunTask.list_tasks(runs)
     return [
         {
             **RunResponse.model_validate(run).model_dump(),

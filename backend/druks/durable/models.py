@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -7,10 +8,13 @@ from typing import TYPE_CHECKING, Literal
 import sqlalchemy
 from dbos import DBOS, EnqueueOptions
 from dbos import error as dbos_error
+from pydantic import JsonValue
+from pydantic_core import to_jsonable_python
 from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Index,
+    RowMapping,
     Select,
     String,
     func,
@@ -18,7 +22,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSON, JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import (
@@ -28,6 +32,7 @@ from sqlalchemy.orm import (
     mapped_column,
     relationship,
     selectinload,
+    undefer,
 )
 
 from druks.accounts.models import Account
@@ -61,6 +66,7 @@ from druks.durable.enums import (
     ACTIVE_STATES,
     OPEN_STATES,
     STOPPED_STATES,
+    TERMINAL_STATES,
     AgentCallStatus,
     RunState,
     WorkflowEvent,
@@ -132,6 +138,20 @@ class Run(Base):
     # failure's. With it, read-sides tell a gate timeout or a provider outage from
     # a crash without parsing `failure`. Empty/None for a crash.
     failure_code: Mapped[str | None] = mapped_column(default=None)
+    # The FailureKind of the error that stopped the run. None for a run that failed before
+    # Druks recorded the kind.
+    failure_kind: Mapped[str | None] = mapped_column(default=None)
+    # The arguments that start() built: the input of the body, and the reserved names that
+    # Druks adds to it. None for the run of a cron, which no start() made.
+    #
+    # The columns are JSON and not JSONB. JSONB changes the order of the keys, which a page
+    # shows, and it refuses a text that holds a NUL character.
+    input: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
+    # What the body returned. None for a run that returned nothing, and for one that did not
+    # finish. It can be long and few readers need it, so each of them asks for it.
+    result: Mapped[JsonValue | None] = mapped_column(
+        JSON(none_as_null=True), default=None, deferred=True
+    )
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     # Derived, never stored: DBOS owns whether the workflow is live. Every
     # SELECT (session.get() on a not-yet-loaded instance included) computes it
@@ -313,6 +333,7 @@ class Run(Base):
         workflow_id: str,
         kind: str,
         account_id: str,
+        input: dict | None,
         conversation_id: str | None = None,
         schedule_id: str | None = None,
         schedule_item: dict | None = None,
@@ -325,6 +346,8 @@ class Run(Base):
                 id=workflow_id,
                 kind=kind,
                 account_id=account_id,
+                # A body can take NaN, and JSON has none.
+                input=to_jsonable_python(input, inf_nan_mode="null"),
                 conversation_id=conversation_id,
                 schedule_id=schedule_id,
                 schedule_item=schedule_item,
@@ -370,25 +393,40 @@ class Run(Base):
             statement = statement.options(selectinload(cls.agent_calls))
         return list(await session.scalars(statement.limit(limit)))
 
-    @staticmethod
-    async def list_inputs(run_ids: Sequence[str]) -> dict[str, dict]:
-        """The input that each run started with, by run id."""
-        inputs = {}
-        if run_ids:
-            workflows = await DBOS.list_workflows_async(
-                workflow_ids=list(run_ids), load_input=True, load_output=False
-            )
-            # A run's workflow takes the subject, then the input.
-            inputs = {workflow.workflow_id: workflow.input["args"][1] for workflow in workflows}
-        return inputs
-
-    @staticmethod
-    async def list_outputs(run_ids: Sequence[str]) -> dict[str, dict]:
-        """The output of each finished run that has one, by run id."""
-        workflows = await DBOS.list_workflows_async(
-            workflow_ids=list(run_ids), load_input=False, load_output=True
+    @classmethod
+    async def list_inputs(cls, session: AsyncSession, run_ids: Sequence[str]) -> dict[str, dict]:
+        """The input of each run that a start() made, by run id."""
+        rows = await session.execute(
+            select(cls.id, cls.input).where(cls.id.in_(run_ids), cls.input.is_not(None))
         )
-        return {run.workflow_id: run.output for run in workflows if run.output}
+        return dict(rows.all())
+
+    @classmethod
+    async def list_results(
+        cls, session: AsyncSession, run_ids: Sequence[str]
+    ) -> dict[str, JsonValue]:
+        """What each run returned, by run id. A run that returned nothing has no entry."""
+        rows = await session.execute(
+            select(cls.id, cls.result).where(cls.id.in_(run_ids), cls.result.is_not(None))
+        )
+        return dict(rows.all())
+
+    @classmethod
+    async def wait_for_end(cls, session: AsyncSession, run_id: str) -> "Run":
+        """Wait until the run ends, and return it with its result. Each read commits
+        ``session``, so the wait holds no connection."""
+        while True:
+            run = await session.scalar(
+                select(cls)
+                .where(cls.id == run_id)
+                .options(undefer(cls.result))
+                .execution_options(populate_existing=True)
+            )
+            await session.commit()
+            if run.state in TERMINAL_STATES:
+                return run
+            # Nothing tells another process that a run ended. DBOS reads each second too.
+            await asyncio.sleep(1)
 
     @classmethod
     async def list_stale_parked(cls, session: AsyncSession) -> list["Run"]:
@@ -1045,7 +1083,7 @@ class Run(Base):
 
         if self.subject_key:
             return self.subject_key
-        task = (await RunTask.list_tasks([self])).get(self.id)
+        task = RunTask.list_tasks([self]).get(self.id)
         if not task:
             return
         words = " ".join(task["task"].split())
@@ -1366,14 +1404,13 @@ class Run(Base):
                 .execution_options(populate_existing=True)
             )
         )
-        inputs = await Run.list_inputs([run.id for run in called_runs])
         called_failure = failure
         # The file of a called run did not change.
         if failure == FILE_CHANGED_FAILURE:
             called_failure = CALLER_FILE_CHANGED_FAILURE
         for called_run in called_runs:
             # A start with no wait for its result, such as a listener, has no mark.
-            if inputs[called_run.id].get(CALLED_INPUT_KEY):
+            if called_run.input and called_run.input.get(CALLED_INPUT_KEY):
                 await called_run.cancel(
                     failure=called_failure,
                     from_conversation_id=from_conversation_id,
@@ -1438,10 +1475,12 @@ class Run(Base):
                 workflow_id=workflow_id,
                 kind=self.kind,
                 account_id=self.account_id,
+                input=self.input,
                 conversation_id=self.conversation_id,
                 schedule_id=self.schedule_id,
                 schedule_item=self.schedule_item,
             )
+            await StepResult.copy(session, self.id, workflow_id, start_step=start_step)
             # A stop finds a run that waits in the queue only by its row.
             for replaced_run in await session.scalars(
                 select(Run).where(Run.id.in_(list(replacement_children)))
@@ -1451,6 +1490,7 @@ class Run(Base):
                     workflow_id=replacement_children[replaced_run.id],
                     kind=replaced_run.kind,
                     account_id=replaced_run.account_id,
+                    input=replaced_run.input,
                     conversation_id=replaced_run.conversation_id,
                 )
                 # The new run takes no step from the old one, so it starts on the file that
@@ -1473,19 +1513,22 @@ class Run(Base):
         # The fork reuses the steps that parked, and the step that made the conversation
         # of the run. The fork can write its row first, so the row takes these facts from
         # here.
+        facts = {
+            "input_requested_at": func.coalesce(Run.input_requested_at, self.input_requested_at),
+            "conversation_id": func.coalesce(Run.conversation_id, self.conversation_id),
+            "schedule_id": func.coalesce(Run.schedule_id, self.schedule_id),
+            "schedule_item": func.coalesce(Run.schedule_item, self.schedule_item),
+        }
+        # A run can fail after the step that records its result, such as in its report to the
+        # chat. The fork then reuses that step too.
+        if any(
+            step["function_name"] == "run.finished" and step["function_id"] < start_step
+            for step in steps
+        ):
+            await self.session.refresh(self, ["result"])
+            facts["result"] = self.result
         async with get_session(_step_engine()) as session:
-            await session.execute(
-                update(Run)
-                .where(Run.id == workflow_id)
-                .values(
-                    input_requested_at=func.coalesce(
-                        Run.input_requested_at, self.input_requested_at
-                    ),
-                    conversation_id=func.coalesce(Run.conversation_id, self.conversation_id),
-                    schedule_id=func.coalesce(Run.schedule_id, self.schedule_id),
-                    schedule_item=func.coalesce(Run.schedule_item, self.schedule_item),
-                )
-            )
+            await session.execute(update(Run).where(Run.id == workflow_id).values(facts))
             await session.commit()
         subject = await self.get_subject()
         if subject:
@@ -1507,6 +1550,78 @@ class Run(Base):
                 run=workflow_id,
             )
         return workflow_id
+
+
+class StepResult(Base):
+    """What a step of a workflow of a manifest file returned. The pages of the workflow read
+    it here, because DBOS keeps a Python object that only the worker can load."""
+
+    __tablename__ = "durable_step_results"
+
+    run_id: Mapped[str] = mapped_column(primary_key=True)
+    # The number that DBOS gives the step in its run.
+    function_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    # JSON and not JSONB, as on ``Run``.
+    result: Mapped[JsonValue | None] = mapped_column(JSON(none_as_null=True), default=None)
+
+    @classmethod
+    async def record(
+        cls, session: AsyncSession, *, run_id: str, function_id: int, result: object
+    ) -> None:
+        statement = pg_insert(cls).values(
+            run_id=run_id,
+            function_id=function_id,
+            result=to_jsonable_python(result, inf_nan_mode="null"),
+        )
+        # DBOS can run a step again when it stopped before its checkpoint.
+        await session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[cls.run_id, cls.function_id],
+                set_={"result": statement.excluded.result},
+            )
+        )
+
+    @classmethod
+    async def copy(
+        cls, session: AsyncSession, run_id: str, fork_id: str, *, start_step: int
+    ) -> None:
+        """Give the run ``fork_id`` the results of the steps of the run ``run_id`` before
+        ``start_step``. DBOS copies the checkpoints of the same steps to a fork."""
+        await session.execute(
+            pg_insert(cls).from_select(
+                ["run_id", "function_id", "result"],
+                select(sqlalchemy.literal(fork_id), cls.function_id, cls.result).where(
+                    cls.run_id == run_id, cls.function_id < start_step
+                ),
+            )
+        )
+
+    @classmethod
+    async def list_checkpoints(cls, session: AsyncSession, run_id: str) -> Sequence[RowMapping]:
+        """The checkpoints of a run of a workflow of a manifest file, in the order of the
+        run. ``output`` is what the step returned, and ``is_empty`` says that it ended and
+        returned nothing. An agent call is a checkpoint too, and it has neither."""
+        checkpoints = operation_outputs.c
+        rows = await session.execute(
+            select(
+                checkpoints.function_name,
+                checkpoints.child_workflow_id,
+                checkpoints.started_at_epoch_ms,
+                cls.result.label("output"),
+                (cls.run_id.is_not(None) & cls.result.is_(None)).label("is_empty"),
+            )
+            .outerjoin_from(
+                operation_outputs,
+                cls,
+                (cls.run_id == checkpoints.workflow_uuid)
+                & (cls.function_id == checkpoints.function_id)
+                # A step can write its result, stop, and then fail when DBOS runs it again.
+                & checkpoints.error.is_(None),
+            )
+            .where(checkpoints.workflow_uuid == run_id)
+            .order_by(checkpoints.function_id)
+        )
+        return rows.mappings().all()
 
 
 @dataclass(frozen=True)

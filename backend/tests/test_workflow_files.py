@@ -17,7 +17,8 @@ from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import App, loader
 from druks.durable import Run, engine
-from druks.durable.dbos_state import workflow_status
+from druks.durable.dbos_state import operation_outputs, workflow_status
+from druks.durable.models import StepResult
 from druks.manifests import spec
 from druks.manifests.datastructures import WatchedCard
 from druks.manifests.exceptions import WatcherNotConnectedError
@@ -360,17 +361,12 @@ async def test_updates_offer_the_revoked_sign_in_that_the_workflow_used(
         druks_db, Audience.service("gmail"), account_id=admin.id, refresh_token="token", scopes=[]
     )
     await login.revoke("invalid_grant")
-    failed = await seed_run(druks_db, kind="osv-scan-deps", account_id=admin.id, state="failed")
-    monkeypatch.setattr(
-        DBOS,
-        "list_workflows_async",
-        AsyncMock(
-            return_value=[
-                SimpleNamespace(
-                    workflow_id=failed.id, input={"args": [None, {"mailbox": login.id}]}
-                )
-            ]
-        ),
+    await seed_run(
+        druks_db,
+        kind="osv-scan-deps",
+        account_id=admin.id,
+        state="failed",
+        input={"mailbox": login.id},
     )
 
     async with asgi_client(header_app(tmp_path)) as client:
@@ -940,30 +936,25 @@ async def test_the_page_of_a_workflow_has_its_start_form_or_its_next_runs(manife
 
 
 async def test_the_page_of_a_workflow_gives_the_first_input_of_each_run_that_has_one(
-    manifests, druks_db, monkeypatch
+    manifests, druks_db
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "osv-scan-deps.yaml").write_text(
         SCAN.replace("steps:", "inputs:\n  - {name: depth, type: number}\nsteps:")
     )
     loader.load_installed_apps()
-    started = await seed_run(druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished")
     member = await Account.get_or_create(druks_db, "member@example.com")
-    other = await seed_run(druks_db, kind="osv-scan-deps", account_id=member.id, state="finished")
-    given = {
-        started.id: [None, {"depth": 3, "__account_id__": admin.id}],
-        other.id: [None, {"depth": 6, "__account_id__": member.id}],
-    }
-    monkeypatch.setattr(
-        DBOS,
-        "list_workflows_async",
-        AsyncMock(
-            side_effect=lambda **query: [
-                SimpleNamespace(workflow_id=run_id, input={"args": given[run_id]})
-                for run_id in query["workflow_ids"]
-            ]
-        ),
-    )
+    started, other, _ = [
+        await seed_run(
+            druks_db, kind="osv-scan-deps", account_id=account.id, state="finished", input=given
+        )
+        for account, given in (
+            (admin, {"depth": 3, "__account_id__": admin.id}),
+            (member, {"depth": 6, "__account_id__": member.id}),
+            # A cron started this run, with no input.
+            (member, None),
+        )
+    ]
 
     async with read_page_as(admin) as client:
         page = (await client.get("/api/workflows/osv-scan-deps")).json()
@@ -973,7 +964,7 @@ async def test_the_page_of_a_workflow_gives_the_first_input_of_each_run_that_has
 
 
 async def test_a_workflow_form_keeps_granted_accounts_from_the_last_run(
-    manifests, declared_services, druks_db, monkeypatch
+    manifests, declared_services, druks_db
 ):
     service_registry.register(import_module("druks.services.instagram").Instagram)
     admin = await Account.get_or_create(druks_db, "admin@example.com")
@@ -981,14 +972,9 @@ async def test_a_workflow_form_keeps_granted_accounts_from_the_last_run(
         SCAN.replace("steps:", "inputs:\n  - {name: profiles, type: instagram, many: true}\nsteps:")
     )
     loader.load_installed_apps()
-    run = await seed_run(druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished")
     inputs = {"profiles": ["201", "202"]}
-    monkeypatch.setattr(
-        DBOS,
-        "list_workflows_async",
-        AsyncMock(
-            return_value=[SimpleNamespace(workflow_id=run.id, input={"args": [None, inputs]})]
-        ),
+    await seed_run(
+        druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished", input=inputs
     )
 
     async with read_page_as(admin) as client:
@@ -1054,7 +1040,7 @@ async def test_the_page_of_a_workflow_pages_back_to_its_oldest_run(manifests, dr
 
 
 async def test_the_page_gives_the_first_line_of_the_first_text_of_a_finished_run(
-    manifests, druks_db, monkeypatch
+    manifests, druks_db
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "osv-scan-deps.yaml").write_text(
@@ -1065,12 +1051,9 @@ async def test_the_page_gives_the_first_line_of_the_first_text_of_a_finished_run
         )
     )
     loader.load_installed_apps()
-    run = await seed_run(druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished")
     output = {"links": ["https://example.com"], "report": "# Two old packages\n\nRaise both."}
-    monkeypatch.setattr(
-        DBOS,
-        "list_workflows_async",
-        AsyncMock(return_value=[SimpleNamespace(workflow_id=run.id, output=output)]),
+    run = await seed_run(
+        druks_db, kind="osv-scan-deps", account_id=admin.id, state="finished", result=output
     )
 
     async with read_page_as(admin) as client:
@@ -1079,7 +1062,22 @@ async def test_the_page_gives_the_first_line_of_the_first_text_of_a_finished_run
     assert page["results"] == {run.id: "Two old packages"}
 
 
-async def test_a_run_gives_the_text_answers_of_its_steps(manifests, monkeypatch):
+async def seed_steps(session, run_id, steps):
+    """The checkpoints of a run, as DBOS and Druks record them: the name of each step and what
+    it returned."""
+    for number, (name, result) in enumerate(steps, start=1):
+        await session.execute(
+            operation_outputs.insert().values(
+                workflow_uuid=run_id,
+                function_id=number,
+                function_name=name,
+                started_at_epoch_ms=0,
+            )
+        )
+        await StepResult.record(session, run_id=run_id, function_id=number, result=result)
+
+
+async def test_a_run_gives_the_text_answers_of_its_steps(manifests, druks_db):
     (manifests / "osv-scan-deps.yaml").write_text(
         SCAN.replace(
             'run: "true"}',
@@ -1088,34 +1086,38 @@ async def test_a_run_gives_the_text_answers_of_its_steps(manifests, monkeypatch)
     )
     loader.load_installed_apps()
     answer = {"summary": "Two old packages", "report": "# Two old packages"}
-    checkpoints = [
-        {"function_name": "osv-scan-deps.step.scan.read", "output": {"record": None}},
-        {"function_name": "osv-scan-deps.step.scan.write", "output": {"answer": answer}},
-    ]
-    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
+    run = await seed_run(druks_db, kind="osv-scan-deps")
+    await seed_steps(
+        druks_db,
+        run.id,
+        [
+            ("osv-scan-deps.step.scan.read", {"record": None}),
+            ("osv-scan-deps.step.scan.write", {"answer": answer}),
+        ],
+    )
 
-    assert await list_texts(get_workflow("osv-scan-deps"), "run-1") == answer
+    assert await list_texts(druks_db, get_workflow("osv-scan-deps"), run.id) == answer
 
 
-async def test_a_run_gives_the_text_answer_of_a_step_file(manifests, monkeypatch):
+async def test_a_run_gives_the_text_answer_of_a_step_file(manifests, druks_db):
     (manifests / "say-hello-once.yaml").write_text(
         HELLO + "outputs:\n  - {name: greeting, type: text}\n"
     )
     (manifests / "sweep.yaml").write_text(SWEEP)
     loader.load_installed_apps()
-    checkpoints = [
-        {
-            "function_name": "nightly-sweep-repos.step.hello.write",
-            "output": {"answer": {"greeting": "hello"}},
-        },
-    ]
-    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
+    run = await seed_run(druks_db, kind="nightly-sweep-repos")
+    await seed_steps(
+        druks_db,
+        run.id,
+        [("nightly-sweep-repos.step.hello.write", {"answer": {"greeting": "hello"}})],
+    )
 
-    assert await list_texts(get_workflow("nightly-sweep-repos"), "run-1") == {"greeting": "hello"}
+    texts = await list_texts(druks_db, get_workflow("nightly-sweep-repos"), run.id)
+    assert texts == {"greeting": "hello"}
 
 
 async def test_a_run_gives_the_markdown_answer_of_an_agent_as_its_document_only(
-    manifests, monkeypatch
+    manifests, druks_db
 ):
     (manifests / "say-hello-once.yaml").write_text(
         HELLO.replace("run: echo hello", "prompt: Say hello.")
@@ -1124,15 +1126,16 @@ async def test_a_run_gives_the_markdown_answer_of_an_agent_as_its_document_only(
     (manifests / "sweep.yaml").write_text(SWEEP)
     loader.load_installed_apps()
     answer = {"greeting": "hello", "letter": "# Hello"}
-    checkpoints = [
-        {"function_name": "nightly-sweep-repos.step.hello.write", "output": {"answer": answer}},
-    ]
-    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
+    run = await seed_run(druks_db, kind="nightly-sweep-repos")
+    await seed_steps(
+        druks_db, run.id, [("nightly-sweep-repos.step.hello.write", {"answer": answer})]
+    )
 
-    assert await list_texts(get_workflow("nightly-sweep-repos"), "run-1") == {"greeting": "hello"}
+    texts = await list_texts(druks_db, get_workflow("nightly-sweep-repos"), run.id)
+    assert texts == {"greeting": "hello"}
 
 
-async def test_a_run_gives_the_text_answer_of_a_step_named_write(manifests, monkeypatch):
+async def test_a_run_gives_the_text_answer_of_a_step_named_write(manifests, druks_db):
     (manifests / "sweep.yaml").write_text(
         SWEEP.replace(
             "{name: hello, uses: say-hello-once}",
@@ -1140,22 +1143,24 @@ async def test_a_run_gives_the_text_answer_of_a_step_named_write(manifests, monk
         )
     )
     loader.load_installed_apps()
-    checkpoints = [
-        {
-            "function_name": "nightly-sweep-repos.step.write",
-            "output": {"record": None, "answers": [{"greeting": "hello"}]},
-        },
-        {
-            "function_name": "nightly-sweep-repos.step.write.write",
-            "output": {"answer": {"greeting": "hello"}},
-        },
-    ]
-    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
+    run = await seed_run(druks_db, kind="nightly-sweep-repos")
+    await seed_steps(
+        druks_db,
+        run.id,
+        [
+            (
+                "nightly-sweep-repos.step.write",
+                {"record": None, "answers": [{"greeting": "hello"}]},
+            ),
+            ("nightly-sweep-repos.step.write.write", {"answer": {"greeting": "hello"}}),
+        ],
+    )
 
-    assert await list_texts(get_workflow("nightly-sweep-repos"), "run-1") == {"greeting": "hello"}
+    texts = await list_texts(druks_db, get_workflow("nightly-sweep-repos"), run.id)
+    assert texts == {"greeting": "hello"}
 
 
-async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeypatch):
+async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "say-hello-once.yaml").write_text(HELLO)
     (manifests / "sweep.yaml").write_text(
@@ -1167,8 +1172,6 @@ async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeyp
         + "  - {name: approve, ask: [topic], requestChanges: first}\n"
     )
     loader.load_installed_apps()
-    # The page reads the inputs of the last run, and no DBOS runs here.
-    monkeypatch.setattr(DBOS, "list_workflows_async", AsyncMock(return_value=[]))
     at_hello = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
     at_first_again = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
     at_approve = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
@@ -1189,22 +1192,8 @@ async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeyp
         # The file got the step ``first`` after the run went past its place.
         at_approve.id: [*hello, (f"{step}approve.read", {"workflow": {}})],
     }
-    monkeypatch.setattr(
-        DBOS,
-        "list_workflow_steps_async",
-        AsyncMock(
-            side_effect=lambda run_id: [
-                {
-                    "function_name": name,
-                    "output": output,
-                    "error": None,
-                    "child_workflow_id": None,
-                    "started_at_epoch_ms": 0,
-                }
-                for name, output in done[run_id]
-            ]
-        ),
-    )
+    for run_id, steps in done.items():
+        await seed_steps(druks_db, run_id, steps)
 
     async with read_page_as(admin) as client:
         page = (await client.get("/api/workflows/nightly-sweep-repos")).json()
@@ -1214,6 +1203,36 @@ async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeyp
         at_first_again.id: "first",
         at_approve.id: "approve",
     }
+
+
+async def test_a_run_is_at_the_step_of_its_agent_until_the_step_writes_the_answer(
+    manifests, druks_db
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "say-hello-once.yaml").write_text(
+        HELLO.replace("run: echo hello", "prompt: Say hello.")
+    )
+    (manifests / "sweep.yaml").write_text(SWEEP + "  - {name: last, uses: say-hello-once}\n")
+    loader.load_installed_apps()
+    step = "nightly-sweep-repos.step."
+    answered = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
+    await seed_steps(druks_db, answered.id, [(f"{step}hello.read", {"record": None})])
+    # DBOS keeps the checkpoint of the agent call, and Druks keeps no result of it.
+    await druks_db.execute(
+        operation_outputs.insert().values(
+            workflow_uuid=answered.id,
+            function_id=2,
+            function_name=f"{step}hello",
+            started_at_epoch_ms=0,
+        )
+    )
+    skipped = await seed_run(druks_db, kind="nightly-sweep-repos", account_id=admin.id)
+    await seed_steps(druks_db, skipped.id, [(f"{step}hello.read", None)])
+
+    async with read_page_as(admin) as client:
+        page = (await client.get("/api/workflows/nightly-sweep-repos")).json()
+
+    assert page["currentSteps"] == {answered.id: "hello", skipped.id: "last"}
 
 
 def test_the_first_message_of_a_chat_shows_the_inputs_that_fit_on_one_line_word_for_word():

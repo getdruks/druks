@@ -35,6 +35,11 @@ operation_outputs = sa.Table(
     "operation_outputs",
     sa.MetaData(schema=DBOS_SYSTEM_SCHEMA),
     sa.Column("workflow_uuid", sa.String),
+    sa.Column("function_id", sa.Integer),
+    sa.Column("function_name", sa.String),
+    sa.Column("error", sa.Text),
+    sa.Column("child_workflow_id", sa.String),
+    sa.Column("started_at_epoch_ms", sa.BigInteger),
 )
 
 # Read-only handle on the events a run sets, such as its live phase. DBOS owns and
