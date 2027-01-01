@@ -61,6 +61,8 @@ async def test_the_landing_page_answers_at_the_bare_pages_path(druks_client: htt
     assert section["count"] == 0
     assert cards["cards"] == []
     [write] = cards["empty"]["controls"]
+    assert action["icon"] == write["icon"] == "plus"
+    assert "icon" not in link
     assert (write["page"], write["tone"]) == ("new_note", "primary")
 
 

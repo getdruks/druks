@@ -546,9 +546,26 @@ describe('the lent run controls', () => {
         <InAppReview runId="run-123" ask={{ presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }] }} />
       </>,
     )
-    expect(screen.getByText('cancel run')).toBeTruthy()
+    expect(screen.getByText('Stop the work')).toBeTruthy()
     expect(screen.getByText('retry run')).toBeTruthy()
     expect(screen.getByText('Approve')).toBeTruthy()
+  })
+
+  it('keeps the run going until the person confirms and sends only the trimmed reason', async () => {
+    const fetchMock = stubFetch()
+    fetchMock.mockResolvedValueOnce(Response.json({ run: 'run-123', result: 'cancelled' }))
+    render(<CancelRun runId="run-123" />)
+    const stop = screen.getByRole('button', { name: 'Stop the work' })
+    fireEvent.click(stop)
+    fireEvent.click(screen.getByText('Keep it going'))
+    expect(fetchMock).not.toHaveBeenCalled()
+    fireEvent.click(stop)
+    const dialog = within(screen.getByRole('dialog', { name: 'Stop the work?' }))
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Reason optional' }), { target: { value: '  Already fixed  ' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Stop the work' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toEqual({ reason: 'Already fixed' })
   })
 
   it('reads the ask artifact itself, without react-query', async () => {

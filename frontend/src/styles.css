@@ -1170,8 +1170,6 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 .ins-xscript-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .ins-xscript-bar .ins-stream-meta { margin-bottom: 0; }
 .ins-step-head .ins-sh-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 16px; }
-.ins-cancel-confirm { display: inline-flex; align-items: center; gap: 10px; }
-.ins-cancel-reason { font-family: var(--font-mono); font-size: 11px; padding: 3px 8px; width: 190px; border: 1px solid var(--druks-color-border-control); border-radius: 4px; background: var(--druks-color-field-background); color: var(--druks-color-text-primary); }
 .ins-live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--druks-color-status-info); box-shadow: 0 0 6px var(--druks-color-status-info); animation: pulse 1.4s ease-in-out infinite; }
 
 .ins-infra { display: flex; align-items: center; gap: 12px; border: 1px solid color-mix(in oklch, var(--druks-color-status-info) 30%, transparent); border-left: 2px solid var(--druks-color-status-info); background: color-mix(in oklch, var(--druks-color-status-info) 7%, var(--druks-color-background)); border-radius: 5px; padding: 14px 16px; }
@@ -1474,7 +1472,8 @@ a.dui-card:hover { border-color: var(--druks-color-text-secondary); }
 :is(.dui-callout, .dui-decision, .dui-workflow-failure) .druks-button:where(:not(.druks-button--primary, .druks-button--danger, .druks-button--quiet)) { background: var(--druks-color-field-background); }
 :is(.dui-page, .dui-dialog) .druks-button--quiet:not(.druks-button--danger, .druks-button--icon-only) { color: var(--druks-color-accent); }
 :is(.dui-page, .dui-dialog, .dui-links, .dui-form-submit) .druks-button--quiet:not(.druks-button--icon-only) { padding-inline: 10px; }
-:is(.dui-page, .dui-decision):has(.dui-dialog[open]) .druks-button--primary:not(dialog *),
+body:has(.dui-confirm[open]) :is(.dui-page, .dui-dialog:not(.dui-confirm)) .druks-button--primary,
+:is(.page-shell, .dui-decision):has(.dui-dialog[open]) .druks-button--primary:not(dialog *),
 .dui-page:has(.dui-busy, :is(.dui-decision, .dui-workflow-failure) .druks-button--primary) .dui-page-actions .druks-button--primary:not(dialog *),
 :is(.dui-page, .dui-dialog, .dui-links, .dui-decision, .dui-form-submit) .druks-button:is(:disabled, [aria-disabled="true"]) {
   color: var(--druks-color-text-primary);
@@ -1871,6 +1870,7 @@ textarea.dui-input { resize: vertical; min-height: var(--druks-size-field-textar
 .dui-form-submit { display: flex; align-items: center; flex-wrap: wrap; gap: var(--druks-spacing-content-gap); }
 .dui-form > .dui-form-submit { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--druks-color-border-default); }
 .dui-dialog {
+  text-align: left;
   --dui-dialog-inset: var(--druks-spacing-step-8);
   width: var(--dui-measure);
   max-width: calc(100% - 48px);
@@ -1895,6 +1895,25 @@ textarea.dui-input { resize: vertical; min-height: var(--druks-size-field-textar
 .dui-dialog-body { flex: 1 1 auto; padding: var(--druks-spacing-dialog-inset-inline); overflow-y: auto; }
 .dui-dialog .dui-form-submit { justify-content: flex-end; padding: 12px 24px; margin: 0; }
 .dui-dialog-trigger { align-self: flex-start; }
+.dui-confirm .dui-dialog-head { padding-top: 20px; border: 0; }
+.dui-confirm .dui-dialog-title { flex: 1; }
+.dui-confirm .dui-dialog-body { padding-top: 0; }
+.dui-confirm .dui-dialog-body p { margin: 0; }
+.dui-confirm .dui-dialog-body > * + * { margin-top: 8px; }
+.dui-confirm[data-remove] .dui-dialog-body > p:last-child { font-weight: 600; }
+.dui-dialog-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--druks-color-status-danger-surface);
+  color: var(--druks-color-status-danger);
+}
+@media (min-width: 650px) {
+  .dui-confirm[data-remove] .dui-dialog-body { padding-left: 80px; }
+}
 
 .dui-decision .dui-section-title, .dui-decision .review-prompt, .dui-question > header h2,
 .dui-callout-danger .dui-callout-title, .dui-workflow-failure h2, .dui-dialog-title {
@@ -1995,8 +2014,6 @@ textarea.dui-input { resize: vertical; min-height: var(--druks-size-field-textar
   .dui-dialog .dui-form-submit { padding: 12px 20px; }
 }
 
-.dui-confirm { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.dui-confirm-ask { font-size: 13px; line-height: 18px; color: var(--druks-color-text-secondary); }
 
 .message-bar {
   --message-bar-color: var(--druks-color-status-success);

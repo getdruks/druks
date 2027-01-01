@@ -1,21 +1,24 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, Plus, X } from 'lucide-react'
-import { useContext, useEffect, useId, useRef, useState } from 'react'
+import { ChevronDown, LoaderCircle, Plus, X } from 'lucide-react'
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation } from 'wouter'
 
+import { workflowLabel } from '../lib/workflows'
 import { ApiError, api } from '../api/client'
-import { type ActionMessage, ActionMessageContext } from '../lib/shell'
+import { type ActionMessage, ActionMessageContext, UnsavedContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
 import type {
-  Action, Block, Field, FileSummary, Menu as PageMenu, Operation, PageSnapshot, WorkflowStart,
+  Action, Block, Field, FileSummary, FormOptions, Link, Menu as PageMenu, Operation, PageSnapshot, WorkflowStart,
 } from '../api/types'
 import { Menu } from '../components/Menu'
 import { MessageBar } from '../components/MessageBar'
 import { LinkControl } from './LinkControl'
-import { Fields } from './Fields'
-import { isTyped, listInputs, startingValue } from './fieldValues'
+import { ConfirmDialog } from '../components/ConfirmDialog'
+import { useTimezone } from '../lib/preferences'
+import { Connect, Fields, FormFields } from './Fields'
+import { disconnected, emptyValue, formValues, isTyped, listInputs, prepareFields, startingValue } from './fieldValues'
 import {
   hrefForLink,
   isOutbound,
@@ -43,7 +46,10 @@ type FormBlock = Omit<Extract<Block, { block: 'form' }>, 'block'>
 
 /** An in-place edit starts with the values of the page. An add form opens with inputs. */
 export function Form(form: FormBlock) {
-  const { editHref } = useContext(PagesContext)
+  const { editHref, snapshot, cancelHref, app, pages } = useContext(PagesContext)
+  const options = snapshot?.forms?.[form.action.operation]
+  if (options) return <GeneratedForm action={form.action} fields={listInputs(form.fields)} options={options}
+    cancelHref={form.action.link ? hrefForLink(form.action.link, app, pages) ?? undefined : cancelHref} />
   if (form.layout === 'inplace' && editHref) {
     return (
       <div className="dui-form dui-form-inplace">
@@ -132,6 +138,7 @@ function FormInputs({ title, description, fields, action, extraActions, submit, 
             disabled={run.blocked}
             aria-busy={run.pending}
           >
+            {action.icon === 'plus' && <Plus aria-hidden />}
             {action.label}
           </button>
           {!extrasElement && extraButtons}
@@ -230,12 +237,14 @@ function ImmediateAction({
       aria-busy={run.pending}
       onClick={() => void run.call(action, values)}
     >
+      {action.icon === 'plus' && (run.pending ? <LoaderCircle aria-hidden className="dui-spin" /> : <Plus aria-hidden />)}
       {action.label}
     </button>
   )
 }
 
 export function ActionMenu({ menu }: { menu: PageMenu }) {
+  const openForm = useOpenForm()
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
   const [selectedAction, setSelectedAction] = useState<Action | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -312,7 +321,7 @@ export function ActionMenu({ menu }: { menu: PageMenu }) {
                     onClick={() => {
                       if (reason !== undefined) return
                       close()
-                      if (item.fields.length) setSelectedAction(item)
+                      if (item.fields.length) openForm(item, () => setSelectedAction(item))
                       else void run.call(item, {})
                     }}
                   >
@@ -346,6 +355,7 @@ export function ActionMenu({ menu }: { menu: PageMenu }) {
 }
 
 function FieldAction({ action }: { action: Action }) {
+  const openForm = useOpenForm()
   const [isOpen, setIsOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   return (
@@ -354,9 +364,9 @@ function FieldAction({ action }: { action: Action }) {
         ref={trigger}
         type="button"
         className={`${actionButtonClass(action.tone)} dui-dialog-trigger`}
-        onClick={() => setIsOpen(true)}
+        onClick={() => openForm(action, () => setIsOpen(true))}
       >
-        {action.operation.startsWith('add_') && <Plus aria-hidden="true" />}
+        {action.icon === 'plus' && <Plus aria-hidden="true" />}
         {action.label}
       </button>
       {isOpen && <ActionDialog action={action} onDismiss={() => {
@@ -367,103 +377,232 @@ function FieldAction({ action }: { action: Action }) {
   )
 }
 
-function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const titleId = useId()
-  const fieldState = useFieldState(action.fields)
-  const [refusal, setRefusal] = useState<ActionMessage | null>(null)
-  const run = useAction(action.fields, { onRefusal: setRefusal, onSuccess: dismiss })
-  // The window has one main button, whatever the look of the button that opened it.
-  const tone = action.tone === 'default' ? 'primary' : action.tone
-
-  useEffect(() => {
-    const node = dialog.current!
-    if (!node.open) node.showModal()
-    const firstField = node.querySelector<HTMLElement>(
-      'input:not(:disabled), textarea:not(:disabled), select:not(:disabled)',
-    )
-    const firstControl = firstField ?? node.querySelector<HTMLElement>('button:not(:disabled)')
-    firstControl?.focus()
-  }, [])
-
-  function dismiss() {
-    dialog.current?.close()
+function useOpenForm() {
+  const { snapshot, openDialog } = useContext(PagesContext)
+  const [, navigate] = useLocation()
+  const { path, base, search } = useRawLocation()
+  return (action: Action, open: () => void) => {
+    const form = snapshot?.forms?.[action.operation]
+    if (!form) return open()
+    if (!form.page) return openDialog ? openDialog(action) : open()
+    const query = new URLSearchParams(search)
+    query.set('edit', action.operation)
+    navigate(path.slice(base.length) + '?' + query + window.location.hash)
   }
+}
 
-  return (
-    <dialog
-      ref={dialog}
-      className="dui-dialog"
-      data-small={action.fields.length <= 3 || undefined}
-      data-long={action.fields.length >= 7 || undefined}
-      aria-labelledby={titleId}
-      onCancel={(event) => {
-        if (run.pending) event.preventDefault()
-      }}
-      onClose={onDismiss}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) {
-          const bounds = event.currentTarget.getBoundingClientRect()
-          const isOutside =
-            event.clientX < bounds.left ||
-            event.clientX > bounds.right ||
-            event.clientY < bounds.top ||
-            event.clientY > bounds.bottom
-          if (isOutside && !run.pending) dismiss()
-        }
-      }}
-    >
-      {refusal && <MessageBar message={refusal} onClose={() => setRefusal(null)} />}
-      <div className="dui-dialog-head">
-        <h2 id={titleId} className="dui-dialog-title">
-          {action.label}
-        </h2>
-        <button
-          type="button"
-          className="dui-dialog-close druks-button druks-button--quiet druks-button--icon-only"
-          aria-label={`Close ${action.label}`}
-          disabled={run.pending}
-          onClick={dismiss}
-        >
-          <X size={16} aria-hidden="true" />
-        </button>
+function useDiscard(dirty: boolean) {
+  const guardRef = useContext(UnsavedContext)
+  const [discard, ask] = useState<(() => void) | null>(null)
+  const [sent, setSent] = useState(false)
+  useLayoutEffect(() => {
+    if (!dirty || sent) return
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    const form = {
+      path: window.location.pathname + window.location.search,
+      exact: true,
+      confirm: (proceed: () => void) => ask(() => proceed),
+    }
+    if (guardRef) guardRef.current = form
+    return () => {
+      if (guardRef?.current === form) guardRef.current = null
+      window.removeEventListener('beforeunload', warn)
+    }
+  }, [dirty, guardRef, sent])
+  function accepted() {
+    if (dirty && guardRef) guardRef.current = null
+    setSent(true)
+  }
+  return {
+    accepted,
+    leave: (proceed: () => void) => dirty && !sent ? ask(() => proceed) : proceed(),
+    dialog: discard && <ConfirmDialog title="Discard what you typed?" label="Discard" cancel="Keep editing"
+      onClose={() => ask(null)} onConfirm={() => { accepted(); ask(null); discard() }}>
+      <p>It is not saved.</p>
+    </ConfirmDialog>,
+  }
+}
+
+function ActionDialog({ action, onDismiss }: { action: Action; onDismiss: () => void }) {
+  const { snapshot } = useContext(PagesContext)
+  return <GeneratedForm action={action} fields={action.fields} options={snapshot?.forms?.[action.operation]} onDismiss={onDismiss} />
+}
+
+export function GeneratedForm({ action, fields, options, onDismiss, cancelHref, saved, lastInputs, onStarted }: {
+  action: Action
+  fields: Field[]
+  options?: FormOptions
+  onDismiss?: () => void
+  cancelHref?: string
+  saved?: Payload
+  lastInputs?: Payload | null
+  onStarted?: (result: WorkflowStart) => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const summary = useRef<HTMLParagraphElement>(null)
+  const titleId = useId()
+  const [, navigate] = useLocation()
+  const zone = useTimezone()
+  const { previews } = useContext(PagesContext)
+  const state = useFieldState(fields, options)
+  const { values, startingValues } = state
+  const changed = Object.fromEntries(Object.entries(values).filter(([key, value]) =>
+    value instanceof File || JSON.stringify(value) !== JSON.stringify(startingValues[key])))
+  // What Druks filled in is not typing, so leaving it asks nothing.
+  const [filledValues, setFilledValues] = useState<Payload>()
+  const typed = Object.entries(values).some(([key, value]) => value instanceof File ||
+    JSON.stringify(value) !== JSON.stringify((filledValues ?? startingValues)[key]))
+  const discard = useDiscard(!!options && typed)
+  function fill(inputs: FormOptions['inputs'], payload: Payload) {
+    const next = formValues(fields, inputs, zone, payload)
+    state.fill(next)
+    setFilledValues(next)
+  }
+  const [filled, setFilled] = useState(!saved)
+  if (!filled && saved && options) {
+    fill(options.inputs, saved)
+    setFilled(true)
+  }
+  const [refusal, setRefusal] = useState<ActionMessage | null>(null)
+  const [localErrors, setErrors] = useState<Record<string, string>>({})
+  const run = useAction(fields, {
+    onRefusal: setRefusal, returnHref: cancelHref, onAccepted: discard.accepted,
+    onSuccess: result => onStarted ? onStarted(result as WorkflowStart) : dialog.current?.close(),
+  })
+  const errors = Object.keys(localErrors).length ? localErrors : run.fieldErrors
+  const problems = Object.keys(errors).flatMap(key => {
+    const [name, row, column] = key.split('.')
+    const field = fields.find(one => one.name === name)
+    // A refresh can take a field away while its error is still here.
+    if (!field) return []
+    if (field.field === 'rows' && row != null) {
+      const item = (field.isMany ? (values[field.name] as Payload[])[Number(row)] : values[field.name]) as Payload
+      const cell = field.fields.find(one => one.name === column)
+      if (!cell) return []
+      const title = options?.inputs[field.name]?.rowLabel || 'Entry'
+      return [{ label: title + ' ' + (Number(row) + 1) + ': ' + cell.label, empty: emptyValue(item?.[cell.name]) }]
+    }
+    return [{ label: field.label, empty: emptyValue(values[field.name]) }]
+  })
+  const blocked = fields.filter(field => {
+    const input = options?.inputs[field.name]
+    return input && disconnected(field, input) && (field.isRequired || previews?.some(one => one.field === field.name))
+  })
+  const need = options?.need || (run.editLink && refusal?.text)
+  const edit = options?.edit ?? run.editLink
+  const missing = !!need || blocked.some(field => field.isRequired && emptyValue(values[field.name]))
+  const services = new Map(blocked.map(field => {
+    const input = options!.inputs[field.name]!
+    return [input.service!, input]
+  }))
+  const kind = options?.kind
+  const start = kind === 'start'
+  const title = options?.title || action.label
+  const send = title.length > 30 && start ? 'Start now' : start ? title : action.label
+  const tone = kind === 'edit' ? action.tone : action.tone === 'danger' ? 'danger' : 'primary'
+  useEffect(() => {
+    const node = dialog.current
+    if (!node) return
+    if (!node.open) node.showModal()
+    node.querySelector<HTMLElement>('input:not(:disabled):not([type=hidden]), textarea:not(:disabled), select:not(:disabled), [contenteditable=true]')?.focus()
+  }, [])
+  useEffect(() => {
+    if (refusal || Object.keys(localErrors).length) {
+      summary.current?.focus()
+      summary.current?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [refusal, localErrors])
+
+  function leave() {
+    if (!run.pending) discard.leave(() => {
+      if (onDismiss) dialog.current?.close()
+      else if (cancelHref) navigate(cancelHref)
+    })
+  }
+  const list = new Intl.ListFormat('en-GB')
+  const after = [onDismiss && options?.description, options?.after].filter(Boolean).join(' ')
+  const cancel = <button type="button" className="druks-button druks-button--quiet" disabled={run.pending} onClick={leave}>Cancel</button>
+  const form = <form className={'dui-form' + (options ? ' dui-form-generated' : '')} noValidate={!!options}
+    aria-busy={run.blocked} onSubmit={event => {
+      event.preventDefault()
+      if (run.blocked || missing) return
+      if (!options) return void run.call(action, values)
+      const checked = prepareFields(fields, kind === 'edit' ? changed : values, options.inputs, zone)
+      // The workflow reads omitted inputs from its row. Sending the displayed value
+      // back could drop seconds from a time or overwrite a concurrent change.
+      for (const [name, input] of Object.entries(options.inputs)) {
+        if (input.fromRow && !Object.hasOwn(changed, name)) delete checked.payload[name]
+      }
+      setErrors(checked.errors)
+      setRefusal(null)
+      if (!Object.keys(checked.errors).length) void run.call(action, checked.payload)
+    }}>
+    <div className={onDismiss ? 'dui-dialog-body' : 'dui-form-body'}>
+      {options && lastInputs && <button className="druks-action-link" type="button" disabled={run.blocked}
+        onClick={() => fill(options.inputs, lastInputs)}>Use my last inputs</button>}
+      {need ? <div className="dui-refusal" role="alert">{need} {edit && <LinkControl link={edit} className="druks-button druks-button--primary" />}</div> :
+        options && (problems.length || refusal) ? <p tabIndex={-1} ref={summary} role="alert" className="dui-refusal">
+        {problems.length ? <><strong>{problems.length === 1 ? '1 field needs' : problems.length + ' fields need'} a {problems.every(one => one.empty) ? 'value' : 'change'}: </strong>
+          {list.format(problems.map(one => one.label))}</> : refusal?.text}
+      </p> : start && !blocked.length && after && <p className="dim">{after}</p>}
+      {options && !!services.size && <section className="dui-callout dui-callout-warning">
+        <h2 className="dui-callout-title">{list.format(services.keys())} {services.size > 1 ? 'are' : 'is'} not connected</h2>
+        <p>{start ? '“' + title + '” cannot start' : 'You cannot choose ' + list.format(blocked.map(one => '“' + one.label + '”'))} until you connect {services.size > 1 ? 'them' : 'it'}.
+          {!missing && kind === 'add' && ' You can still add the ' + options.singular + '.'}</p>
+        {[...services].map(([name, input], i) => <div key={name}>
+          {input.install && input.connect && <p>Install {name} in Settings → Connections.</p>}
+          <Connect input={input} primary={missing && i === 0} />
+        </div>)}
+      </section>}
+      {options ? <fieldset disabled={run.blocked}>
+        <FormFields options={options} fields={fields} errors={errors}
+          openLink={Object.keys(localErrors).length ? undefined : run.openLink}
+          values={values} resets={state.resets} onChange={(name, value) => {
+            // A different linked row can satisfy a need the server just refused.
+            if (run.editLink) setRefusal(null)
+            state.change(name, value)
+          }} />
+      </fieldset> : <Fields fields={fields} values={values} errors={errors} resets={state.resets} onChange={state.change} />}
+    </div>
+    <footer className="dui-form-submit">
+      {onDismiss && cancel}
+      <button type="submit" className={actionButtonClass(tone)} disabled={run.blocked || missing} aria-busy={run.pending}>
+        {options && run.blocked ? <><LoaderCircle aria-hidden className="dui-spin" />
+          {start ? 'Starting…' : kind === 'edit' ? 'Saving…' : 'Adding…'}</> : send}
+      </button>
+      {!onDismiss && cancel}
+      {kind === 'add' && options?.after && <p className="dim">{options.after}</p>}
+    </footer>
+    {discard.dialog}
+  </form>
+  if (!onDismiss) return form
+  const small = fields.length <= 3 && !fields.some(field => options?.inputs[field.name]?.many ||
+    field.field === 'multi_select' || field.field === 'multi_upload' || field.field === 'text_area' && field.isList || field.field === 'rows')
+  return <dialog ref={dialog} className="dui-dialog" data-small={small || undefined}
+    data-rows={fields.some(field => field.field === 'rows') || undefined} aria-labelledby={titleId}
+    onCancel={event => { event.preventDefault(); leave() }} onClose={onDismiss}
+    onClick={event => {
+      if (event.target !== event.currentTarget) return
+      const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect()
+      if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) leave()
+    }}>
+    {!options && refusal && <MessageBar message={refusal} onClose={() => setRefusal(null)} />}
+    <div className="dui-dialog-head">
+      <div>
+        <h2 id={titleId} className="dui-dialog-title" data-long={title.length > 60 || undefined}>{title}</h2>
+        {options?.owner && <p className="dim">{options.owner}</p>}
       </div>
-      <form
-        className="dui-form"
-        onSubmit={(event) => {
-          event.preventDefault()
-          void run.call(action, fieldState.values)
-        }}
-      >
-        <div className="dui-dialog-body">
-          <Fields
-            fields={action.fields}
-            values={fieldState.values}
-            errors={run.fieldErrors}
-            resets={fieldState.resets}
-            onChange={fieldState.change}
-          />
-        </div>
-        <div className="dui-form-submit">
-          <button type="button" className="druks-button druks-button--quiet" disabled={run.pending} onClick={dismiss}>
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className={actionButtonClass(tone)}
-            disabled={run.blocked}
-            aria-busy={run.pending}
-          >
-            {action.label}
-          </button>
-        </div>
-      </form>
-    </dialog>
-  )
+      <button type="button" className="dui-dialog-close druks-button druks-button--quiet druks-button--icon-only"
+        aria-label={'Close ' + title} disabled={run.pending} onClick={leave}><X size={16} aria-hidden /></button>
+    </div>
+    {form}
+  </dialog>
 }
 
 // eslint-disable-next-line react-refresh/only-export-components -- the chat's question form keeps its fields the same way
-export function useFieldState(fields: Field[]) {
+export function useFieldState(fields: Field[], options?: FormOptions) {
+  const zone = useTimezone()
   // A refresh can put different fields in the same React position. Reset the
   // edits so the next operation carries the fields that are on screen.
   const shape = fields.map((one) => `${one.field}:${one.name}`).join('|')
@@ -472,7 +611,7 @@ export function useFieldState(fields: Field[]) {
   // first change. A later read of the page gives its values to the other fields.
   const [edits, setEdits] = useState<{ startingValues: Payload; values: Payload } | null>(null)
   const [resetCount, setResetCount] = useState(0)
-  const pageValues: Payload = Object.fromEntries(fields.map(startingValue))
+  const pageValues: Payload = options ? formValues(fields, options.inputs, zone) : Object.fromEntries(fields.map(startingValue))
   const startingValues: Payload = { ...pageValues, ...edits?.startingValues }
   const values: Payload = { ...pageValues, ...edits?.values }
   // An input that holds its own state starts again with a new key: after a clear or a fill,
@@ -505,29 +644,16 @@ export function useFieldState(fields: Field[]) {
   }
 }
 
-// An action that asks first asks in the page, in the page's own type and
-// colour. The browser's own dialog is the one thing an author cannot restyle.
 function Confirm({ action, run }: {
   action: Action
   run: ReturnType<typeof useAction>
 }) {
-  return (
-    <span className="dui-confirm">
-      <span className="dui-confirm-ask">{action.confirm}</span>
-      <button
-        type="button"
-        className={actionButtonClass(action.tone)}
-        disabled={run.blocked}
-        aria-busy={run.pending}
-        onClick={() => void run.confirm()}
-      >
-        {action.label}
-      </button>
-      <button type="button" className={actionButtonClass('default')} disabled={run.blocked} onClick={run.back}>
-        Back
-      </button>
-    </span>
-  )
+  const { snapshot } = useContext(PagesContext)
+  const title = snapshot?.forms?.[action.operation]?.title
+  return <ConfirmDialog title={title || action.confirm} removing={!!title} danger={action.tone === 'danger'}
+    label={action.label} cancel={title ? 'Cancel' : 'Back'} onConfirm={run.confirm} onClose={run.back}>
+    {title && action.confirm.split('\n').map((line, index) => <p key={index}>{line}</p>)}
+  </ConfirmDialog>
 }
 
 // Everything an action does once someone presses it: ask first when it says to,
@@ -537,11 +663,13 @@ function Confirm({ action, run }: {
 export function useAction(fields: Field[] = [], {
   isLive = false,
   returnHref,
+  onAccepted,
   onSuccess,
   onRefusal,
 }: {
   isLive?: boolean
   returnHref?: string
+  onAccepted?: () => void
   onSuccess?: (result: unknown) => void
   onRefusal?: (message: ActionMessage) => void
 } = {}) {
@@ -549,7 +677,10 @@ export function useAction(fields: Field[] = [], {
   const [saved, setSaved] = useState(false)
   // The action that is asking and the payload it holds; null when none asks.
   const [asked, setAsked] = useState<{ action: Action; values: Payload } | null>(null)
+  const [editLink, setEditLink] = useState<Link>()
+  const [openLink, setOpenLink] = useState<Link>()
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+  const guardRef = useContext(UnsavedContext)
   const { app, pages, operations, path: ownPath, manifest, snapshot } = useContext(PagesContext)
   const { showMessage } = useContext(ActionMessageContext)
   const region = useContext(RegionContext)
@@ -571,8 +702,8 @@ export function useAction(fields: Field[] = [], {
 
   async function confirm() {
     if (asked && !pending && !saved) {
-      setAsked(null)
       await perform(asked.action, asked.values)
+      setAsked(null)
     }
   }
 
@@ -598,6 +729,8 @@ export function useAction(fields: Field[] = [], {
     setPending(true)
     setSaved(false)
     setFieldErrors({})
+    setEditLink(undefined)
+    setOpenLink(undefined)
     let result: unknown
     try {
       const { payload, failures } = await store(values)
@@ -615,11 +748,17 @@ export function useAction(fields: Field[] = [], {
     } catch (error) {
       // A validation error names its source. Errors for fields on this form
       // belong to those fields. The bar shows the rest.
-      const { fields: fieldProblems, rest } = problems(error, fields, manifest)
+      const { fields: fieldProblems, rest } = problems(error, fields, manifest, app)
+      if (error instanceof ApiError && Array.isArray(error.detail)) {
+        setOpenLink(error.detail[0]?.link)
+        setEditLink(error.detail[0]?.edit)
+      }
       setFieldErrors(fieldProblems)
       refuse(rest)
       return
     }
+    if (guardRef && snapshot?.forms?.[next.operation]?.kind === 'remove') guardRef.current = null
+    onAccepted?.()
     setSaved(true)
     setPending(false)
     try {
@@ -741,6 +880,8 @@ export function useAction(fields: Field[] = [], {
     pending,
     blocked: pending || saved,
     fieldErrors,
+    openLink,
+    editLink,
     call,
     confirm,
     back: () => setAsked(null),
@@ -794,9 +935,11 @@ function correction(field: Field, issue: ValidationIssue, missing: boolean) {
       default: return 'Fill this in.'
     }
   }
+  if (issue.msg?.includes('owner/name')) return 'Give it as owner/name, such as acme/site.'
   if (issue.type === 'string_too_long' && issue.ctx?.max_length != null) {
     return `Use ${issue.ctx.max_length} characters or fewer.`
   }
+  if (issue.msg && !issue.type) return issue.msg
   if (field.field === 'number') {
     const { minimum, maximum } = field
     if (issue.type === 'greater_than_equal' || issue.type === 'less_than_equal') {
@@ -807,20 +950,36 @@ function correction(field: Field, issue: ValidationIssue, missing: boolean) {
     return 'Give a number.'
   }
   if (field.field === 'date_time') return 'Choose a date and time.'
-  return issue.msg && !issue.type ? issue.msg : 'This value is not valid.'
+  return 'This value is not valid.'
 }
 
 function problems(
   error: unknown,
   shown: Field[],
   manifest = false,
+  app = '',
 ): { fields: Record<string, string>; rest: string } {
   const hasSecret = shown.some((one) => one.field === 'secret')
   // A failure that never reached the server carries no server words, so there
   // is nothing in it to take away.
-  if (!(error instanceof ApiError)) return { fields: {}, rest: message(error) }
+  if (!(error instanceof ApiError)) return { fields: {}, rest: manifest ? 'Druks could not be reached. Try again.' : message(error) }
   if (!Array.isArray(error.detail)) {
     const reason = typeof error.detail === 'string' ? error.detail : message(error)
+    if (manifest && !hasSecret) {
+      const field = shown.find(one => reason.startsWith("'" + one.name + "' "))
+      if (field && reason.includes('is not the slug of a public agent')) return { fields: { [field.name]: 'Choose a public agent.' }, rest: FIELD_MESSAGE }
+      if (field && (reason.includes('no user of Druks has it') || reason.includes('who cannot use the app'))) {
+        const label = workflowLabel(app)
+        return { fields: { [field.name]: 'This person cannot use ' + (label || 'Druks') + '. Choose another.' }, rest: FIELD_MESSAGE }
+      }
+      if (reason.includes('repository')) {
+        const repos = shown.filter(one => one.field === 'text' && one.placeholder === 'owner/name')
+        const repo = repos.length === 1 && repos[0]
+        if (repo) return { fields: { [repo.name]: error.status === 422 ?
+          'GitHub has no repository with this name that you can open.' : 'GitHub did not answer. Try again later.' }, rest: FIELD_MESSAGE }
+      }
+      if (typeof error.detail !== 'string') return { fields: {}, rest: 'Druks could not be reached. Try again.' }
+    }
     return { fields: {}, rest: hasSecret ? SECRET_FORM_MESSAGE : reason }
   }
   const fields: Record<string, string> = {}
@@ -845,6 +1004,10 @@ function problems(
     if (owner) {
       refused.add(where || owner.label)
       allMissing &&= missing
+      if (manifest && column) {
+        fields[owner.name + '.' + (row ?? 0) + '.' + column.name] = words
+        continue
+      }
       fields[owner.name] = owner.field === 'secret' ? SECRET_MESSAGE : said
       continue
     }

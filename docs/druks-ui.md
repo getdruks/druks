@@ -13,7 +13,7 @@ async def report(report_id: int):
 
 For Docker, [rebuild the image](/operate/overrides). For an editable Python install, restart Druks. In your dashboard, open `/night_watch/reports/7`. The page title is **Report 7**. Replace the sample text with a read from your app.
 
-A page can run again after a refresh or reconnect. Use [an action](/build/ui/action) for a write.
+A page can run again after a refresh or reconnect. Use [an action](/build/ui/action) for a write. To mark a button that adds a report, set [the plus icon](/build/ui/controls) on its link or action.
 
 ## What pages are for
 

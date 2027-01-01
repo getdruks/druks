@@ -402,8 +402,8 @@ async def test_the_row_shows_the_number_as_a_fact_and_the_add_omits_it(
         row = (await client.get(f"/api/desk_facts/pages/lead/{lead}")).json()
         listing = (await client.get("/api/desk_facts/pages/lead")).json()
 
-    details, inputs = read_row_form(row)
-    minutes = next(entry for entry in details["fields"] if entry["label"] == "Minutes")
+    _, inputs = read_row_form(row)
+    minutes = next(fact for fact in row["editAside"][0]["facts"] if fact["label"] == "Minutes")
     assert minutes["value"]["number"] == 12
     assert list(inputs) == ["stage"]
     [add] = listing["controls"]
@@ -441,6 +441,7 @@ async def test_the_metrics_of_a_row_are_first_and_details_does_not_repeat_the_nu
         12,
         "For One",
     )
+    assert page["editAside"][0]["metrics"] == [minutes]
     assert not any(
         fact["label"] == "Minutes" for block in blocks_of(page, "facts") for fact in block["facts"]
     )
@@ -500,6 +501,32 @@ async def test_a_roadmap_metric_shows_the_list_size_and_reads_the_product_deadli
 
     [roadmap] = next(blocks_of(page, "metrics"))["metrics"]
     assert (roadmap["value"]["number"], roadmap["description"]) == (1, "5 points due")
+    facts = page["editAside"][0]["facts"]
+    link = next(fact["value"] for fact in facts if fact["label"] == "Roadmap")
+    assert link["description"] == "5 points due"
+    assert link["link"]["page"] == "product.roadmap"
+
+
+async def test_an_editable_metric_keeps_its_note_on_the_input(
+    manifests, declared_services, druks_db
+):
+    tracker = COUNTED_ITEMS.replace(
+        "    fields:",
+        """    metrics:
+      - {field: points, description: "For {{ record.team }}"}
+    fields:
+      - {name: points, type: number, editable: true, help: Enter an estimate.}""",
+        1,
+    )
+    records = await load_records(manifests, druks_db, "edit_metric", tracker)
+    row = await add_row(druks_db, records.Product, {"name": "First", "team": "Sales", "points": 0})
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/edit_metric/pages/product/{row}")).json()
+
+    _, inputs = read_row_form(page)
+    assert inputs["points"]["value"] == 0
+    assert inputs["points"]["helpText"] == "Enter an estimate. For Sales"
+    assert all(block["block"] != "metrics" for block in page["editAside"])
 
 
 async def test_only_the_record_that_days_reads_keeps_the_time_of_each_add(

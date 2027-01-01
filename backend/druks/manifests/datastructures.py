@@ -23,18 +23,6 @@ class BodyEntry:
     is_required: bool
     default: pydantic.JsonValue
 
-    @property
-    def has_short_input(self) -> bool:
-        declaration = self.declaration
-
-        if declaration.fields or declaration.type in {"file", "markdown"}:
-            return False
-        if declaration.type in registry.service_registry.list_sign_in_services():
-            return False
-        if declaration.many and declaration.type != "agent":
-            return declaration.type in registry.service_registry.list_granted_account_services()
-        return True
-
 
 class WatchedCard(Subject):
     """The card of a service, which a watcher polls: a service that people do not sign in

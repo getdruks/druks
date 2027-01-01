@@ -53,6 +53,46 @@ class RowItem(ui.TimelineItem):
     description_link: ui.Link | None = pydantic.Field(None, exclude_if=lambda link: not link)
 
 
+class InputOptions(Schema):
+    """What the form of an operation shows for one input and the field of the page does
+    not say: its limits, what a list holds, and who can connect a missing service."""
+
+    type: str = pydantic.Field("", exclude_if=lambda value: not value)
+    many: bool = pydantic.Field(False, exclude_if=lambda value: not value)
+    max_length: int | None = pydantic.Field(None, exclude_if=lambda value: not value)
+    max_items: int | None = pydantic.Field(None, exclude_if=lambda value: not value)
+    # ast-grep-ignore: rule-2 -- A limit of zero is a limit.
+    minimum: int | float | None = pydantic.Field(None, exclude_if=lambda value: value is None)
+    # ast-grep-ignore: rule-2 -- A limit of zero is a limit.
+    maximum: int | float | None = pydantic.Field(None, exclude_if=lambda value: value is None)
+    from_row: bool = pydantic.Field(False, exclude_if=lambda value: not value)
+    gone: bool = pydantic.Field(False, exclude_if=lambda value: not value)
+    empty: str = pydantic.Field("", exclude_if=lambda value: not value)
+    add: ui.Link | None = pydantic.Field(None, exclude_if=lambda value: not value)
+    row_label: str = pydantic.Field("", exclude_if=lambda value: not value)
+    columns: dict[str, "InputOptions"] = pydantic.Field({}, exclude_if=lambda value: not value)
+    service: str = pydantic.Field("", exclude_if=lambda value: not value)
+    install: bool = pydantic.Field(False, exclude_if=lambda value: not value)
+    connect: str = pydantic.Field("", exclude_if=lambda value: not value)
+
+
+class FormOptions(Schema):
+    """How the shell draws the form of one operation of a page, wherever the page puts the
+    control of the operation: in the header, in a menu or in an empty state. ``page``
+    tells a form that needs a page of its own from one that opens over the list."""
+
+    kind: Literal["add", "edit", "start", "remove"]
+    title: str = pydantic.Field("", exclude_if=lambda value: not value)
+    singular: str = pydantic.Field("", exclude_if=lambda value: not value)
+    description: str = pydantic.Field("", exclude_if=lambda value: not value)
+    owner: str = pydantic.Field("", exclude_if=lambda value: not value)
+    after: str = pydantic.Field("", exclude_if=lambda value: not value)
+    page: bool = pydantic.Field(False, exclude_if=lambda value: not value)
+    need: str = pydantic.Field("", exclude_if=lambda value: not value)
+    edit: ui.Link | None = pydantic.Field(None, exclude_if=lambda value: not value)
+    inputs: dict[str, InputOptions] = {}
+
+
 class ListPage(ui.Page):
     """The pager names the rows even on a view with a different title.
     Refresh the page with the dock when no stream reports a
@@ -61,6 +101,7 @@ class ListPage(ui.Page):
     board stream misses changes to rows beyond its limit. It reports no change of a listed
     row to the list of the rows that list it."""
 
+    forms: dict[str, FormOptions] = pydantic.Field({}, exclude_if=lambda value: not value)
     overview: bool = pydantic.Field(False, exclude_if=lambda value: not value)
     list_total: int = pydantic.Field(0, exclude_if=lambda value: not value)
     list_sort: dict[str, str] = pydantic.Field({}, exclude_if=lambda value: not value)
@@ -78,6 +119,8 @@ class RecordPage(ListPage):
     image: ui.FileSummary | None = pydantic.Field(None, exclude_if=lambda value: not value)
     external: ui.Link | None = pydantic.Field(None, exclude_if=lambda value: not value)
     edit_form: ui.Form | None = pydantic.Field(None, exclude_if=lambda value: not value)
+    edit_aside: list[ui.Block] = pydantic.Field([], exclude_if=lambda value: not value)
+    edit_boxes: list[ui.Block] = pydantic.Field([], exclude_if=lambda value: not value)
     activity_tab: str = ""
     cost: float = 0
     drawings: list[dict] = pydantic.Field([], exclude_if=lambda value: not value)
@@ -87,7 +130,7 @@ class RecordPage(ListPage):
     question_links: list[ui.Link] = []
 
 
-class AddPage(ui.Page):
+class AddPage(ListPage):
     """The add page of a record. ``previews`` holds one entry for each field of the form
     with ``preview``: ``service``, the service of its accounts, ``field``, its name, and
     ``inputs``, the fields of the form that fill each input of the drawing. The shell draws

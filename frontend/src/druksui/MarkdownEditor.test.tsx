@@ -8,7 +8,10 @@ import { MarkdownEditor } from './MarkdownEditor'
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 it.each([
-  ['Heading', '## Review'],
+  ['Italic', '*Review*'],
+  ['Strikethrough', '~~Review~~'],
+  ['Numbered list', '1. Review'],
+  ['Quote', '> Review'],
   ['Bold', '**Review**'],
   ['List', '- Review'],
   ['Code', '`Review`'],
@@ -254,7 +257,8 @@ it('keeps XML paragraphs literal through mark commands and text edits', () => {
   const { editor, onChange, unmount } = renderEditor(value)
   const from = 1 + editor.state.doc.textContent.indexOf('reviewer')
   act(() => { editor.commands.setTextSelection({ from, to: from + 8 }) })
-  for (const name of ['Heading', 'Bold', 'List', 'Code', 'Link']) {
+  expect(screen.getByLabelText('Text style')).toHaveProperty('disabled', true)
+  for (const name of ['Bold', 'Italic', 'Strikethrough', 'List', 'Numbered list', 'Code', 'Link', 'Quote']) {
     expect(within(screen.getByRole('toolbar', { name: 'Formatting' })).getByRole('button', { name })).toHaveProperty('disabled', true)
   }
   act(() => { editor.commands.toggleBold() })
@@ -429,15 +433,17 @@ it.each(['- one', '+ one', '* one', '# not a heading', '## not a heading', '> no
   expect(renderEditor(source).editor.state.doc.toJSON()).toEqual(document)
 })
 
-it.each([1, 2, 3, 4, 5, 6])('turns heading %s into a paragraph with the Heading button', (level) => {
+it.each([1, 2, 3, 4, 5, 6])('turns heading %s into a paragraph with the style selector', (level) => {
   const { editor, onChange } = renderEditor(`${'#'.repeat(level)} Title`)
   fireEvent.focus(editor.view.dom)
   act(() => { editor.commands.setTextSelection(1) })
-  const heading = within(screen.getByRole('toolbar', { name: 'Formatting' })).getByRole('button', { name: 'Heading' })
-  expect(heading.getAttribute('aria-pressed')).toBe('true')
-  fireEvent.click(heading)
+  const heading = screen.getByLabelText('Text style')
+  expect(heading).toHaveProperty('value', String(level))
+  fireEvent.change(heading, { target: { value: 'p' } })
   expect(onChange).toHaveBeenLastCalledWith('instructions', 'Title')
-  expect(heading.getAttribute('aria-pressed')).toBe('false')
+  expect(heading).toHaveProperty('value', 'p')
+  fireEvent.change(heading, { target: { value: '2' } })
+  expect(onChange).toHaveBeenLastCalledWith('instructions', '## Title')
 })
 
 it('shows no format until the cursor is in the text', () => {
@@ -530,7 +536,7 @@ it('preserves reference definitions between edited paragraphs', () => {
 it('keeps adjacent paragraphs separate when a heading becomes text', () => {
   const { editor, onChange, unmount } = renderEditor('# Title\nBody.\n')
   act(() => { editor.commands.setTextSelection(1) })
-  fireEvent.click(within(screen.getByRole('toolbar', { name: 'Formatting' })).getByRole('button', { name: 'Heading' }))
+  fireEvent.change(screen.getByLabelText('Text style'), { target: { value: 'p' } })
   const document = editor.state.doc.toJSON()
   const source = onChange.mock.lastCall![1] as string
   expect(source).toBe('Title\n\nBody.\n')

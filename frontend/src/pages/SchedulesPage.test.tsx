@@ -146,7 +146,7 @@ describe('SchedulesPage', () => {
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Friday' }))
     expect(screen.getByText('Changes when you save')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
 
     await waitFor(() => expect(api.changeSchedule).toHaveBeenCalledWith('s1', {
       tool: 'chat_run_task', arguments: news.arguments, for_each: [], cron: '30 8 * * 1,2,3,4',
@@ -160,7 +160,7 @@ describe('SchedulesPage', () => {
     await open('Find news')
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Time' }), { target: { value: '09:00' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
 
     await waitFor(() => expect(api.changeSchedule).toHaveBeenCalledWith('s1', { tool: 'chat_run_task', arguments: news.arguments, for_each: [], cron: '0 9 * * 1,2,3,4,5' }))
     expect(api.setScheduleEnabled).not.toHaveBeenCalled()
@@ -177,7 +177,7 @@ describe('SchedulesPage', () => {
     expect(within(dialog).queryByRole('button', { name: 'Remove call 1' })).toBeNull()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Add another' }))
     fireEvent.change(within(dialog).getAllByLabelText('Repository')[1]!, { target: { value: 'acme/web' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }))
     await waitFor(() => expect(api.changeSchedule).toHaveBeenCalledWith('s1', {
       tool: 'list_work', arguments: { options: ['open'] }, for_each: [{ repository: 'acme/api' }, { repository: 'acme/web' }],
       cron: '30 8 * * 1,2,3,4,5',
@@ -190,10 +190,10 @@ describe('SchedulesPage', () => {
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Time' }), { target: { value: '25:00' } })
     expect(screen.getByText('Write a time, such as 16:00')).toBeTruthy()
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save changes' }).disabled).toBe(true)
     fireEvent.change(screen.getByRole('textbox', { name: 'Time' }), { target: { value: '11:00' } })
     fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2026-12-20' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
 
     await waitFor(() => expect(api.changeReminder).toHaveBeenCalledWith('m1', { sendAt: '2026-12-20T10:00:00.000Z' }))
   })
@@ -225,12 +225,22 @@ describe('SchedulesPage', () => {
     expect(within(dialog).queryByRole('link', { name: 'Open the run' })).toBeNull()
   })
 
+  it('writes a yearly schedule in words and keeps its expression under Technical details', async () => {
+    const yearly = { ...digest, cron: '15 4 1 3 *' }
+    vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [yearly], schedules: [], reminders: [] })
+    mount()
+    const dialog = within(await open('Daily Digest'))
+    expect(dialog.getByText('Every year on 1 March at 04:15 (Europe/Madrid)')).toBeTruthy()
+    expect(dialog.getByLabelText('Cron').closest('details')!.open).toBe(false)
+    expect(dialog.getByLabelText('Cron')).toHaveProperty('value', yearly.cron)
+  })
+
   it('gives a member no change of the schedule of an app', async () => {
     mount(false)
     await open('Daily Digest')
 
     expect(screen.getByRole('button', { name: 'Run now' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
   })
 })

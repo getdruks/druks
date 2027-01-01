@@ -554,8 +554,7 @@ views:
 
     _, [listed] = read_table(listing, "contact")
     _, [grouped] = read_table(by_day, "contact")
-    form, _ = read_row_form(page)
-    details = {entry["label"]: entry["value"] for entry in form["fields"]}
+    details = {entry["label"]: entry["value"] for entry in page["editAside"][0]["facts"]}
     assert (listed[-1], grouped[-1]) == ("2026-12-17T00:00:00Z", "09:00")
     assert details["Call time"]["when"] == listed[-1]
 
@@ -574,8 +573,9 @@ async def test_details_and_list_send_the_same_instant_without_a_distance(
     async with asgi_client(mount_app_files()) as client:
         for contact in contacts:
             page = (await client.get(f"/api/near_calls/pages/contact/{contact}")).json()
-            form, _ = read_row_form(page)
-            [called] = [entry for entry in form["fields"] if entry["label"] == "Call time"]
+            [called] = [
+                entry for entry in page["editAside"][0]["facts"] if entry["label"] == "Call time"
+            ]
             shown.append(called["value"])
         listing = (await client.get("/api/near_calls/pages/contact")).json()
     assert [value["when"] for value in shown] == [
@@ -604,8 +604,11 @@ async def test_the_title_line_reads_a_count_on_the_list_the_row_and_a_details_li
         page = (await client.get(f"/api/lead_line/pages/lead/{lead}")).json()
         contact_page = (await client.get(f"/api/lead_line/pages/contact/{contact}")).json()
 
-    form, _ = read_row_form(contact_page)
-    link = next(entry["value"] for entry in form["fields"] if entry["label"] == "Lead")
+    link = next(
+        entry["value"]
+        for entry in contact_page["editAside"][0]["facts"]
+        if entry["label"] == "Lead"
+    )
     assert link["link"]["subject"]["subjectId"] == str(lead)
     assert table["columns"][0]["label"] == "Customer"
     title = table["rows"][0]["cells"][0]

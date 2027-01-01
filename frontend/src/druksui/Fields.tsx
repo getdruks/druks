@@ -1,14 +1,14 @@
-import { CalendarDays, CircleAlert, File as FileIcon, X } from 'lucide-react'
+import { CalendarDays, CircleAlert, File as FileIcon, Lock, Plug, X } from 'lucide-react'
 import { useContext, useId, useRef, useState, type ReactNode } from 'react'
 
-import type { Block, Cell, Fact, Field, FileSummary, Option, RowsField } from '../api/types'
+import type { Block, Cell, Fact, Field, FileSummary, FormOptions, InputOptions, Link, Option, RowsField } from '../api/types'
 import { Select } from '../components/Control'
 import { Markdown } from '../components/Markdown'
 import { zonedInput, zonedToUtc } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
 import { usePickedFile } from '../lib/usePickedFile'
 import { Datum, ExactTime, FactEntry, FactRow, PlainText } from './DataBlocks'
-import { isTyped, startingValue } from './fieldValues'
+import { disconnected, emptyValue, isTyped, listControl, startingValue } from './fieldValues'
 import { FoldedText } from './FoldedText'
 import { LinkControl } from './LinkControl'
 import { MarkdownEditor } from './MarkdownEditor'
@@ -264,10 +264,194 @@ function HeldFile({ file }: { file: FileSummary }) {
   )
 }
 
-function PickedImage({ file }: { file: File }) {
-  const image = useRef<HTMLImageElement>(null)
-  usePickedFile(image, 'src', file)
-  return <img ref={image} alt={file.name} />
+function FileMedia({ file, video }: { file: File | FileSummary; video: boolean }) {
+  const ref = useRef<HTMLImageElement & HTMLVideoElement>(null)
+  usePickedFile(ref, 'src', file)
+  const src = file instanceof File ? undefined : file.url
+  // The hook takes the address away when a picked file goes, so a stored file starts a new element.
+  const key = src ?? 'picked'
+  return video ? <video key={key} ref={ref} controls src={src} aria-label={file.name} /> :
+    <img key={key} ref={ref} src={src} alt={file.name} />
+}
+
+type GridProps = {
+  fields: Field[]
+  values: Record<string, unknown>
+  errors: Record<string, string>
+  resets: Record<string, string>
+  onChange: (name: string, value: unknown) => void
+  options: FormOptions
+  openLink?: Link
+  row?: boolean
+}
+
+export function Connect({ input, primary }: { input: InputOptions; primary?: boolean }) {
+  if (!input.connect) return <span className="dim">Ask an admin to connect {input.service}.</span>
+  return <a className={primary ? 'druks-button druks-button--primary' : 'druks-action-link'} href={input.connect}>
+    <Plug size={16} aria-hidden />{input.install ? 'Open Connections' : 'Connect ' + input.service}
+  </a>
+}
+
+export function FormFields(props: GridProps) {
+  const { fields, options, values, errors } = props
+  const { snapshot, previews } = useContext(PagesContext)
+  const { inputs, kind } = options
+  const preview = (field: Field) => previews?.some(one => one.field === field.name)
+  const text = (field: Field) => field.field === 'rows' || field.field === 'text_area' &&
+    (!field.isList || ['text', 'slug'].includes(inputs[field.name]?.type ?? 'text')) ||
+    field.field === 'text' && inputs[field.name]?.type !== 'repository'
+  const folds = new Map<string, Field[]>()
+  if (kind !== 'edit' && fields.length > 10 && !previews?.length) {
+    for (const field of fields) {
+      if (field.isRequired || !emptyValue(startingValue(field)[1]) || ('options' in field && !field.options.length)) continue
+      const type = inputs[field.name]?.type
+      const group = type === 'agent' ? 'Agents' : type === 'account' ? 'Accounts' :
+        field.field === 'upload' ? 'Files' : text(field) || type === 'repository' || field.field === 'text_area' && type === 'number' ? 'Text and lists' : ''
+      if (group) folds.set(group, [...folds.get(group) ?? [], field])
+    }
+  }
+  const folded = [...folds.values()].filter(group => group.length > 1).flat()
+  const weight = (group: Field[]) => group.reduce((sum, field) => sum + (field.field === 'rows' ||
+    field.field === 'text_area' && field.isMarkdown || (inputs[field.name]?.maxLength ?? 0) > 200 ? 3 : 1), 0)
+  const left = fields.filter(text)
+  const right = fields.filter(field => !text(field))
+  const a = weight(left)
+  const b = weight(right)
+  function group(title: string, items: Field[]) {
+    return items.length > 0 && <section className="dui-form-group">
+      <h2 className="dui-section-title">{title}</h2><FieldGrid {...props} fields={items} />
+    </section>
+  }
+  if (previews?.length || (kind === 'edit' ? !snapshot?.editAside?.length : kind === 'add' && options.page) &&
+    !folded.length && fields.length >= 7 && Math.min(a, b) >= .4 * Math.max(a, b)) {
+    return <div className="dui-form-columns">
+      <div>{group('Text', left)}</div>
+      <div>
+        {group('Details', right.filter(field => field.field !== 'upload' && !preview(field)))}
+        {group('Files', right.filter(field => field.field === 'upload'))}
+        {group('Where it goes', right.filter(preview))}
+        {previews && <PreviewCard previews={previews} fields={fields} values={values} />}
+      </div>
+    </div>
+  }
+  const open = fields.filter(field => !folded.includes(field))
+  const needed = open.filter(field => field.isRequired)
+  const optional = open.filter(field => !field.isRequired)
+  const line = (field: Field) => !field.isRequired && disconnected(field, inputs[field.name] ?? {})
+  const grouped = kind !== 'edit' && fields.length >= 5 && needed.length > 0 && fields.length - needed.length >= 2
+  const ordered = grouped ? [...needed, ...optional.filter(line), ...optional.filter(field => !line(field))] : open
+  return <>
+    <FieldGrid {...props} fields={ordered} divider={grouped ? needed.length : undefined} />
+    {['Text and lists', 'Files', 'Agents', 'Accounts'].map(name => {
+      const items = folds.get(name)
+      return items && items.length > 1 && <details className="dui-form-fold" key={name}
+        open={items.some(field => !emptyValue(values[field.name]) || Object.keys(errors).some(key =>
+          key === field.name || key.startsWith(field.name + '.'))) || undefined}>
+        <summary><strong>{name}</strong><span className="dim">{items.map(field => field.label).join(', ')}</span></summary>
+        <FieldGrid {...props} fields={items} />
+      </details>
+    })}
+  </>
+}
+
+function segments(field: Field, input: InputOptions) {
+  if (field.field === 'number') {
+    const { minimum, maximum } = field
+    if (minimum != null && maximum != null && Number.isInteger(minimum) && Number.isInteger(maximum) &&
+      maximum - minimum <= 9 && (field.value == null || Number.isInteger(field.value))) {
+      return Array.from({ length: maximum - minimum + 1 }, (_, index) => ({
+        label: String(minimum + index), value: String(minimum + index),
+      }))
+    }
+  }
+  if (field.field === 'select' && input.type === 'choice' && field.options.length >= 2 &&
+    field.options.length <= 4 && field.options.map(one => one.label).join('').length <= 24) return field.options
+  return
+}
+
+function FieldGrid({ fields, values, options, errors, onChange, resets, divider, openLink, row }: GridProps & { divider?: number }) {
+  const form = useId()
+  const { previews } = useContext(PagesContext)
+  const { inputs, kind } = options
+  const rendered: ReactNode[] = []
+  const plainCheck = (field?: Field) => field?.field === 'checkbox' && !field.helpText && !errors[field.name]
+  for (let index = 0; index < fields.length; index++) {
+    const field = fields[index]!
+    const name = field.name
+    const input = inputs[name] ?? {}
+    const id = form + name
+    const initial = startingValue(field)[1]
+    const empty = emptyValue(initial)
+    const required = kind !== 'edit' && field.isRequired && empty
+    const value = values[name]
+    const error = errors[name]
+    const choices = segments(field, input)
+    const list = listControl(field, input)
+    const half = choices ? choices.length <= 6 : field.field === 'text' ?
+      input.type === 'repository' || !((input.maxLength ?? 0) > 120 || required && field.helpText ||
+        field.value.length > 40 || field.value.includes('\n')) :
+      field.field === 'select' && field.options.every(one => one.label.length <= 40) ||
+      field.field === 'number' || field.field === 'date_time'
+    const missing = disconnected(field, input)
+    const line = missing && !field.isRequired && !previews?.some(one => one.field === name)
+    const noOptions = 'options' in field && !field.options.length
+    const checks = field.field === 'multi_select' || field.field === 'rows'
+    const isGroup = choices || list || checks || noOptions
+    const label = <>{field.label}{required && <span className="dui-field-required"> required</span>}</>
+    let hint = field.helpText
+    if (choices && field.field === 'number' || missing) hint = ''
+    if (field.field === 'text_area' && field.isList && !list && !/\bline\b/i.test(hint)) {
+      hint = [hint, 'One on each line.'].filter(Boolean).join(' ')
+    }
+    const numbers = hint.match(/-?[\d,]+/g)
+    if (error && numbers?.every(n => error.includes(n))) hint = ''
+    const help = hint && <p className="dui-field-help dim" id={id + '-help'}>{hint}</p>
+    const describedBy = [hint && id + '-help', error && id + '-error'].filter(Boolean).join(' ') || undefined
+    if (index === divider) rendered.push(<h3 key="optional-divider" className="dui-form-divider">Optional</h3>)
+    if (field.field === 'checkbox') {
+      const group = [field]
+      while (plainCheck(field) && plainCheck(fields[index + 1])) group.push(fields[++index] as typeof field)
+      rendered.push(<div className="dui-field" key={name}>
+        <div className="dui-choices">{group.map(one => (
+          <label key={one.name} className="dui-choice">
+            <input type="checkbox" checked={Boolean(values[one.name])} aria-describedby={describedBy}
+              onChange={event => onChange(one.name, event.target.checked)} />{one.label}
+          </label>
+        ))}</div>{help}{error && <p className="dui-field-error" id={id + '-error'}>{error}</p>}
+      </div>)
+      continue
+    }
+    rendered.push(<div key={name} className={'dui-field' + (line ? ' dui-field-line' : '')}
+      data-half={half && !line && !noOptions || undefined} data-required={required || undefined} data-error={!!error || undefined}>
+      {isGroup ? <div className="dui-field-label" id={id + '-label'}>{label}</div> :
+        <label className="dui-field-label" htmlFor={id}>{label}</label>}
+      {checks && help}
+      {line ? <><span className="dim">Not connected</span><Connect input={input} /></> :
+        missing ? <div className="dui-input dui-unavailable">Not connected <Lock size={16} aria-hidden /></div> :
+        noOptions ? <div className="dui-upload-row">
+          <span className="dim">{input.empty ?? (input.type === 'agent' ? 'No agents yet.' : 'No options yet.')}</span>
+          {input.add && <LinkControl link={input.add} />}
+        </div> : choices ? <div className="dui-segments" role="radiogroup" aria-labelledby={id + '-label'}
+          aria-describedby={describedBy} aria-required={field.isRequired} aria-invalid={Boolean(error)}>
+          {choices.map(option => <label key={option.value}>
+            <input type="radio" name={id} checked={String(value ?? '') === option.value}
+              onChange={() => onChange(name, field.field === 'number' ? Number(option.value) : option.value)} />
+            <span>{option.label}</span>
+          </label>)}
+          {!field.isRequired && !emptyValue(value) && <button className="druks-action-link" type="button" aria-label={'Clear ' + field.label}
+            onClick={() => onChange(name, field.field === 'number' ? null : '')}><X size={15} aria-hidden /></button>}
+        </div> : list ? <ValueList key={resets[name]} field={field} type={list} items={value as string[]}
+          error={error} max={input.maxItems} describedBy={describedBy} onChange={next => onChange(name, next)} /> :
+          <Input field={field} id={id} value={value} onChange={onChange} isTitle={false} describedBy={describedBy}
+            isInvalid={Boolean(error)} resets={resets[name]} layout={kind === 'edit' ? 'inplace' : kind === 'add' ? 'add' : 'start'}
+            input={input} errors={errors} />}
+      {!checks && help}
+      {error && <p className="dui-field-error" id={id + '-error'}>
+        <CircleAlert size={15} aria-hidden /><span>{error}{openLink && <> <LinkControl link={openLink} /></>}</span>
+      </p>}
+    </div>)
+  }
+  return <div className={row ? 'dui-fields dui-row-fields' : 'dui-fields'}>{rendered}</div>
 }
 
 function Input({
@@ -281,6 +465,8 @@ function Input({
   resets,
   isTitle,
   layout,
+  input,
+  errors,
 }: {
   field: Field
   id: string
@@ -292,8 +478,11 @@ function Input({
   resets?: string
   isTitle: boolean
   layout?: FieldLayout
+  input?: InputOptions
+  errors?: Record<string, string>
 }) {
   const picker = useRef<HTMLInputElement>(null)
+  const [over, setOver] = useState(false)
   const timeZone = useTimezone()
   const shared = {
     id,
@@ -311,6 +500,17 @@ function Input({
   const group = { 'aria-labelledby': `${id}-label`, 'aria-describedby': describedBy }
   switch (field.field) {
     case 'text':
+      if (input && input.type !== 'repository') {
+        return <textarea {...shared} className="dui-input" rows={(input.maxLength ?? 0) > 200 ? 3 : 1}
+          value={String(value ?? '')} onChange={event => onChange(field.name, event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.currentTarget.rows === 1 &&
+              !event.shiftKey && !event.currentTarget.value.includes('\n')) {
+              event.preventDefault()
+              event.currentTarget.form?.requestSubmit()
+            }
+          }} />
+      }
       if (isTitle) {
         // An input cannot wrap. It cuts off a long title. Enter in this text area asks
         // the form to submit and adds no line, as Enter in an input does.
@@ -344,10 +544,10 @@ function Input({
         />
       )
     case 'text_area': {
-      if (field.isMarkdown && layout !== 'inplace' && layout !== 'add') {
+      if (field.isMarkdown && (input || layout !== 'inplace' && layout !== 'add')) {
         return (
           <MarkdownEditor
-            toolbar={layout === 'start'}
+            toolbar={Boolean(input)}
             key={resets}
             field={field}
             id={id}
@@ -389,10 +589,10 @@ function Input({
       )
     }
     case 'date_time':
-      if (layout === 'start') {
-        return <div className="wf-date">
+      if (input) {
+        return <div className="dui-date">
           <input {...shared} className="dui-input" type="text" placeholder="Choose a date and time"
-            title="Day month year, 24-hour time" value={String(value ?? '')}
+            title="Day month year, 24-hour time. For example, 7 Jan 2027, 09:00." value={String(value ?? '')}
             onChange={event => onChange(field.name, event.target.value)} />
           <CalendarDays size={18} aria-hidden />
         </div>
@@ -409,6 +609,11 @@ function Input({
         />
       )
     case 'number':
+      if (input) return <input {...shared} className="dui-input dui-number" inputMode="decimal" value={String(value ?? '')}
+        onChange={event => {
+          const text = event.target.value
+          onChange(field.name, text === '' ? null : String(Number(text)) === text ? Number(text) : text)
+        }} />
       return (
         <input
           {...shared}
@@ -425,7 +630,7 @@ function Input({
         />
       )
     case 'select': {
-      if (layout === 'start' && field.options.length > 10)
+      if (input && field.options.length > 10 && !field.options.some(option => option.group))
         return <SearchSelect field={field} id={id} value={String(value ?? '')} onChange={onChange} describedBy={describedBy} />
       // Options that share a group, one after another, go in one <optgroup>.
       const groups: { group: string; options: Option[] }[] = []
@@ -441,7 +646,7 @@ function Input({
           value={String(value ?? '')}
           onChange={(event) => onChange(field.name, event.target.value)}
         >
-          {(layout === 'start' && !field.isRequired) || field.options.every((option) => option.value !== value) ? (
+          {input && !field.isRequired && !field.options.some(one => one.value === '') || field.options.every((option) => option.value !== value) ? (
             <option value="">{value && !field.isRequired ? 'None' : 'Choose one'}</option>
           ) : null}
           {groups.map((entry) =>
@@ -471,7 +676,7 @@ function Input({
           field={field}
           id={id}
           chosen={Array.isArray(value) ? (value as string[]) : []}
-          chips={layout === 'start' && field.options.length > 12}
+          chips={field.options.length > 12 && !field.isSearchable}
           onChange={onChange}
           group={group}
         />
@@ -522,12 +727,16 @@ function Input({
     case 'upload': {
       const file = value as File | FileSummary | null
       const isPicked = file instanceof File
+      const type = isPicked ? file.type : file?.contentType
+      const media = type?.startsWith('image/') || type === 'video/mp4'
       return (
         <div
-          className="dui-upload-row"
-          onDragOver={(event) => event.preventDefault()}
+          className="dui-upload-row" data-over={over || undefined}
+          onDragOver={(event) => { event.preventDefault(); setOver(true) }}
+          onDragLeave={() => setOver(false)}
           onDrop={(event) => {
             event.preventDefault()
+            setOver(false)
             const droppedFile = event.dataTransfer.files[0]
             if (droppedFile) {
               picker.current!.value = ''
@@ -537,15 +746,13 @@ function Input({
         >
           {file ? (
             <>
-              {isPicked
-                ? file.type.startsWith('image/') && <PickedImage file={file} />
-                : file.contentType.startsWith('image/') && <img src={file.url} alt={file.name} />}
+              {media ? <FileMedia file={file} video={type === 'video/mp4'} /> : <FileIcon size={20} aria-hidden />}
               <div className="dui-upload-details">
                 {isPicked ? file.name : <FileLink file={file} />}
                 <span className="dim">{fileSize(file.size)}</span>
               </div>
             </>
-          ) : <span className="dim">No file</span>}
+          ) : <span className="dim">{input?.gone ? 'The file is gone.' : 'No file'}</span>}
           <label className={file ? 'druks-action-link' : 'druks-button druks-button--compact'}>
             <input
               {...shared}
@@ -584,7 +791,7 @@ function Input({
           <input
             {...shared}
             key={resets}
-            className="dui-input dui-upload"
+            className="mcp-sr-only"
             type="file"
             multiple
             ref={picker}
@@ -599,6 +806,7 @@ function Input({
               if (chosen.length) onChange(field.name, [...held, ...chosen])
             }}
           />
+          <button type="button" className="druks-button druks-button--compact" onClick={() => picker.current?.click()}>Choose files</button>
           {files.length > 0 && (
             <ul className="dui-upload-files" aria-label={`${field.label} selected files`}>
               {files.map((file, index) => (
@@ -630,6 +838,8 @@ function Input({
       )
     }
     case 'rows':
+      if (input) return <RowInputs field={field} value={value} input={input} errors={errors ?? {}}
+        editing={layout === 'inplace'} group={group} onChange={onChange} key={resets} />
       return (
         <Rows field={field} id={id} value={value} onChange={onChange} group={group} resets={resets} />
       )
@@ -742,14 +952,14 @@ function MultiSelect({
     </div>
   )
   if (!chips) return picker
-  return <div className="wf-chips">
+  return <div className="dui-chips-input">
     {chosen.map(value => {
-      const label = field.options.find(one => one.value === value)?.label ?? value
+      const label = field.options.find(one => one.value === value)?.label ?? 'Account removed'
       return <span key={value} className="dui-chip">{label}
         <button type="button" aria-label={'Remove ' + label} onClick={() => onChange(field.name, chosen.filter(one => one !== value))}><X size={14} aria-hidden /></button>
       </span>
     })}
-    <details><summary>Choose from {field.options.length}</summary>{picker}</details>
+    <details><summary className="druks-action-link">Choose from {field.options.length}</summary>{picker}</details>
   </div>
 }
 
@@ -885,4 +1095,75 @@ function emptyCell(column: Cell): unknown {
   if (column.field === 'multi_select' || column.field === 'multi_upload') return []
   if (column.field === 'text_area' && column.isList) return []
   return null
+}
+
+function ValueList({ field, type, items, error, describedBy, max, onChange }: {
+  field: Field; type: string; items: string[]; max?: number; describedBy?: string; error?: string; onChange: (items: string[]) => void
+}) {
+  const dates = type === 'time'
+  const [editing, setEditing] = useState(-1)
+  return <div role="group" aria-label={field.label} aria-describedby={describedBy}>
+    <div className={dates ? 'dui-dates' : 'dui-chips-input'}>
+      {items.map((item, index) => {
+        const input = dates || editing === index
+        return <span key={index} className={input ? 'dui-item-input' : 'dui-chip'}>
+          {input ? <span className={dates ? 'dui-date' : undefined}>
+            <input className="dui-input" inputMode={type === 'number' ? 'decimal' : 'text'} autoFocus={index === editing}
+            title={dates ? 'Day month year, 24-hour time. For example, 7 Jan 2027, 09:00.' : undefined}
+            value={item} aria-label={field.label + ' ' + (index + 1)} aria-invalid={Boolean(error)}
+            placeholder={dates ? 'Choose a date and time' : ''} onChange={event => {
+              const next = [...items]
+              next[index] = event.target.value
+              onChange(next)
+            }} onBlur={() => { if (!dates && item.trim()) setEditing(-1) }}
+            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } }} />
+            {dates && <CalendarDays size={18} aria-hidden />}
+          </span> :
+            <button type="button" onClick={() => setEditing(index)}>{item}</button>}
+          <button type="button" aria-label={'Remove ' + (item || field.label + ' ' + (index + 1))} onClick={() => {
+            setEditing(-1)
+            onChange(items.filter((_, at) => at !== index))
+          }}><X size={15} aria-hidden /></button>
+        </span>
+      })}
+      {(max == null || items.length < max) && <button type="button" className="druks-action-link" onClick={() => {
+        const entered = items.filter(item => item.trim())
+        setEditing(entered.length)
+        onChange([...entered, ''])
+      }}>+ {dates ? items.length ? 'Add another' : 'Add one' : 'Add'}</button>}
+    </div>
+  </div>
+}
+
+function RowInputs({ field, value, input, errors, editing, onChange, group }: {
+  field: RowsField; value: unknown; input: InputOptions; errors: Record<string, string>; editing: boolean
+  onChange: (name: string, value: unknown) => void; group: Record<string, string | undefined>
+}) {
+  const rows = (field.isMany ? value : value ? [value] : []) as Record<string, unknown>[]
+  const send = (next: typeof rows) => onChange(field.name, field.isMany ? next : (next[0] ?? null))
+  const max = field.isMany ? field.maxRows : 1
+  const [keys, setKeys] = useState(() => rows.map((_, i) => i))
+  return <div className="dui-rows" role="group" {...group}>
+    {rows.map((row, i) => {
+      const prefix = field.name + '.' + i + '.'
+      const problems = Object.fromEntries(Object.entries(errors).filter(([name]) => name.startsWith(prefix))
+        .map(([name, error]) => [name.slice(prefix.length), error]))
+      const title = (input.rowLabel || 'Entry') + ' ' + (i + 1)
+      return <div key={keys[i]} className="dui-row-input">
+        <header><h3>{title}</h3>
+          <button type="button" className="druks-action-link" aria-label={'Remove ' + title} onClick={() => {
+            setKeys(keys.filter((_, at) => at !== i))
+            send(rows.filter((_, at) => at !== i))
+          }}>Remove</button>
+        </header>
+        <FieldGrid row fields={field.fields} values={row} options={{ kind: editing ? 'edit' : 'add', inputs: input.columns ?? {} }}
+          errors={problems} resets={{}} onChange={(name, cell) => send(rows.map((one, at) =>
+            at === i ? { ...one, [name]: cell === '' ? null : cell } : one))} />
+      </div>
+    })}
+    {(max == null || rows.length < max) && <button type="button" className="druks-action-link" onClick={() => {
+      setKeys([...keys, (keys.at(-1) ?? -1) + 1])
+      send([...rows, Object.fromEntries(field.fields.map(column => [column.name, emptyCell(column)]))])
+    }}>+ {rows.length ? 'Add another' : 'Add one'}</button>}
+  </div>
 }

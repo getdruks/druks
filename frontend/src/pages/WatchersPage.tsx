@@ -96,18 +96,18 @@ function WatcherWindow({ watcher, onClose }: { watcher: WatcherRow, onClose: () 
   ))
 
   return (
-    <dialog ref={dialog} className="druks-dialog agents-dialog agents-dialog--small wf-alarm nv-watch" aria-labelledby="watcher" onClose={onClose}>
-      <header className="agents-dialog-head">
+    <dialog ref={dialog} data-small className="dui-dialog wf-alarm nv-watch" aria-labelledby="watcher" onClose={onClose}>
+      <header className="dui-dialog-head">
         <div>
-          <h2 id="watcher">{workflowLabel(name)}</h2>
+          <h2 className="dui-dialog-title" id="watcher">{workflowLabel(name)}</h2>
           {isNew ? <p>Does not run</p> : (
             <p>Polls {watcher.service} {uncapitalize(cronWords(watcher.schedule))}{starts.length > 0 && <>, and starts {starts}</>}.</p>
           )}
         </div>
         <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={onClose}><X size={16} aria-hidden="true" /></Button>
       </header>
-      <div className="agents-dialog-body">
-        {isRefused && <div role="alert"><strong className="wf-bad">{NOT_VALID}</strong>{problems.map((problem) => <p key={problem}>{problem}</p>)}</div>}
+      <div className="dui-dialog-body">
+        {isRefused && <div className="dui-refusal" role="alert"><strong className="wf-bad">{NOT_VALID}</strong>{problems.map((problem) => <p key={problem}>{problem}</p>)}</div>}
         {isNew && !starts.length && <p className="wf-state--failed">Nothing takes its event</p>}
         {isNew && starts.length > 0 && !isRefused && <p>Druks runs this watcher after its next start.</p>}
         {state === 'changed' && !isRefused && <p>Druks runs the change after its next start.</p>}
@@ -125,12 +125,12 @@ function WatcherWindow({ watcher, onClose }: { watcher: WatcherRow, onClose: () 
         )}
         {change.isError && <p className="mcp-error" role="alert">{change.error.message}</p>}
       </div>
-      <footer className="agents-dialog-foot">
+      <footer className="dui-form-submit">
         <div>
           {!isNew && <Button variant="quiet" size="compact" disabled={change.isPending} onClick={() => change.mutate()}>{isPaused ? 'Resume' : 'Pause'}</Button>}
           {state !== 'removed' && <Link className="druks-button druks-button--quiet druks-button--compact" href={watcher.isEditable ? editPath(watcher.file!) : watcherPath(name)}>Open the file</Link>}
         </div>
-        <Button variant="primary" size="compact" onClick={onClose}>Done</Button>
+        <Button variant="quiet" onClick={onClose}>Close</Button>
       </footer>
     </dialog>
   )

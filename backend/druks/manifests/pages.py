@@ -36,7 +36,7 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps import App
 from druks.db import db_session
-from druks.durable.enums import STOPPED_STATES, RunState
+from druks.durable.enums import ACTIVE_STATES, STOPPED_STATES, RunState
 from druks.durable.models import AgentCall, Run
 from druks.durable.schemas import SubjectStatus
 from druks.events.models import Event
@@ -63,14 +63,15 @@ async def get_overview_page(app: type[App]) -> ui.Page:
     workflows = manifest.overview_workflows
     services = registry.service_registry.list_sign_in_services()
     form_starts = list_form_starts(workflows, records)
-    starts = await list_start_actions(module, form_starts, records, services)
+    forms = {}
+    starts = await list_start_actions(module, form_starts, records, services, forms)
     disabled = {}
     links, notices = await connection_blocks(app, account, None, form_starts, disabled)
     add = None
     views = {view.name: view.table.rows for view in manifest.views}
     for path in manifest.navigation_names:
         name = views.get(path, path)
-        if add := await get_add_control(app, getattr(module, name)):
+        if add := await get_add_control(app, getattr(module, name), forms):
             break
     questions, failures, recent, busy = await get_overview_rows(app, account)
     main = []
@@ -159,7 +160,7 @@ async def get_overview_page(app: type[App]) -> ui.Page:
         metrics.title = "At a glance"
         side.insert(0, metrics)
     for workflow in workflows:
-        if holds_rows_in_a_row(actions.list_start_entries(workflow, records)):
+        if holds_rows_in_a_row(actions.list_start_entries(workflow, records), records):
             label = workflow.get_label()
             main.extend(
                 [
@@ -180,6 +181,7 @@ async def get_overview_page(app: type[App]) -> ui.Page:
         app.title,
         description=description,
         overview=True,
+        forms=forms,
         disabled_starts=disabled,
         question_count=len(questions),
         controls=header_controls(starts, add=add, primary=primary),
@@ -785,13 +787,13 @@ def list_page_count_queries(app: type[App], waiting: CTE, account: Account | Non
 
 
 async def get_add_control(
-    app, model, *, owner=None, owner_link: str = ""
+    app, model, forms, *, owner=None, owner_link: str = ""
 ) -> ui.Link | ui.Action | None:
     record = model.record
     if not owner:
         pages = get_pages_by_path(app.page_routes.all())
         if page := pages.get(f"/{models.snake_name(record.name)}/add"):
-            return ui.Link(page.label, page=page.name)
+            return ui.Link(page.label, page=page.name, icon="plus")
     if record.name not in app.manifest.subjects or record.saves:
         return
     entries = [
@@ -799,14 +801,20 @@ async def get_add_control(
         for entry in actions.list_add_entries(record, app.manifest, model.records)
         if entry.name != owner_link
     ]
-    if holds_rows_in_a_row(entries):
+    if holds_rows_in_a_row(entries, model.records):
         return
     module = sys.modules[f"{app.package}.manifest"]
     services = registry.service_registry.list_sign_in_services()
     fields = [await get_form_field(module, entry, model.records, services) for entry in entries]
+    operation = actions.get_record_operation("add", record)
+    account = await Account.get_current(db_session())
+    forms[operation] = add_options(app, record, entries, account)
+    if owner:
+        forms[operation].owner = owner.get_title(ZoneInfo(Account.get_local_timezone(account)))
     return ui.Action(
         label=record.action_label("Add"),
-        operation=actions.get_record_operation("add", record),
+        icon="plus",
+        operation=operation,
         fields=fields,
         arguments={owner_link: owner.read_value(owner.record.key_field.name)} if owner else {},
     )
@@ -828,8 +836,9 @@ async def get_list_page(
         app.description if is_home else ""
     )
     shown = spec.RecordView(table=view.table) if view else record.get_view(view_kind)
-    add = await get_add_control(app, model)
-    page = {}
+    forms = {}
+    add = await get_add_control(app, model, forms)
+    page = {"forms": forms}
     if shown.table:
         page["list_plural"] = record.get_plural()
     section, refresh = await get_list_section(
@@ -1021,39 +1030,122 @@ def find_owner_link(
         return links[-1]
 
 
-async def get_add_blocks(
-    app: type[App],
-    record: spec.Record,
-) -> list:
-    """The form that adds a row of ``record``, with a field for each value of the body
-    of its add, as ``get_form_field`` says, and under it a link that connects a sign-in
-    for each service that the form asks for."""
-    module = sys.modules[f"{app.package}.manifest"]
+def needs_page(entries, records) -> bool:
+    return len(entries) > 10 or any(
+        entry.declaration.type == "markdown"
+        or entry.declaration.fields
+        or entry.declaration.many
+        and entry.declaration.type in records
+        for entry in entries
+    )
+
+
+def input_options(declaration, records, app, account) -> schemas.InputOptions:
+    kind = declaration.type
+    result = schemas.InputOptions(
+        many=declaration.many,
+        max_length=declaration.max_length,
+        max_items=declaration.max_items,
+        minimum=declaration.minimum,
+        maximum=declaration.maximum,
+    )
+    if declaration.choices and kind != "agent":
+        result.type = "choice"
+    elif kind in records:
+        linked = records[kind]
+        if declaration.many:
+            result.row_label = linked.get_label()
+        else:
+            result.empty = f"No {linked.get_plural()} yet."
+            if (
+                kind in app.manifest.subjects
+                and not linked.saves
+                and kind in app.manifest.navigation_record_names
+            ):
+                page = get_pages_by_path(app.page_routes.all()).get(
+                    f"/{models.snake_name(linked.name)}/add"
+                )
+                result.add = ui.Link(
+                    linked.action_label("Add"),
+                    page=page.name if page else get_list_link(app, linked).page,
+                    arguments={} if page else {"edit": actions.get_record_operation("add", linked)},
+                    icon="plus",
+                )
+    elif service := registry.service_registry.list_sign_in_services().get(kind):
+        result.type = "account"
+        result.service = service.title
+        if app:
+            result.connect = getattr(app, kind).connect_url
+    elif service := registry.service_registry.list_granted_account_services().get(kind):
+        result.type = "account"
+        result.service = service.title
+        result.install = True
+        if account and account.is_admin:
+            result.connect = "/settings/connections"
+    else:
+        result.type = kind
+    result.columns = {
+        field.name: input_options(field, records, app, account)
+        for field in row_columns(declaration, records)
+    }
+    return result
+
+
+def form_options(entries, records, app, account) -> dict[str, schemas.InputOptions]:
+    return {
+        entry.name: input_options(entry.declaration, records, app, account) for entry in entries
+    }
+
+
+def list_form_previews(record, entries) -> list[dict]:
+    """The preview of each field of the add form that has one. A field that the form
+    does not ask for gives no preview."""
+    asked = {entry.name for entry in entries}
+    return [
+        {"service": field.type, "field": field.name, "inputs": field.preview}
+        for field in record.fields
+        if field.preview and field.name in asked
+    ]
+
+
+def add_options(app, record, entries, account) -> schemas.FormOptions:
     records = {each.name: each for each in app.manifest.records}
-    entries = actions.list_add_entries(record, app.manifest, records)
+    labels = [
+        f"“{flow.get_label()}”"
+        for flow in app.manifest.workflows
+        if flow.record == record.name
+        and flow.runs.on_record_add
+        and any(step.ask for step in flow.steps)
+    ]
+    return schemas.FormOptions(
+        kind="add",
+        title=f"Add {record.get_singular()}",
+        singular=record.get_singular(),
+        description=record.description or "",
+        after=f"Adding it also starts {' and '.join(labels)}." if labels else "",
+        inputs=form_options(entries, records, app, account),
+        page=needs_page(entries, records) or bool(list_form_previews(record, entries)),
+    )
+
+
+async def get_add_page(app, record, records, entries) -> ui.Page:
+    module = sys.modules[f"{app.package}.manifest"]
     services = registry.service_registry.list_sign_in_services()
     fields = [await get_form_field(module, entry, records, services) for entry in entries]
+    operation = actions.get_record_operation("add", record)
+    link = get_list_link(app, record)
     action = ui.Action(
-        label=record.action_label("Add"),
-        operation=actions.get_record_operation("add", record),
-        tone="primary",
-        link=get_list_link(app, record),
+        label=record.action_label("Add"), operation=operation, tone="primary", link=link
     )
-    form = ui.Form(layout="inplace", fields=fields, action=action)
-    return [form, *list_sign_in_links(app, entries, services)]
-
-
-def list_sign_in_links(app: type[App], entries: list[BodyEntry], services: dict) -> list[ui.Link]:
-    """One sign-in link for each type in ``entries`` that names a service in ``services``."""
-    signs_in = {
-        entry.declaration.type: services[entry.declaration.type]
-        for entry in entries
-        if entry.declaration.type in services
-    }
-    return [
-        ui.Link(f"Connect {service.title}", url=getattr(app, service.slug).connect_url)
-        for service in signs_in.values()
-    ]
+    account = await Account.get_current(db_session())
+    return schemas.AddPage(
+        f"Add {record.get_singular()}",
+        description=record.description or "",
+        parents=[link],
+        blocks=[ui.Form(layout="inplace", fields=fields, action=action)],
+        forms={operation: add_options(app, record, entries, account)},
+        previews=list_form_previews(record, entries),
+    )
 
 
 async def get_form_field(
@@ -1097,7 +1189,7 @@ async def get_form_field(
         for index, text in enumerate(help_lines)
         if text and (not index or not all(n in help_lines[0] for n in re.findall(r"[-\d,]+", text)))
     )
-    if declaration.fields:
+    if row_columns(declaration, records):
         return await get_rows_field(module, entry, records, services, shared)
     if declaration.type in services:
         return await get_sign_in_field(services[declaration.type], shared, default or "")
@@ -1111,8 +1203,6 @@ async def get_form_field(
             if totals[option.label] > 1:
                 seen[option.label] += 1
                 option.label += f" · {seen[option.label]}"
-        if not options:
-            shared["help_text"] = f"Install {service.title} in Settings → Connections."
         if declaration.many:
             return ui.MultiSelectField(**shared, options=options, value=default or [])
         return ui.SelectField(**shared, options=options, value=default or "")
@@ -1144,32 +1234,37 @@ async def get_form_field(
             return ui.MultiSelectField(**shared, options=options, value=default or [])
         return ui.SelectField(**shared, options=options, value=default or "")
     if declaration.many:
-        if "line" not in shared["help_text"].lower():
-            shared["help_text"] = (shared["help_text"] + " One on each line.").strip()
-        # ast-grep-ignore: rule-2 -- Zero, False and empty text each occupy a line.
-        values = "\n".join(str(each) for each in default or [] if each is not None)
+        values = "\n".join(
+            ("Yes" if each else "No") if declaration.type == "boolean" else str(each)
+            for each in default or []
+            # ast-grep-ignore: rule-2 -- Zero and False each occupy a line.
+            if each is not None
+        )
         return ui.TextAreaField(**shared, is_list=True, value=values)
     if declaration.type in records:
-        # The check refuses a link to a row that holds a sign-in, so each row is for all.
-        linked = getattr(module, declaration.type).__table__
-        key = records[declaration.type].key_field.name
-        title_column = null()
-        if title_field := records[declaration.type].title_field:
-            title_column = linked.c[title_field.name]
-        rows = await db_session().execute(
-            select(linked.c[key], title_column).order_by(linked.c[key])
+        model = getattr(module, declaration.type)
+        session = db_session()
+        account = await Account.get_current(session)
+        visible = model.get_visible_rows(account)
+        rows = (await session.scalars(select(aliased(model, visible)).order_by(visible.c.id))).all()
+        zone = ZoneInfo(Account.get_local_timezone(account))
+        titles = {row.id: row.get_title(zone) for row in rows}
+        totals = Counter(titles.values())
+        repeated = [row for row in rows if totals[titles[row.id]] > 1]
+        record = model.record
+        values = (
+            await model.get_row_values(session, repeated, account, record.counted_fields)
+            if repeated
+            else {}
         )
-        record = records[declaration.type]
         options = []
-        for key, title in rows:
-            text = title or (record.missing_title() if record.title_field else str(key))
-            options.append(
-                ui.Option(text, value=str(key), link=link if str(key) == default else None)
-            )
-        totals = Counter(option.label for option in options)
-        for option in options:
-            if totals[option.label] > 1:
-                option.label += f" · {option.value}"
+        for row in rows:
+            text = titles[row.id]
+            key = str(row.read_value(record.key_field.name))
+            if totals[text] > 1:
+                line = await get_title_line(row, values[row.id], account)
+                text += f" · {line or key}"
+            options.append(ui.Option(text, value=key, link=link if key == default else None))
         options.sort(key=lambda option: option.label.casefold())
         return ui.SelectField(**shared, options=options, value=default or "")
     match declaration.type:
@@ -1190,6 +1285,16 @@ async def get_form_field(
         case "repository":
             return ui.TextField(**shared, placeholder="owner/name", value=default or "")
     return ui.TextField(**shared, value=default or "")
+
+
+def row_columns(declaration, records):
+    if declaration.many and declaration.type in records:
+        return [
+            field
+            for field in records[declaration.type].stored_fields
+            if field.type not in ("guest", "approval")
+        ]
+    return declaration.fields
 
 
 async def get_rows_field(
@@ -1214,7 +1319,7 @@ async def get_rows_field(
             records,
             services,
         )
-        for field in declaration.fields
+        for field in row_columns(declaration, records)
     ]
     rows = entry.default if declaration.many else [entry.default]
     return ui.RowsField(
@@ -1226,10 +1331,14 @@ async def get_rows_field(
     )
 
 
-def holds_rows_in_a_row(entries: list[BodyEntry]) -> bool:
+def holds_rows_in_a_row(entries: list[BodyEntry], records: dict) -> bool:
     """Whether a value of ``entries`` holds a field with ``fields`` of its own. A form
     cannot give rows inside a row."""
-    return any(field.fields for entry in entries for field in entry.declaration.fields)
+    return any(
+        row_columns(field, records)
+        for entry in entries
+        for field in row_columns(entry.declaration, records)
+    )
 
 
 def list_form_starts(
@@ -1240,7 +1349,7 @@ def list_form_starts(
     starts = []
     for workflow in workflows:
         entries = actions.list_start_entries(workflow, records)
-        if not holds_rows_in_a_row(entries):
+        if not holds_rows_in_a_row(entries, records):
             starts.append((workflow, entries))
     return starts
 
@@ -1257,11 +1366,6 @@ async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField
         if connection.login
     ]
     options.sort(key=lambda option: option.label.casefold())
-    if not options:
-        shared = {
-            **shared,
-            "help_text": f"{service.title} is not connected.",
-        }
     return ui.SelectField(**shared, options=options, value=value)
 
 
@@ -2250,32 +2354,17 @@ def discover(app: type[App]) -> list[ModuleType]:
 
     def declare_list(record: spec.Record) -> PageRoute:
         name = models.snake_name(record.name)
-        title = f"Add {record.get_singular()}"
-        entries = actions.list_add_entries(record, manifest, records)
-        asked = {entry.name for entry in entries}
-        previews = [
-            {"service": field.type, "field": field.name, "inputs": field.preview}
-            for field in record.fields
-            if field.preview and field.name in asked
-        ]
 
         async def read_add() -> ui.Page:
-            link = get_list_link(app, record)
-            return schemas.AddPage(
-                title,
-                parents=[link],
-                controls=[ui.Link("Cancel", page=link.page)],
-                blocks=await get_add_blocks(app, record),
-                previews=previews,
-            )
+            return await get_add_page(app, record, records, entries)
 
         listing = declare_page(
             f"/{name}", f"list:{name}", record.get_list_label(), make_list_page(record)
         )
         if record.name in manifest.subjects and not record.saves:
-            # The drawing of each account needs the room of a page beside the form.
-            dialog = entries and not previews and all(entry.has_short_input for entry in entries)
-            if not dialog and not holds_rows_in_a_row(entries):
+            entries = actions.list_add_entries(record, manifest, records)
+            page = needs_page(entries, records) or bool(list_form_previews(record, entries))
+            if entries and page and not holds_rows_in_a_row(entries, records):
                 declare_page(f"/{name}/add", f"add:{name}", record.action_label("Add"), read_add)
         return listing
 
@@ -2872,9 +2961,9 @@ def header_controls(
     return [ui.Menu("More", others), main]
 
 
-def get_remove_action(app: type[App], row, head: dict, work: SubjectStatus) -> ui.Action:
+async def get_remove_action(app: type[App], row, head: dict, account) -> ui.Action:
     record = row.record
-    warnings = [f"Remove {head['title']}?"]
+    warnings = []
     lists = [
         (row.records[field.type], count)
         for field in record.fields
@@ -2885,8 +2974,20 @@ def get_remove_action(app: type[App], row, head: dict, work: SubjectStatus) -> u
         counts = " and ".join(listed.get_count(count) for listed, count in lists)
         verb = "is" if sum(count for _, count in lists) == 1 else "are"
         warnings.append(f"Its {counts} {verb} removed too.")
-    if work.label and work.state in (RunState.PARKED, RunState.SCHEDULED, RunState.RUNNING):
-        warnings.append(f"“{work.label}” stops.")
+    kinds = [workflow.kind for workflow in app.workflows.all() if workflow.subject is type(row)]
+    if kinds:
+        runs = Run.get_open_subjects(
+            workflows=kinds, states=ACTIVE_STATES, account=account
+        ).subquery()
+        active = await db_session().scalars(
+            select(runs.c.kind)
+            .where(runs.c.subject_type == row.subject_type, runs.c.subject_id == str(row.id))
+            .order_by(runs.c.created_at.desc(), runs.c.run_id.desc())
+        )
+        labels = [f"“{app.workflows.get(kind).get_label()}”" for kind in active]
+        if labels:
+            verb = "stops" if len(labels) == 1 else "stop"
+            warnings.append(f"{' and '.join(labels)} {verb}.")
     warnings.append("You cannot undo this.")
     destination = ui.Link(url=f"/{app.name}")
     if manifest_list := head["parents"]:
@@ -2896,7 +2997,7 @@ def get_remove_action(app: type[App], row, head: dict, work: SubjectStatus) -> u
         operation=actions.get_record_operation("remove", record),
         arguments={"row_id": str(row.id)},
         tone="danger",
-        confirm=" ".join(warnings),
+        confirm="\n".join(warnings),
         link=destination,
     )
 
@@ -2949,7 +3050,7 @@ async def get_record_page(
         edit = ui.Link(
             record.action_label("Edit"), page=row.subject_type, arguments={**arguments, "edit": "1"}
         )
-    removes = [get_remove_action(app, row, head, work)] if overview and work else []
+    removes = [await get_remove_action(app, row, head, account)] if overview and work else []
     boxes = []
     shown = set()
     if source := row.title_source():
@@ -2959,6 +3060,7 @@ async def get_record_page(
     if is_picture(image := (await model.get_pictures(session, [row])).get(row.id)):
         head["image"] = ui.FileSummary.model_validate(image)
 
+    in_header = shown.copy()
     question_count = 0
     full_width_question = False
     if work and work.gate:
@@ -3018,9 +3120,12 @@ async def get_record_page(
             label = f"Open on {address.host.removeprefix('www.')}"
             if match := re.fullmatch(r"\s*{{\s*record\.(\w+)\s*}}\s*", record.url):
                 shown.add(match[1])
+                in_header.add(match[1])
                 label = text.removeprefix("https://").removeprefix("www.")
             head["external"] = ui.Link(label, url=text)
 
+    if head["description"]:
+        in_header.update(description_names)
     line_count = 0
     approvals = {}
     if manifest.has_activity(record):
@@ -3078,7 +3183,13 @@ async def get_record_page(
         )
     ]
     form_starts = list_form_starts(starts, records)
-    buttons = await list_start_actions(module, form_starts, records, services, row)
+    forms = {}
+    head["forms"] = forms
+    if removes:
+        forms[removes[0].operation] = schemas.FormOptions(
+            kind="remove", title=f"Remove {head['title']}?"
+        )
+    buttons = await list_start_actions(module, form_starts, records, services, forms, row)
     disabled = {}
     for workflow, inputs in form_starts:
         operation = actions.get_start_operation(workflow)
@@ -3094,14 +3205,26 @@ async def get_record_page(
             )
             for path in missing:
                 first = path.partition(".")[0]
-                if first in fields and not any(first == entry.name for entry in inputs):
-                    disabled[operation] = (
-                        f"Needs the {spec.in_sentence(fields[first].get_label(record.name))}."
+                if first not in fields or any(first == entry.name for entry in inputs):
+                    continue
+                owner = record
+                for part in path.split("."):
+                    field = owner.fields_by_name[part]
+                    label = spec.in_sentence(field.get_label(owner.name))
+                    needed = f"the {label} of the {owner.get_singular()}"
+                    owner = records.get(field.type)
+                if inputs:
+                    form = forms[operation]
+                    form.need = f"“{workflow.get_label()}” needs {needed}."
+                    form.edit = await actions.needed_edit(
+                        session, module, records, row, {}, {}, path
                     )
-                    break
+                else:
+                    disabled[operation] = f"Needs {needed}."
+                break
     head["disabled_starts"] = disabled
     for workflow in starts:
-        if holds_rows_in_a_row(actions.list_start_entries(workflow, records)):
+        if holds_rows_in_a_row(actions.list_start_entries(workflow, records), records):
             boxes.append(
                 ui.Callout(
                     f"Start “{workflow.get_label()}” from Chat",
@@ -3131,11 +3254,13 @@ async def get_record_page(
         and m.field not in shown
     ]
     metrics = []
+    edit_metrics = {}
     if metric_names:
         holder = record.model_copy(
             update={"metrics": [entry for entry in record.metrics if entry.field in metric_names]}
         )
         figures = await get_metrics(holder, cells, record=values)
+        edit_metrics = dict(zip(metric_names, figures.metrics, strict=True))
         if not (work and work.gate and not work.waiting_for) or list_field or activity:
             metrics.append(figures)
             shown.update(metric_names)
@@ -3157,7 +3282,7 @@ async def get_record_page(
         if listed.record.name in manifest.subjects and (
             link := find_owner_link(listed.record, record, manifest, records)
         ):
-            add = await get_add_control(app, listed, owner=row, owner_link=link)
+            add = await get_add_control(app, listed, forms, owner=row, owner_link=link)
         if count and (switch := get_view_switch(listed.record, view)):
             head["filters"] = [switch]
         if view.table:
@@ -3220,7 +3345,11 @@ async def get_record_page(
     ]
     inputs = await list_edit_fields(module, entries, records, services, lookups, row)
     edits = dict(zip([entry.name for entry in entries], inputs, strict=True))
-    form_fields = []
+    edit_facts = []
+    edit_texts = []
+    edit_files = []
+    edit_missing = []
+    edit_lists = []
     if inputs and (
         not record.naming_field
         or record.title_field
@@ -3272,11 +3401,22 @@ async def get_record_page(
         name = field.name
         label = field.get_label(record.name)
         if field in lists:
+            tab = f"{row.subject_type}.{name}"
+            count = head["tab_counts"][tab]
+            metric = edit_metrics.pop(name, None)
+            edit_lists.append(
+                ui.Fact(
+                    label,
+                    ui.TextValue(
+                        records[field.type].get_count(count),
+                        link=ui.Link(page=tab, arguments=arguments),
+                        description=metric.description if metric else "",
+                    ),
+                )
+            )
             if field == selected and not wide:
                 main.extend(listing)
             continue
-        if name in edits:
-            form_fields.append(edits[name])
         if field.is_hidden and name not in metric_names:
             continue
         cell = cells[name]
@@ -3319,24 +3459,40 @@ async def get_record_page(
                     )
         elif not (field.key or field.title or field.is_status or field.type == "boolean"):
             has_values |= row.read_value(name) not in (None, "", [])
-        if name in shown or name in drawn:
+        read = name not in shown and name not in drawn
+        aside = edits and name not in edits and name not in in_header and name not in edit_metrics
+        if not read and not aside:
             continue
         if not cell.to_text().strip():
-            missing.append(label)
+            if read:
+                missing.append(label)
+            if aside:
+                edit_missing.append(label)
             continue
         if field.is_status:
             continue
         if field.type == "file":
             file = row.read_value(name)
             if file.id in lookups[name]:
-                files.append(ui.Section(title=label, blocks=[ui.Text(constants.FILE_GONE)]))
-            elif (
-                not field.is_image
-                and (is_picture(file) or file.content_type == "video/mp4")
+                gone = ui.Section(title=label, blocks=[ui.Text(constants.FILE_GONE)])
+                if read:
+                    files.append(gone)
+                if aside:
+                    edit_files.append(gone)
+                continue
+            media = is_picture(file) or file.content_type == "video/mp4"
+            if media:
+                preview = get_file_block(ui.FileSummary.model_validate(file))
+                picture = ui.Section(title=label, blocks=[preview, ui.Files(files=[file])])
+            if aside:
+                edit_files.append(picture if media else ui.Files(title=label, files=[file]))
+            if not read:
+                continue
+            if (
+                media
+                and not field.is_image
                 and not any(name in drawing["values"] for drawing in head.get("drawings", []))
             ):
-                media = get_file_block(ui.FileSummary.model_validate(file))
-                picture = ui.Section(title=label, blocks=[media, ui.Files(files=[file])])
                 if previous_picture and main[-1] is previous_picture:
                     main[-1] = ui.Columns([previous_picture, picture])
                     previous_picture = None
@@ -3353,22 +3509,54 @@ async def get_record_page(
                 len(text) > 120 or len(text.splitlines()) > 4 for text in texts
             ):
                 block = ui.Markdown if field.type == "markdown" else ui.Text
-                main.append(ui.Section(title=label, blocks=[block(text) for text in texts]))
+                section = ui.Section(title=label, blocks=[block(text) for text in texts])
+                if read:
+                    main.append(section)
+                if aside:
+                    edit_texts.append(section)
                 continue
         fact = ui.Fact(label, cell)
-        facts.append(fact)
-        if name not in edits:
-            form_fields.append(fact)
+        if read:
+            facts.append(fact)
+        if aside:
+            edit_facts.append(fact)
     if edits:
+        operation = actions.get_record_operation("edit", record)
+        forms[operation] = schemas.FormOptions(
+            kind="edit", inputs=form_options(entries, records, app, account)
+        )
+        for entry in entries:
+            if (
+                entry.declaration.type == "file"
+                and (file := row.read_value(entry.name))
+                and file.id in lookups[entry.name]
+            ):
+                forms[operation].inputs[entry.name].gone = True
+        for name, control in edits.items():
+            if metric := edit_metrics.pop(name, None):
+                control.help_text = f"{control.help_text} {metric.description}".strip()
+        edit_facts.extend(edit_lists)
+        aside = [ui.Metrics(list(edit_metrics.values()))] if edit_metrics else []
+        if edit_facts:
+            aside.append(ui.Facts(edit_facts))
+        aside.extend([*edit_texts, *edit_files])
+        if edit_missing:
+            aside.append(ui.Facts([], missing=edit_missing))
+        head["edit_aside"] = aside
+        edit_boxes = boxes.copy()
+        if work and work.gate and not work.waiting_for:
+            item = question_item(run, row, image, zone, short=question_count <= 3)
+            edit_boxes[0] = ui.List([item])
+        head["edit_boxes"] = edit_boxes
+        primary = question_count != 1
         head["edit_form"] = ui.Form(
             layout="inplace",
-            title="Details",
-            fields=form_fields,
+            fields=inputs,
             action=ui.Action(
                 label="Save changes",
-                operation=actions.get_record_operation("edit", record),
+                operation=operation,
                 arguments=arguments,
-                tone="primary",
+                tone="primary" if primary else "default",
             ),
         )
     start_box = False
@@ -3425,7 +3613,7 @@ async def get_record_page(
             controls.append(
                 ui.Link(f"Show all {line_count}", page=head["activity_tab"], arguments=arguments)
             )
-        lines = [ui.SubjectActivity(row, limit=5 if line_count > 10 else 10)] if line_count else []
+        lines = [ui.SubjectActivity(row)] if line_count else []
         history = [ui.Section(name="history", title="Activity", controls=controls, blocks=lines)]
         if work and work.state == RunState.FINISHED:
             head["cost"] = await AgentCall.get_cost_for_run(session, work.run)
@@ -3496,9 +3684,32 @@ async def list_edit_fields(
     page of that row, when it has one."""
     fields = []
     for entry in entries:
-        value = row.read_value(entry.name)
+        listed = entry.declaration.many and entry.declaration.type in records
+        value = None if listed else row.read_value(entry.name)
         link = None
-        if entry.declaration.type in services:
+        if listed:
+            children = row.get_model(entry.declaration.type)
+            session = db_session()
+            account = await Account.get_current(session)
+            visible = children.get_visible_rows(account, row)
+            children_rows = (
+                await session.scalars(select(aliased(children, visible)).order_by(visible.c.id))
+            ).all()
+            columns = row_columns(entry.declaration, records)
+            nested = [
+                BodyEntry(
+                    column.name, column, column.get_label(), column.help, column.is_required, None
+                )
+                for column in columns
+            ]
+            related = await get_lookups(
+                children, [column.name for column in columns], children_rows, account
+            )
+            value = []
+            for child in children_rows:
+                cells = await list_edit_fields(module, nested, records, services, related, child)
+                value.append({cell.name: cell.value for cell in cells})
+        elif entry.declaration.type in services:
             # The column holds the id of the sign-in, and the body takes its name.
             value = row.key
         elif entry.declaration.type in records:
@@ -3513,7 +3724,9 @@ async def list_edit_fields(
             value = pydantic_core.to_jsonable_python(value)
         elif value and value.id in lookups[entry.name]:
             value = None
-        starting = dataclasses.replace(entry, default=value)
+        starting = dataclasses.replace(
+            entry, default=entry.default if value in (None, "", []) else value
+        )
         fields.append(await get_form_field(module, starting, records, services, link))
     return fields
 
@@ -3523,6 +3736,7 @@ async def list_start_actions(
     form_starts: list[tuple[spec.AppWorkflow, list[BodyEntry]]],
     records: dict,
     services: dict,
+    forms: dict,
     row=None,
 ) -> list[ui.Action]:
     """One action for each workflow of ``form_starts``, which ``list_form_starts``
@@ -3532,26 +3746,64 @@ async def list_start_actions(
     Each input has a field, as ``get_form_field`` says. An input named like a
     field takes the value of the row when the form leaves it empty. ``services`` gives
     each sign-in service by its slug."""
-    field_names = set()
-    arguments = {}
-    if row:
-        field_names = {field.name for field in row.record.fields}
-        arguments = {"row_id": str(row.id)}
+    app = registry.get_app_by_module(module.__name__)
+    account = await Account.get_current(db_session())
+    arguments = {"row_id": str(row.id)} if row else {}
     starts = []
     for workflow, entries in form_starts:
+        operation = actions.get_start_operation(workflow)
+        options = form_options(entries, records, app, account)
+        stored = []
+        for entry, declared in zip(entries, workflow.inputs, strict=True):
+            if row and entry.name in row.record.fields_by_name:
+                options[entry.name].from_row = True
+                stored.append(dataclasses.replace(entry, default=declared.default))
+        lookups = (
+            await get_lookups(type(row), [entry.name for entry in stored], [row], account)
+            if stored
+            else {}
+        )
+        values = await list_edit_fields(module, stored, records, services, lookups, row)
+        by_name = {field.name: field for field in values}
         fields = []
         for entry in entries:
-            if entry.name in field_names:
-                kept = "Leave it empty to keep the value of this row."
-                entry = dataclasses.replace(entry, help=kept)
-            fields.append(await get_form_field(module, entry, records, services))
+            field = by_name.get(entry.name) or await get_form_field(
+                module, entry, records, services
+            )
+            if entry.name in workflow.needs and field.field != "checkbox":
+                field.is_required = True
+            fields.append(field)
         label = workflow.get_label()
-        if len(form_starts) == 1:
-            label = workflow.get_start_label()
+        ask = next((step for step in workflow.steps if step.ask), None)
+        after = ""
+        if ask:
+            definitions = {
+                field.name: field
+                for field in app.workflows.get(f"{app.name}.{workflow.name}").givers
+            }
+            if row:
+                definitions.update(row.record.fields_by_name)
+            labels = joined_labels(
+                [
+                    definitions[name].get_label() if name in definitions else spec.make_label(name)
+                    for name in ask.ask
+                ]
+            )
+            verb = "to approve" if ask.approves else "about"
+            after = f"You will be asked {verb} the {labels} before it finishes."
+        forms[operation] = schemas.FormOptions(
+            kind="start",
+            title=label,
+            description=workflow.description or "",
+            owner=row.get_title(ZoneInfo(Account.get_local_timezone(account))) if row else "",
+            after=after,
+            inputs=options,
+            page=needs_page(entries, records),
+        )
         starts.append(
             ui.Action(
-                label=label,
-                operation=actions.get_start_operation(workflow),
+                label=workflow.get_start_label() if len(form_starts) == 1 else label,
+                operation=operation,
                 arguments=arguments,
                 fields=fields,
             )

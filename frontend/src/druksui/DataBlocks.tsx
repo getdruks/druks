@@ -547,11 +547,11 @@ export function ImageGallery({ title, images }: { title: string; images: ImageBl
 }
 
 export function Metrics({ title, metrics }: { title: string; metrics: Metric[] }) {
-  const { snapshot } = useContext(PagesContext)
+  const { snapshot, cancelHref } = useContext(PagesContext)
   if (!metrics.length) return null
-  if (snapshot?.overview && title) return (
+  if (snapshot?.overview && title || snapshot?.editForm && cancelHref) return (
     <section className="dui-section">
-      <h2 className="dui-section-title">{title}</h2>
+      {title && <h2 className="dui-section-title">{title}</h2>}
       <dl className="dui-fact-list">
         {metrics.map((metric) => (
           <FactEntry key={metric.label} label={metric.label} text="">
@@ -1006,11 +1006,12 @@ function RowName({ cell }: { cell: TextValue }) {
 }
 
 function RowButton({ cell }: { cell: TextValue }) {
-  const { snapshot } = useContext(PagesContext)
+  const { snapshot, cancelHref } = useContext(PagesContext)
   if (cell.work?.run && cell.button === 'Try again') {
     return <RetryWorkflow run={cell.work.run} label="Try again" primary={false} />
   }
   if (!cell.button || !cell.link || cell.question) return null
+  if (cancelHref && cell.button === 'Open') return <LinkControl link={cell.link} label={cell.button} />
   const primary = cell.button !== 'Open' && (cell.primary || snapshot?.questionCount === 1)
   return <LinkControl link={cell.link} label={cell.button} className={`druks-button druks-button--compact${primary ? ' druks-button--primary' : ''}`} />
 }

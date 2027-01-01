@@ -20,6 +20,6 @@ For services with previews, put `preview` on the account field. Map each preview
   preview: {text: [caption, text], file: [image]}
 ```
 
-The add form shows a tab per selected account. Include the account field in `ask` to show the same tabs during review. If the reviewer can change the caption, select **Edit the text**.
+The add form shows one preview for each service, under the names of the selected accounts. Include the account field in `ask` to show the same previews during review. If the reviewer can change the caption, select **Edit the text**.
 
 **Use the same values in the publishing step.** The preview reads the fields you name here. It cannot show changes made inside that step. See [Publish a post after approval](/recipes/meta-publish).

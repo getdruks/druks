@@ -709,9 +709,9 @@ function AgentEditor({ agent, duplicate, account, accounts, collections, service
       </form>
       <AgentPreview agent={agent} draft={draft} account={account} previewAgentId={preview.agentId} previewStored={preview.stored} disabled={saving} onPendingChange={setPreviewPending} onPreviewAgentId={storePreview} billing={billingQuery.data} billingError={billingQuery.error?.message ?? ''} />
       </div>
-      <dialog ref={replaceDialog} className="druks-dialog agents-dialog agents-dialog--small" role="alertdialog" aria-labelledby="replace-draft-title">
-        <div className="agents-dialog-body"><p id="replace-draft-title">Replace your edits with a new draft?</p></div>
-        <footer className="agents-dialog-foot"><Button autoFocus onClick={() => replaceDialog.current!.close()}>Keep my changes</Button><Button variant="primary" onClick={() => { replaceDialog.current!.close(); void fillForm() }}>Replace</Button></footer>
+      <dialog ref={replaceDialog} className="dui-dialog" data-small role="alertdialog" aria-labelledby="replace-draft-title">
+        <div className="dui-dialog-body"><p id="replace-draft-title">Replace your edits with a new draft?</p></div>
+        <footer className="dui-form-submit"><Button autoFocus onClick={() => replaceDialog.current!.close()}>Keep my changes</Button><Button variant="primary" onClick={() => { replaceDialog.current!.close(); void fillForm() }}>Replace</Button></footer>
       </dialog>
       {deleting && agent && <AgentDeleteDialog agent={agent} account={account} onClose={() => setDeleting(false)} onDeleted={() => navigate('/agents')} />}
       {channel && (
@@ -950,12 +950,12 @@ function ServicesDialog({ services, chosen, name, onChange, onClose }: {
     finish()
   }
   return (
-    <dialog ref={dialog} className="druks-dialog agents-dialog" aria-labelledby="services-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
-      <header className="agents-dialog-head">
-        <div><h2 id="services-title">Add services</h2><p>{name} reaches only the services that you choose.</p></div>
+    <dialog ref={dialog} className="dui-dialog" aria-labelledby="services-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
+      <header className="dui-dialog-head">
+        <div><h2 className="dui-dialog-title" id="services-title">Add services</h2><p>{name} reaches only the services that you choose.</p></div>
         <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={cancel}><X size={16} aria-hidden="true" /></Button>
       </header>
-      <div className="agents-dialog-body">
+      <div className="dui-dialog-body">
         {services.map((service) => (
           <label className="agents-pick" key={service.name}>
             <input
@@ -969,7 +969,7 @@ function ServicesDialog({ services, chosen, name, onChange, onClose }: {
         ))}
         {services.length === 0 && <p role="status">No service has a sign-in, and no MCP server is enabled.</p>}
       </div>
-      <footer className="agents-dialog-foot">
+      <footer className="dui-form-submit">
         <span>{chosen.length} chosen</span>
         <div><Button onClick={cancel}>Cancel</Button><Button variant="primary" onClick={finish}>Done</Button></div>
       </footer>
@@ -1017,12 +1017,12 @@ function SkillsDialog({ collections, chosen, name, onChange, onClose }: {
     finish()
   }
   return (
-    <dialog ref={dialog} className="druks-dialog agents-dialog" aria-labelledby="skills-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
-      <header className="agents-dialog-head">
-        <div><h2 id="skills-title">Add skills</h2><p>{name} loads a skill only when a task needs it.</p></div>
+    <dialog ref={dialog} className="dui-dialog" aria-labelledby="skills-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
+      <header className="dui-dialog-head">
+        <div><h2 className="dui-dialog-title" id="skills-title">Add skills</h2><p>{name} loads a skill only when a task needs it.</p></div>
         <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={cancel}><X size={16} aria-hidden="true" /></Button>
       </header>
-      <div className="agents-dialog-body">
+      <div className="dui-dialog-body">
         <label className="druks-field druks-field--compact">
           <Search size={16} aria-hidden="true" />
           <input ref={searchInput} autoFocus type="search" aria-label="Search skills" placeholder={`Search ${skills.length} skills`} value={search} onChange={(event) => setSearch(event.target.value)} />
@@ -1049,7 +1049,7 @@ function SkillsDialog({ collections, chosen, name, onChange, onClose }: {
         ))}
         {!visible.some((group) => group.skills.length) && <p role="status">No skills match this search.</p>}
       </div>
-      <footer className="agents-dialog-foot">
+      <footer className="dui-form-submit">
         <span>{chosen.length} chosen</span>
         <div><Button onClick={cancel}>Cancel</Button><Button variant="primary" onClick={finish}>Done</Button></div>
       </footer>
