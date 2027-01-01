@@ -481,8 +481,10 @@ async def list_results(manifest: spec.Workflow, runs: list[schemas.WorkflowRun])
 async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
     """The text answers of the steps of a run of ``workflow``, a workflow of a manifest file,
     by name, as ``spec.list_text_answers`` names them. After a request for changes, a text
-    that the new answer of its step leaves out is none of them."""
+    that the new answer of its step leaves out is none of them. A text that fills a hidden
+    field of the record is none of them either."""
     names = workflow.text_answers
+    record = workflow.records.get(workflow.manifest.record)
     answers = {}
     if names:
         writes = {
@@ -496,6 +498,8 @@ async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
                 # A write of a ``remove`` step or of an older run holds no ``left_out``.
                 left_out = checkpoint["output"].get("left_out", [])
                 answers |= dict.fromkeys(left_out) | checkpoint["output"]["answer"]
+    if record:
+        answers = record.drop_hidden_fields(answers, workflow.records)
     return {name: answers[name] for name in names if answers.get(name)}
 
 
@@ -611,7 +615,9 @@ async def list_steps(
     the second in which the next step starts goes to that step. After a request for changes,
     a call that a step made before the run does it again is none of its calls. A run that a
     step started gives its id and its state only when ``account`` can see it. The item of
-    ``forEach`` is a value of ``run``, so it stays."""
+    ``forEach`` is a value of ``run``, so it stays. No step shows what it gave to a hidden
+    field of the record."""
+    record = workflow.records.get(workflow.manifest.record)
     prefix = f"{workflow.kind}.step."
     checkpoints = await DBOS.list_workflow_steps_async(run.id)
     began = read_steps(prefix, workflow.manifest.steps, checkpoints)
@@ -648,9 +654,13 @@ async def list_steps(
         shown = {}
         if facts:
             item_name = next(iter(step.for_each), None)
+            gave, tries = facts["gave"], facts["tries"]
+            if record:
+                gave = record.drop_hidden_fields(gave, workflow.records)
+                tries = [record.drop_hidden_fields(each, workflow.records) for each in tries]
             shown = {
-                "gave": facts["gave"],
-                "tries": facts["tries"],
+                "gave": gave,
+                "tries": tries,
                 "runs": [
                     schemas.StartedRun(
                         item=given.get(run_id, {}).get(item_name),

@@ -730,6 +730,33 @@ workflows:
 # ``compare_team`` runs after ``score_team`` on the same Squad, and ``report_scans`` runs
 # after the Workflow file ``scan-all-teams``, with no row. ``rate_team`` calls the Workflow
 # file ``rate-a-team``.
+HIDDEN_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: hide_scripts
+records:
+  - name: Place
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: summary, type: markdown}
+      - {name: script, type: markdown, hidden: true}
+      - {name: visits, type: PlaceVisit, many: true}
+  - name: PlaceVisit
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: raw, type: text, hidden: true}
+workflows:
+  - name: read_place
+    record: Place
+    steps:
+      - name: read
+        run: read
+        outputs:
+          - {name: summary, type: markdown}
+          - {name: script, type: markdown}
+          - {name: visits}
+"""
+
 FINISH_APP_FILE = """
 apiVersion: druks/v1
 kind: App
@@ -1815,6 +1842,7 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "watch-contenders.yaml").write_text(SCHEDULE_APP_FILE)
     (data_dir / "manifests" / "sort-inboxes.yaml").write_text(SIGN_IN_SCHEDULE_APP_FILE)
     (data_dir / "manifests" / "follow-teams.yaml").write_text(FINISH_APP_FILE)
+    (data_dir / "manifests" / "hide-scripts.yaml").write_text(HIDDEN_APP_FILE)
     (data_dir / "manifests" / "rate-a-team.yaml").write_text(RATE_WORKFLOW_FILE)
     (data_dir / "manifests" / "survey-a-repo.yaml").write_text(SURVEY_FILE)
     (data_dir / "manifests" / "look-at-a-repo.yaml").write_text(LOOK_FILE)
@@ -2703,6 +2731,22 @@ async def test_the_page_of_a_run_shows_each_step_with_its_state_and_what_it_gave
     assert (publish["name"], publish["state"], publish["gave"]) == ("publish", "skipped", {})
     assert (close["name"], close["state"], close["gave"]) == ("close", "failed", {})
     assert close["error"] == run.failure
+
+
+async def test_the_page_of_a_run_shows_no_value_of_a_hidden_field(runtime, box):
+    visit = {"name": "First", "raw": "raw visit"}
+    answer = {"summary": "A map.", "script": "read()", "visits": [visit]}
+    box.script = AsyncMock(return_value=printing(answer))
+    read = get_workflow("hide_scripts.read_place")
+    place = await add_row(runtime.engine, read.subject, name="Atlas")
+
+    run = await wait_for_the_end(runtime.engine, await read.start(subject=place))
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    [step] = await list_shown_steps(run.id)
+    assert step["gave"] == {"summary": "A map.", "visits": [{"name": "First"}]}
+    assert await list_texts(read, run.id) == {"summary": "A map."}
+    assert await list_rows(runtime.engine, read.subject, "script", id=place.id) == [("read()",)]
 
 
 async def wait_for_phase(run_id, phase):

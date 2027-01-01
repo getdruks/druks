@@ -997,3 +997,100 @@ def test_the_check_refuses_an_invalid_app_view(tmp_path, entry, change, reason):
         check_manifests([path])
 
     assert reason in str(refused.value)
+
+
+SITES = """
+records:
+  - name: Site
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: summary, type: markdown}
+      - {name: script, type: markdown, hidden: true}
+      - {name: source, type: file, hidden: true}
+      - {name: cursor, type: text, hidden: true}
+      - {name: visits, type: Visit, many: true}
+  - name: Visit
+    columns: [name]
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: place, type: text}
+      - {name: raw, type: text, hidden: true}
+navigation: [Site]
+instructions:
+  - name: read_site
+    prompt: Read the site.
+    outputs: [{name: script}]
+workflows:
+  - name: read
+    record: Site
+    steps:
+      - {name: read, instruction: read_site}
+"""
+
+
+async def test_no_page_shows_a_hidden_field(manifests, declared_services, druks_db):
+    records = await load_records(manifests, druks_db, "sites", SITES)
+    source = await store_file("sites", "raw.json", "application/json")
+    site = await add_row(
+        druks_db,
+        records.Site,
+        {
+            "name": "Atlas",
+            "summary": "A map.",
+            "script": "secret-script",
+            "source": source,
+            "cursor": "secret-cursor",
+        },
+    )
+    await add_row(
+        druks_db,
+        records.Visit,
+        {"_site_id": site, "name": "First", "place": "Oslo", "raw": "secret-raw"},
+    )
+
+    async with asgi_client(mount_app_files()) as client:
+        pages = [
+            await client.get(f"/api/sites/pages/{path}")
+            for path in ("site", f"site/{site}", f"site/{site}/visits")
+        ]
+
+    sites, overview, visits = [page.text for page in pages]
+    assert "Atlas" in sites
+    assert "A map." in overview
+    assert "Oslo" in visits
+    for page in (sites, overview, visits):
+        assert "secret" not in page
+        assert "raw.json" not in page
+    # The document of a call shows on the page of its run.
+    assert not get_app("sites").instructions.get("sites.read_site").contract.document
+
+
+async def test_a_list_shows_a_hidden_field_that_its_columns_name(
+    manifests, declared_services, druks_db
+):
+    app_file = SITES.replace("  - name: Site\n", "  - name: Site\n    columns: [name, cursor]\n")
+    records = await load_records(manifests, druks_db, "site_columns", app_file)
+    await add_row(druks_db, records.Site, {"name": "Atlas", "cursor": "page-2"})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/site_columns/pages/site")).json()
+
+    assert "page-2" in str(read_table(page, "site"))
+
+
+@pytest.mark.parametrize(
+    ("entry", "change"),
+    [
+        ("name: name, type: text, key: true", "name: name, type: text, key: true, hidden: true"),
+        ("name: cursor, type: text", "name: cursor, type: text, editable: true"),
+        ("name: cursor, type: text", "name: cursor, type: text, status: true"),
+        ("name: source, type: file", "name: source, type: file, image: true"),
+        ("type: Visit, many: true", "type: Visit, many: true, hidden: true"),
+    ],
+)
+def test_the_check_refuses_to_hide_what_a_page_always_shows(tmp_path, entry, change):
+    path = tmp_path / "desk.yaml"
+    path.write_text(APP_FILE + SITES.replace(entry, change, 1))
+
+    with pytest.raises(ManifestError, match="hidden: Druks always shows a key"):
+        check_manifests([path])

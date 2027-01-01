@@ -526,12 +526,21 @@ def declare_instructions(
     ``value`` is not in the contract, because Druks fills it. A row of an output with
     ``writes`` holds only its key and the fields that ``writes`` names. A call keeps the
     ``markdown`` output of the contract as its document, under the label of the output,
-    or else its name. ``workflows`` and ``records`` are those of the file. Each
-    instruction gets a ``BrowserSession`` that opens each site."""
+    or else its name, unless the output fills a hidden field. ``workflows`` and ``records``
+    are those of the file. Each instruction gets a ``BrowserSession`` that opens each
+    site."""
     named = {instruction.name: instruction for instruction in instructions}
     declarations = {}
     for instruction in instructions:
         browser = instruction.browser or spec.Browser()
+        hidden_names = {
+            field.name
+            for workflow in workflows
+            if workflow.record
+            and any(step.instruction == instruction.name for step in workflow.steps)
+            for field in records[workflow.record].fields
+            if field.is_hidden
+        }
         answers = {}
         document = None
         for output in instruction.outputs:
@@ -544,7 +553,11 @@ def declare_instructions(
                 declaration, records, is_answer=True, writes=output.writes
             )
             answers[output.name] = (python_type | None if output.optional else python_type, ...)
-            if declaration.type == "markdown" and not declaration.many:
+            if (
+                declaration.type == "markdown"
+                and not declaration.many
+                and output.name not in hidden_names
+            ):
                 document = (output.name, output.label or output.name)
         contract = python_types.create_model(f"{instruction.name}_output", answers, ManifestOutput)
         contract.document = document
