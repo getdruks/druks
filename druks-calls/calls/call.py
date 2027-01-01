@@ -27,6 +27,7 @@ from pipecat.services.openai.realtime.events import (
     AudioInput,
     AudioOutput,
     InputAudioTranscription,
+    SemanticTurnDetection,
     SessionProperties,
 )
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
@@ -68,7 +69,9 @@ def get_model(
         # transcribe them.
         transcription = InputAudioTranscription(model=voice["transcription_model"])
         audio = AudioConfiguration(
-            input=AudioInput(transcription=transcription),
+            # OpenAI's default ends a turn after half a second of silence, so a pause
+            # inside a sentence splits it. This one goes by what the caller says.
+            input=AudioInput(transcription=transcription, turn_detection=SemanticTurnDetection()),
             output=AudioOutput(voice=voice.get("voice_name")),
         )
         settings = OpenAIRealtimeLLMService.Settings(
