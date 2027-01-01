@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.api.exceptions import RunNotFound
 from druks.core.utils.time import operator_local_day
@@ -11,9 +12,10 @@ from druks.durable.models import AgentCall, Artifact, Run
 from druks.durable.reads import read_ask, read_slice
 from druks.durable.schemas import AgentCallResponse
 from druks.harnesses.providers import Provider, get_providers
+from druks.manifests import pages
 from druks.mcp.gateway import exceptions, schemas
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
-from druks.notifications.services import validate_in_app_answer
+from druks.notifications.services import check_answerer, validate_in_app_answer
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
@@ -44,11 +46,20 @@ async def get_gate(session: AsyncSession, run_id: str) -> schemas.GateResponse:
         artifact = await session.get(Artifact, ask["artifact_id"])
     else:
         artifact = None
+    waiting_for = None
+    if account_id := current_account_id.get():
+        try:
+            await check_answerer(session, run, account_id)
+        except AnswerNotAllowedError:
+            waiting_for = ask.get("approver") or run.account.username
     return schemas.GateResponse(
+        workflow=run.label,
+        expires_at=run.input_expires_at,
+        waiting_for=waiting_for,
         run=run.id,
         gate=run.input_gate,  # type: ignore[arg-type]
         parked_at=run.input_requested_at,  # type: ignore[arg-type]
-        ask=ask,
+        ask=pages.describe_question(run, ask),
         artifact=await _artifact_content(session, artifact),
     )
 

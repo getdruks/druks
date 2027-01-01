@@ -3,7 +3,7 @@ import { Circle, CircleCheck, CircleDot, CircleHelp, CircleMinus, CircleSlash, C
 import { appHome } from '../apps/registry'
 import { api } from '../api/client'
 import { cronWords, timetable } from './cron'
-import type { AgentListEntry, FileState, MappedWorkflow, RunState, RunStep, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRun } from '../api/types'
+import type { AgentListEntry, FileState, MappedWorkflow, RunDetail, RunState, RunStep, WorkflowManifest, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRun } from '../api/types'
 
 const capitalize = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 export const uncapitalize = (words: string) => words.charAt(0).toLowerCase() + words.slice(1)
@@ -21,6 +21,54 @@ export function workflowLabel(name: string): string {
     .replaceAll(/[-_]/g, ' ')
     .replace(/\b(api|url|id|crm|vat|pdf|ai|sms|faq|seo|csv|iban|cv|hr)\b/giu, (word) => word.toUpperCase())
   return capitalize(words.split(' ').map((word) => services.get(word.toLowerCase()) ?? word).join(' '))
+}
+
+export function stepLabels(step: WorkflowManifest['steps'][number], manifest: WorkflowManifest) {
+  const instruction = manifest.instructions?.find(one => one.name === step.instruction)
+  const outputs = [...step.outputs ?? [], ...instruction?.outputs ?? []]
+  const sources = [...manifest.inputs ?? [], ...manifest.steps.flatMap(one => one.outputs ?? [])]
+  const names = step.ask?.map(name => sources.find(field => field.name === name)?.label || workflowLabel(name.split('.').at(-1)!))
+    ?? outputs.map(field => field.label || workflowLabel(field.name))
+  const labels = names.map(name => name.split(' ').length >= 3 ? '“' + name + '”' : /^[A-Z][A-Z]/u.test(name) ? name : uncapitalize(name))
+  return new Intl.ListFormat('en-GB').format(labels.length > 3 ? [...labels.slice(0, 2), (labels.length - 2) + ' more'] : labels)
+}
+
+export function changeInputs(detail?: RunDetail, step?: string) {
+  const condition = step && detail?.conditions?.[step]
+  const names = new Set(condition?.match(/\bworkflow\.\w+/g))
+  return Object.keys(detail?.inputs ?? {}).filter(name => names.has('workflow.' + name))
+}
+
+export function failureWords(failure?: string | null, reason?: string | null, total = 0) {
+  const text = failure?.trim()
+  if (reason === 'gate_timeout' || /question expired|gate timed out/i.test(text || ''))
+    return { lead: 'Nobody answered the question in time.' }
+  if (!text) return { lead: 'Druks did not record a reason.' }
+  const items = text.split('\n').map(line =>
+    /^\w+ '(.+?)': The step '[^']+' of the workflow '[^']+' .*?the workflow '[^']+'(?: failed)?: (.+)$/u.exec(line))
+  if (total && items.length <= total && items.every(item => item !== null)) {
+    const lines = items.map(item => item[1] + ': ' + item[2])
+    return { lead: lines.length + ' of ' + total + ' did not finish.', lines, technical: text }
+  }
+  const revoked = /OAuth refresh for '([a-z0-9_-]+)' failed: .*?(?:revoked|sign in again)/iu.exec(text)
+  if (revoked) return { lead: workflowLabel(revoked[1]!) + ' signed you out. Connect it again.', technical: text }
+  if (/exited with (?:the )?code|exit status \d+/i.test(text))
+    return { lead: 'A script stopped with an error.', technical: text }
+  if (/no model|model is not configured/i.test(text))
+    return { lead: 'No model is set up for the agent. An admin adds one in Settings → Providers.', technical: text }
+  if (/workflow (?:was |has )?changed|manifest (?:was |has )?changed|met a changed step/i.test(text))
+    return { lead: 'The workflow was changed while it was working.' }
+  const output = text.match(/cannot (?:make|work out|render) (?:the )?(?:output |value )?['“]([^'”]+)['”]/i)
+  if (output) return { lead: '“' + workflowLabel(output[1]!) + '” could not be worked out.', technical: text }
+  const words: string[] = []
+  const technical: string[] = []
+  for (const line of text.split('\n')) {
+    if (/Traceback |^\s*File "|\{\{|https?:\/\/\S{60}|\b[\w./:+-]{25,}|\w+Error:|^\s*at \w+\./.test(line)) technical.push(line)
+    else if (line.trim()) words.push(line.trim())
+  }
+  const readable = words.join(' ') || 'Something went wrong.'
+  const [lead, ...rest] = (readable[0]!.toUpperCase() + readable.slice(1) + (/[.!?]$/.test(readable) ? '' : '.')).split(/(?<=[.!?])\s+/)
+  return { lead, rest: rest.join(' '), technical: technical.join('\n') }
 }
 
 export function workflowAgent(value: string, agents: AgentListEntry[]) {

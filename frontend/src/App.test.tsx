@@ -559,7 +559,7 @@ describe('Inbox', () => {
 
     await screen.findByRole('heading', { name: 'Check text?' })
     expect(api.answerGate).toHaveBeenCalledWith('review', { parkedAt, control: 'continue', answers: {}, note: '' })
-    expect(screen.getByRole('status').textContent).toBe('Launch video approved.')
+    expect(screen.getByRole('status').textContent).toBe('Launch video approved. Another question is below.')
     expect(list.queryByText('Approve the post')).toBeNull()
     expect(screen.getByRole('tab', { name: 'Needs you 5' })).toBeTruthy()
     expect(await screen.findByRole('link', { name: 'Inbox, 5 waiting on you' })).toBeTruthy()
@@ -570,14 +570,14 @@ describe('Inbox', () => {
     vi.mocked(api.needsYouItems).mockResolvedValue([post, { ...post, run: 'text', question: 'Check the text' }])
     const client = renderApp('/')
     fireEvent.click(await screen.findByRole('button', { name: 'Request changes' }))
-    fireEvent.change(screen.getByLabelText('What must change?'), { target: { value: 'Use the new title.' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'What must change?' }), { target: { value: 'Use the new title.' } })
 
     vi.mocked(api.needsYouItems).mockResolvedValue([{ ...post, run: 'text', question: 'Check the text' }])
     await act(async () => { await client.invalidateQueries({ queryKey: ['inbox'] }) })
 
     expect(await screen.findByText('This question no longer waits for an answer.')).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Approve this post?' })).toBeTruthy()
-    expect(screen.getByLabelText('What must change?')).toHaveProperty('value', 'Use the new title.')
+    expect(screen.getByRole('textbox', { name: 'What must change?' })).toHaveProperty('value', 'Use the new title.')
     fireEvent.click(screen.getByText('Check the text'))
     await screen.findByRole('heading', { name: 'Check text?' })
     expect(screen.queryByText('This question no longer waits for an answer.')).toBeNull()
@@ -673,7 +673,7 @@ describe('Inbox', () => {
     renderApp('/')
     fireEvent.click(await screen.findByRole('button', { name: action }))
     if (note) {
-      fireEvent.change(screen.getByLabelText('What must change?'), { target: { value: note } })
+      fireEvent.change(screen.getByRole('textbox', { name: 'What must change?' }), { target: { value: note } })
       fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
     }
 

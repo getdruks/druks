@@ -19,7 +19,7 @@ export function FacebookPost({ account, values }: PreviewProps) {
             : part,
         )}
       </p>
-      <PostMedia file={file} cover={cover} />
+      <PostMedia network="Facebook" file={file} cover={cover} />
       <div className="dui-post-actions" aria-hidden="true">
         <span>Like</span><span>Comment</span><span>Share</span>
       </div>

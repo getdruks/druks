@@ -309,6 +309,26 @@ export interface AskControl {
 // ``presentation`` sets where the operator answers. With "in_app", the shell shows the
 // controls, the questions, and the artifact. With "external", it links to ``url``.
 export interface InputRequest {
+  step?: string
+  fields?: {
+    name: string
+    label: string
+    form: string
+    title?: boolean
+    preview?: boolean
+    missing?: boolean
+    file?: FileSummary
+    plural?: string
+    count?: number
+    help?: string
+  }[]
+  description?: string
+  after?: string
+  singular?: string
+  sign_in?: string
+  app_title?: string
+  allows?: string
+  site?: string
   presentation: 'in_app' | 'external'
   label?: string
   url?: string
@@ -401,6 +421,21 @@ export interface AgentLesson {
 
 // One run with its app and its subject. ``subject`` is null for a run about no subject.
 export interface RunDetail {
+  inputs?: Record<string, unknown>
+  labels?: Record<string, string>
+  choices?: Record<string, Record<string, string>>
+  conditions?: Record<string, string>
+  answers?: Record<string, {
+    label: string; items: [string, string | null][]; action: string; approval: boolean
+    note: string | null; username: string | null; time: string
+  }[]>
+  canStart?: boolean
+  canRetry?: boolean
+  retried?: string | null
+  startedBy?: string | null
+  phase?: string | null
+  phaseEndsAt?: string | null
+  cost?: number | null
   approved?: boolean
   subject: { app: string | null; type: string; id: string } | null
   run: RunSummary
@@ -895,7 +930,7 @@ export interface PageSnapshot {
   image?: FileSummary
   external?: Link
   cost?: number
-  drawings?: { label: string; accounts: AccountPreview[]; values: Record<string, unknown> }[]
+  drawings?: { label: string; markdown?: boolean; accounts: AccountPreview[]; values: Record<string, unknown> }[]
   listTotal?: number
   listSort?: Record<string, 'ascending' | 'descending'>
   listLayout?: 'items' | 'ledger' | 'wide' | 'sheet'
@@ -933,7 +968,7 @@ export interface WorkflowManifest {
     onEvent?: Record<string, Record<string, unknown>>
     onWorkflowFinished?: string[]
   }
-  inputs?: { name: string, label?: string, type?: string, optional?: boolean }[]
+  inputs?: { name: string, label?: string, type?: string, optional?: boolean, choices?: string[], maxLength?: number }[]
   instructions?: { name: string, prompt?: string, outputs?: WorkflowValue[] }[]
   steps: {
     name: string
@@ -945,6 +980,7 @@ export interface WorkflowManifest {
     forEach?: Record<string, string>
     call?: string
     fail?: string
+    remove?: string
     outputs?: WorkflowValue[]
   }[]
 }
@@ -975,6 +1011,7 @@ export interface WorkflowRow {
   schedule: string | null
   isPaused: boolean
   agent: string | null
+  agentMissing?: boolean
   reconnect: { slug: string, title: string } | null
   runs: WorkflowRun[]
   question: string | null
@@ -990,6 +1027,8 @@ export interface WorkflowStart {
 }
 
 export interface WorkflowDetail extends WorkflowRow {
+  runCount?: number
+  questions?: string[]
   start: PageSnapshot | null
   operations: Operation[]
   signIns: Record<string, string>
@@ -1115,6 +1154,9 @@ export interface WorkflowCheck {
 // The open gate of a parked run. ``parkedAt`` names the exact question. The answer
 // sends it back unchanged.
 export interface Gate {
+  workflow?: string
+  expiresAt?: string | null
+  waitingFor?: string | null
   run: string
   gate: string
   parkedAt: string

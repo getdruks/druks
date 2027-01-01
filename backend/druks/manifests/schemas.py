@@ -156,6 +156,7 @@ class WorkflowRow(Schema):
     schedule: str | None
     is_paused: bool
     agent: str | None
+    agent_missing: bool = pydantic.Field(False, exclude_if=lambda value: not value)
     reconnect: dict[str, str] | None
     runs: list[WorkflowRun]
     question: str | None
@@ -189,6 +190,8 @@ class WorkflowDetail(WorkflowRow):
     week_runs: int
     week_cost: float
     week_people: int
+    run_count: int
+    questions: list[str]
 
 
 class WorkflowRunPage(Schema):

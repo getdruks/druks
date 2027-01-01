@@ -22,7 +22,7 @@ export function InstagramPost({ account, values }: PreviewProps) {
       account={account}
       note="Instagram cuts a long text at “more”, and a link in the text does not open."
     >
-      {file ? <PostMedia file={file} cover={cover} /> : <div className="dui-post-empty dim">No file yet</div>}
+      {file ? <PostMedia network="Instagram" file={file} cover={cover} /> : <div className="dui-post-empty dim">No file yet</div>}
       <div className="dui-post-icons" aria-hidden="true">
         <Heart /><MessageCircle /><Send />
       </div>

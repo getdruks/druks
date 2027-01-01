@@ -116,6 +116,11 @@ async def list_rows(
                     "schedule": schedule,
                     "is_paused": is_paused,
                     "agent": agent,
+                    "agent_missing": bool(
+                        manifest.agent
+                        and not manifest.agent_source_label
+                        and manifest.agent not in agents
+                    ),
                     "reconnect": reconnects.get(manifest.name),
                     "runs": runs.get(manifest.name, []),
                     "question": questions.get(manifest.name),
@@ -268,7 +273,18 @@ async def get_workflow(
     # Druks runs no schedule of a file that it has not loaded.
     if row.schedule and file.loaded and not row.is_paused:
         next_runs = list_next_runs(row.schedule)
+    questions = await session.scalars(
+        select(Run.id)
+        .where(Run.kind == name, Run.needs_answer_from(account))
+        .order_by(Run.created_at.desc(), Run.id.desc())
+    )
     return schemas.WorkflowDetail(
+        questions=list(questions),
+        run_count=await session.scalar(
+            select(func.count())
+            .select_from(Run)
+            .where(Run.kind == name, Run.is_visible_to(account))
+        ),
         **dict(row),
         **await get_week(session, account, name),
         start=start,
@@ -450,6 +466,52 @@ async def get_form_values(
             logins = {connection.id: connection.login or None for connection in connections}
             values[entry.name] = logins.get(values[entry.name])
     return values
+
+
+async def get_run_context(
+    session: AsyncSession, workflow: type[Workflow], run: Run, account: Account
+) -> dict:
+    """Show declared inputs and only answers visible to this reader."""
+    manifest = workflow.manifest
+    inputs = {}
+    if manifest.inputs and (given := (await Run.list_inputs([run.id])).get(run.id)):
+        inputs = await get_form_values(manifest, given, account)
+    answers = {}
+    if any(step.ask for step in manifest.steps):
+        history = Run.select_answers(account, [run.kind], before=None, limit=None)
+        for event in await session.execute(history.where(Run.id == run.id)):
+            ask = event.ask
+            step = pages.question_step(manifest, ask)
+            if not step:
+                continue
+            replies = event.answers or {}
+            answers.setdefault(step.name, []).append(
+                {
+                    "label": ask.get("label"),
+                    "items": [
+                        [item["prompt"], replies.get(item["id"])]
+                        for item in ask.get("questions", [])
+                    ],
+                    "action": event.action,
+                    "approval": bool(ask.get("approves")),
+                    "note": event.note,
+                    "username": event.username,
+                    "time": event.done_at,
+                }
+            )
+    entries = [*workflow.givers, *manifest.inputs]
+    return {
+        "inputs": inputs,
+        "can_start": not workflow.app and manifest.runs.on_demand,
+        "labels": {entry.name: entry.get_label() for entry in entries},
+        "choices": {
+            entry.name: {choice: spec.choice_label(choice) for choice in entry.choices}
+            for entry in entries
+            if entry.choices
+        },
+        "conditions": {step.name: step.when for step in manifest.steps if step.when},
+        "answers": answers,
+    }
 
 
 def first_line(text: str) -> str | None:

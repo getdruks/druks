@@ -103,9 +103,8 @@ async def list_workflow_questions(
             current.c.run_id,
             current.c.kind,
             current.c.input_requested_at,
-            func.coalesce(current.c.request_label, "Review: " + Artifact.title, "Review").label(
-                "question"
-            ),
+            Run,
+            Artifact.title.label("artifact_title"),
             current.c.subject_app,
             current.c.subject_type,
             current.c.subject_id,
@@ -145,7 +144,13 @@ async def list_workflow_questions(
                     "unread_notification": run.unread_notification,
                     "conversation_id": run.conversation_id,
                     "title": subject["title"] or workflow.get_label(),
-                    "question": run.question,
+                    "question": (
+                        pages.question_words(run.Run)
+                        if run.Run.input_request.get("label")
+                        else f"Review: {run.artifact_title}"
+                        if run.artifact_title
+                        else "Review"
+                    ),
                     "subject_label": (
                         workflow.get_subject_label() if subject["subject_id"] else None
                     ),

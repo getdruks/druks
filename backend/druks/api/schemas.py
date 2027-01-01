@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
+import pydantic
 from pydantic import AliasPath, BaseModel, ConfigDict, Field
 
 from druks.chat.schemas import ReminderResponse
@@ -46,6 +47,18 @@ class RunDetailResponse(Schema):
     texts: dict[str, str]
     # The steps of the run, in the order of the file. Only a run of a manifest file has them.
     steps: list[RunStep]
+    inputs: dict[str, pydantic.JsonValue] = {}
+    labels: dict[str, str] = {}
+    choices: dict[str, dict[str, str]] = {}
+    conditions: dict[str, str] = {}
+    answers: dict[str, list[dict]] = {}
+    can_start: bool = False
+    can_retry: bool = False
+    retried: str | None = None
+    started_by: str | None = None
+    phase: str | None = None
+    phase_ends_at: datetime | None = None
+    cost: float | None = None
 
 
 class IssuedSandboxSecretResponse(Schema):

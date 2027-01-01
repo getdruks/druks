@@ -124,21 +124,23 @@ it.each([
   ['a subject opened directly', ['/notes/note/7'], 'overview', '← note', '/notes'],
   ['a work item', [`${factory}/history`, `${factory}/work-items/7`], 'history', '← history', `${factory}/history`],
   ['a work item opened directly', [`${factory}/work-items/7`], 'Overview', '← work items', factory],
-  ['a declared page', ['/notes/history', '/notes/7'], 'history', '← history', '/notes/history'],
-  ['a declared page from a tab with filters', ['/notes/history?status=failed', '/notes/7'], 'history', '← history', '/notes/history?status=failed'],
-  ['a declared page after a form', ['/notes/history', '/notes/new', '/notes/7'], 'history', '← history', '/notes/history'],
-  ['a declared page from a tab of a strip', ['/notes/history/archive', '/notes/7'], 'history', '← archive', '/notes/history/archive'],
-  ['a page under a detail page', ['/notes/history', '/notes/7', '/notes/7/runs/1'], 'history', '← note', '/notes/7'],
-  ['a page under another tab', ['/notes', '/notes/history/3'], 'history', '← history', '/notes/history'],
-  ['a page under a page that is no tab', ['/notes/history', '/notes/peers', '/notes/peers/1'], 'history', '← peers', '/notes/peers'],
-  ['a page after a visit outside the app', ['/notes/history', '/', '/notes/7'], 'overview', '← overview', '/notes'],
-  ['a page after a visit to Settings', ['/notes/history', '/notes/7', '/settings', '/notes/7'], 'history', '← history', '/notes/history'],
+  ['a declared page', ['/notes/history', '/notes/7'], 'history', 'history', '/notes/history'],
+  ['a declared page from a tab with filters', ['/notes/history?status=failed', '/notes/7'], 'history', 'history', '/notes/history?status=failed'],
+  ['a declared page after a form', ['/notes/history', '/notes/new', '/notes/7'], 'history', 'history', '/notes/history'],
+  ['a declared page from a tab of a strip', ['/notes/history/archive', '/notes/7'], 'history', 'archive', '/notes/history/archive'],
+  ['a page under a detail page', ['/notes/history', '/notes/7', '/notes/7/runs/1'], 'history', 'note', '/notes/7'],
+  ['a page under another tab', ['/notes', '/notes/history/3'], 'history', 'history', '/notes/history'],
+  ['a page under a page that is no tab', ['/notes/history', '/notes/peers', '/notes/peers/1'], 'history', 'peers', '/notes/peers'],
+  ['a page after a visit outside the app', ['/notes/history', '/', '/notes/7'], 'overview', 'overview', '/notes'],
+  ['a page after a visit to Settings', ['/notes/history', '/notes/7', '/settings', '/notes/7'], 'history', 'history', '/notes/history'],
   ['a subject opened from another app', ['/notes/history', '/homeless/note/7'], undefined, '← note', '/homeless'],
   ['a subject after a home that is no tab', ['/homeless/b', '/homeless', '/homeless/note/7'], undefined, '← note', '/homeless'],
 ])('links %s back to where the person was', async (_name, paths, selected, label, href) => {
   const container = await visit(paths)
 
-  const back = await screen.findByText((_text, element) => element?.tagName === 'A' && element.textContent === label)
+  // The name of a tab can be the same as the name of the link.
+  const back = await screen.findByText((_text, element) =>
+    element?.tagName === 'A' && !element.closest('.nv-panel') && element.textContent === label)
   expect(back.getAttribute('href')).toBe(href)
   expect(container.querySelector('.nv-panel [aria-current]')?.textContent).toBe(selected)
 })

@@ -663,6 +663,18 @@ def fields(manifest):
         ),
         (
             "lead-desk.yaml",
+            lambda manifest: step(manifest, "draft").update(message="Send it?"),
+            "workflows.0.steps.0",
+            "Move 'message' to an 'ask' step.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: step(manifest, "review").update(message="{{ record.missing }}"),
+            "workflows.0.steps.1.message",
+            "missing",
+        ),
+        (
+            "lead-desk.yaml",
             lambda manifest: step(manifest, "draft").update(approves="approval"),
             "workflows.0.steps.0",
             "The step has 'approves' and no 'ask'",

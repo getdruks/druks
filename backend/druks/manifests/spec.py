@@ -1253,6 +1253,7 @@ class WorkflowStep(Part):
     shell: Shell | None = None
     instruction: str | None = None
     ask: list[str] = []
+    message: str = pydantic.Field("", min_length=1)
     approves: Slug | None = None
     # The step above this one that the run goes back to when the person asks for changes.
     request_changes: Slug | None = None
@@ -1365,6 +1366,11 @@ class WorkflowStep(Part):
             raise PydanticCustomError(
                 "repeat_without_call_or_run",
                 "Only a step with 'call' or 'run' takes 'repeat'. Remove 'repeat'.",
+            )
+        if self.message and not self.ask:
+            raise PydanticCustomError(
+                "message_without_ask",
+                "The step has 'message' and no 'ask'. Move 'message' to an 'ask' step.",
             )
         if self.request_changes and not self.ask:
             raise PydanticCustomError(

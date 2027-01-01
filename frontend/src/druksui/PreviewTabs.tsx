@@ -55,8 +55,28 @@ export function PreviewTabs({ previews, current, onOpen, className, children }: 
   )
 }
 
+/** Accounts that publish the same post on one network share its drawing. */
+export function PostFigure({ accounts, values, markdown, children }: {
+  accounts: AccountPreview[]; values: Record<string, unknown>; markdown: boolean; children?: ReactNode
+}) {
+  const post = accounts[0]!
+  const text = post.fields.text
+  const shown = markdown && text ? {
+    ...values,
+    [text]: String(values[text] ?? '').replace(/^#{1,6} /gm, '').replace(/^[-*] /gm, '• ')
+      .replace(/(\*\*|__|`|\*)(.+?)\1/g, '$2').replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)'),
+  } : values
+  return <figure>
+    {accounts.length > 1 && <figcaption>{PREVIEWS[post.service]!.label}
+      {accounts.map(({ account }, i) => <span className="dui-chip" key={i}>{account}</span>)}
+    </figcaption>}
+    <AccountDrawing preview={post} values={shown} />
+    {children}
+  </figure>
+}
+
 /** ``preview`` as its service draws it, from ``values``, the values by the name of their field. */
-export function AccountDrawing({ preview, values }: { preview: AccountPreview; values: Record<string, unknown> }) {
+function AccountDrawing({ preview, values }: { preview: AccountPreview; values: Record<string, unknown> }) {
   const { Preview } = PREVIEWS[preview.service]!
   const inputs = Object.entries(preview.fields).map(([input, field]) => [input, values[field]] as const)
   return <Preview account={preview.account} values={Object.fromEntries(inputs)} />

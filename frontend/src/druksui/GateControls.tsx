@@ -1,13 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, RotateCw } from 'lucide-react'
-import { useContext, useState } from 'react'
+import { useContext, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'wouter'
 
 import { api, ApiError } from '../api/client'
 import type { SubjectStatus } from '../api/types'
+import { appLabel } from '../apps/registry'
+import { phaseLine } from '../lib/phase'
+import { failureWords, withoutGroup, workflowLabel } from '../lib/workflows'
 import { Button } from '../components/Control'
 import { EmptyState } from '../components/EmptyState'
-import { InAppReview } from '../components/RunControls'
+import { InAppReview, StopDialog } from '../components/RunControls'
 import { refreshInbox, updatesQuery } from '../lib/inbox'
 import { httpUrl, pageTime } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
@@ -16,7 +19,7 @@ import { useRawLocation } from '../lib/useRawLocation'
 import { PagesContext } from './pages'
 import './GateControls.css'
 
-const QUESTION_CHANGED = 'This input request has changed.'
+const QUESTION_CHANGED = 'This question has changed.'
 // The wait before each read of a gate whose answer Druks accepted. Six reads
 // in three seconds, then the page goes on with what it has.
 const ANSWER_WAITS = [0, 100, 200, 400, 800, 1500]
@@ -27,7 +30,7 @@ function isGateClosedError(error: unknown) {
   return error instanceof ApiError && [404, 409].includes(error.status)
 }
 
-export function RetryWorkflow({ run, label, primary }: { run: string; label: string; primary: boolean }) {
+export function RetryWorkflow({ run, label, primary, onRetried }: { run: string; label: string; primary: boolean; onRetried?: (id: string) => void }) {
   const { app, isOnPage } = useContext(PagesContext)
   const { showMessage } = useContext(ActionMessageContext)
   const queryClient = useQueryClient()
@@ -40,6 +43,7 @@ export function RetryWorkflow({ run, label, primary }: { run: string; label: str
   const retry = useMutation({
     mutationFn: () => api.retryRun(run),
     async onSuccess({ run: startedRun, message }) {
+      if (onRetried) return onRetried(startedRun)
       await refresh()
       const sent: ActionMessage = { role: 'status', text: message }
       // The person can have opened Edit or another page since the click.
@@ -72,46 +76,84 @@ export function RetryWorkflow({ run, label, primary }: { run: string; label: str
   )
 }
 
-/** Why a workflow stopped, and the button that starts a failed one again. */
-export function StopReason({ status }: {
-  status: Pick<SubjectStatus, 'run' | 'label' | 'state' | 'failure' | 'canRetry'>
+export function WorkflowFailure({ status, step, total, own, retried, onRetried, children, change, first, inputs }: {
+  status: Pick<SubjectStatus, 'label' | 'state' | 'run' | 'canRetry' | 'finishedAt'> & Pick<Partial<SubjectStatus>, 'failure' | 'reason'>
+  step?: string; total?: number; own?: boolean; retried?: string | null; onRetried?: (id: string) => void; children?: ReactNode
+  change?: ReactNode; first?: 'change' | 'connect' | 'edit'; inputs?: ReactNode
 }) {
-  const { run, label, state, failure, canRetry } = status
-  const { snapshot } = useContext(PagesContext)
-  const stopped = state === 'cancelled' || state === 'orphaned'
-  return (
-    <>
-      {(failure || !stopped) && <p>{failure || 'Something went wrong.'}</p>}
-      {state === 'failed' && canRetry && (
-        <RetryWorkflow run={run!} label={`${label} again`} primary={snapshot?.questionCount !== 1} />
-      )}
-    </>
-  )
-}
-
-export function WorkflowFailure({ status }: { status: SubjectStatus }) {
   const { timezone } = useFormatters()
-  const { label, state, finishedAt } = status
+  const { snapshot } = useContext(PagesContext)
+  const { label, state, failure, finishedAt, canRetry } = status
   const stopped = state === 'cancelled' || state === 'orphaned'
+  const at = step || failure?.match(/^The step '([^']+)'/u)?.[1]
+  const { lead, rest, technical, lines } = failureWords(failure, status.reason, total)
+  const when = finishedAt && <time dateTime={finishedAt}>{pageTime(finishedAt, timezone, stopped)}</time>
+  const by = failure?.match(/^(?:cancelled|stopped) by (?!operator\b)(.+?)\.?$/i)?.[1]
+  const again = canRetry && !retried && <RetryWorkflow run={status.run!} onRetried={onRetried}
+    label={own ? first === 'change' && change ? 'Try again unchanged' : 'Try again' : label + ' again'}
+    primary={!first && snapshot?.questionCount !== 1} />
   return (
     <section className="dui-workflow-failure" data-stopped={stopped || undefined}>
       <header>
-        <h2>{stopped ? label ? `“${label}” was stopped` : 'It was stopped' : label ? `${label} failed` : 'It did not finish'}</h2>
-        {finishedAt && (
-          <time dateTime={finishedAt}>{stopped && 'Stopped '}{pageTime(finishedAt, timezone, stopped)}</time>
-        )}
+        {stopped ? <h2>Stopped {when}{by && ' by ' + by.split('@')[0]}</h2> : <>
+          <h2>{at ? 'Stopped at “' + workflowLabel(at) + '”' : own || !label ? 'It did not finish' : label + ' failed'}</h2>
+          {when}
+        </>}
       </header>
-      <StopReason status={status} />
+      {(!stopped || (failure && !/^(?:cancelled|stopped) by /i.test(failure))) && <>
+        <p>{rest ? <strong>{lead}</strong> : lead}</p>
+        {rest && <p>{rest}</p>}
+        {lines && <ul>{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>}
+      </>}
+      {inputs}
+      {retried ? <p>It has been started again. <Link className="dui-link" href={'/runs/' + retried}>Open the new one</Link></p> :
+        <div className="dui-links">{first && change}{again}{!first && change}{children}</div>}
+      {technical && <details><summary>Technical details</summary><pre>{technical}</pre></details>}
     </section>
   )
+}
+
+export function Busy({ run, label, step, phase, until, waits, children }: {
+  run: string; label: string; step?: string; phase?: string | null; until?: string | null; children?: ReactNode
+  /** The run waits for an answer to a question that the page shows in another place. */
+  waits?: boolean
+}) {
+  const [stop, setStop] = useState(false)
+  const { timezone } = useFormatters()
+  const queryClient = useQueryClient()
+  const { showMessage } = useContext(ActionMessageContext)
+  const sentence = phase === 'waiting_for_quota' && until ? 'Waiting for the usage limit of the plan, until ' + pageTime(until, timezone) + '.'
+    : phase === 'queued_for_vm' ? 'Waiting for its turn.'
+    : phase === 'sandbox_building' || phase === 'provisioning_vm' ? 'Getting ready.'
+    : phase === 'scheduled' ? 'It starts after the one that is going on now.'
+    : phaseLine(phase, until, timezone)
+  return <section className="dui-busy">
+    <div>
+      <strong>“{label}” {waits ? 'waits for an answer.' : 'is working. This page updates by itself.'}</strong>
+      {step && <p>{step}</p>}
+      {sentence && <p>{sentence}</p>}
+      {children}
+    </div>
+    <button className="druks-button druks-button--danger" onClick={() => setStop(true)}>Stop the work</button>
+    {stop && <StopDialog label={label} reason onClose={() => setStop(false)} onStop={async text => {
+      await api.cancelRun(run, text || 'cancelled by operator')
+      setStop(false)
+      showMessage({ role: 'status', text: 'Work stopped.' })
+      await Promise.all(['run', 'page'].map(key => queryClient.invalidateQueries({ queryKey: [key] })))
+      refreshInbox(queryClient)
+    }} />}
+  </section>
 }
 
 /** The operator's answer to a parked run. The answer echoes the gate's ``parkedAt``,
  * so the server rejects one for a round that has since changed. ``expected`` is the
  * round an owner link named; a different current round is shown, not answered.
  * A row in Needs you opens the next row only after Druks accepts the answer. */
-export function GateControls({ run, expected, onAnswer, short }: { short?: boolean; run: string; expected?: string; onAnswer?: () => void }) {
-  const { app, question: own } = useContext(PagesContext)
+export function GateControls({ run, expected, onAnswer, short, onWorkflow, pager }: {
+  short?: ReactNode; run: string; expected?: string; onAnswer?: () => void
+  onWorkflow?: boolean; pager?: ReactNode
+}) {
+  const { app, question: own, snapshot } = useContext(PagesContext)
   const question = !short && own
   const { showMessage } = useContext(ActionMessageContext)
   const { timezone } = useFormatters()
@@ -119,6 +161,7 @@ export function GateControls({ run, expected, onAnswer, short }: { short?: boole
   const { path, search, base } = useRawLocation()
   const [, navigate] = useLocation()
   // The round whose answer is on its way to Druks, and the round that Druks has the answer of.
+  const [updated, setUpdated] = useState(false)
   const [sendingRound, setSendingRound] = useState<string | null>(null)
   const [answeredRound, setAnsweredRound] = useState<string | null>(null)
   const gateQuery = { queryKey: ['gate', run], queryFn: () => api.getGate(run) }
@@ -127,33 +170,31 @@ export function GateControls({ run, expected, onAnswer, short }: { short?: boole
   // The read after an answer finds the run resumed and reports a closed gate.
   if (answeredRound && (!gate.data || gate.data.parkedAt === answeredRound)) return null
   if (!gate.isFetchedAfterMount || gate.isPending)
-    return <EmptyState glyph="…" msg="Reading the input request…" />
+    return <EmptyState glyph="…" msg="Loading the question…" />
   // The workflow can take an answer before the reply to the answer arrives. A read in that
   // moment finds the gate closed, and the question waits for the reply.
   const isSending = gate.data?.parkedAt === sendingRound
   let gateError = gate.error
   if (isSending && isGateClosedError(gateError)) gateError = null
   if (!gate.data || isGateClosedError(gateError)) {
-    return (
-      <div role="alert">
-        <EmptyState glyph="·" msg="The input request is unavailable." />
-        <button className="druks-button" onClick={() => void gate.refetch()}>
-          Retry
-        </button>
-      </div>
-    )
+    const closed = isGateClosedError(gateError)
+    return <section className="dui-callout dui-callout-warning" role="alert">
+      <h2 className="dui-callout-title">{closed ? 'This question has an answer already' : 'The question did not load'}</h2>
+      <button className="druks-button" onClick={() => void gate.refetch()}>Try again</button>
+    </section>
   }
-  if (expected && gate.data.parkedAt !== expected.replace(/\+00:00$/, 'Z')) {
-    return (
-      <p role="alert">
-        {QUESTION_CHANGED} Return to the Inbox to open the current request.
-      </p>
-    )
+  if (!updated && expected && gate.data.parkedAt !== expected.replace(/\+00:00$/, 'Z')) {
+    return <section className="dui-callout dui-callout-warning" role="alert">
+      <h2 className="dui-callout-title">{QUESTION_CHANGED}</h2>
+      <button className="druks-button" onClick={() => setUpdated(true)}>Show the new question</button>
+    </section>
   }
-  const { parkedAt, ask } = gate.data
-  const { label, ...askWithoutLabel } = ask
+  const { parkedAt, ask, workflow, expiresAt, waitingFor } = gate.data
+  const label = ask.label ?? ''
+  const waiting = waitingFor?.split('@')[0]
+  const long = label.length > 160
   const source = httpUrl(ask.url)
-  const review = question && ask.presentation === 'external' ? (
+  const review = ask.presentation === 'external' && (source || question || !ask.controls?.length) && !waiting ? (
     source
       ? <a className="druks-button" href={source} target="_blank" rel="noreferrer">Open</a>
       : <p>The address for this question is unavailable.</p>
@@ -170,10 +211,19 @@ export function GateControls({ run, expected, onAnswer, short }: { short?: boole
         // rather than keeping the last round's answers and pending state.
         key={parkedAt}
         runId={run}
-        // The card of a question shows the label as its title.
-        ask={question || short ? askWithoutLabel : ask}
+        workflow={workflow ?? ''}
+        readOnly={Boolean(waiting)}
+        ask={ask}
         gate={gate.data.gate}
         disabled={Boolean(gateError)}
+        stopBrowser={ask.allows ? async () => {
+          await api.cancelRun(run, 'cancelled by operator')
+          setAnsweredRound(parkedAt)
+          showMessage({ role: 'status', text: 'Work stopped.' })
+          refreshInbox(queryClient)
+          await queryClient.invalidateQueries({ queryKey: ['page'] })
+          onAnswer?.()
+        } : undefined}
         send={async (answer) => {
           let response
           setSendingRound(parkedAt)
@@ -200,7 +250,17 @@ export function GateControls({ run, expected, onAnswer, short }: { short?: boole
             setAnsweredRound(parkedAt)
             // A snapshot can remove these controls before the next page opens. The
             // message bar of the page keeps the message until then.
-            showMessage({ role: 'status', text: response.message }, address)
+            let message = response.message
+            const failed = message.includes(' is not valid:')
+            if (failed) message = 'The approval is not valid:' + message.split(' is not valid:')[1]
+            if (gate.data?.gate === 'ask' && !failed) {
+              if (answer.control === 'stop' && !ask.approves) message = 'Work stopped.'
+              else if (answer.control === 'continue' && !ask.approves) message = 'Answer sent.'
+              else if (!ask.singular && ask.step) message = answer.control === 'request_changes' ? 'Changes requested.' :
+                answer.control === 'stop' ? 'Rejected.' : 'Approved.'
+            }
+            if (onWorkflow && pager) message += ' Another question is below.'
+            showMessage({ role: failed ? 'alert' : 'status', text: message }, address)
             // The workflow takes the answer a moment after Druks accepts it. Until
             // then the dock and the pages still count the question. Each read asks Druks
             // once, past the cache, so the next page opens as soon as the gate closes.
@@ -214,11 +274,8 @@ export function GateControls({ run, expected, onAnswer, short }: { short?: boole
                 if (isGateClosedError(error)) break
               }
             }
-            if (question) {
-              // A cached row or Overview can still list the question we just answered.
-              queryClient.removeQueries({ queryKey: ['page', app], type: 'inactive' })
-              await question.onAnswer(response.message)
-            }
+            queryClient.removeQueries({ queryKey: ['page', app], type: 'inactive' })
+            if (question) await question.onAnswer(message)
             onAnswer?.()
           } else {
             // Someone answered this round first, or the question closed.
@@ -231,22 +288,38 @@ export function GateControls({ run, expected, onAnswer, short }: { short?: boole
       />
     </>
   )
-  if (!question) return review
-  const asked = <time dateTime={parkedAt}>Asked {pageTime(parkedAt, timezone, true)}</time>
+  if (waiting) return <section className="dui-decision dui-question" data-waiting>
+    <header><h2>Waiting for {waiting}</h2></header>
+    <p>{label}</p>
+    {review}
+    <p className="dim">Only {waiting}{!ask.approver && ' or an admin'} can answer.</p>
+  </section>
   return (
-    <section className="dui-decision dui-question">
+    <section className={short ? 'dui-decision dui-question-short' : 'dui-decision dui-question'}>
       <header>
-        <h2>{label}</h2>
-        {question.position ? (
-          <nav aria-label="Questions">
-            {question.position} of {question.total}
+        <div className="dui-question-top">
+          <span>
+            <span className={short ? undefined : 'review-wide'}>
+              {workflow && <>{workflow} · </>}{short && <>{short} · </>}{workflow || short ? 'asked' : 'Asked'}
+            </span>
+            {!short && <span className="review-phone">Asked</span>}{' '}
+            <time dateTime={parkedAt}>{pageTime(parkedAt, timezone, true)}</time>
+            {!short && expiresAt && <> · open until {pageTime(expiresAt, timezone, true).split(',')[0]}</>}
+          </span>
+          {pager}
+          {question && question.position && (question.total ?? 0) > 1 && <nav aria-label="Questions">
+            <span>{question.position} of {question.total}<span className="review-wide"> waiting in {appLabel(withoutGroup(app))}</span></span>
             <QuestionLink label="Previous" href={question.previous} />
             <QuestionLink label="Next" href={question.next} />
-          </nav>
-        ) : asked}
+          </nav>}
+        </div>
+        {label && <h2>{long ? 'One question for you' : label}</h2>}
+        {long && <p>{label}</p>}
+        {ask.sign_in && <p>“{workflow}” acts as you. It goes on when you allow {ask.app_title} to use your account.</p>}
+        {ask.site && <p>It opens {ask.site} in a browser as you.</p>}
+        {!short && !onWorkflow && ask.description && ask.description !== snapshot?.description && <p>{ask.description}</p>}
       </header>
       {review}
-      {question.position && asked}
     </section>
   )
 }

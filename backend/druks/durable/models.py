@@ -489,7 +489,7 @@ class Run(Base):
         workflows: Sequence[str],
         *,
         before: tuple[datetime, str] | None,
-        limit: int,
+        limit: int | None,
     ) -> Select:
         """Match each answer to its own question. A workflow can ask again at the same gate."""
         question = aliased(Event)
