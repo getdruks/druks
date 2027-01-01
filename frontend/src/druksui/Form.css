@@ -1,4 +1,4 @@
-.set-menu.dui-menu, .dui-tab-picker .dui-menu {
+.set-menu.dui-menu, .dui-tab-picker .dui-menu, .dui-app-menu .dui-menu {
   padding: var(--druks-spacing-step-1);
   border: 1px solid var(--druks-color-border-strong);
   border-radius: var(--druks-radius-surface);

@@ -6,30 +6,51 @@ import pydantic
 from druks import ui
 from druks.apps.schemas import Operation
 from druks.durable.enums import RunState
+from druks.durable.schemas import SubjectStatus
 from druks.schemas import Schema
 
 from .enums import FileState
 
 
-class RowTitle(ui.TextValue):
-    """The cell that names a row in its list. ``description_link`` opens the row that the
-    small line names, as in "Quote needs you". ``is_title`` tells the shell that this cell
-    heads its row, in the wide column."""
+class Entries(ui.TextValue):
+    """The individual values of a many field, before punctuation joins them."""
 
-    description_link: ui.Link | None = pydantic.Field(None, exclude_if=lambda link: not link)
+    entries: list[str]
+    layout: Literal["chips", "lines", "numbers"]
+
+
+class WorkItem(ui.TextValue):
+    """A line of an App file's work list. A short question reads its gate afresh."""
+
+    meta: str
+    state: ui.StatusValue | None = None
+    detail: str = ""
+    button: str = ""
+    retry: str = ""
+    question: str = ""
+    asked_at: datetime | None = None
+    primary: bool = False
+    schedule: str = ""
+    zone: str = ""
+    next_at: datetime | None = None
+
+
+class RowTitle(ui.TextValue):
+    """The first cell keeps the row's description separate from work on it and below it."""
+
     is_title: bool = True
+    thumbnail: bool = pydantic.Field(False, exclude_if=lambda value: not value)
+    work: SubjectStatus | None = pydantic.Field(None, exclude_if=lambda value: not value)
+    related: list[ui.StatusValue] = pydantic.Field([], exclude_if=lambda value: not value)
+    button: str = pydantic.Field("", exclude_if=lambda value: not value)
+    group_note: str = pydantic.Field("", exclude_if=lambda value: not value)
+    group_state: ui.StatusValue | None = pydantic.Field(None, exclude_if=lambda value: not value)
 
 
 class RowItem(ui.TimelineItem):
     """The entry of a row in a timeline, with the small line of a ``RowTitle``."""
 
     description_link: ui.Link | None = pydantic.Field(None, exclude_if=lambda link: not link)
-
-
-class RedirectPage(ui.Page):
-    """The home of an App file opens its only visible row."""
-
-    redirect: ui.Link
 
 
 class ListPage(ui.Page):
@@ -40,24 +61,29 @@ class ListPage(ui.Page):
     board stream misses changes to rows beyond its limit. It reports no change of a listed
     row to the list of the rows that list it."""
 
+    overview: bool = pydantic.Field(False, exclude_if=lambda value: not value)
+    list_total: int = pydantic.Field(0, exclude_if=lambda value: not value)
+    list_sort: dict[str, str] = pydantic.Field({}, exclude_if=lambda value: not value)
+    list_layout: str = pydantic.Field("", exclude_if=lambda value: not value)
+    disabled_starts: dict[str, str] = pydantic.Field({}, exclude_if=lambda value: not value)
+    question_count: int = pydantic.Field(0, exclude_if=lambda value: not value)
     list_plural: str = pydantic.Field("", exclude_if=lambda value: not value)
     is_refreshed_with_dock: bool = pydantic.Field(False, exclude_if=lambda value: not value)
 
 
 class RecordPage(ListPage):
-    """The counts on the tabs, and a link to each row with a question for the caller, in
-    the order of Needs you. ``description_link`` opens the listed row that the line under
-    the title names. The shell reads a page that can name one, or that shows a number
-    counted over the rows of another record, again with the dock, as it reads a
-    ``ListPage``."""
+    """The page and its tabs share one header. The edit form uses the stored values,
+    independently of where the read page places each field."""
 
-    description_link: ui.Link | None = pydantic.Field(None, exclude_if=lambda link: not link)
-    # An editable value can have a different reading, or already be in the header.
-    read_values: dict[str, ui.Value | None] = pydantic.Field(
-        default_factory=dict, exclude_if=lambda values: not values
-    )
+    image: ui.FileSummary | None = pydantic.Field(None, exclude_if=lambda value: not value)
+    external: ui.Link | None = pydantic.Field(None, exclude_if=lambda value: not value)
+    edit_form: ui.Form | None = pydantic.Field(None, exclude_if=lambda value: not value)
+    activity_tab: str = ""
+    cost: float = 0
+    drawings: list[dict] = pydantic.Field([], exclude_if=lambda value: not value)
     edit_title: str = pydantic.Field("", exclude_if=lambda value: not value)
     tab_counts: dict[str, int]
+    related_more: ui.Link | None = pydantic.Field(None, exclude_if=lambda value: not value)
     question_links: list[ui.Link] = []
 
 

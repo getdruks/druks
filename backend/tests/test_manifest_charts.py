@@ -199,8 +199,8 @@ async def test_a_tab_with_no_point_shows_the_empty_state_of_its_table(
         empty = (await client.get(path)).json()["blocks"][0]["blocks"][0]
         table = (await client.get(f"{path}?view=table")).json()["blocks"][0]["blocks"][0]
 
-    assert (empty["block"], empty["title"]) == ("empty_state", "No readings yet.")
-    assert table["empty"]["title"] == empty["title"]
+    assert (empty["block"], empty["title"]) == ("empty_state", "No readings yet")
+    assert table["title"] == empty["title"]
 
 
 async def test_the_tab_switch_opens_the_grouped_and_sorted_table(
@@ -230,12 +230,13 @@ async def test_the_tab_switch_opens_the_grouped_and_sorted_table(
         ("List", "table"),
     ]
     [table] = page["blocks"][0]["blocks"]
-    assert read_cells(table) == [["C", 5], ["B", 2], ["A", 9]]
-    assert [row["group"] for row in table["rows"]] == ["Morning", "Morning", "Evening"]
-    assert "### Forks\n\n1" in table["rows"][0]["detail"]
+    assert page["listLayout"] == "sheet"
+    assert [row[:2] for row in read_cells(table)] == [["C", 5], ["B", 2], ["A", 9]]
+    assert all(not row["group"] for row in table["rows"])
+    assert read_cells(table)[0][-1] == 1
 
 
-async def test_a_tab_without_views_lists_visible_rows_in_id_order(
+async def test_a_tab_without_views_lists_visible_rows_newest_first(
     manifests, declared_services, druks_db, monkeypatch
 ):
     """The default table shows and counts only the calls the caller can see."""
@@ -253,8 +254,8 @@ async def test_a_tab_without_views_lists_visible_rows_in_id_order(
     [table] = page["blocks"][0]["blocks"]
     assert page["filters"] == []
     assert page["tabCounts"] == {"lead.calls": 2}
-    assert table["title"] == "Calls"
-    assert read_cells(table) == [[("Z", str(first)), 5], [("A", str(last)), 5]]
+    assert not table["title"]
+    assert read_cells(table) == [[("A", str(last)), 5], [("Z", str(first)), 5]]
 
 
 @pytest.mark.parametrize(

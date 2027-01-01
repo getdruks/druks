@@ -227,32 +227,31 @@ describe('a row header', () => {
     expect(screen.getByRole('cell').textContent).toBe(words)
   })
 
-  it('links the line under the title and the line of a cell to the row that each one names', async () => {
-    const descriptionLink: Link = {
+  it('keeps the description beside a linked state of a listed row', async () => {
+    const link: Link = {
       block: 'link', label: '', page: '', url: '', arguments: {}, tone: 'default',
       subject: { subjectApp: 'field_notes', subjectType: 'reply', subjectId: '4' },
     }
-    const page = row({ state: 'finished' }, 'Quote needs you')
+    const page = row({ state: 'finished' }, 'Quote requested')
     renderPage({
       ...page,
       status: { ...page.status, default: 'Won' },
-      descriptionLink,
       blocks: [{
         block: 'table', title: '',
         columns: [{ label: 'Lead', align: 'start' }],
         rows: [{
-          cells: [{ value: 'text', text: 'One', description: 'Quote failed', descriptionLink, link: null, image: null }],
+          cells: [{
+            value: 'text', isTitle: true, text: 'One', description: 'Quote requested', link: null, image: null,
+            related: [{ value: 'status', label: 'Quote failed', tone: 'danger', link }],
+          }],
           group: '', detail: '', key: '',
         }],
         empty: null, select: '', actions: [],
       }],
     })
-
-    const line = await screen.findByRole('link', { name: 'Quote needs you' })
-    expect(line.getAttribute('href')).toBe('/field_notes/reply/4')
-    expect(line.parentElement?.previousElementSibling?.querySelector('h1')?.textContent).toBe('Note 7')
+    const cell = within(await screen.findByRole('rowheader'))
+    expect(cell.getByText('Quote requested')).toBeTruthy()
     expect(within(screen.getByRole('heading', { name: /Note 7/ }).parentElement!).getByText('Won')).toBeTruthy()
-    const cell = within(screen.getByRole('rowheader'))
     expect(cell.getByRole('link', { name: 'Quote failed' }).getAttribute('href')).toBe('/field_notes/reply/4')
   })
 

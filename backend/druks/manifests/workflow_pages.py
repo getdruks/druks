@@ -199,7 +199,7 @@ async def get_run_details(
         given = {run_id: values for run_id, values in started.items() if values}
     return {
         "inputs": list_first_inputs(manifest, given),
-        "results": await list_results(manifest, runs),
+        "results": await list_results(manifest, runs, manifest.instructions),
         "current_steps": await list_current_steps(manifest, runs),
         "costs": await AgentCall.list_costs(session, run_ids),
     }
@@ -456,10 +456,12 @@ def first_line(text: str) -> str | None:
     return text.strip().partition("\n")[0].lstrip("# ").strip("*` ") or None
 
 
-def list_text_outputs(manifest: spec.Workflow) -> list[str]:
+def list_text_outputs(
+    manifest: spec.WorkflowPart, instructions: list[spec.Instruction]
+) -> list[str]:
     typed = {
         output.name: output
-        for holder in [*manifest.steps, *manifest.instructions, manifest]
+        for holder in [*manifest.steps, *instructions, manifest]
         for output in holder.outputs
         if output.is_typed
     }
@@ -472,9 +474,13 @@ def list_text_outputs(manifest: spec.Workflow) -> list[str]:
     ]
 
 
-async def list_results(manifest: spec.Workflow, runs: list[schemas.WorkflowRun]) -> dict[str, str]:
+async def list_results(
+    manifest: spec.WorkflowPart,
+    runs: list[schemas.WorkflowRun] | list[Run],
+    instructions: list[spec.Instruction],
+) -> dict[str, str]:
     """The first line of the first text output of each finished run, by the id of the run."""
-    names = list_text_outputs(manifest)
+    names = list_text_outputs(manifest, instructions)
     finished = [run.id for run in runs if run.state == RunState.FINISHED]
     results = {}
     if names and finished:

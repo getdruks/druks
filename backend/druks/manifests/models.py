@@ -180,7 +180,7 @@ class RecordRow:
         if field.title and not (value and value.strip()):
             return record.missing_title()
         if field.key:
-            return self.key_text()
+            return get_time_text(value, zone) if field.type == "time" else self.key_text()
         if field.type == "time":
             return f"{record.get_label()} of {get_time_text(value, zone, inline=True)}"
         return spec.choice_label(value) if field.choices else value
@@ -216,6 +216,13 @@ class RecordRow:
         above = self
         while above := await above.get_owner():
             related.append(above)
+        return [
+            row for row in related if row.has_page() and row.is_visible_to(account)
+        ] + await self.list_descendants(account)
+
+    async def list_descendants(self, account: Account | None) -> list[StoredSubject]:
+        """Rows below this one with a page the reader can open."""
+        related = []
         lists = [(self.record, [self.id])]
         while lists:
             owner, ids = lists.pop()
@@ -287,36 +294,18 @@ class RecordRow:
         account: Account | None,
         work: Subquery,
         table: spec.Table,
-        owner: StoredSubject | None = None,
+        owner: StoredSubject | None,
+        *,
+        capped: bool,
+        related: Select | None,
     ) -> Select:
-        """The first ``BOARD_LIMIT`` rows of the record that ``account`` sees, in the
-        order of ``table``: the ``table`` view of the record, or of a view of the app.
-        The rows of one group come together: the groups of a field with choices in the
-        order of the choices, the days of a time oldest first, or newest first when
-        ``sort`` starts with that time and ``-``, and the groups of a link in the order
-        of the titles of the linked rows that ``account`` sees. A row with no value
-        comes last. Inside a group, ``sort`` gives the order. With no ``sort``, the
-        questions for the caller in ``work`` come first, then the failures, then the
-        other rows, each in the order of the board. The rows of a record with no page
-        have no work and no board, and they follow their ids. A tab shows only the
-        rows that ``owner`` lists. It keeps id order inside each group unless the
-        table gives a sort order.
-
-        The page puts the rows of ``group: status`` in their groups, by the word that each
-        row shows. Here the questions for the caller come first, longest wait first, and
-        then the failures, also with ``sort``, so that the limit keeps them."""
-        has_board_order = not owner and cls.has_page()
-        rows = cls.__table__ if has_board_order else cls.get_visible_rows(account, owner)
+        """Order every visible row before the cut. Explicit groups stay together,
+        even when work is waiting inside one of them."""
+        rows = cls.get_visible_rows(account, owner)
         fields = cls.record.fields_by_name
-        priority = case((work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2)
-        is_by_status = table.group == "status"
         order = []
         joins = []
-        if is_by_status:
-            asked_at = case((work.c.needs_answer, work.c.input_requested_at))
-            order.extend([priority, asked_at])
-            joins.append((work, work.c.subject_id == cast(rows.c.id, Text)))
-        elif table.group:
+        if table.group and table.group != "status":
             group = fields[table.group]
             column = rows.c[group.name]
             if group.type in cls.records:
@@ -335,22 +324,40 @@ class RecordRow:
                 if table.sort and table.sort[0] == f"-{group.name}":
                     day = day.desc()
                 order.append(day.nulls_last())
-        for name in table.sort:
+        if cls.has_page():
+            joins.append((work, work.c.subject_id == cast(rows.c.id, Text)))
+            # An in-place answer keeps its row in the ordinary sort. Only give
+            # questions priority here when a cut or explicit groups require it.
+            if capped or table.group and not owner:
+                order.append(
+                    case((work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2)
+                )
+        # ast-grep-ignore: rule-2 -- SQL expressions have no truth value.
+        if related is not None:
+            order.append(rows.c.id.in_(related).desc())
+        first_time = next(
+            (
+                field.name
+                for field in cls.record.stored_fields
+                if field.type == "time" and not field.many
+            ),
+            "",
+        )
+        for name in table.sort or ([first_time] if first_time else []):
             field = fields[name.removeprefix("-")]
             value = cls.get_field_value(field, rows, account)
+            if field.choices:
+                value = case(
+                    {choice: index for index, choice in enumerate(field.choices)}, value=value
+                )
             if name.startswith("-"):
                 value = value.desc()
             order.append(value.nulls_last())
-
-        if not has_board_order:
-            statement = select(aliased(cls, rows)).order_by(*order, rows.c.id)
-        elif table.sort:
-            statement = cls.select_board_rows(account).order_by(None).order_by(*order, cls.id)
-        elif is_by_status:
-            statement = cls.select_board_rows(account, *order)
-        else:
-            statement = cls.select_board_rows(account, *order, priority)
-            joins.append((work, work.c.subject_id == cast(cls.id, Text)))
+        if cls.has_page():
+            order.append(case((work.c.needs_answer, work.c.input_requested_at)).nulls_last())
+            if not table.sort:
+                order.extend([rows.c.updated_at.desc(), rows.c.id.desc()])
+        statement = select(aliased(cls, rows)).order_by(*order, rows.c.id)
         for target, condition in joins:
             statement = statement.outerjoin(target, condition)
         return statement

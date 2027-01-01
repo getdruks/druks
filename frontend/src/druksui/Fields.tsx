@@ -39,7 +39,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   const { fields, layout, title } = props
   const isInPlace = layout === 'inplace'
   const isAdd = props.layout === 'add'
-  const { previews, readValues, manifest } = useContext(PagesContext)
+  const { previews, manifest } = useContext(PagesContext)
   const controls: ReactNode[] = []
   const sharedEntries: ReactNode[] = []
   let sharedIndex = -1
@@ -57,9 +57,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
       continue
     }
     if (props.isReadOnly) {
-      const reading = readValues?.[field.name]
-      if (reading === null) continue
-      const value = reading ? <Datum value={reading} /> : <FieldValue field={field} />
+      const value = <FieldValue field={field} />
       if (hasOwnCard) {
         if (hasValue(field)) {
           entries.push(

@@ -77,11 +77,14 @@ export function StopReason({ status }: {
   status: Pick<SubjectStatus, 'run' | 'label' | 'state' | 'failure' | 'canRetry'>
 }) {
   const { run, label, state, failure, canRetry } = status
+  const { snapshot } = useContext(PagesContext)
   const stopped = state === 'cancelled' || state === 'orphaned'
   return (
     <>
       {(failure || !stopped) && <p>{failure || 'Something went wrong.'}</p>}
-      {state === 'failed' && canRetry && <RetryWorkflow run={run!} label={`${label} again`} primary />}
+      {state === 'failed' && canRetry && (
+        <RetryWorkflow run={run!} label={`${label} again`} primary={snapshot?.questionCount !== 1} />
+      )}
     </>
   )
 }
@@ -107,8 +110,9 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
  * so the server rejects one for a round that has since changed. ``expected`` is the
  * round an owner link named; a different current round is shown, not answered.
  * A row in Needs you opens the next row only after Druks accepts the answer. */
-export function GateControls({ run, expected, onAnswer }: { run: string; expected?: string; onAnswer?: () => void }) {
-  const { app, question } = useContext(PagesContext)
+export function GateControls({ run, expected, onAnswer, short }: { short?: boolean; run: string; expected?: string; onAnswer?: () => void }) {
+  const { app, question: own } = useContext(PagesContext)
+  const question = !short && own
   const { showMessage } = useContext(ActionMessageContext)
   const { timezone } = useFormatters()
   const queryClient = useQueryClient()
@@ -167,7 +171,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
         key={parkedAt}
         runId={run}
         // The card of a question shows the label as its title.
-        ask={question ? askWithoutLabel : ask}
+        ask={question || short ? askWithoutLabel : ask}
         gate={gate.data.gate}
         disabled={Boolean(gateError)}
         send={async (answer) => {
@@ -176,7 +180,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
           // The address must not name a round that has an answer. A reload asks for it
           // again, and the page of the link calls it unavailable when the workflow goes on
           // before the reply arrives.
-          if (expected) {
+          if (expected && !short) {
             const query = new URLSearchParams(search)
             query.delete('parkedAt')
             navigate(`${path.slice(base.length)}?${query}`, { replace: true })

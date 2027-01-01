@@ -1,5 +1,5 @@
 ---
-title: "Write an update in a row’s Activity tab"
+title: "Write an update in a row’s Activity"
 sidebarTitle: "Row activity"
 ---
 
@@ -19,6 +19,6 @@ The step posts a Markdown sentence after it writes its outputs. The template can
 
 ## What the reviewer sees
 
-A record with an `ask` or `announce` step gets **Activity** as its last tab. It shows up to 200 entries, newest first. **What happened** on Overview shows the latest three.
+An `ask` or `announce` step enables **Activity** on the row. Up to ten entries appear together. With more, Overview shows the latest five. Select **Show all** for the **Activity** tab, with up to 200 entries, newest first, twenty per page.
 
 Entries include manual starts, questions, decisions, notes, failures and step messages. Field updates alone add no entry. Reviewers also see entries from visible parent and child rows at any depth. Siblings in the same list stay separate.

@@ -17,7 +17,7 @@ views:
     table: {rows: Call, group: lead, sort: [-minutes]}
 ```
 
-A record in `navigation` needs a row page. An app view uses the [columns](/build/yaml/lists) and row links of its `rows` record. It has no add button.
+A record in `navigation` needs a row page. An app view uses the [columns](/build/yaml/lists) and row links of its `rows` record. It offers **Add** when the reader can add that record.
 
 Give the view a unique slug for its path. Avoid record names and page paths. The optional `label` replaces the name in the column and page title. A `description` appears below the title. Only views in `navigation` appear in the column.
 
@@ -25,11 +25,11 @@ To switch between displays on one page, put [views on the record](/build/yaml/vi
 
 ## Where the app opens
 
-Multiple pages or an on-demand workflow without a record give the app an **Overview**. It shows questions for you, failed rows, up to five upcoming entries per calendar in the column and workflows you can start without a row. A row waiting for someone else stays out of **Needs you** and **Failed**.
+Multiple pages or an on-demand workflow without a record give the app an **Overview**. It shows questions for you, failures, recent work and up to five upcoming entries per calendar. With no recent work or upcoming entries, it shows the latest rows from the first two lists with data. A row waiting for someone else stays out of **Needs you** and **Failed**.
 
 The header lists recordless `onDemand` workflows in file order. Give them a `label` for the button. With more than two, Druks groups them under **Start a task**. [Overview](/use/apps#start-work-without-a-row) directs users to Chat for nested row inputs.
 
-Without Overview, the app opens its only page. If it’s a list with one visible row, the app opens that row. The list URL still opens the list. A [Python page](/build/ui/routes) at the same path replaces a generated page.
+Without Overview, the app opens its only list or view, even with one visible row. With neither, it shows the workflows and their latest runs. A [Python page](/build/ui/routes) at the same path replaces a generated page.
 
 ## What the numbers count
 

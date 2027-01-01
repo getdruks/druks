@@ -172,49 +172,6 @@ describe('a return to a cached page', () => {
   })
 })
 
-describe('a cached home with a redirect', () => {
-  function homeForNote(subjectId: string): PageSnapshot {
-    return {
-      ...snapshot([]),
-      title: `Note ${subjectId}`,
-      redirect: {
-        block: 'link', label: '', page: '', arguments: {}, url: '',
-        subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId },
-      },
-    }
-  }
-
-  function openCachedHome() {
-    const finish = holdNextRead()
-    const { destinations } = renderPage(snapshot([]), homeForNote('9'), '')
-    expect(screen.getByText('Loading Field Notes')).toBeTruthy()
-    expect(readPage).toHaveBeenCalledExactlyOnceWith('field_notes', '')
-    expect(destinations).toEqual([])
-    return { finish, destinations }
-  }
-
-  it('shows the fresh list without opening the cached row', async () => {
-    const { finish, destinations } = openCachedHome()
-    const list = snapshot([{
-      block: 'table', title: '', columns: [{ label: 'Note', align: 'start' }], rows: [],
-      empty: { block: 'empty_state', title: 'No notes yet.', description: '', controls: [] },
-      select: '', actions: [],
-    }])
-    await act(async () => { finish({ ...list, title: 'Notes' }) })
-
-    await screen.findByText('No notes yet.')
-    expect(destinations).toEqual([])
-  })
-
-  it('opens only the row in the fresh home redirect', async () => {
-    const { finish, destinations } = openCachedHome()
-    await act(async () => { finish(homeForNote('7')) })
-
-    await screen.findByRole('heading', { name: 'Note 7' })
-    expect(destinations).toEqual(['/field_notes/note/7'])
-  })
-})
-
 describe('a read that is still in flight', () => {
   const cached = snapshot([{ block: 'text', text: 'Cached' }, region('decision', 'Waiting')])
   const openPage = snapshot([{ block: 'text', text: 'Current' }, region('decision', 'Open')])

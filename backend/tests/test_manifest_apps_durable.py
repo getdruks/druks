@@ -129,7 +129,7 @@ from slack_sdk.errors import SlackApiError
 from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
-from test_manifest_apps import read_row_form
+from test_manifest_apps import blocks_of, read_row_form
 from test_webhooks_github import _pull_request
 
 # A run of a workflow of an App file needs a launched engine: DBOS takes a workflow
@@ -3565,10 +3565,8 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
     assert waiting.state == RunState.SCHEDULED
     assert joined.json() == second.json()
     assert run.account_id == caller.id
-    [columns] = overview.json()["blocks"][0]["blocks"]
-    _, card = columns["blocks"][0]["blocks"]
-    assert card["title"] == "What happened"
-    assert [line["text"] for line in card["blocks"][0]["lines"]] == [
+    [history] = blocks_of(overview.json(), "subject_activity")
+    assert [line["text"] for line in history["lines"]] == [
         "caller@example.com started “Research peer”.",
         "caller@example.com started “Research peer”.",
     ]
@@ -3997,8 +3995,8 @@ async def list_activity(row, *, app="run_peers"):
     async with session_scope(), asgi_client(admin_api()) as client:
         page = await client.get(f"/api/{app}/pages/{row.subject_type}/{row.id}/activity")
     assert page.status_code == 200
-    [card] = page.json()["blocks"]
-    [activity] = card["blocks"]
+    [activity] = blocks_of(page.json(), "subject_activity")
+
     return activity["lines"]
 
 
@@ -4119,13 +4117,14 @@ async def test_a_failure_leaves_the_three_newest_lines_under_the_failure_card(ru
     async with session_scope(runtime.engine), asgi_client(admin_api()) as client:
         page = await client.get(f"/api/run_peers/pages/memo/{memo.id}")
 
-    gate, card, form = page.json()["blocks"][0]["blocks"]
+    [gate] = blocks_of(page.json(), "gate_controls")
     assert gate["status"]["state"] == "failed"
-    assert (card["title"], form["title"]) == ("What happened", "Details")
-    assert [line["text"] for line in card["blocks"][0]["lines"]] == [
+    [history] = blocks_of(page.json(), "subject_activity")
+    assert [line["text"] for line in history["lines"]] == [
         failed.failure,
         "op@example.com approved the memo.",
         "Druks asked for approval.",
+        "Drafted Flyer: First.",
     ]
 
 
@@ -8731,7 +8730,9 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
 
         row = (await client.get(path, params={"key": post.key})).json()["rows"][0]
         assert not row["fields"]["approval"]
-        assert await cell() == ui.TextValue("Not yet")
+        fact = await cell()
+        assert fact.text == "Not yet"
+        assert fact.description == f"{name} approved an earlier version, {time}"
 
 
 async def test_stop_writes_no_approval(runtime, box):

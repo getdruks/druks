@@ -10,13 +10,13 @@ In YAML apps, a row that needs you counts once on the app tile. The [Inbox](/use
 
 ## Find a record
 
-On **Overview**, select a question or failure to open its row. If the app has only one list, it can open that list or its only row directly.
+On **Overview**, answer a short question in place or select **Answer** or **Review** to open the full question. An app with one list and no Overview opens that list, even when it holds just one row.
 
 If the app has a side column, choose a list there. Look for a switch above the rows to see which views are available. A table shows ten rows at a time. Select a row title to see its details and related records.
 
 ## Start work without a row
 
-On **Overview**, select a workflow in the header or choose one from **Start a task**. A workflow with no inputs starts immediately. For nested row inputs, start it from Chat. **Recent activity** shows the last five starts you can see. Select **Open** to inspect a run.
+On **Overview**, select a workflow in the header or choose one from **Start a task**. A workflow with no inputs starts immediately. For nested row inputs, start it from Chat. Select a title in **Recent activity** to inspect the row or run.
 
 ## Change a record
 
@@ -24,8 +24,8 @@ Select **Edit**, change the fields and select **Save changes**. Only the fields 
 
 If Druks says it saved the change but could not refresh the page, reload before editing again. The page can still show the previous values.
 
-If there is no **Edit** button, the app has no editable fields on this row. You can still [answer a question](/use/approvals) assigned to you.
+Look for **Edit** on the row’s Overview or under **More**. Only records with editable fields offer it. You can still [answer a question](/use/approvals) assigned to you.
 
 ## Check what happened
 
-If the row has an **Activity** tab, open it for decisions and workflow updates. To check the exact approved text or selected option, open the answer in Activity. For events across apps, open **Activity**.
+Look under **Activity** for decisions and workflow updates. Select **Show all** to read a longer history. To check the exact approved text or selected option, open the answer in Activity. For events across apps, open **Activity**.

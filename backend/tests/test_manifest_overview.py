@@ -32,7 +32,7 @@ async def read_overview(client, name):
         clock.now.side_effect = NOW.astimezone
         page = (await client.get(f"/api/{name}/pages")).json()
     sections = [block for block in page["blocks"] if block["block"] == "section"]
-    return sections[0]["blocks"], [
+    return [section for section in sections if section["title"] in ("Needs you", "Failed")], [
         section for section in sections if section["name"].startswith("next_")
     ]
 
@@ -55,8 +55,7 @@ async def test_needs_you_shows_the_picture_title_link_and_small_line(
         [table], _ = await read_overview(client, "desk_question")
 
     assert table["title"] == "Needs you"
-    [row] = table["rows"]
-    title, _, _, review = row["cells"]
+    [title] = table["blocks"][0]["items"]
     assert title["image"]["id"] == logo.id
     assert title["text"] == "Desk"
     assert title["link"]["subject"] == {
@@ -64,14 +63,14 @@ async def test_needs_you_shows_the_picture_title_link_and_small_line(
         "subjectType": "lead",
         "subjectId": str(lead),
     }
-    assert title["description"] == "New · Calls 1"
-    assert review["link"] == title["link"]
+    assert title["state"]["label"] == "Needs you"
+    assert title["button"] == "Review"
 
 
-async def test_a_failure_replaces_the_small_line_in_both_tables(
+async def test_failure_and_upcoming_work_keep_their_own_lines(
     manifests, declared_services, druks_db
 ):
-    """Failed and the next follow-ups show the same text under the title."""
+    """A failure leaves the follow-up description in place."""
     records = await load_records(manifests, druks_db, "desk_failure", LEADS_TO_FOLLOW_UP)
     logo = await store_file("desk_failure", "logo.png", "image/png")
     values = {"code": "desk", "company": "Desk", "stage": "new", "logo": logo, "follow_up_at": NOW}
@@ -88,8 +87,7 @@ async def test_a_failure_replaces_the_small_line_in_both_tables(
         [failed], [upcoming] = await read_overview(client, "desk_failure")
 
     assert failed["title"] == "Failed"
-    assert [column["label"] for column in failed["columns"]] == ["", "Status", "Since", ""]
-    title, status, _, _ = failed["rows"][0]["cells"]
+    [title] = failed["blocks"][0]["items"]
     assert title["image"]["id"] == logo.id
     assert title["text"] == "Desk"
     assert title["link"]["subject"] == {
@@ -97,12 +95,11 @@ async def test_a_failure_replaces_the_small_line_in_both_tables(
         "subjectType": "lead",
         "subjectId": str(lead),
     }
-    assert title["description"] == "No address."
-    assert status["status"]["state"] == "failed"
-    [table] = upcoming["blocks"]
-    _, next_title, state = table["rows"][0]["cells"]
-    assert next_title == title
-    assert state == status
+    assert title["detail"] == "No address."
+    assert title["state"]["label"] == "Failed"
+    [next_title] = upcoming["blocks"][0]["items"]
+    assert next_title["link"] == title["link"]
+    assert next_title["meta"].endswith("New · Calls 0")
 
 
 async def test_overview_asks_about_the_contact_and_not_about_its_lead(
@@ -128,15 +125,15 @@ async def test_overview_asks_about_the_contact_and_not_about_its_lead(
     async with call_as(ana) as client:
         [questions], [upcoming] = await read_overview(client, "desk_contact")
 
-    [question] = questions["rows"]
-    assert question["cells"][0]["link"]["subject"] == {
+    [question] = questions["blocks"][0]["items"]
+    assert question["link"]["subject"] == {
         "subjectApp": "desk_contact",
         "subjectType": "contact",
         "subjectId": str(contact),
     }
-    _, title, state = upcoming["blocks"][0]["rows"][0]["cells"]
-    assert title["description"] == "“Bo” needs you"
-    assert not state["status"]["state"]
+    [title] = upcoming["blocks"][0]["items"]
+    assert title["link"]["subject"]["subjectType"] == "lead"
+    assert title["meta"].endswith("Code desk")
 
 
 async def test_the_next_five_follow_ups_start_now_and_link_to_the_calendar(
@@ -164,18 +161,18 @@ async def test_the_next_five_follow_ups_start_now_and_link_to_the_calendar(
     assert section["title"] == "Leads coming up"
     [table] = section["blocks"]
     [link] = section["controls"]
-    assert [column["label"] for column in table["columns"]] == ["Follow up", "Lead", "Status"]
-    assert [(row["cells"][0]["text"], row["cells"][1]["text"]) for row in table["rows"]] == [
-        ("23:00", "0"),
-        ("Tomorrow", "1"),
-        ("01:00", "2"),
-        ("02:00", "3"),
-        ("03:00", "4"),
+    assert section["count"] == 6
+    assert [item["text"] for item in table["items"]] == ["0", "1", "2", "3", "4"]
+    assert [item["meta"] for item in table["items"]] == [
+        f"Follow up {time} · New · Calls 0"
+        for time in (
+            "Today, 23:00",
+            "Tomorrow",
+            "Tomorrow, 01:00",
+            "Tomorrow, 02:00",
+            "Tomorrow, 03:00",
+        )
     ]
-    first, second, *_ = table["rows"]
-    assert (first["group"], second["group"]) == ("Today · Thu 31 Dec", "Tomorrow · Fri 1 Jan 2027")
-    assert first["cells"][1]["description"] == "New · Calls 0"
-    assert first["cells"][2]["default"] == "New"
     assert (link["label"], link["page"], link["arguments"]) == (
         "Open calendar",
         "list:lead",
@@ -205,8 +202,10 @@ async def test_a_path_gives_a_lead_each_visible_time_from_now(
 
     assert section["title"] == "Leads coming up"
     [table] = section["blocks"]
-    assert [row["cells"][0]["text"] for row in table["rows"]] == ["15:00", "16:00", "17:00"]
-    assert {row["cells"][1]["link"]["subject"]["subjectId"] for row in table["rows"]} == {str(lead)}
+    assert [item["meta"].split(" · ")[0] for item in table["items"]] == [
+        f"Call time Today, {hour}:00" for hour in (15, 16, 17)
+    ]
+    assert {item["link"]["subject"]["subjectId"] for item in table["items"]} == {str(lead)}
 
 
 async def test_overview_skips_past_rows_and_keeps_calendars_in_navigation_order(
@@ -232,8 +231,9 @@ async def test_overview_skips_past_rows_and_keeps_calendars_in_navigation_order(
     assert section["title"] == "Leads coming up"
     assert [contacts["title"], leads["title"]] == ["Contacts coming up", "Leads coming up"]
     [table] = contacts["blocks"]
-    assert [column["label"] for column in table["columns"]] == ["Call time", "Contact"]
-    assert [row["cells"][1]["text"] for row in table["rows"]] == ["Bo"]
+    [item] = table["items"]
+    assert item["text"] == "Bo"
+    assert item["meta"].startswith("Call time ")
 
 
 async def test_a_time_without_a_calendar_gives_no_next_table(
@@ -254,7 +254,7 @@ async def test_a_time_without_a_calendar_gives_no_next_table(
     async with asgi_client(mount_app_files()) as client:
         _, [section] = await read_overview(client, "tracker_next")
 
-    assert section["blocks"][0]["rows"][0]["cells"][1]["text"] == "Desk"
+    assert section["blocks"][0]["items"][0]["text"] == "Desk"
     assert section["controls"][0]["page"] == "list:product"
 
 
@@ -281,9 +281,9 @@ async def test_a_hidden_lead_is_in_no_overview_table(
     async with call_as(ana) as client:
         attention, [section] = await read_overview(client, "desk_private")
 
-    assert [block["block"] for block in attention] == ["text"]
+    assert attention[0]["blocks"][0]["text"] == "Nothing needs you."
     assert section["title"] == "Leads coming up"
-    assert [row["cells"][1]["text"] for row in section["blocks"][0]["rows"]] == ["visible"]
+    assert [item["text"] for item in section["blocks"][0]["items"]] == ["visible"]
 
 
 async def test_overview_reads_one_lead_and_many_with_the_same_number_of_queries(
@@ -309,5 +309,70 @@ async def test_overview_reads_one_lead_and_many_with_the_same_number_of_queries(
                 [failed], [upcoming] = await read_overview(client, "desk_reads")
             counts.append(len(queries))
 
-    assert len(failed["rows"]) == len(upcoming["blocks"][0]["rows"]) == 4
+    assert len(failed["blocks"][0]["items"]) == len(upcoming["blocks"][0]["items"]) == 4
     assert 0 < counts[0] == counts[1]
+
+
+async def test_home_without_a_list_shows_the_schedule_and_next_run(
+    manifests, declared_services, druks_db
+):
+    await load_records(
+        manifests,
+        druks_db,
+        "rounds",
+        """
+workflows:
+  - name: check
+    label: Check the desk
+    runs: {onSchedule: "0 0 1 1 *"}
+    steps: [{name: read, run: "true"}]
+""",
+    )
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/rounds/pages")).json()
+
+    attention, work = page["blocks"]
+    assert attention["blocks"][0]["text"] == "Nothing needs you."
+    assert work["title"] == "What this app does"
+    [item] = work["blocks"][0]["items"]
+    assert item["text"] == "Check the desk"
+    assert item["meta"] == "Not run yet"
+    assert item["schedule"] and item["nextAt"]
+
+
+async def test_a_short_question_stays_on_overview_and_the_list(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "short_question", LEADS_TO_FOLLOW_UP)
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    lead = await add_row(druks_db, records.Lead, {"code": "desk", "company": "Desk"})
+    run = await seed_run(
+        druks_db,
+        kind="short_question.follow_up",
+        subject=await druks_db.get(records.Lead, lead),
+        state="parked",
+        input_gate="ask",
+        input_request={
+            "presentation": "in_app",
+            "approver": owner.username,
+            "label": "Send the quote?",
+            "context": [{"block": "text", "text": "Deliver by Friday."}],
+        },
+    )
+    await add_row(druks_db, records.Lead, {"code": "lamp", "company": "Lamp", "follow_up_at": NOW})
+    async with call_as(owner) as client:
+        home = (await client.get("/api/short_question/pages")).json()
+        listing = (await client.get("/api/short_question/pages/lead")).json()
+
+    for page in [home, listing]:
+        question = page["blocks"][0]
+        assert question["title"] == "Needs you"
+        assert question["count"] == page["questionCount"] == 1
+        [item] = question["blocks"][0]["items"]
+        assert item["question"] == run.id
+        assert item["detail"] == "Send the quote?"
+        assert not any(action["tone"] == "primary" for action in page["controls"])
+    first, line = listing["blocks"][-1]["blocks"][0]["rows"]
+    assert first["cells"][0]["text"] == "Lamp"
+    assert line["cells"][0]["text"] == "Desk"
+    assert not line["group"] and "button" not in line["cells"][0]

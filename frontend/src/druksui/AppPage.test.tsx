@@ -343,8 +343,11 @@ describe('a declared page', () => {
     readPage.mockImplementation(async (_app, path) => {
       if (!path) return {
         ...NOTES,
-        blocks: [],
-        redirect: { ...list, page: '', label: '', subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' } },
+        listPlural: 'notes', listTotal: 1, listLayout: 'items',
+        blocks: [{ block: 'table', title: '', columns: [{ label: 'Note', align: 'start' }],
+          rows: [{ cells: [{ value: 'text', text: 'Draft', description: '', isTitle: true, image: null,
+            link: { ...list, page: '', label: '', subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' } } }],
+            group: '', key: '7', detail: '' }], select: '', actions: [], empty: null }],
       }
       if (path === '/note/7') return { ...NOTES, title: 'Draft', parents: [list] }
       return NOTES
@@ -363,18 +366,20 @@ describe('a declared page', () => {
       </QueryClientProvider>,
     )
 
-    await screen.findByRole('heading', { name: 'Draft' })
-    return { memory, message, showMessage }
+    await screen.findByRole('link', { name: 'Draft' })
+    return { memory, message }
   }
 
-  it('replaces the generated home with the only note and keeps the action message', async () => {
-    const { memory, message, showMessage } = await openHomeWithOneNote()
-    expect(memory.history).toEqual(['/', '/field_notes/note/7'])
-    expect(showMessage).toHaveBeenCalledWith(message, '/field_notes/note/7')
+  it('keeps the only note in its list and preserves the action message', async () => {
+    const { memory, message } = await openHomeWithOneNote()
+    expect(memory.history).toEqual(['/', '/field_notes'])
+    expect(screen.getByText(message.text)).toBeTruthy()
   })
 
   it('keeps the history and list links on the only note', async () => {
     const { memory } = await openHomeWithOneNote()
+    fireEvent.click(screen.getByRole('link', { name: 'Draft' }))
+    await screen.findByRole('heading', { name: 'Draft' })
     expect(screen.getByRole('link', { name: 'History' }).getAttribute('href')).toBe('/field_notes/note/7/history')
     fireEvent.click(screen.getByRole('link', { name: 'Notes' }))
     await screen.findByRole('heading', { name: 'Notes' })
@@ -510,6 +515,21 @@ describe('a declared page', () => {
     expect(await screen.findByText('Loading Field Notes')).toBeTruthy()
     expect(container.querySelector('[aria-busy="true"] .dui-skeleton-row')).toBeTruthy()
     await waitFor(() => expect(container.querySelector('h1[data-loading]')).toBeTruthy())
+  })
+
+  it('keeps the app name and offers the Inbox when an App file refuses access', async () => {
+    listApps.mockResolvedValue([{ ...ROSTER[0], hasAppFile: true }])
+    readPage.mockRejectedValue(new ApiError('Access denied', 403, 'Access denied'))
+    const { hook } = memoryLocation({ path: '/field_notes' })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Router hook={hook}><AppPage app="field_notes" page="notes" /></Router>
+      </QueryClientProvider>,
+    )
+    expect((await screen.findByRole('link', { name: 'Open Inbox' })).getAttribute('href')).toBe('/')
+    expect(screen.getByRole('heading', { name: 'Field Notes' })).toBeTruthy()
+    expect(screen.queryByText('Try again')).toBeNull()
   })
 
   it.each([
@@ -902,5 +922,40 @@ describe('a page snapshot the renderer cannot walk', () => {
       expect(screen.getByText('This page did not load')).toBeTruthy(),
     )
     expect(screen.getByText('Druks could not read it. Try again.')).toBeTruthy()
+  })
+})
+
+describe('the tabs on a generated row', () => {
+  it('leaves a single related list inline until Activity needs a tab', async () => {
+    renderAt('/field_notes/notes/7', 'note', {
+      ...NOTES, activityTab: '', tabCounts: { note_history: 0 },
+    })
+    await screen.findByText('a jotted observation')
+    expect(screen.queryByText('note history')).toBeNull()
+  })
+
+  it('links the fourth related failure to its list on the same page', async () => {
+    renderAt('/field_notes/notes/7', 'note', {
+      ...NOTES, activityTab: '', tabCounts: { note_history: 4 },
+      relatedMore: { block: 'link', url: '#list_replies', label: '1 more reply', page: '', arguments: {}, subject: null },
+      blocks: [
+        { block: 'list', title: '', items: ['One', 'Two', 'Three', 'Four'].map((text) => ({
+          value: 'text', text, meta: 'Review', detail: 'No address.', description: '', link: null, image: null,
+        })) },
+        { block: 'section', title: 'Replies', name: 'list_replies', count: 4, blocks: [], controls: [], follows: null },
+      ],
+    })
+    const more = await screen.findByRole('link', { name: '1 more reply' })
+    expect(more.getAttribute('href')).toBe('#list_replies')
+    expect(document.getElementById('list_replies')?.textContent).toContain('Replies')
+    expect(screen.getAllByRole('listitem')).toHaveLength(3)
+  })
+
+  it('keeps a saved tab address and its zero count available', async () => {
+    renderAt('/field_notes/notes/7/history', 'note_history', {
+      ...NOTES, activityTab: '', tabCounts: { note_history: 0 },
+    })
+    const tab = await screen.findByRole('link', { name: 'note history 0' })
+    expect(tab.getAttribute('aria-current')).toBe('page')
   })
 })

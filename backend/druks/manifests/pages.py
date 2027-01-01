@@ -5,7 +5,7 @@ import re
 import sys
 from calendar import monthrange
 from collections import Counter, defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from types import ModuleType
 from typing import Literal
@@ -24,10 +24,11 @@ from sqlalchemy import (
     func,
     literal,
     null,
+    or_,
     select,
     union_all,
 )
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, selectinload, undefer
 from sqlalchemy.sql import ColumnElement
 
 from druks import models, registry, ui
@@ -36,122 +37,223 @@ from druks.agents.models import Agent
 from druks.apps import App
 from druks.db import db_session
 from druks.durable.enums import STOPPED_STATES, RunState
-from druks.durable.models import Run
+from druks.durable.models import AgentCall, Run
 from druks.durable.schemas import SubjectStatus
+from druks.events.models import Event
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
+from druks.settings import get_settings
 from druks.ui import constants as ui_constants
 from druks.ui.blocks import get_status_word
 from druks.ui.page import PageFunction, PageRoute
 
-from . import actions, constants, python_types, schemas, spec
+from . import actions, constants, python_types, schemas, spec, workflow_pages
 from .datastructures import BodyEntry
 from .models import get_rendered_text, get_time_text
 
 
 async def get_overview_page(app: type[App]) -> ui.Page:
-    """Overview, the home page of an app with more than one entry in its column, or with
-    a workflow that a person starts without a row. It shows questions for the caller, the
-    rows whose work failed, the rows that come next in each list with a calendar, and
-    the newest runs of those workflows. Its header has the buttons that start them. The
-    numbers of the app stand above it all."""
+    """Activity and the first useful action for this reader of an App file."""
     manifest = app.manifest
-    account = await Account.get_current(db_session())
-    questions, failures, has_stops = await get_overview_rows(app, account)
-    blocks = []
-    for title, detail, rows in (
-        (ui_constants.NEEDS_YOU, "Question", questions),
-        ("Failed or stopped" if has_stops else ui_constants.FAILED, "Status", failures),
-    ):
-        if rows:
-            blocks.append(
-                ui.Table(
-                    title=title,
-                    columns=[
-                        ui.TableColumn(""),
-                        ui.TableColumn(detail),
-                        ui.TableColumn("Since"),
-                        ui.TableColumn("", align="end"),
-                    ],
-                    rows=rows,
+    module = sys.modules[f"{app.package}.manifest"]
+    session = db_session()
+    account = await Account.get_current(session)
+    records = {record.name: record for record in manifest.records}
+    workflows = manifest.overview_workflows
+    services = registry.service_registry.list_sign_in_services()
+    form_starts = list_form_starts(workflows, records)
+    starts = await list_start_actions(module, form_starts, records, services)
+    disabled = {}
+    links, notices = await connection_blocks(app, account, None, form_starts, disabled)
+    add = None
+    views = {view.name: view.table.rows for view in manifest.views}
+    for path in manifest.navigation_names:
+        name = views.get(path, path)
+        if add := await get_add_control(app, getattr(module, name)):
+            break
+    questions, failures, recent, busy = await get_overview_rows(app, account)
+    main = []
+    side = []
+    about = ui.Section(title="About this app", blocks=[ui.Text(app.description or "")])
+    description = app.description or ""
+    if len(description) > 200:
+        description = ""
+        side.append(about)
+    if questions:
+        questions[0].primary = len(questions) == 1
+        main.append(
+            ui.Section(title="Needs you", count=len(questions), blocks=[ui.List(questions)])
+        )
+    elif not failures or not manifest.has_overview:
+        main.append(ui.Section(title="Needs you", blocks=[ui.Text("Nothing needs you.")]))
+    coming = []
+    if not manifest.has_overview:
+        if not manifest.workflows:
+            main = []
+        main.extend(await list_workflows(app, account, bool(questions)))
+    else:
+        if failures:
+            stopped = any(item.state.label == ui_constants.STOPPED for item in failures)
+            main.append(
+                ui.Section(
+                    title="Failed or stopped" if stopped else "Failed",
+                    count=len(failures),
+                    blocks=[ui.List(failures)],
                 )
             )
-    sections = [ui.Section(name="attention", blocks=blocks or [ui.Text("Nothing needs you.")])]
-    sections.extend(await list_calendar_sections(app, account))
-
-    controls = []
-    if workflows := manifest.overview_workflows:
-        module = sys.modules[f"{app.package}.manifest"]
-        records = {record.name: record for record in manifest.records}
-        services = registry.service_registry.list_sign_in_services()
-        form_starts = list_form_starts(workflows, records)
-        controls = await list_start_actions(module, form_starts, records, services)
-        if len(controls) > 2:
-            controls = [ui.Menu("Start a task", controls)]
-
-        # Activity lists only the work on a row, so these runs show here.
-        kinds = [f"{app.name}.{workflow.name}" for workflow in workflows]
-        rows = []
-        recent = await Run.list_recent(db_session(), kinds, account, constants.RECENT_RUNS)
-        approvals = await Run.approval_answers(db_session(), recent)
-        for run in recent:
-            word, tone = constants.RECENT_STATES[run.state]
-            if run.state == RunState.PARKED and run.input_request:
-                approver = run.input_request.get("approver") or run.account.username
-                word = get_status_word(
-                    run.input_gate,
-                    run.state,
-                    is_approval=bool(run.input_request.get("approves")),
-                    waiting_for=approver if account and approver != account.username else None,
-                )
-            if run.id in approvals:
-                word = get_status_word(None, run.state, approved=approvals[run.id])
-                if not approvals[run.id]:
-                    tone = "neutral"
-            link = ui.Link(url=f"/runs/{run.id}")
-            rows.append(
-                ui.TableRow(
-                    [
-                        ui.TextValue(run.label, link=link),
-                        ui.StatusValue(word, tone=tone),
-                        ui.TimeValue(run.created_at),
-                        ui.TextValue("Open", link=link),
-                    ]
-                )
+        if recent:
+            main.append(recent)
+        coming = await list_calendar_sections(app, account)
+        main.extend(coming)
+        if not coming and not recent:
+            main.extend(await latest_sections(app, account))
+    primary = None
+    if len(questions) != 1:
+        primary = add
+        if not questions:
+            primary = next(
+                (
+                    start
+                    for start in starts
+                    if start.operation not in busy and start.operation not in disabled
+                ),
+                add,
             )
-        if rows:
-            columns = [
-                ui.TableColumn(""),
-                ui.TableColumn("Status"),
-                ui.TableColumn("Started"),
-                ui.TableColumn("", align="end"),
-            ]
-            table = ui.Table(columns=columns, rows=rows)
-            sections.append(ui.Section(name="recent", title="Recent activity", blocks=[table]))
-
-        for workflow in workflows:
-            if holds_rows_in_a_row(actions.list_start_entries(workflow, records)):
-                label = workflow.get_label()
-                sections.append(
-                    ui.Text(f"“{label}” is started from Chat: a form cannot hold its inputs.")
-                )
-        start_entries = [entry for _, entries in form_starts for entry in entries]
-        sections.extend(list_sign_in_links(app, start_entries, services))
-    if metrics := await get_app_metrics(app, account):
-        sections.insert(0, metrics)
+    empty = (
+        manifest.has_overview and len(main) == 1 and not (questions or failures or recent or coming)
+    )
+    if empty:
+        kinds = [workflow.kind for workflow in app.workflows.all()]
+        empty = not await session.scalar(
+            select(Run.id).where(Run.kind.in_(kinds), Run.is_visible_to(account)).limit(1)
+        )
+        for record in manifest.records:
+            if not empty:
+                break
+            model = getattr(module, record.name)
+            empty = not await session.scalar(select(model.get_visible_rows(account).c.id).limit(1))
+    metrics = await get_app_metrics(app, account, empty=empty)
+    if empty:
+        text = "Questions for you, failures and recent work show here."
+        first = add or primary
+        if add:
+            text += f" Add the first {records[name].get_singular()} to start."
+            add = None
+        elif first:
+            text += f" Start “{first.label}” to begin."
+            starts.remove(first)
+        if first:
+            first.tone = "primary"
+        primary = None
+        main = [
+            ui.EmptyState("Nothing here yet", description=text, controls=[first] if first else [])
+        ]
+        if metrics:
+            main.append(metrics)
+        if app.description:
+            description = ""
+            main.append(about)
+        side = []
+    elif metrics:
+        metrics.title = "At a glance"
+        side.insert(0, metrics)
+    for workflow in workflows:
+        if holds_rows_in_a_row(actions.list_start_entries(workflow, records)):
+            label = workflow.get_label()
+            main.extend(
+                [
+                    ui.Text(f"“{label}” is started from Chat: a form cannot hold its inputs."),
+                    ui.Link("Open Chat", url="/chat"),
+                ]
+            )
+    main[:0] = notices
+    main.extend(links)
+    if notices and not (primary or add or empty or len(questions) == 1) and notices[0].controls:
+        notices[0].controls[0].tone = "primary"
+    blocks = (
+        [ui.Columns([ui.Stack(main, gap="large"), ui.Stack(side, gap="large")], layout="sidebar")]
+        if side
+        else main
+    )
     return schemas.ListPage(
         app.title,
-        description=app.description,
-        controls=controls,
-        blocks=sections,
+        description=description,
+        overview=True,
+        disabled_starts=disabled,
+        question_count=len(questions),
+        controls=header_controls(starts, add=add, primary=primary),
+        blocks=blocks,
         is_refreshed_with_dock=True,
     )
 
 
-async def get_app_metrics(app: type[App], account: Account | None) -> ui.Metrics | None:
-    """The ``metrics`` of the App file, which stand on top of Overview, of each record
-    list and of each app view. They count the rows that ``account`` sees, each field of
+async def list_workflows(app, account, waiting: bool) -> list[ui.Block]:
+    """The home of an app whose work starts elsewhere."""
+    inbox = ui.Link("Open Inbox", url="/")
+    items = []
+    asks = False
+    session = db_session()
+    for workflow in app.workflows.all():
+        declaration = workflow.manifest
+        triggers = declaration.runs
+        asks |= any(step.ask for step in declaration.steps)
+        last = await Run.list_recent(session, [workflow.kind], account, 1)
+        item = schemas.WorkItem(workflow.get_label(), meta="Not run yet")
+        if last:
+            run = last[0]
+            item.meta = ""
+            item.link = ui.Link(url=f"/runs/{run.id}")
+            item.asked_at = run.created_at
+            item.state = run_word(run)
+            item.detail = run.failure or ""
+            if await Run.list_retryable_ids(session, [run], account):
+                item.retry = run.id
+        if schedule := await workflow.get_schedule(session):
+            item.schedule = schedule
+            item.zone = get_settings().timezone
+            if await workflow.has_enabled_schedule(session):
+                item.next_at = next(iter(workflow_pages.list_next_runs(schedule, 1)), None)
+            else:
+                item.meta = "Paused"
+        reasons = [
+            f"When {spec.make_label(event.replace('.', '_'))}" for event in triggers.on_event
+        ]
+        if triggers.on_record_add:
+            record = workflow.records[declaration.record]
+            reasons.append(f"When a {record.get_singular()} is added")
+        for change in triggers.on_record_change:
+            name, _, field = change.partition(".")
+            record = workflow.records[name]
+            label = record.fields_by_name[field].get_label(name) if field else record.get_label()
+            reasons.append(f"When {label} changes")
+        for name in triggers.on_workflow_finished:
+            named = next((w for w in app.manifest.workflows if w.name == name), None)
+            label = named.get_label() if named else spec.make_label(name)
+            reasons.append(f"When “{label}” finishes")
+        item.description = " · ".join(reasons)
+        items.append(item)
+    if not items:
+        return [
+            ui.EmptyState(
+                "Nothing to do here",
+                description="This app has nothing to show yet.",
+                controls=[inbox],
+            )
+        ]
+    blocks = [ui.Section(title="What this app does", blocks=[ui.List(items)])]
+    if asks and not waiting:
+        blocks.extend(
+            [ui.Text("When it has a question for you, it shows here and in the Inbox."), inbox]
+        )
+    return blocks
+
+
+async def get_app_metrics(
+    app: type[App], account: Account | None, *, empty: bool = False
+) -> ui.Metrics | None:
+    """The ``metrics`` on Overview, each record list and each app view.
+    They count the rows that ``account`` sees, each field of
     the app in the same query. A description reads each number as ``app.<name>``."""
     manifest = app.manifest
     if manifest.metrics:
@@ -167,7 +269,14 @@ async def get_app_metrics(app: type[App], account: Account | None) -> ui.Metrics
         for field, number in zip(manifest.fields, numbers, strict=True):
             values[field.name] = number
             cells[field.name] = get_value_cell(field, number, zone)
-        return await get_metrics(manifest, cells, app=values)
+        result = await get_metrics(manifest, cells, app=values)
+        if empty:
+            result.metrics = [
+                metric
+                for metric, entry in zip(result.metrics, manifest.metrics, strict=True)
+                if values[entry.field]
+            ]
+        return result if result.metrics else None
 
 
 async def get_metrics(
@@ -181,7 +290,16 @@ async def get_metrics(
     metrics = []
     for entry in holder.metrics:
         field = fields[entry.field]
-        description = await get_rendered_text(entry.description, **context)
+        description = (
+            await get_description(
+                entry.description,
+                holder,
+                context["record"],
+                await Account.get_current(db_session()),
+            )
+            if "record" in context
+            else await get_rendered_text(entry.description, **context)
+        )
         cell = cells[field.name]
         if not cell.to_text():
             cell = ui.TextValue("None yet")
@@ -301,94 +419,252 @@ async def list_rows_needing_attention(
     return rows
 
 
-async def get_overview_rows(
-    app: type[App], account: Account | None
-) -> tuple[list[ui.TableRow], list[ui.TableRow], bool]:
-    """The "Needs you" table lists questions for the caller, longest wait first.
-    Review opens the row. Each question without a row page links to its run.
-    A question with no row has the label of its workflow as its title, so its
-    Question cell is empty.
-    The "Failed" table shows the state of each row and when its work stopped. Both
-    tables show a row as its list shows it, and a failed row has the text of its
-    failure as its small line."""
-    questions = []
-    failures = []
+def run_word(run: Run, approved: bool | None = None) -> ui.StatusValue:
+    word, tone = constants.RECENT_STATES[run.state]
+    # ast-grep-ignore: rule-2 -- False records a rejection. None means no answer.
+    if run.input_gate or approved is not None:
+        ask = run.input_request or {}
+        word = get_status_word(
+            run.input_gate,
+            run.state,
+            is_approval=bool(ask.get("approves")),
+            waiting_for=ask.get("approver"),
+            approved=approved,
+        )
+        if approved is False:
+            tone = "neutral"
+    return ui.StatusValue(word, tone=tone)
+
+
+async def get_overview_rows(app, account):
+    """Use the same visible subjects as the dock. A run without a row page opens on
+    its own page, including a question started without a subject."""
     session = db_session()
+    zone = ZoneInfo(Account.get_local_timezone(account))
+    kinds = [workflow.kind for workflow in app.workflows.all()]
     attention = await list_rows_needing_attention(app, account)
-    rows_by_model = {}
-    for row, *_ in attention:
-        rows_by_model.setdefault(type(row), []).append(row)
-    cells = {}
-    for model, rows in rows_by_model.items():
-        cells[model] = await get_list_title_cells(app, model, rows, account)
-
-    has_stops = False
-    for row, needs_answer, since, run_id, kind, state in attention:
-        link = ui.Link(subject=row)
-        cell = cells[type(row)][row.id]
-        if needs_answer:
-            label = app.workflows.get(kind).get_label()
-            questions.append((since, run_id, cell, label, link))
-        else:
-            has_stops |= state in (RunState.CANCELLED, RunState.ORPHANED)
-            failures.append(
-                ui.TableRow(
-                    [
-                        cell,
-                        get_row_status(row),
-                        ui.TimeValue(since),
-                        ui.TextValue("Open", link=link),
-                    ]
-                )
-            )
-
+    subjects = {run_id: row for row, _, _, run_id, *_ in attention}
     subject_types = [model.subject_type for model in get_records_by_model(app)]
     open_work = (
         Run.get_open_subjects(
-            workflows=[workflow.kind for workflow in app.workflows.all()],
-            states=(RunState.PARKED,),
-            include_subjectless=True,
-            account=account,
+            workflows=kinds, states=(RunState.PARKED,), include_subjectless=True, account=account
         )
         .order_by(None)
         .subquery()
     )
-    statement = select(
-        open_work.c.input_requested_at,
-        open_work.c.run_id,
-        open_work.c.subject_key,
-        open_work.c.kind,
-    ).where(open_work.c.needs_answer, ~has_row_page(open_work, app, subject_types))
-
-    for moment, run_id, key, kind in await session.execute(statement):
-        label = app.workflows.get(kind).get_label()
-        link = ui.Link(url=f"/runs/{run_id}")
-        if key:
-            questions.append((moment, run_id, ui.TextValue(key), label, link))
-        else:
-            questions.append((moment, run_id, ui.TextValue(label), ui_constants.NEEDS_YOU, link))
-
-    question_rows = [
-        ui.TableRow(
-            [
-                title,
-                ui.TextValue(question),
-                ui.TimeValue(moment),
-                ui.TextValue("Review", link=link),
-            ]
+    waiting = select(open_work.c.run_id).where(
+        open_work.c.needs_answer, ~has_row_page(open_work, app, subject_types)
+    )
+    statement = (
+        select(Run)
+        .options(undefer(Run.subject_id), selectinload(Run.agent_calls))
+        .where(
+            Run.id.in_(subjects.keys())
+            | Run.id.in_(waiting)
+            | (
+                Run.subject_id.is_(None)
+                & Run.kind.in_(kinds)
+                & Run.is_visible_to(account)
+                & Run.state.in_([RunState.FAILED, RunState.ORPHANED])
+            )
         )
-        for moment, _, title, question, link in sorted(questions)
-    ]
-    return question_rows, failures, has_stops
+    )
+    runs = list(await session.scalars(statement))
+    retryable = await Run.list_retryable_ids(session, runs, account)
+    busy = {actions.get_start_operation(app.workflows.get(run.kind).manifest) for run in runs}
+    recent = None
+    if app.manifest.has_overview:
+        included = [
+            workflow.kind
+            for workflow in app.workflows.all()
+            if not workflow.manifest.runs.on_record_add
+        ]
+        # A workflow can run both on add and on demand. Only the latter
+        # records a person on the start event.
+        recent_kind = Run.kind.in_(included)
+        if len(included) < len(kinds):
+            manual = select(Event.payload["run"].astext).where(
+                Event.app == app.name,
+                Event.type.in_(("workflow.scheduled", "workflow.retried")),
+                Event.payload["person"].astext.is_not(None),
+            )
+            recent_kind |= Run.kind.in_(kinds) & Run.id.in_(manual)
+        visible_subjects = [
+            (Run.subject_app == app.name)
+            & (Run.subject_type == model.subject_type)
+            & Run.subject_id.in_(select(cast(model.get_visible_rows(account).c.id, Text)))
+            for model in get_records_by_model(app)
+        ]
+        query = (
+            select(Run, func.count().over())
+            .options(
+                undefer(Run.subject_app),
+                undefer(Run.subject_id),
+                undefer(Run.subject_type),
+                selectinload(Run.agent_calls),
+            )
+            .where(
+                recent_kind,
+                or_(
+                    Run.subject_id.is_(None),
+                    Run.subject_app != app.name,
+                    ~Run.subject_type.in_(subject_types),
+                    *visible_subjects,
+                ),
+                Run.is_visible_to(account),
+                Run.id.not_in([run.id for run in runs]),
+            )
+            .order_by(Run.created_at.desc(), Run.id.desc())
+            .limit(constants.RECENT_RUNS)
+        )
+        results = (await session.execute(query)).all()
+        latest = [run for run, _ in results]
+        identities = [
+            (run.subject_app, run.subject_type, run.subject_id) for run in latest if run.subject_id
+        ]
+        visible = await get_rows_by_identity(app, identities, account)
+        for run in latest:
+            if row := visible.get((run.subject_app, run.subject_type, run.subject_id)):
+                subjects[run.id] = row
+            if run.state in (RunState.RUNNING, RunState.SCHEDULED, RunState.PARKED):
+                busy.add(actions.get_start_operation(app.workflows.get(run.kind).manifest))
+    else:
+        latest = []
+    grouped = defaultdict(list)
+    for row in subjects.values():
+        grouped[type(row)].append(row)
+    cells = {
+        model: await get_list_title_cells(app, model, rows, account)
+        for model, rows in grouped.items()
+    }
+    lines = await run_lines(app, [run for run in runs + latest if not run.subject_id], zone)
+
+    def item(run):
+        row = subjects.get(run.id)
+        title = cells[type(row)][row.id] if row else None
+        return schemas.WorkItem(
+            title.text if title else run.subject_key or run.label,
+            link=title.link if title else ui.Link(url=f"/runs/{run.id}"),
+            image=title.image if title else None,
+            meta=f"“{run.label}”" if row or run.subject_key else lines.get(run.id, ""),
+            asked_at=run.created_at,
+            state=run_word(run),
+            detail=(run.failure_message or "").partition("\n\n")[0],
+        )
+
+    questions = []
+    failures = []
+    parked = [run for run in runs if run.state == RunState.PARKED]
+    for run in sorted(parked, key=lambda run: (run.input_requested_at, run.id)):
+        row = subjects.get(run.id)
+        question = question_item(
+            run, row, cells[type(row)][row.id].image if row else None, zone, short=len(parked) <= 3
+        )
+        question.meta = question.meta or lines.get(run.id, "")
+        questions.append(question)
+    for run in sorted(runs, key=lambda run: run.updated_at, reverse=True):
+        if run.state in STOPPED_STATES:
+            failure = item(run)
+            failure.asked_at = run.updated_at
+            failure.button = "Open"
+            failure.retry = run.id if run.id in retryable else ""
+            failures.append(failure)
+    if latest:
+        approvals = await Run.approval_answers(session, latest)
+        items = []
+        outputs = {}
+        for kind in {run.kind for run in latest}:
+            declaration = app.workflows.get(kind).manifest
+            outputs.update(
+                await workflow_pages.list_results(
+                    declaration,
+                    [run for run in latest if run.kind == kind],
+                    app.manifest.instructions,
+                )
+            )
+        for run in latest:
+            entry = item(run)
+            entry.state = run_word(run, approvals.get(run.id))
+            if not entry.detail and run.id in outputs:
+                entry.detail = re.split(r"(?<=[.!?])\s+", outputs[run.id], maxsplit=1)[0]
+            items.append(entry)
+        total = results[0][1]
+        recent = ui.Section(
+            name="recent",
+            title="Recent activity",
+            count=total if total > len(items) else None,
+            controls=[ui.Link("Open Activity", url="/events")] if total > len(items) else [],
+            blocks=[ui.List(items)],
+        )
+    return questions, failures, recent, busy
+
+
+async def run_lines(app, runs, zone):
+    """Only plain inputs can name a run. In particular a sign-in contains a vault id."""
+    fields = {
+        run.id: [
+            entry
+            for entry in app.workflows.get(run.kind).manifest.inputs
+            if entry.type in ("text", "number", "boolean", "time") and not entry.many
+        ]
+        for run in runs
+    }
+    given = await Run.list_inputs([key for key, entries in fields.items() if entries])
+    lines = {}
+    for key, values in given.items():
+        parts = []
+        for field in fields[key]:
+            if field.name in values and values[field.name] not in ("", None):
+                value = get_cell_text(get_value_cell(field, values[field.name], zone), zone)
+                part = f"{field.get_label()}: {value}"
+                if len(part) <= 60 and "\n" not in part:
+                    parts.append(part)
+        lines[key] = " · ".join(parts[:2])
+    return lines
+
+
+async def latest_sections(app, account):
+    sections = []
+    module = sys.modules[f"{app.package}.manifest"]
+    for name in app.manifest.navigation_record_names:
+        model = getattr(module, name)
+        statement = (
+            select(model)
+            .where(model.is_visible_to(account))
+            .order_by(model.updated_at.desc(), model.id.desc())
+            .limit(5)
+        )
+        rows = list(await db_session().scalars(statement))
+        if not rows:
+            continue
+        cells = await get_list_title_cells(app, model, rows, account)
+        items = [
+            schemas.WorkItem(
+                cells[row.id].text,
+                link=cells[row.id].link,
+                image=cells[row.id].image,
+                meta=get_row_status(row).default,
+                asked_at=row.updated_at,
+                detail=cells[row.id].description,
+            )
+            for row in rows
+        ]
+        link = get_list_link(app, model.record)
+        sections.append(
+            ui.Section(
+                title=f"Latest {model.record.get_plural()}",
+                controls=[ui.Link("Show all", page=link.page)],
+                blocks=[ui.List(items)],
+            )
+        )
+        if len(sections) == 2:
+            break
+    return sections
 
 
 async def list_calendar_sections(app: type[App], account: Account | None) -> list[ui.Section]:
-    """What comes next in each list of the column that has a calendar: one section for
-    each such record with a time from now, in the order of the column. Its table shows
-    the next five times, soonest first, each with its row as the list shows it: the
-    hour under its day, the row, and the state of a row that a workflow works on. A row
-    with two times from now is there two times. The title is the label of the time
-    field and "next", and "Calendar" in the head opens the calendar of the list."""
+    """The next five visible times on each calendar in navigation order.
+    A row with two upcoming times appears twice."""
     manifest = app.manifest
     session = db_session()
     module = sys.modules[f"{app.package}.manifest"]
@@ -400,34 +676,42 @@ async def list_calendar_sections(app: type[App], account: Account | None) -> lis
             continue
         calendar = record.get_view("calendar").calendar
         now = datetime.now(ZoneInfo(Account.get_local_timezone(account)))
-        statement = model.select_calendar_rows(account, calendar, start=now).limit(5)
+        statement = (
+            model.select_calendar_rows(account, calendar, start=now)
+            .add_columns(func.count().over())
+            .limit(5)
+        )
         entries = (await session.execute(statement)).all()
         if not entries:
             continue
-        rows = {row.id: row for row, _ in entries}
+        rows = {row.id: row for row, _, _ in entries}
         cells = await get_list_title_cells(app, model, list(rows.values()), account)
         first, dot, last = calendar.time.partition(".")
         field = record.fields_by_name[first]
         if dot:
             field = model.records[field.type].fields_by_name[last]
-        labels = {"time": field.get_label(record.name), "title": record.get_label()}
-        has_state = record.name in manifest.subjects
-        if has_state:
-            labels["status"] = "Status"
-        table_rows = []
-        for row, moment in entries:
-            day = moment.astimezone(now.tzinfo).date()
-            values = [ui.TextValue(get_time_text(moment, now.tzinfo, day)), cells[row.id]]
-            if has_state:
-                values.append(get_row_status(row))
-            table_rows.append(ui.TableRow(values, group=get_day_group(day, now.date())))
+        items = []
+        total = entries[0][2]
+        for row, moment, _ in entries:
+            cell = cells[row.id]
+            label = f"{field.get_label(record.name)} {get_time_text(moment, now.tzinfo)}"
+            items.append(
+                schemas.WorkItem(
+                    cell.text,
+                    link=cell.link,
+                    image=cell.image,
+                    meta=" · ".join(filter(None, [label, cell.description])),
+                    detail=get_row_status(row).default,
+                )
+            )
         link = get_list_link(app, record)
         sections.append(
             ui.Section(
                 name=f"next_{models.snake_name(record.name)}",
                 title=f"{record.get_list_label()} coming up",
                 controls=[ui.Link("Open calendar", page=link.page, arguments={"view": "calendar"})],
-                blocks=[ui.Table(columns=list_table_columns(labels, "title"), rows=table_rows)],
+                count=total if total > len(items) else None,
+                blocks=[ui.List(items)],
             )
         )
     return sections
@@ -500,101 +784,98 @@ def list_page_count_queries(app: type[App], waiting: CTE, account: Account | Non
     return counts
 
 
+async def get_add_control(
+    app, model, *, owner=None, owner_link: str = ""
+) -> ui.Link | ui.Action | None:
+    record = model.record
+    if not owner:
+        pages = get_pages_by_path(app.page_routes.all())
+        if page := pages.get(f"/{models.snake_name(record.name)}/add"):
+            return ui.Link(page.label, page=page.name)
+    if record.name not in app.manifest.subjects or record.saves:
+        return
+    entries = [
+        entry
+        for entry in actions.list_add_entries(record, app.manifest, model.records)
+        if entry.name != owner_link
+    ]
+    if holds_rows_in_a_row(entries):
+        return
+    module = sys.modules[f"{app.package}.manifest"]
+    services = registry.service_registry.list_sign_in_services()
+    fields = [await get_form_field(module, entry, model.records, services) for entry in entries]
+    return ui.Action(
+        label=record.action_label("Add"),
+        operation=actions.get_record_operation("add", record),
+        fields=fields,
+        arguments={owner_link: owner.read_value(owner.record.key_field.name)} if owner else {},
+    )
+
+
 async def get_list_page(
     app: type[App],
     record: spec.Record,
     *,
-    add_entries: Sequence[BodyEntry] = (),
     view: spec.AppView | None = None,
     view_kind: str | None = None,
     month: date | None = None,
     is_home: bool = False,
 ) -> ui.Page:
-    """The list of ``record``, or a ``view`` of the app over its rows. The list opens
-    the first of the ``views`` of the record unless ``view_kind`` names another, and a
-    switch selects the view when the record has more than one. The calendar shows the
-    visible rows in the weeks of ``month``, by default the month of today for the caller.
-    A chart shows up to 100 points in category order, one for each visible row with
-    all its numbers. A pie needs positive numbers. A timeline shows the last 100
-    visible rows with a time, oldest first. The table shows at most 100 rows that
-    the caller sees and sets the groups and the order inside each group.
-    A view of the app gives its own title and description and has
-    no add control. Its grouped table has a heading that names the field.
-    A table of a record that a workflow works on follows its rows
-    and can have an add form. The ``columns`` of the record give the columns, as
-    ``list_columns`` says, and ``get_cells`` gives the cells of a row.
-
-    The page of a row shows the rows that it lists. The list page includes those
-    rows too. The list opens short add forms in a dialog and links to other add forms.
-    Only the home page opens the row when the caller sees exactly one.
-    The shell reads the list again with the dock for a calendar, a chart, a timeline,
-    a long table, a row that can name a row that it lists, a number that Druks counts
-    over other rows, or the numbers of the app above the list."""
-    module = sys.modules[f"{app.package}.manifest"]
-    model = getattr(module, record.name)
-    session = db_session()
-    account = await Account.get_current(session)
-    list_link = None
-
-    if is_home:
-        # A view can leave out rows that have no number or time.
-        visible = select(model).where(model.is_visible_to(account)).limit(2)
-        rows = list(await session.scalars(visible))
-        if len(rows) == 1:
-            [row] = rows
-            return schemas.RedirectPage(row.key, redirect=ui.Link(subject=row))
-        if not rows and add_entries:
-            # A refresh of the empty home page would open the first row.
-            list_link = get_list_link(app, record)
-
-    heading = ""
-    controls = []
-    filters = []
-    if view:
-        title = view.get_label()
-        description = view.description or ""
-        shown = spec.RecordView(table=view.table)
-        if group_field := record.fields_by_name.get(view.table.group):
-            heading = f"By {spec.in_sentence(group_field.get_label(record.name))}"
-    else:
-        title = record.get_list_label()
-        description = record.description or ""
-        shown = record.get_view(view_kind)
-        if switch := get_view_switch(record, shown):
-            filters.append(switch)
-        pages = get_pages_by_path(app.page_routes.all())
-        if add_page := pages.get(f"/{models.snake_name(record.name)}/add"):
-            controls.append(ui.Link(add_page.label, page=add_page.name, tone="primary"))
-        elif add_entries:
-            services = registry.service_registry.list_sign_in_services()
-            fields = [
-                await get_form_field(module, entry, model.records, services)
-                for entry in add_entries
-            ]
-            controls.append(
-                ui.Action(
-                    label=record.action_label("Add"),
-                    operation=actions.get_record_operation("add", record),
-                    fields=fields,
-                    tone="primary",
-                    link=list_link,
-                )
-            )
-    section, is_refreshed_with_dock = await get_list_section(
-        app, model, shown, account, month=month, heading=heading, can_add=bool(controls)
+    """A home with one list always opens that list, including its single-row state."""
+    model = getattr(sys.modules[f"{app.package}.manifest"], record.name)
+    account = await Account.get_current(db_session())
+    description = (view.description if view else record.description) or (
+        app.description if is_home else ""
     )
-    blocks = [section]
-    if metrics := await get_app_metrics(app, account):
-        blocks.insert(0, metrics)
-    # The table follows its rows, and the numbers of the app count other rows too.
+    shown = spec.RecordView(table=view.table) if view else record.get_view(view_kind)
+    add = await get_add_control(app, model)
+    page = {}
+    if shown.table:
+        page["list_plural"] = record.get_plural()
+    section, refresh = await get_list_section(
+        app,
+        model,
+        shown,
+        account,
+        month=month,
+        add=add,
+        page=page,
+    )
+    controls = []
+    if add:
+        if page.get("question_count") != 1:
+            add.tone = "primary"
+        if page["list_total"]:
+            controls.append(add)
+    filters = []
+    metrics = await get_app_metrics(app, account, empty=not page["list_total"])
+    if not view and (metrics or page["list_total"]) and (switch := get_view_switch(record, shown)):
+        filters.append(switch)
+    add_entries = actions.list_add_entries(record, app.manifest, model.records) if add else []
+    links, notices = await connection_blocks(
+        app, account, record, [], {}, adding=add_entries, listing=True
+    )
+    if notices and add and notices[0].controls and page.get("question_count") != 1:
+        notices[0].controls[0].tone = "primary"
+        add.tone = "default"
+    blocks = [*notices]
+    if not page["list_total"]:
+        blocks.append(section)
+    elif len(section.blocks) > 1:
+        blocks.append(section.blocks.pop(0))
+    if metrics:
+        blocks.append(metrics)
+    if page["list_total"]:
+        blocks.append(section)
+    blocks.extend(links)
     return schemas.ListPage(
-        title,
+        view.get_label() if view else record.get_list_label(),
         description=description,
         controls=controls,
         filters=filters,
         blocks=blocks,
-        list_plural=record.get_plural() if shown.table else "",
-        is_refreshed_with_dock=bool(is_refreshed_with_dock or metrics),
+        is_refreshed_with_dock=bool(refresh or metrics),
+        **page,
     )
 
 
@@ -621,104 +902,105 @@ async def get_list_section(
     account: Account | None,
     *,
     month: date | None,
+    page: dict,
+    add: ui.Link | ui.Action | None,
     heading: str = "",
-    can_add: bool = False,
     owner: models.StoredSubject | None = None,
+    inline: bool = False,
 ) -> tuple[ui.Section, bool]:
-    """The rows of ``model`` in ``view`` under ``heading``, and whether the shell reads
-    the page again with the dock. A tab shows only the visible rows that ``owner`` lists.
-    It keeps the row detail in the table and the add form below the view when a new
-    row can link to its owner."""
+    """The visible list, and whether a change beyond its stream can change the page."""
     manifest = app.manifest
     record = model.record
     name = models.snake_name(record.name)
-    follows = None
-    if record.name in manifest.subjects:
-        follows = model
-    # The stream of the rows tells the shell only that a table changed.
-    is_refreshed_with_dock = True
-    empty = None
-    if view.calendar:
+    follows = model if record.name in manifest.subjects else None
+    refresh = True
+    count = await db_session().scalar(
+        select(func.count()).select_from(model.get_visible_rows(account, owner))
+    )
+    page["list_total"] = count
+    blocks = []
+    if not count:
+        if inline:
+            blocks.append(ui.Text(f"No {record.get_plural()} yet."))
+        else:
+            blocks.append(get_empty_state(app, model, view, add, owner))
+    elif view.calendar:
         month = month or datetime.now(ZoneInfo(Account.get_local_timezone(account))).date()
-        block = await get_calendar(app, model, view.calendar, month, account, owner)
+        blocks.append(await get_calendar(app, model, view.calendar, month, account, owner))
     elif view.chart:
-        block = await get_chart(model, view.chart, account, owner)
-        if not block.categories:
-            block = empty = get_empty_state(model, owner)
+        chart = await get_chart(model, view.chart, account, owner)
+        blocks.append(chart if chart.categories else get_empty_state(app, model, view, None, owner))
     elif view.timeline:
-        block = await get_timeline(app, model, view.timeline, account, owner)
-        if not block.items:
-            block = empty = get_empty_state(model, owner)
+        timeline = await get_timeline(app, model, view.timeline, account, owner)
+        blocks.append(
+            timeline if timeline.items else get_empty_state(app, model, view, None, owner)
+        )
     else:
         work = get_runs_needing_attention(app, [name], account)
-        statement = model.select_list_rows(account, work, view.table, owner)
-        if not owner:
-            # A tab shows each row that its owner lists. A list shows the first rows,
-            # and an extra row means the board stream can miss a change to the list.
-            statement = statement.limit(models.BOARD_LIMIT + 1)
+        capped = not owner and count > models.BOARD_LIMIT
+        related = None
+        if capped and not view.table.group and manifest.list_listed_subjects(record):
+            related = select(listed_work(app, model, account).subquery().c.owner_id)
+        statement = model.select_list_rows(
+            account, work, view.table, owner, capped=capped, related=related
+        )
+        if capped:
+            statement = statement.limit(models.BOARD_LIMIT)
         rows = list(await db_session().scalars(statement))
-        # A row can name a row that it lists, and it can show a number over the rows of
-        # another record. The table follows only its own rows.
-        is_refreshed_with_dock = bool(
-            manifest.list_listed_subjects(record) or record.counted_fields
+        refresh = bool(
+            manifest.list_listed_subjects(record) or record.counted_fields or count > len(rows)
         )
-        if not owner and len(rows) > models.BOARD_LIMIT:
-            is_refreshed_with_dock = True
-            rows = rows[: models.BOARD_LIMIT]
-        block = await get_table(app, model, rows, view.table, account, owner)
-        empty = block.empty
-
-    if empty and not owner:
-        place = "here"
-        if view.chart or view.timeline:
-            place = "on the chart" if view.chart else "on the timeline"
-        parent = next(
-            (other for other in model.records.values() if other.find_list_of(record)), None
-        )
-        creator = None
-        if parent:
-            field = parent.find_list_of(record)
-            creator = next(
-                (
-                    workflow
-                    for workflow in manifest.workflows
-                    if workflow.record == parent.name
-                    and any(
-                        output.name == field.name
-                        for step in workflow.steps
-                        for output in step.outputs
-                    )
-                ),
-                None,
-            )
-        if can_add:
-            empty.description = f"Add the first {record.get_singular()} to see it {place}."
-        elif creator:
-            empty.description = (
-                f"{record.get_list_label()} appear {place} when “{creator.get_label()}” is done."
-            )
-        elif parent:
-            empty.description = (
-                f"{record.get_list_label()} are added from the page of their "
-                f"{parent.get_singular()}."
-            )
-        else:
-            empty.description = "You cannot add one on this page."
-        if view.table:
-            for other in record.views:
-                if timed := other.calendar or other.timeline:
-                    field = record.fields_by_name[timed.time.partition(".")[0]]
-                    kind = "calendar" if other.calendar else "timeline"
-                    label = field.get_label(record.name)
-                    empty.description += f" Once “{label}” is set, it also shows on the {kind}."
-    blocks = [block]
+        blocks.extend(await get_table(app, model, rows, view.table, account, owner, page))
     if owner:
         name = f"list_{owner.record.find_list_of(record).name}"
-        if follows and (link := find_owner_link(record, owner.record, manifest, model.records)):
-            key = owner.read_value(owner.record.key_field.name)
-            blocks += await get_add_blocks(app, record, arguments={link: key})
-    section = ui.Section(name=name, title=heading, follows=follows, blocks=blocks)
-    return section, is_refreshed_with_dock
+    return ui.Section(name=name, title=heading, follows=follows, blocks=blocks), refresh
+
+
+def get_empty_state(app, model, view, add, owner) -> ui.EmptyState:
+    record = model.record
+    place = "here" if view.table else f"on the {view.kind}"
+    parent = next((other for other in model.records.values() if other.find_list_of(record)), None)
+    creator = None
+    controls = []
+    if parent:
+        field = parent.find_list_of(record)
+        creator = next(
+            (
+                workflow
+                for workflow in app.manifest.workflows
+                if workflow.record == parent.name
+                and any(
+                    output.name == field.name for step in workflow.steps for output in step.outputs
+                )
+            ),
+            None,
+        )
+    if add:
+        description = f"Add the first {record.get_singular()} to see it {place}."
+        controls.append(add)
+    elif creator:
+        description = (
+            f"{record.get_list_label()} appear {place} when “{creator.get_label()}” is done."
+        )
+    elif parent and not owner:
+        description = (
+            f"{record.get_list_label()} are added from the page of their {parent.get_singular()}."
+        )
+        if parent.name in app.manifest.navigation_record_names:
+            controls.append(
+                ui.Link(f"Go to {parent.get_plural()}", page=get_list_link(app, parent).page)
+            )
+    else:
+        description = "You cannot add one on this page."
+    if view.table:
+        for other in record.views:
+            if timed := other.calendar or other.timeline:
+                field = record.fields_by_name[timed.time.partition(".")[0]]
+                label = field.get_label(record.name)
+                description += f" Once “{label}” is set, it also shows on the {other.kind}."
+    return ui.EmptyState(
+        f"No {record.get_plural()} yet", description=description, controls=controls
+    )
 
 
 def find_owner_link(
@@ -742,46 +1024,22 @@ def find_owner_link(
 async def get_add_blocks(
     app: type[App],
     record: spec.Record,
-    arguments: dict[str, str],
-    *,
-    is_add_page: bool = False,
 ) -> list:
     """The form that adds a row of ``record``, with a field for each value of the body
     of its add, as ``get_form_field`` says, and under it a link that connects a sign-in
-    for each service that the form asks for. A record with ``saves`` has no add. A form
-    cannot give rows inside a row, so a record whose add takes them has no form: a form
-    that leaves out a value would make an add that fails. The form sends ``arguments``
-    as they are, and has no field for them.
-
-    On the add page the button goes in the header and opens the list after the add.
-    On the page of an owner row the form goes under the selected view."""
-    if record.saves:
-        return []
+    for each service that the form asks for."""
     module = sys.modules[f"{app.package}.manifest"]
     records = {each.name: each for each in app.manifest.records}
-    entries = [
-        entry
-        for entry in actions.list_add_entries(record, app.manifest, records)
-        if entry.name not in arguments
-    ]
-    if holds_rows_in_a_row(entries):
-        return []
+    entries = actions.list_add_entries(record, app.manifest, records)
     services = registry.service_registry.list_sign_in_services()
-    title = f"Add {record.get_singular()}"
     fields = [await get_form_field(module, entry, records, services) for entry in entries]
-    operation = actions.get_record_operation("add", record)
-
-    if is_add_page:
-        action = ui.Action(
-            label=record.action_label("Add"),
-            operation=operation,
-            tone="primary",
-            link=get_list_link(app, record),
-        )
-        form = ui.Form(layout="inplace", fields=fields, action=action)
-    else:
-        action = ui.Action(label="Add", operation=operation, arguments=arguments)
-        form = ui.Form(title=title, fields=fields, action=action)
+    action = ui.Action(
+        label=record.action_label("Add"),
+        operation=actions.get_record_operation("add", record),
+        tone="primary",
+        link=get_list_link(app, record),
+    )
+    form = ui.Form(layout="inplace", fields=fields, action=action)
     return [form, *list_sign_in_links(app, entries, services)]
 
 
@@ -1007,86 +1265,87 @@ async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField
     return ui.SelectField(**shared, options=options, value=value)
 
 
-def list_columns(record: spec.Record, subjects: set) -> list[str]:
-    """The columns of the list of ``record``, by name: its ``columns`` in their order,
-    or else its title or key, each other field that a list cell can show, in the order
-    of the file, and ``status``. A title field replaces the key, and comes first when
-    ``columns`` leaves it out.
-    A markdown field has no cell, because a list cell holds one line. The field with
-    ``status: true`` has none either, because ``status`` shows it, and the field with
-    ``image: true`` has none, because the picture before the title shows it. A hidden field
-    has one only when ``columns`` names it. A record with no key or title field starts with
-    ``key``, a name that no field takes. The row uses its fallback title, and
-    that cell links the row to its page. A record outside ``subjects`` has no runs, so it
-    has no ``status``."""
-    key = record.key_field
-    title = record.title_field
+def list_columns(model, rows, owner, table) -> list[str]:
+    """The title always leads. Without a destination, include the fields that
+    would otherwise be available only on the row page. A hidden field has a column
+    only when ``columns`` names it."""
+    record = model.record
+    title = record.naming_field
+    first = title.name if title else "key"
+    if not title:
+        sources = {field.name for row in rows if (field := row.title_source())}
+        if len(sources) == 1 and all(row.title_source() for row in rows):
+            first = next(iter(sources))
+    elif not record.title_field and all(
+        re.fullmatch(r"(?=\S*\d)\S+", row.key_text()) for row in rows
+    ):
+        first = next(
+            (
+                field.name
+                for field in record.stored_fields
+                if field.type == "time" and not field.many and not field.is_hidden
+            ),
+            first,
+        )
+    columns = [first]
     if record.columns:
-        columns = [column.field for column in record.columns]
-        if title:
-            columns = [name for name in columns if not (key and name == key.name)]
-            if title.name not in columns:
-                columns = [title.name, *columns]
-        elif not key:
-            columns = ["key", *columns]
-    else:
-        first = record.naming_field
-        shown = [
+        columns.extend(
+            "status"
+            if record.status_field and column.field == record.status_field.name
+            else column.field
+            for column in record.columns
+        )
+    if not record.columns or owner and not model.has_page():
+        columns.extend(
             field.name
             for field in record.fields
-            if field is not first
-            and not field.key
-            and not field.is_status
+            if not field.is_status
             and not field.is_image
             and not field.is_hidden
-            and field.type != "markdown"
-        ]
-        columns = [first.name if first else "key", *shown, "status"]
-    if record.name in subjects:
-        return columns
-    return [name for name in columns if name != "status"]
-
-
-def list_table_columns(
-    labels: dict[str, str], naming_column: str, numbers: Collection[str] = ()
-) -> list[ui.TableColumn]:
-    """The columns of a table with ``labels``, by the name of the column. Each of
-    ``numbers`` aligns at the end. So does the last column, unless it is
-    ``naming_column``, the one that names the rows."""
-    aligns = dict.fromkeys(numbers, "end")
-    *_, last = labels
-    if last != naming_column:
-        aligns[last] = "end"
-    return [
-        ui.TableColumn(label, align=aligns.get(name, "start")) for name, label in labels.items()
-    ]
+            and (field.type != "markdown" or not model.has_page())
+        )
+        if record.status_field:
+            columns.append("status")
+    if title and title.key and first != title.name:
+        columns.append(title.name)
+    if (image := record.image_field) and any(
+        (file := row.read_value(image.name)) and not is_picture(file) for row in rows
+    ):
+        columns.append(image.name)
+    omit = set()
+    if record.title_field and record.key_field:
+        omit.add(record.key_field.name)
+    if not record.status_field:
+        omit.add("status")
+    if owner:
+        omit.update(
+            field.name
+            for field in record.fields
+            if field.type == owner.record.name
+            and not field.many
+            and all(row.read_value(field.name) == owner.id for row in rows)
+        )
+    elif (
+        (group := record.fields_by_name.get(table.group))
+        and group.type != "time"
+        and group.name != first
+    ):
+        omit.add(group.name)
+    return list(dict.fromkeys(name for name in columns if name not in omit or name == first))
 
 
 async def get_table(
-    app: type[App],
-    model,
-    rows: list,
-    table: spec.Table,
-    account: Account | None,
-    owner: models.StoredSubject | None = None,
-) -> ui.Table:
-    """A table of ``rows``, rows of the record of ``model``, in the columns that
-    ``list_columns`` gives. ``get_title_cells`` gives the cell that names a row, with its
-    picture and its small line. A field that lists rows shows a chip for each of them, and
-    a path through it shows their values as words. An entry of ``columns`` can give a
-    column its label and the small line under its value. ``table`` gives each row its
-    group: the value of a field with choices, the day of a time in the timezone of
-    ``account``, the cell of the row that a link names, or the state of the row, in the
-    order of ``get_status_words``. Under its day, a time shows the hour only.
-    ``list_table_columns`` gives the columns. A field that holds one number, or a counted field,
-    is one of its numbers. A path to an account of a service shows the name of the account.
-
-    On the page of ``owner``, the table has the label of its list as the title, and each
-    row opens the fields outside the columns, as ``get_row_details`` gives them."""
+    app: type[App], model, rows: list, table: spec.Table, account: Account | None, owner, page: dict
+) -> list[ui.Block]:
+    """The cells, group heads and buttons in the same order as the list's pager."""
     record = model.record
     fields = record.fields_by_name
-    columns = list_columns(record, app.manifest.subjects)
-    titles = {"status": "Status", "key": record.get_label()}
+    columns = list_columns(model, rows, owner, table)
+    first, *names = columns
+    titles = {
+        "key": record.get_label(),
+        "status": record.status_field.get_label(record.name) if record.status_field else "Status",
+    }
     titles.update({name: field.get_label(record.name) for name, field in fields.items()})
     descriptions = {}
     paths = {}
@@ -1098,41 +1357,30 @@ async def get_table(
             label = paths[entry.field].get_label(listed.name)
             titles[entry.field] = f"{listed.get_label()} {spec.in_sentence(label)}"
         if entry.label:
-            titles[entry.field] = entry.label
+            key = (
+                "status"
+                if record.status_field and entry.field == record.status_field.name
+                else entry.field
+            )
+            titles[key] = entry.label
         if entry.description and entry.field in columns:
             descriptions[entry.field] = entry.description
-
-    counted = record.counted_fields
-    if not descriptions and not owner:
-        # Only a template and the detail of a row read a number that has no column.
-        counted = [field for field in counted if field.name in columns]
+    counted = [field for field in record.counted_fields if descriptions or field.name in columns]
     statuses = await get_statuses_for_rows(app, model, rows, account)
     values = await model.get_row_values(db_session(), rows, account, counted)
-    lines = await get_title_lines(app, model, rows, statuses, values, account)
-    title_cells = await get_title_cells(model, rows, statuses, lines, account)
-    title = ""
-    details = {}
-    if owner:
-        title = owner.record.find_list_of(record).get_label()
-        details = await get_row_details(app, model, columns, rows, values, account)
-
-    group_field = fields.get(table.group)
+    title_cells = await get_title_cells(model, rows, values, account)
+    related = await get_listed_row_facts(app, model, rows, account) if not owner else {}
+    group_field = None if owner else fields.get(table.group)
     zone = ZoneInfo(Account.get_local_timezone(account))
     today = datetime.now(zone).date()
-    if table.group == "status":
-        words = get_status_words(model, rows, statuses)
-        rows_by_id = {row.id: row for row in rows}
-        rows = [rows_by_id[row_id] for row_id in words]
-    naming_column = record.naming_field.name if record.naming_field else "key"
-    names = [name for name in columns if name != naming_column]
-    if group_field and group_field.name not in columns:
+    if group_field and group_field.name not in names:
         names.append(group_field.name)
     lookups = await get_lookups(model, names, rows, account, has_chips=True)
-    granted_account_services = registry.service_registry.list_granted_account_services()
+    granted = registry.service_registry.list_granted_account_services()
     path_accounts = {
-        name: await granted_account_services[field.type].list_granted_accounts()
+        name: await granted[field.type].list_granted_accounts()
         for name, field in paths.items()
-        if field.type in granted_account_services
+        if field.type in granted
     }
     decimals = {
         name
@@ -1141,12 +1389,71 @@ async def get_table(
         and fields[name].type == "number"
         and not fields[name].many
         and any(
-            row_values.get(name) and not float(row_values[name]).is_integer()
-            for row_values in values.values()
+            value.get(name) and not float(value[name]).is_integer() for value in values.values()
         )
     }
+    waiting = {
+        key: status for key, status in statuses.items() if status.gate and not status.waiting_for
+    }
+    requests = await get_requests([status.run for status in waiting.values()] if not owner else [])
+    short = {}
+    if waiting and not owner:
+        page["question_count"] = len(waiting)
+        if len(waiting) <= 3:
+            for row in rows:
+                if row.id in waiting and can_answer_here(run := requests[waiting[row.id].run]):
+                    short[row.id] = question_item(
+                        run, row, title_cells[row.id].image, zone, short=True
+                    )
+    heads = Counter(
+        (status.kind, status.is_approval) for key, status in waiting.items() if key not in short
+    )
+    order = list(heads)
+
+    def priority(row):
+        if row.id in waiting and row.id not in short:
+            if owner:
+                return 0, 0
+            status = waiting[row.id]
+            return 0, order.index((status.kind, status.is_approval))
+        if (status := statuses.get(row.id)) and status.state in STOPPED_STATES:
+            return 1, 0
+        return (2 if related.get(row.id) else 3), 0
+
+    if not table.group or owner:
+        rows = sorted(rows, key=priority)
+    if table.group == "status" and not owner:
+        words = get_status_words(model, rows, statuses)
+        by_id = {row.id: row for row in rows}
+        rows = [by_id[key] for key in words]
+    linked_lines = {}
+    if group_field and group_field.type in model.records:
+        linked = lookups[group_field.name]
+        duplicates = Counter(row.get_title(zone) for row in linked.values())
+        alike = [row for row in linked.values() if duplicates[row.get_title(zone)] > 1]
+        if alike:
+            linked_lines = await get_list_title_cells(app, type(alike[0]), alike, account)
+    groups = Counter()
     table_rows = []
     for row in rows:
+        title = title_cells[row.id]
+        if record.naming_field and first != record.naming_field.name:
+            title.text = (
+                get_time_text(row.read_value(first), zone) if row.read_value(first) else "Not set"
+            )
+        status = statuses.get(row.id)
+        title.related = related.get(row.id, [])
+        if status and status.state and status.state != RunState.FINISHED:
+            if row.id in waiting and not owner:
+                if row.id not in short:
+                    request = requests[status.run].input_request
+                    title.button = "Answer" if request and request.get("questions") else "Review"
+                    if table.group:
+                        title.work = status
+            else:
+                title.work = status
+                if status.can_retry and not owner:
+                    title.button = "Try again"
         group = ""
         day = None
         group_value = group_field and row.read_value(group_field.name)
@@ -1154,115 +1461,100 @@ async def get_table(
             day = group_value.astimezone(zone).date()
             group = get_day_group(day, today)
         cells = get_cells(row, names, lookups, values[row.id], zone, day)
-        if table.group == "status":
+        if owner:
+            if title.work and title.work.state in STOPPED_STATES:
+                title.work = title.work.model_copy(update={"failure": None})
+        elif table.group == "status":
             group = words[row.id] or f"Other {record.get_plural()}"
+            if words[row.id]:
+                tone = constants.RECENT_STATES[status.state][1] if status.state else "neutral"
+                title.group_state = ui.StatusValue(group, tone=tone)
         elif group_field and group_field.type in model.records:
-            # A linked row that the caller does not see gives an empty cell, and only a
-            # row with a page gives a link.
             cell = cells[group_field.name]
+            if group_value in linked_lines and (line := linked_lines[group_value].description):
+                cell.text += f" · {line}"
             group = cell if cell.link else cell.text
         elif group_value and group_field.choices:
             group = spec.choice_label(group_value)
+        elif heads and not table.group:
+            if title.button in ("Review", "Answer"):
+                n = heads[status.kind, status.is_approval]
+                group = row_status_word(row, status)
+                title.group_state = ui.StatusValue(group, tone="warning")
+                verb = "waits" if n == 1 else "wait"
+                title.group_note = f"{status.label} · {record.get_count(n)} {verb} for your answer"
+            else:
+                n = len(rows) - sum(heads.values())
+                group = f"{n} other {record.get_singular() if n == 1 else record.get_plural()}"
         if group_field and not group:
             group = f"No {spec.in_sentence(group_field.get_label(record.name))}"
-
+        if group:
+            groups[str(group)] += 1
         for name, field in paths.items():
             held = lookups[name].get(row.id, [])
             if name in path_accounts:
+                if not path_accounts[name]:
+                    cells[name] = ui.TextValue("Not connected")
+                    continue
                 texts = [get_account_names(path_accounts[name], field, value) for value in held]
             else:
                 texts = [
                     get_cell_text(get_value_cell(field, value, zone, day), zone) for value in held
                 ]
-            if len(texts) > 1:
-                text = f"{', '.join(texts[:-1])} and {texts[-1]}"
-            else:
-                text = "".join(texts)
+            text = f"{', '.join(texts[:-1])} and {texts[-1]}" if len(texts) > 1 else "".join(texts)
             cells[name] = ui.TextValue(text)
         for name in names:
             if name not in descriptions:
                 continue
             description = await get_description(descriptions[name], record, values[row.id], account)
             if description:
-                # Only a text has a line under it.
                 cell = cells[name]
-                link = None
-                if type(cell) is ui.TextValue:
-                    link = cell.link
                 cells[name] = ui.TextValue(
                     get_cell_text(cell, zone, decimals=name in decimals),
                     description=description,
-                    link=link,
+                    link=cell.link if cell.value == "text" else None,
                 )
-        cells[naming_column] = title_cells[row.id]
-        key = ""
-        if owner:
-            key = str(row.id)
+        cells[first] = title
         table_rows.append(
-            ui.TableRow(
-                [cells[name] for name in columns],
-                group=group,
-                key=key,
-                detail=details.get(row.id, ""),
+            ui.TableRow([cells[name] for name in columns], group=group, key=str(row.id))
+        )
+    if table.group and not owner and len(rows) == page["list_total"]:
+        for row, entry in zip(rows, table_rows, strict=True):
+            title_cells[row.id].group_note = record.get_count(groups[str(entry.group)])
+    numbers = [name for name, field in fields.items() if field.type == "number" and not field.many]
+    n = len(columns) - 1 - ("status" in columns)
+    if n >= 6 or owner and not model.has_page():
+        layout = "sheet"
+    elif n < 2 and not (heads and not table.group and not owner):
+        layout = "items"
+    else:
+        layout = "wide" if n >= 4 else "ledger"
+    page["list_layout"] = layout
+    page["list_sort"] = {
+        str(columns.index(name.lstrip("-"))): "descending" if name.startswith("-") else "ascending"
+        for name in table.sort[:1]
+        if name.lstrip("-") in columns
+    }
+    blocks = []
+    if short:
+        blocks.append(
+            ui.Section(
+                name="short_questions",
+                title="Needs you",
+                count=len(short),
+                blocks=[ui.List(list(short.values()))],
             )
         )
-    numbers = [name for name, field in fields.items() if field.type == "number" and not field.many]
-    return ui.Table(
-        title=title,
-        columns=list_table_columns(
-            {name: titles[name] for name in columns}, naming_column, numbers
-        ),
-        rows=table_rows,
-        empty=get_empty_state(model, owner),
+    blocks.append(
+        ui.Table(
+            columns=[
+                ui.TableColumn(titles[name], align="end" if name in numbers else "start")
+                for name in columns
+            ],
+            rows=table_rows,
+        )
     )
-
-
-async def get_row_details(
-    app: type[App], model, columns: list[str], rows: list, values: dict, account: Account | None
-) -> dict[int, str]:
-    """What the table of a tab shows at the side for each of ``rows``, as Markdown, by the
-    id of the row: its title, and each field with a value that has none of ``columns``. A
-    field that lists rows shows their number. A row with a title field omits its key, and
-    each row omits its hidden fields. ``values`` holds the counted numbers of each row."""
-    record = model.record
-    pages = app.page_routes.all()
-    fields = [
-        field
-        for field in record.fields
-        if field.name not in columns
-        and not field.is_hidden
-        and not (field.key and record.title_field)
-    ]
-    names = [field.name for field in fields]
-    lookups = await get_lookups(model, names, rows, account)
-    zone = ZoneInfo(Account.get_local_timezone(account))
-    details = {}
-    for row in rows:
-        cells = get_cells(row, names, lookups, values[row.id], zone)
-        parts = [f"## {escape_markdown(row.get_title(zone))}"]
-        for field in fields:
-            cell = cells[field.name]
-            if field.type == "markdown":
-                value = cell.text
-            elif cell.value == "text" and cell.link:
-                value = escape_markdown(cell.text)
-                # The path of a page works when the installation has no public address.
-                if address := cell.link.get_address(app.name, pages):
-                    value = f"[{value}]({address})"
-            else:
-                text = get_cell_text(cell, zone)
-                value = escape_markdown(text)
-                # An escape inside a bare address becomes a part of the address.
-                if get_web_address(text):
-                    value = f"[{value}]({text})"
-            if value:
-                parts.extend([f"### {escape_markdown(field.get_label(record.name))}", value])
-        details[row.id] = "\n\n".join(parts)
-    return details
-
-
-def get_empty_state(model, owner: models.StoredSubject | None) -> ui.EmptyState:
-    return ui.EmptyState(f"No {model.record.get_plural()} yet" + ("." if owner else ""))
+    return blocks
 
 
 async def get_timeline(
@@ -1286,17 +1578,25 @@ async def get_timeline(
     if not entries:
         return ui.Timeline()
     cells = await get_list_title_cells(app, model, [row for row, _ in entries], account)
+    related = await get_listed_row_facts(app, model, [row for row, _ in entries], account)
+    statuses = await get_statuses_for_rows(app, model, [row for row, _ in entries], account)
     items = []
     # Two rows with the same time keep the order of their ids.
     for row, when in sorted(entries, key=lambda entry: (entry[1], entry[0].id)):
         cell = cells[row.id]
+        link = None
+        if (status := statuses.get(row.id)) and status.state in STOPPED_STATES and status.failure:
+            cell.description = status.failure
+        elif links := related.get(row.id):
+            cell.description = links[0].label
+            link = links[0].link
         items.append(
             schemas.RowItem(
                 when=when,
                 title=cell.text,
                 description=cell.description,
                 link=cell.link,
-                description_link=cell.description_link,
+                description_link=link,
             )
         )
     return ui.Timeline(items)
@@ -1590,24 +1890,8 @@ async def get_statuses_for_rows(
     return {row_id: statuses[identity] for row_id, identity in identities.items()}
 
 
-async def get_listed_row_facts(
-    app: type[App],
-    model,
-    rows: list,
-    statuses: dict[int, SubjectStatus],
-    account: Account | None,
-) -> dict[int, tuple[str, ui.Link]]:
-    """What each of ``rows`` says about a row that it lists, by the id of the row: the
-    words, "Quote needs you" or "Quote failed", and the link to the listed row. Only
-    a row with no work of its own in ``statuses``, or only a success, says it. It names the
-    first listed row that ``account`` sees: a question for the caller, then a failure, each
-    in the order of the lists. Only the rows that the row lists itself count, not the rows
-    that these list."""
-    ids = []
-    for row in rows:
-        status = statuses.get(row.id)
-        if not status or not status.state or status.state == RunState.FINISHED:
-            ids.append(row.id)
+def listed_work(app: type[App], model, account: Account | None) -> Select:
+    """Visible children that put their owner ahead of ordinary rows, even at the list limit."""
     lists = []
     subject_types = []
     for position, name in enumerate(app.manifest.list_listed_subjects(model.record)):
@@ -1621,15 +1905,12 @@ async def get_listed_row_facts(
                 literal(position).label("position"),
                 literal(listed.subject_type).label("subject_type"),
                 visible.c.id,
-            ).where(owner_id.in_(ids))
+            )
         )
-    if not ids or not lists:
-        return {}
-
     listed_rows = union_all(*lists).subquery()
     listed_id = cast(listed_rows.c.id, Text)
     work = get_runs_needing_attention(app, subject_types, account)
-    statement = (
+    return (
         select(
             listed_rows.c.owner_id,
             listed_rows.c.subject_type,
@@ -1642,7 +1923,6 @@ async def get_listed_row_facts(
             work,
             (work.c.subject_type == listed_rows.c.subject_type) & (work.c.subject_id == listed_id),
         )
-        .distinct(listed_rows.c.owner_id)
         .order_by(
             listed_rows.c.owner_id,
             case((work.c.needs_answer, 0), else_=1),
@@ -1650,16 +1930,49 @@ async def get_listed_row_facts(
             listed_rows.c.id,
         )
     )
-    first_rows = (await db_session().execute(statement)).all()
-    identities = [(app.name, subject_type, row_id) for _, subject_type, row_id, _, _ in first_rows]
+
+
+async def get_listed_row_facts(
+    app: type[App],
+    model,
+    rows: list,
+    account: Account | None,
+) -> dict[int, list[ui.StatusValue]]:
+    """One link per record and state, in list order, for every visible child."""
+    if not rows or not app.manifest.list_listed_subjects(model.record):
+        return {}
+    statement = listed_work(app, model, account)
+    statement = statement.where(statement.selected_columns.owner_id.in_([row.id for row in rows]))
+    found = (await db_session().execute(statement)).all()
+    identities = [(app.name, subject_type, row_id) for _, subject_type, row_id, _, _ in found]
     named_rows = await get_rows_by_identity(app, identities, account)
-    facts = {}
-    for owner_id, subject_type, row_id, needs_answer, state in first_rows:
+    groups = defaultdict(list)
+    for owner_id, subject_type, row_id, needs_answer, state in found:
         named = named_rows[app.name, subject_type, row_id]
-        title = named.get_title(ZoneInfo(Account.get_local_timezone(account)))
-        reason = "failed" if state == RunState.FAILED else "was stopped"
-        words = f"“{title}” needs you" if needs_answer else f"“{title}” {reason}"
-        facts[owner_id] = (words, ui.Link(subject=named))
+        groups[owner_id, subject_type, needs_answer, state].append(named)
+    facts = defaultdict(list)
+    for (owner_id, _, needs_answer, state), group in groups.items():
+        first = group[0]
+        many = len(group) > 1
+        title = (
+            first.record.get_count(len(group))
+            if many
+            else f"“{first.get_title(ZoneInfo(Account.get_local_timezone(account)))}”"
+        )
+        reason = "failed" if state == RunState.FAILED else "were stopped" if many else "was stopped"
+        if needs_answer:
+            reason = "need you" if many else "needs you"
+        link = ui.Link(subject=first)
+        if many:
+            link = ui.Link(
+                page=f"{model.subject_type}.{model.record.find_list_of(first.record).name}",
+                arguments={"row_id": str(owner_id)},
+            )
+        facts[owner_id].append(
+            ui.StatusValue(
+                f"{title} {reason}", tone="warning" if needs_answer else "danger", link=link
+            )
+        )
     return facts
 
 
@@ -1667,7 +1980,9 @@ async def get_description(
     template: str, record: spec.Record, values: dict, account: Account | None
 ) -> str:
     """Format direct substitutions. Expressions and filters still read stored values."""
-    if not template:
+    if not template or any(
+        values.get(name) in (None, "", []) for name in template_fields(template)
+    ):
         return ""
     zone = ZoneInfo(Account.get_local_timezone(account))
     shown = {}
@@ -1684,75 +1999,40 @@ async def get_description(
     return await get_rendered_text(template, record=values, shown=shown)
 
 
-async def get_title_lines(
-    app: type[App],
-    model,
-    rows: list,
-    statuses: dict[int, SubjectStatus],
-    values: dict,
-    account: Account | None,
-) -> dict[int, tuple[str, ui.Link | None]]:
-    """The line under the title of each of ``rows``, by the id of the row, and what the line
-    opens: what ``get_listed_row_facts`` gives for the row, or else its small line, which
-    opens nothing."""
-    facts = await get_listed_row_facts(app, model, rows, statuses, account)
-    lines = {}
-    for row in rows:
-        line = await get_description(
-            row.record.title_description, row.record, values[row.id], account
-        )
-        record = row.record
-        if (
-            not line
-            and record.title_field
-            and record.key_field
-            and not row.read_value(record.title_field.name)
-        ):
-            line = f"{record.key_field.get_label()} {row.key_text()}"
-        lines[row.id] = facts.get(row.id) or (line, None)
-    return lines
+async def get_title_line(row, values, account) -> str:
+    record = row.record
+    line = await get_description(record.title_description, record, values, account)
+    if (
+        not line
+        and record.title_field
+        and record.key_field
+        and not row.read_value(record.title_field.name)
+    ):
+        line = f"{record.key_field.get_label()} {row.key_text()}"
+    return line
 
 
 async def get_list_title_cells(
     app: type[App], model, rows: list, account: Account | None
 ) -> dict[int, schemas.RowTitle]:
-    """The cell that names each of ``rows`` as the list of its record shows the row, by
-    the id of the row, for a place outside the table of that list."""
-    counted = []
-    if model.record.title_description:
-        counted = model.record.counted_fields
-    statuses = await get_statuses_for_rows(app, model, rows, account)
+    counted = model.record.counted_fields if model.record.title_description else []
     values = await model.get_row_values(db_session(), rows, account, counted)
-    lines = await get_title_lines(app, model, rows, statuses, values, account)
-    return await get_title_cells(model, rows, statuses, lines, account)
+    return await get_title_cells(model, rows, values, account)
 
 
-async def get_title_cells(
-    model,
-    rows: list,
-    statuses: dict[int, SubjectStatus],
-    lines: dict[int, tuple[str, ui.Link | None]],
-    account: Account | None,
-) -> dict[int, schemas.RowTitle]:
-    """The cell that names each of ``rows``, by the id of the row: its title, which opens
-    its page, its picture, and its line in ``lines``, which ``get_title_lines`` gives.
-    When the work on the row itself failed, the text of the failure in ``statuses`` takes
-    the place of that line."""
+async def get_title_cells(model, rows, values, account) -> dict[int, schemas.RowTitle]:
     pictures = await model.get_pictures(db_session(), rows)
-    cells = {}
-    for row in rows:
-        line, link = lines[row.id]
-        status = statuses.get(row.id)
-        if status and status.state in STOPPED_STATES and status.failure:
-            line = status.failure
-        cells[row.id] = schemas.RowTitle(
-            row.get_title(ZoneInfo(Account.get_local_timezone(account))),
+    zone = ZoneInfo(Account.get_local_timezone(account))
+    return {
+        row.id: schemas.RowTitle(
+            row.get_title(zone),
             link=get_title_link(row),
-            image=pictures.get(row.id),
-            description=line,
-            description_link=link,
+            thumbnail=bool(model.record.image_field),
+            image=pictures.get(row.id) if is_picture(pictures.get(row.id)) else None,
+            description=await get_title_line(row, values[row.id], account),
         )
-    return cells
+        for row in rows
+    }
 
 
 def get_title_link(row) -> ui.Link | None:
@@ -1784,11 +2064,14 @@ def get_cells(
         if "." in name:
             continue
         if name == "status":
-            cells[name] = get_row_status(row)
+            status = get_row_status(row)
+            cells[name] = ui.StatusValue(status.default, tone="neutral")
             continue
         field = fields[name]
         if field.key or field.title:
-            cells[name] = ui.TextValue(row.get_title(zone), link=get_title_link(row))
+            cells[name] = ui.TextValue(
+                row.key_text() if field.key else row.get_title(zone), link=get_title_link(row)
+            )
         elif field.many and field.type in row.records:
             cells[name] = lookups[name][row.id]
         elif field.type in row.records:
@@ -1821,9 +2104,8 @@ def get_cells(
         elif field.is_counted:
             cells[name] = get_value_cell(field, values[name], zone, day)
         elif name in lookups:
-            # The names of the accounts of a service.
             text = get_account_names(lookups[name], field, row.read_value(name))
-            cells[name] = ui.TextValue(text)
+            cells[name] = ui.TextValue(text if lookups[name] else "Not connected")
         else:
             cells[name] = get_value_cell(field, row.read_value(name), zone, day)
     return cells
@@ -1870,13 +2152,24 @@ def get_value_cell(
             or "Not set"
             for each in value
         ]
-        return ui.TextValue(", ".join(texts))
+        layout = (
+            "lines"
+            if field.type == "time" or any(len(text) > 40 for text in texts)
+            else "numbers"
+            if field.type in ("number", "boolean")
+            else "chips"
+        )
+        return schemas.Entries(", ".join(texts), entries=texts, layout=layout)
     if field.uses_choice_label:
         return ui.TextValue(spec.choice_label(value))
     match field.type:
         case "approval":
             approved_at = get_time_text(datetime.fromisoformat(value["at"]), zone, day, inline=True)
             return ui.TextValue(f"{value['by'].partition('@')[0]}, {approved_at}")
+        case "guest":
+            return ui.TextValue(
+                value if value.startswith("+") else "A guest without a phone number"
+            )
         case "boolean":
             return ui.TextValue("Yes" if value else "No")
         case "number":
@@ -1918,7 +2211,6 @@ def discover(app: type[App]) -> list[ModuleType]:
     records_with_pages = manifest.records_with_pages
     records = {record.name: record for record in manifest.records}
     views = {view.name: view for view in manifest.views}
-    add_dialogs: dict[str, list[BodyEntry]] = {}
 
     def declare_page(path: str, name: str, label: str, read: PageFunction) -> PageRoute:
         if path in paths:
@@ -1930,12 +2222,11 @@ def discover(app: type[App]) -> list[ModuleType]:
     async def read_overview() -> ui.Page:
         return await get_overview_page(app)
 
-    async def read_empty_home() -> ui.Page:
-        return ui.Page(app.title, description=app.description)
-
     def make_view_page(view: spec.AppView) -> PageFunction:
         async def read_view() -> ui.Page:
-            return await get_list_page(app, records[view.table.rows], view=view)
+            return await get_list_page(
+                app, records[view.table.rows], view=view, is_home=not manifest.has_overview
+            )
 
         return read_view
 
@@ -1950,10 +2241,9 @@ def discover(app: type[App]) -> list[ModuleType]:
             return await get_list_page(
                 app,
                 record,
-                add_entries=add_dialogs.get(record.name, ()),
                 view_kind=view,
                 month=month,
-                is_home=is_home and not view and not month,
+                is_home=is_home,
             )
 
         return read_list
@@ -1962,11 +2252,11 @@ def discover(app: type[App]) -> list[ModuleType]:
         name = models.snake_name(record.name)
         title = f"Add {record.get_singular()}"
         entries = actions.list_add_entries(record, manifest, records)
-        form_fields = {entry.name for entry in entries}
+        asked = {entry.name for entry in entries}
         previews = [
             {"service": field.type, "field": field.name, "inputs": field.preview}
             for field in record.fields
-            if field.preview and field.name in form_fields
+            if field.preview and field.name in asked
         ]
 
         async def read_add() -> ui.Page:
@@ -1975,7 +2265,7 @@ def discover(app: type[App]) -> list[ModuleType]:
                 title,
                 parents=[link],
                 controls=[ui.Link("Cancel", page=link.page)],
-                blocks=await get_add_blocks(app, record, arguments={}, is_add_page=True),
+                blocks=await get_add_blocks(app, record),
                 previews=previews,
             )
 
@@ -1984,9 +2274,8 @@ def discover(app: type[App]) -> list[ModuleType]:
         )
         if record.name in manifest.subjects and not record.saves:
             # The drawing of each account needs the room of a page beside the form.
-            if entries and not previews and all(entry.has_short_input for entry in entries):
-                add_dialogs[record.name] = entries
-            elif not holds_rows_in_a_row(entries):
+            dialog = entries and not previews and all(entry.has_short_input for entry in entries)
+            if not dialog and not holds_rows_in_a_row(entries):
                 declare_page(f"/{name}/add", f"add:{name}", record.action_label("Add"), read_add)
         return listing
 
@@ -1997,8 +2286,16 @@ def discover(app: type[App]) -> list[ModuleType]:
         return read
 
     def make_row_page(record: spec.Record) -> PageFunction:
-        async def read_row(row_id: int) -> ui.Page:
-            return await get_record_page(app, record, row_id)
+        related = [field for field in record.fields if field.many and field.type in records]
+        if len(related) == 1:
+            kinds = tuple(view.kind for view in records[related[0].type].views) or ("table",)
+        else:
+            kinds = ("table",)
+
+        async def read_row(
+            row_id: int, view: Literal[kinds] | None = None, month: date | None = None
+        ) -> ui.Page:
+            return await get_record_page(app, record, row_id, view_kind=view, month=month)
 
         return read_row
 
@@ -2010,13 +2307,15 @@ def discover(app: type[App]) -> list[ModuleType]:
         async def read_tab(
             row_id: int, view: Literal[kinds] | None = None, month: date | None = None
         ) -> ui.Page:
-            return await get_list_tab(app, record, row_id, field, view_kind=view, month=month)
+            return await get_record_page(
+                app, record, row_id, list_field=field, view_kind=view, month=month
+            )
 
         return read_tab
 
     def make_activity_tab(record: spec.Record) -> PageFunction:
         async def read_activity(row_id: int) -> ui.Page:
-            return await get_activity_tab(app, record, row_id)
+            return await get_record_page(app, record, row_id, activity=True)
 
         return read_activity
 
@@ -2034,7 +2333,7 @@ def discover(app: type[App]) -> list[ModuleType]:
         else:
             app._get_home_page = staticmethod(make_view_page(views[name]))
     else:
-        app._get_home_page = staticmethod(read_empty_home)
+        app._get_home_page = staticmethod(read_overview)
     pages = {name: declare_list(records[name]) for name in manifest.navigation_record_names}
     for name, view in views.items():
         pages[name] = declare_page(
@@ -2071,12 +2370,15 @@ async def list_parent_links(app: type[App], row: models.StoredSubject) -> list[u
     """Follow the row that lists ``row`` in a ``many`` field, then its owner, while
     each has a page. Stop at the first record with a list page. The first link
     opens that list. Each next link opens an owner row, outermost first."""
-    if row.record.name in app.manifest.navigation_record_names:
-        return [get_list_link(app, row.record)]
     owner = await row.get_owner()
     if owner and owner.has_page():
-        parents = await list_parent_links(app, owner)
-        return [*parents, ui.Link(str(owner), subject=owner)]
+        account = await Account.get_current(db_session())
+        if owner.is_visible_to(account):
+            parents = await list_parent_links(app, owner)
+            title = owner.get_title(ZoneInfo(Account.get_local_timezone(account)))
+            return [*parents, ui.Link(title, subject=owner)]
+    if row.record.name in app.manifest.navigation_record_names:
+        return [get_list_link(app, row.record)]
     return []
 
 
@@ -2117,11 +2419,14 @@ async def list_subject_fields(runs: Sequence[Row], account: Account) -> list[dic
 
 def get_missing_row_page(app: type[App], record: spec.Record) -> ui.Page:
     controls = []
+    parents = []
     if record.name in app.manifest.navigation_record_names:
         link = get_list_link(app, record)
-        controls.append(ui.Link(f"Go to {record.get_plural()}", page=link.page))
+        parents.append(link)
+        controls.append(ui.Link(f"Go to {record.get_plural()}", page=link.page, tone="primary"))
     return ui.Page(
         f"This {record.get_singular()} is not here",
+        parents=parents,
         blocks=[
             ui.EmptyState(
                 "It may have been removed, or you may not have access to it.", controls=controls
@@ -2156,17 +2461,13 @@ async def get_row_and_head(
     if counts:
         totals = (await session.execute(select(*counts.values()))).one()
         tab_counts = dict(zip(counts, totals, strict=True))
-    status = None
-    if record.name in manifest.subjects:
-        status = get_row_status(row)
+    status = get_row_status(row) if record.name in manifest.subjects else None
     statuses = await get_statuses_for_rows(app, model, [row], account)
     values = await model.get_row_values(session, [row], account, record.counted_fields)
-    lines = await get_title_lines(app, model, [row], statuses, values, account)
-    description, description_link = lines[row.id]
+    description = await get_title_line(row, values[row.id], account)
     head = {
         "title": row.get_title(ZoneInfo(Account.get_local_timezone(account))),
         "description": description,
-        "description_link": description_link,
         "parents": await list_parent_links(app, row),
         "status": status,
         "tab_counts": tab_counts,
@@ -2179,263 +2480,839 @@ async def get_row_and_head(
     return row, statuses.get(row.id), values[row.id], head
 
 
-async def get_activity_tab(app: type[App], record: spec.Record, row_id: int) -> ui.Page:
-    """The activity of the row ``row_id`` of ``record``."""
-    account = await Account.get_current(db_session())
-    try:
-        row, _, _, head = await get_row_and_head(app, record, row_id, account)
-    except ObjectNotFound:
-        return get_missing_row_page(app, record)
-    return schemas.RecordPage(**head, blocks=[ui.Card(blocks=[ui.SubjectActivity(row)])])
+def question_words(run: Run, record: spec.Record | None) -> str:
+    """The question in a work list, from the parked request, never from newer row values."""
+    ask = run.input_request or {}
+    prompts = [question["prompt"] for question in ask.get("questions", [])]
+    label = ask.get("label", "")
+    step = next(
+        (step for step in run.workflow.manifest.steps if step.ask and step.get_label() == label),
+        None,
+    )
+    if len(prompts) == 1 and (len(prompts[0].split()) > 1 or prompts[0].endswith("?")):
+        return prompts[0]
+    if not prompts and len(ask.get("editable_texts", [])) == 1 and not ask.get("approves"):
+        [field] = ask["editable_texts"]
+        text = field["value"]
+        if text and len(text) <= 120 and "\n" not in text:
+            return text if text.endswith("?") else f"{field['label']}: “{text}”"
+    if prompts and all(text.endswith("?") for text in prompts):
+        return f"Answer {len(prompts)} questions"
+    if len(label.split()) >= 3 and not label.startswith("Ask ") and label != run.label:
+        return label
+    if ask.get("approves") and record:
+        return f"Approve this {record.get_singular()}?"
+    if step:
+        labels = [
+            record.fields_by_name[name].get_label(record.name)
+            if record and name in record.fields_by_name
+            else spec.make_label(name)
+            for name in step.ask
+        ]
+        if prompts:
+            return f"Your note on each of the {spec.in_sentence(labels[-1])}"
+        words = [spec.in_sentence(name) for name in labels]
+        return (
+            "Check the " + (", ".join(words[:-1]) + " and " if len(words) > 1 else "") + words[-1]
+        )
+    return label if len(label.split()) > 1 else f"Review “{run.label}”"
 
 
-async def get_list_tab(
+def can_answer_here(run: Run) -> bool:
+    ask = run.input_request or {}
+    if (
+        run.input_gate != "ask"
+        or ask.get("presentation") != "in_app"
+        or ask.get("questions")
+        or ask.get("preview")
+    ):
+        return False
+    texts = [entry["value"] for entry in ask.get("editable_texts", [])]
+    pictures = values = 0
+    for block in ask.get("context", []):
+        match block:
+            case {"block": "facts", "facts": facts}:
+                values += len(facts)
+            case {"block": "text" | "markdown", "text": text}:
+                texts.append(text)
+            case {"block": "image"}:
+                pictures += 1
+            case _:
+                return False
+    return (
+        bool(texts or pictures or values)
+        and values <= 4
+        and pictures <= 1
+        and len(texts) <= 1
+        and all(len(text) <= 300 for text in texts)
+    )
+
+
+def question_item(run: Run, row, image, zone: ZoneInfo, *, short: bool) -> schemas.WorkItem:
+    ask = run.input_request or {}
+    word = get_status_word(run.input_gate, run.state, is_approval=bool(ask.get("approves")))
+    title = row.get_title(zone) if row else run.subject_key or run.label
+    link = ui.Link(subject=row) if row else ui.Link(url=f"/runs/{run.id}")
+    return schemas.WorkItem(
+        title,
+        link=link,
+        image=image,
+        meta=run.label if row or run.subject_key else "",
+        state=ui.StatusValue(word, tone="warning"),
+        detail=question_words(run, row.record if row else None),
+        button="Answer" if ask.get("questions") else "Review",
+        question=run.id if short and can_answer_here(run) else "",
+        asked_at=run.input_requested_at,
+    )
+
+
+async def get_related_work(app, rows, account) -> list[schemas.WorkItem]:
+    identities = [(row.subject_app, row.subject_type, str(row.id)) for row in rows]
+    statuses = await app.get_statuses_for_subjects(db_session(), identities, account)
+    groups = defaultdict(list)
+    for row, identity in zip(rows, identities, strict=True):
+        status = statuses[identity]
+        if status.gate or status.state in STOPPED_STATES:
+            groups[0 if status.gate and not status.waiting_for else 1 if status.gate else 2].append(
+                (row, status)
+            )
+    asks = await get_requests(
+        [status.run for group in groups.values() for _, status in group if status.gate]
+    )
+    items = []
+    zone = ZoneInfo(Account.get_local_timezone(account))
+    pictured = defaultdict(list)
+    for group in groups.values():
+        for row, _ in group:
+            if row.record.image_field:
+                pictured[type(row)].append(row)
+    pictures = {
+        model: await model.get_pictures(db_session(), rows) for model, rows in pictured.items()
+    }
+    for group in sorted(groups):
+        for row, status in groups[group]:
+            file = pictures.get(type(row), {}).get(row.id)
+            image = file if is_picture(file) else None
+            if group == 0:
+                items.append(
+                    question_item(asks[status.run], row, image, zone, short=len(groups[0]) <= 3)
+                )
+            else:
+                detail = (
+                    question_words(asks[status.run], row.record)
+                    if status.gate
+                    else (status.failure or "").partition("\n\n")[0]
+                )
+                items.append(
+                    schemas.WorkItem(
+                        row.get_title(zone),
+                        link=ui.Link(subject=row),
+                        image=image,
+                        meta=status.label,
+                        state=ui.StatusValue(
+                            row_status_word(row, status),
+                            tone="warning" if status.gate else "danger",
+                        ),
+                        detail=detail,
+                        button="" if status.gate else "Open",
+                        retry=status.run if status.can_retry else "",
+                    )
+                )
+    return items
+
+
+async def get_requests(ids: list[str]) -> dict[str, Run]:
+    if not ids:
+        return {}
+    runs = await db_session().scalars(select(Run).where(Run.id.in_(ids)))
+    return {run.id: run for run in runs}
+
+
+async def connection_blocks(
+    app, account, record, form_starts, disabled, *, adding=(), listing=False
+):
+    """Offer personal sign-ins directly. Only an admin can install a service."""
+    signs = registry.service_registry.list_sign_in_services()
+    grants = registry.service_registry.list_granted_account_services()
+    fields = {field.type: field for field in record.fields} if record else {}
+    required = set()
+    for entry in adding:
+        fields.setdefault(entry.declaration.type, entry.declaration)
+        if entry.is_required:
+            required.add(entry.declaration.type)
+    if record:
+        required.update(field.type for field in record.fields if field.key or field.preview)
+    needed = defaultdict(list)
+    for workflow, entries in form_starts:
+        for entry in entries:
+            fields.setdefault(entry.declaration.type, entry.declaration)
+            if entry.is_required:
+                needed[entry.declaration.type].append(workflow)
+    links = []
+    notices = []
+    for slug, field in fields.items():
+        if slug in signs:
+            service = signs[slug]
+            url = getattr(app, slug).connect_url
+            if await service.list_for_account(account):
+                if not record:
+                    links.append(ui.Link(f"Connect a {service.title} sign-in", url=url))
+                elif not listing:
+                    links.append(ui.Text(f"{service.title} is connected."))
+                    links.append(ui.Link("Connect another account", url=url))
+                continue
+            controls = [ui.Link(f"Connect {service.title}", url=url)]
+        elif slug in grants:
+            service = grants[slug]
+            if await service.list_granted_accounts():
+                continue
+            controls = (
+                [ui.Link("Open Connections", url="/settings/connections")]
+                if account and account.is_admin
+                else []
+            )
+        else:
+            continue
+        if not needed[slug] and slug not in required:
+            if not record or field.name not in record.fields_by_name or listing:
+                links.append(ui.Text(f"{field.get_label()}: Not connected"))
+            if not controls:
+                links.append(ui.Text(f"Ask an admin to connect {service.title}."))
+            links.extend(controls)
+            continue
+        for workflow in needed[slug]:
+            disabled[actions.get_start_operation(workflow)] = "Not connected"
+        if needed[slug]:
+            reason = f"“{needed[slug][0].get_label()}” cannot start until you connect it."
+        else:
+            reason = f"You cannot choose “{field.get_label()}” until you connect it."
+        if slug in grants:
+            reason += " " + (
+                f"Install {service.title} in Settings → Connections."
+                if controls
+                else f"Ask an admin to connect {service.title}."
+            )
+        notices.append(
+            ui.Callout(
+                reason, title=f"{service.title} is not connected", tone="warning", controls=controls
+            )
+        )
+    return links, notices
+
+
+def header_controls(
+    starts: list[ui.Action],
+    *,
+    edit: ui.Link | None = None,
+    add: ui.Link | ui.Action | None = None,
+    primary: ui.Action | ui.Link | None = None,
+) -> list[ui.Link | ui.Action | ui.Menu]:
+    """Keep the main action in reach. Menus cannot contain other menus."""
+    if primary:
+        primary.tone = "primary"
+    tasks = [ui.Menu("Start a task", starts)] if len(starts) >= 3 else starts
+    controls = [control for control in [edit, *tasks, add] if control]
+    if len(controls) < 2 or len(controls) == 2 and sum(len(c.label) for c in controls) <= 40:
+        return controls
+    main = tasks[0] if len(starts) >= 3 and primary in starts else primary or controls[0]
+    others = [control for control in controls if control is not main]
+    if len(starts) >= 3 and tasks[0] in others:
+        # A second menu cannot nest inside More.
+        others = [control for control in [edit, *starts, add] if control and control is not main]
+    return [ui.Menu("More", others), main]
+
+
+def get_remove_action(app: type[App], row, head: dict, work: SubjectStatus) -> ui.Action:
+    record = row.record
+    warnings = [f"Remove {head['title']}?"]
+    lists = [
+        (row.records[field.type], count)
+        for field in record.fields
+        if field.many and field.type in row.records
+        if (count := head["tab_counts"][f"{row.subject_type}.{field.name}"])
+    ]
+    if lists:
+        counts = " and ".join(listed.get_count(count) for listed, count in lists)
+        verb = "is" if sum(count for _, count in lists) == 1 else "are"
+        warnings.append(f"Its {counts} {verb} removed too.")
+    if work.label and work.state in (RunState.PARKED, RunState.SCHEDULED, RunState.RUNNING):
+        warnings.append(f"“{work.label}” stops.")
+    warnings.append("You cannot undo this.")
+    destination = ui.Link(url=f"/{app.name}")
+    if manifest_list := head["parents"]:
+        destination = manifest_list[-1]
+    return ui.Action(
+        label=record.action_label("Remove"),
+        operation=actions.get_record_operation("remove", record),
+        arguments={"row_id": str(row.id)},
+        tone="danger",
+        confirm=" ".join(warnings),
+        link=destination,
+    )
+
+
+def template_fields(template: str) -> set[str]:
+    """Only direct substitutions show the value itself. A calculation doesn't replace it."""
+    return set(re.findall(r"{{\s*record\.(\w+)\s*}}", template or ""))
+
+
+def is_picture(file) -> bool:
+    return bool(
+        file
+        and file.content_type
+        in {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"}
+    )
+
+
+async def get_record_page(
     app: type[App],
     record: spec.Record,
     row_id: int,
-    list_field: spec.Field,
     *,
+    list_field: spec.Field | None = None,
+    activity: bool = False,
     view_kind: str | None = None,
     month: date | None = None,
 ) -> ui.Page:
-    """The rows that the row ``row_id`` of ``record`` lists in ``list_field``, with the
-    views of the listed record. The address of the tab selects the ``view_kind`` and the
-    calendar ``month``."""
-    account = await Account.get_current(db_session())
-    try:
-        row, _, _, head = await get_row_and_head(app, record, row_id, account)
-    except ObjectNotFound:
-        return get_missing_row_page(app, record)
-    listed = row.get_model(list_field.type)
-    shown = listed.record.get_view(view_kind)
-    filters = []
-    if switch := get_view_switch(listed.record, shown):
-        filters.append(switch)
-    section, is_refreshed_with_dock = await get_list_section(
-        app, listed, shown, account, month=month, owner=row
-    )
-    if is_refreshed_with_dock:
-        head["is_refreshed_with_dock"] = True
-    return schemas.RecordPage(
-        **head,
-        filters=filters,
-        blocks=[section],
-        list_plural=listed.record.get_plural() if shown.table else "",
-    )
-
-
-async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> ui.Page:
-    """Overview of the row ``row_id`` of ``record``, for the caller.
-
-    It shows the open question or failure first, then a card for each markdown
-    and each file, and the fields of the row in Details at their side. A file shows as
-    ``get_file_block`` says, or as ``constants.FILE_GONE``. The header offers the starts
-    from ``list_start_actions``, and "Open on" with the site of the ``url`` of the record
-    when it gives one web address. A record with ``metrics`` shows them above all of it.
-    Details does not say again what the top of the page shows: a field of ``metrics`` and
-    the ``status`` field. No part of it shows a hidden field, unless ``metrics`` names it.
-
-    A row with editable fields shows them in one in-place form, which is Details and
-    the card of each editable markdown and file. A field that nobody edits is a fact of
-    that form, in its place. The shell offers Edit, and shows the question or failure
-    first in both states. Only a record with a workflow has Remove. It is a button of
-    the form, or of the header when the row has no editable fields. A record with an
-    Activity tab also shows the last three lines of it, in "What happened" under the
-    question or failure, while Druks works on the row or after the work stopped."""
+    """Compose the row once for all its addresses. A saved tab address still opens
+    that list or history when it fits into Overview today. No part of the page shows
+    a hidden field, unless ``metrics`` names it."""
     manifest = app.manifest
     module = sys.modules[f"{app.package}.manifest"]
-    account = await Account.get_current(db_session())
+    session = db_session()
+    account = await Account.get_current(session)
     try:
         row, work, values, head = await get_row_and_head(app, record, row_id, account)
     except ObjectNotFound:
         return get_missing_row_page(app, record)
     records = row.records
-    entries = actions.list_edit_entries(record, records)
-    arguments = {"row_id": str(row.id)}
-    services = registry.service_registry.list_sign_in_services()
-    form_starts = list_form_starts(manifest.list_start_workflows(record), records)
-    starts = await list_start_actions(module, form_starts, records, services, row)
-    start_entries = [entry for _, start_inputs in form_starts for entry in start_inputs]
-    links = list_sign_in_links(app, [*start_entries, *entries], services)
-    controls = []
-    if len(starts) > 1:
-        controls.append(ui.Menu("Start a task", starts))
-    else:
-        controls.extend(starts)
-    removes = []
-    if work:
-        warnings = [f"Remove {head['title']}?"]
-        lists = [
-            (records[field.type], count)
-            for field in record.fields
-            if field.many and field.type in records
-            if (count := head["tab_counts"][f"{row.subject_type}.{field.name}"])
-        ]
-        if lists:
-            counts = " and ".join(listed.get_count(count) for listed, count in lists)
-            verb = "is" if sum(count for _, count in lists) == 1 else "are"
-            warnings.append(f"Its {counts} {verb} removed too.")
-        if work.label and work.state in (RunState.PARKED, RunState.SCHEDULED, RunState.RUNNING):
-            warnings.append(f"“{work.label}” stops.")
-        warnings.append("You cannot undo this.")
-        if manifest.has_overview and record.name in manifest.navigation_record_names:
-            destination = get_list_link(app, record)
-        else:
-            destination = ui.Link(url=f"/{app.name}")
-        removes.append(
-            ui.Action(
-                label=record.action_label("Remove"),
-                operation=actions.get_record_operation("remove", record),
-                arguments=arguments,
-                tone="danger",
-                confirm=" ".join(warnings),
-                link=destination,
-            )
-        )
-    if not entries:
-        controls.extend(removes)
+    model = type(row)
     zone = ZoneInfo(Account.get_local_timezone(account))
-    source = row.title_source()
-    header = {source.name} if source else set()
+    arguments = {"row_id": str(row.id)}
+    fields = record.fields_by_name
+    lists = [field for field in record.fields if field.many and field.type in records]
+    entries = actions.list_edit_entries(record, records)
+    services = registry.service_registry.list_sign_in_services()
+    overview = not list_field and not activity
+    edit = None
+    if entries and not list_field:
+        edit = ui.Link(
+            record.action_label("Edit"), page=row.subject_type, arguments={**arguments, "edit": "1"}
+        )
+    removes = [get_remove_action(app, row, head, work)] if overview and work else []
+    boxes = []
+    shown = set()
+    if source := row.title_source():
+        shown.add(source.name)
     if record.key_field and record.title_field:
-        header.add(record.key_field.name)
+        shown.add(record.key_field.name)
+    if is_picture(image := (await model.get_pictures(session, [row])).get(row.id)):
+        head["image"] = ui.FileSummary.model_validate(image)
+
+    question_count = 0
+    full_width_question = False
+    if work and work.gate:
+        run = await session.get(Run, work.run)
+        if work.waiting_for:
+            boxes.append(
+                ui.Callout(
+                    question_words(run, record), title=row_status_word(row, work), tone="warning"
+                )
+            )
+        else:
+            attention = await list_rows_needing_attention(app, account)
+            head["question_links"] = [
+                ui.Link(subject=subject) for subject, needs_answer, *_ in attention if needs_answer
+            ]
+            question_count = 1
+            asked = run.input_request or {}
+            full_width_question = bool(asked.get("preview")) or any(
+                block["block"] == "table" for block in asked.get("context", [])
+            )
+            workflow = app.workflows.get(work.kind).manifest
+            step = next(
+                (
+                    step
+                    for step in workflow.steps
+                    if step.ask and step.get_label() == asked.get("label")
+                ),
+                None,
+            )
+            if approves := asked.get("approves"):
+                shown.add(approves)
+                # The card holds a snapshot. A newer value on the row must still be visible.
+                approval = fields[approves]
+                current = record.get_covered_values(
+                    approval, {name: row.read_value(name) for name in approval.covers}
+                )
+                shown.update(
+                    name
+                    for name, value in asked.get("covered_values", {}).items()
+                    if value not in (None, "", []) and current.get(name) == value
+                )
+            elif step:
+                shown.update(
+                    name for name in step.ask if name in values and values[name] not in ("", None)
+                )
+            boxes.append(ui.GateControls(row))
+    elif work and work.state in (*STOPPED_STATES, RunState.SCHEDULED, RunState.RUNNING):
+        boxes.append(ui.GateControls(row))
+
+    description_names = template_fields(record.title_description)
     if (
-        head["description"]
-        and not head["description_link"]
-        and (match := re.fullmatch(r"\s*{{\s*record\.(\w+)\s*}}\s*", record.title_description))
-        and head["description"] == str(values.get(match[1], ""))
+        description_names & shown
+        or (len(head["description"]) > 120 or len(head["description"].splitlines()) > 4)
+        and description_names
     ):
-        header.add(match[1])
+        head["description"] = ""
+    if head["description"]:
+        shown.update(name for name in description_names if values.get(name) not in (None, "", []))
     if record.url:
         text = await get_rendered_text(record.url, record=values)
         if address := get_web_address(text):
-            site = address.host.removeprefix("www.")
-            label = f"Open on {site}"
+            label = f"Open on {address.host.removeprefix('www.')}"
             if match := re.fullmatch(r"\s*{{\s*record\.(\w+)\s*}}\s*", record.url):
-                header.add(match[1])
+                shown.add(match[1])
                 label = text.removeprefix("https://").removeprefix("www.")
-            controls.append(ui.Link(label, url=text))
-    edited = [entry.name for entry in entries]
-    metric_names = [entry.field for entry in record.metrics]
-    shown = [
-        field.name
-        for field in record.fields
-        if field.type not in ("markdown", "file")
-        and not (field.many and field.type in records)
-        and field.name not in header
-        and not field.is_status
-        and not field.is_hidden
-        and field.name not in [*metric_names, *edited]
-    ]
-    files = [field.name for field in record.fields if field.type == "file"]
-    lookups = await get_lookups(
-        type(row),
-        list(dict.fromkeys([*shown, *metric_names, *files, *edited])),
-        [row],
-        account,
-    )
-    link_names = [name for name in shown if record.fields_by_name[name].type in records]
-    names = [name for name in shown if name not in link_names]
-    cells = get_cells(row, names, lookups, values, zone)
-    for name in link_names:
-        linked = lookups[name].get(row.read_value(name))
-        cells[name] = await get_linked_row_cell(linked, account)
-    fields = await list_edit_fields(module, entries, records, services, lookups, row)
-    inputs = dict(zip(edited, fields, strict=True))
-    read_values = {name: None for name in edited if name in header}
-    for name in edited:
-        field = record.fields_by_name[name]
-        if name in header or field.type in ("file", "markdown"):
-            continue
-        if (
-            field.many
-            or field.type in ("boolean", "user", "agent", "number")
-            or name in lookups
-            and field.type not in records
-        ):
-            read_values.update(get_cells(row, [name], lookups, values, zone))
-    details = []
-    cards = []
-    for field in record.fields:
-        if field.name in inputs:
-            details.append(inputs[field.name])
-        elif field.name in shown:
-            details.append(ui.Fact(field.get_label(record.name), cells[field.name]))
-        if field.is_hidden or field.type not in ("markdown", "file"):
-            continue
-        value = row.read_value(field.name)
-        if not value:
-            continue
-        if field.type == "file" and value.id in lookups[field.name]:
-            content = ui.Text(constants.FILE_GONE)
-        elif field.name in inputs:
-            # The form shows this text or file in a card of its own.
-            continue
-        elif field.type == "markdown":
-            content = ui.Markdown("\n\n".join(filter(None, value)) if field.many else value)
-        else:
-            content = get_file_block(ui.FileSummary.model_validate(value))
-        cards.append(ui.Card(title=field.get_label(), blocks=[content]))
-    main = []
-    if inputs:
-        main.append(
-            ui.Form(
-                layout="inplace",
-                title="Details",
-                fields=details,
-                action=ui.Action(
-                    label="Save changes",
-                    operation=actions.get_record_operation("edit", record),
-                    arguments=arguments,
-                    tone="primary",
-                ),
-                extra_actions=removes,
-            )
-        )
-    main.extend(cards)
+            head["external"] = ui.Link(label, url=text)
 
-    question_links = []
-    if work:
-        if work.gate:
-            attention = await list_rows_needing_attention(app, account)
-            questions = [subject for subject, needs_answer, *_ in attention if needs_answer]
-            # The question can be for another person.
-            if row in questions:
-                question_links = [ui.Link(subject=each) for each in questions]
-        is_working_or_stopped = work.state in (
-            *STOPPED_STATES,
-            RunState.SCHEDULED,
-            RunState.RUNNING,
+    line_count = 0
+    approvals = {}
+    if manifest.has_activity(record):
+        related = await row.list_related_subjects(account)
+        identities = [
+            (each.subject_app, each.subject_type, str(each.id)) for each in [row, *related]
+        ]
+        history = Event.select_activity(app.name, identities, 200)
+        events = (await session.scalars(history)).all()
+        line_count = len(events)
+        for event in events:
+            if (
+                event.type == "workflow.running"
+                and event.subject_type == row.subject_type
+                and event.subject_id == str(row.id)
+                and (approved := event.payload.get("approves"))
+            ):
+                approvals.setdefault(approved, event)
+    if line_count > 10 or activity:
+        path = (
+            "row-activity" if "activity" in fields and fields["activity"] in lists else "activity"
         )
-        if is_working_or_stopped and manifest.has_activity(record):
-            main.insert(
-                0, ui.Card(title="What happened", blocks=[ui.SubjectActivity(row, limit=3)])
+        head["activity_tab"] = f"{row.subject_type}.{path}"
+    has_tabs = bool(head.get("activity_tab") or list_field or len(lists) >= 2)
+    if lists and any(head["tab_counts"].values()):
+        children = await row.list_descendants(account)
+        pending = await get_related_work(app, children, account)
+        question_count += sum(
+            bool(item.question or item.button in ("Review", "Answer")) for item in pending
+        )
+        if pending:
+            boxes.append(ui.List(pending))
+            hidden = {item.link.subject.subject_type for item in pending[3:]}
+            for field in lists:
+                listed = row.get_model(field.type)
+                if listed.has_page() and hidden == {listed.subject_type}:
+                    n = len(pending) - 3
+                    noun = listed.record.get_singular() if n == 1 else listed.record.get_plural()
+                    label = f"{n} more {noun}"
+                    if not has_tabs or field == list_field:
+                        head["related_more"] = ui.Link(label, url=f"#list_{field.name}")
+                    else:
+                        head["related_more"] = ui.Link(
+                            label, page=f"{row.subject_type}.{field.name}", arguments=arguments
+                        )
+                    break
+    head["question_count"] = question_count
+    starts = [
+        workflow
+        for workflow in manifest.list_start_workflows(record)
+        if not (
+            work
+            and work.kind == f"{app.name}.{workflow.name}"
+            and (work.gate and not work.waiting_for or work.can_retry)
+        )
+    ]
+    form_starts = list_form_starts(starts, records)
+    buttons = await list_start_actions(module, form_starts, records, services, row)
+    disabled = {}
+    for workflow, inputs in form_starts:
+        operation = actions.get_start_operation(workflow)
+        if (
+            work
+            and work.kind == f"{app.name}.{workflow.name}"
+            and work.state in (RunState.RUNNING, RunState.SCHEDULED, RunState.PARKED)
+        ):
+            disabled[operation] = ""
+        elif workflow.needs:
+            missing = await actions.list_empty_needs(
+                session, module, workflow, records, None, row, guest=None
             )
-    question = [ui.GateControls(row)] if work else []
-    blocks = [*question, *main]
-    if details and not inputs:
-        side = ui.Card(title="Details", blocks=[ui.Facts(details)])
-        if main:
-            blocks = [ui.Columns([ui.Stack(blocks), side], layout="sidebar")]
-        else:
-            blocks = [*question, side]
-    blocks = [ui.Section(name="row", blocks=blocks), *links]
-    if record.metrics:
-        numbers = get_cells(row, metric_names, lookups, values, zone)
-        blocks.insert(0, await get_metrics(record, numbers, record=values))
-    fallback = (
+            for path in missing:
+                first = path.partition(".")[0]
+                if first in fields and not any(first == entry.name for entry in inputs):
+                    disabled[operation] = (
+                        f"Needs the {spec.in_sentence(fields[first].get_label(record.name))}."
+                    )
+                    break
+    head["disabled_starts"] = disabled
+    for workflow in starts:
+        if holds_rows_in_a_row(actions.list_start_entries(workflow, records)):
+            boxes.append(
+                ui.Callout(
+                    f"Start “{workflow.get_label()}” from Chat",
+                    controls=[ui.Link("Open Chat", url="/chat")],
+                )
+            )
+    links, notices = await connection_blocks(app, account, record, form_starts, disabled)
+    if (
+        notices
+        and notices[0].controls
+        and not boxes
+        and buttons
+        and all(button.operation in disabled for button in buttons)
+        and not lists
+    ):
+        notices[0].controls[0].tone = "primary"
+    boxes.extend(notices)
+    names = [field.name for field in record.fields if field not in lists]
+    lookups = await get_lookups(model, names, [row], account)
+    cells = get_cells(row, names, lookups, values, zone)
+    for field in lists:
+        cells[field.name] = ui.NumberValue(head["tab_counts"][f"{row.subject_type}.{field.name}"])
+    metric_names = [
+        m.field
+        for m in record.metrics
+        if (fields[m.field].type in ("number", "time", "duration") or fields[m.field] in lists)
+        and m.field not in shown
+    ]
+    metrics = []
+    if metric_names:
+        holder = record.model_copy(
+            update={"metrics": [entry for entry in record.metrics if entry.field in metric_names]}
+        )
+        figures = await get_metrics(holder, cells, record=values)
+        if not (work and work.gate and not work.waiting_for) or list_field or activity:
+            metrics.append(figures)
+            shown.update(metric_names)
+            for entry, metric in zip(holder.metrics, figures.metrics, strict=True):
+                if metric.description:
+                    shown.update(template_fields(entry.description))
+    add = None
+    listing = []
+    wide = False
+    inline = overview and not has_tabs and lists
+    selected = lists[0] if inline else list_field
+    empty_action = False
+    if selected:
+        listed = row.get_model(selected.type)
+        name = f"{row.subject_type}.{selected.name}"
+        count = head["tab_counts"][name]
+        view = listed.record.get_view(view_kind)
+        wide = len(listed.record.views) > 1 or not view.table
+        if listed.record.name in manifest.subjects and (
+            link := find_owner_link(listed.record, record, manifest, records)
+        ):
+            add = await get_add_control(app, listed, owner=row, owner_link=link)
+        if count and (switch := get_view_switch(listed.record, view)):
+            head["filters"] = [switch]
+        if view.table:
+            head["list_plural"] = listed.record.get_plural()
+        section, refresh = await get_list_section(
+            app,
+            listed,
+            view,
+            account,
+            month=month,
+            owner=row,
+            heading=selected.get_label() if inline else "",
+            page=head,
+            add=add,
+            inline=bool(inline),
+        )
+        if inline:
+            section.count = count
+            wide |= head.get("list_layout") in ("wide", "sheet")
+        if not count and not inline:
+            if not add:
+                creator = next(
+                    (
+                        flow
+                        for flow, _ in form_starts
+                        if any(
+                            out.name == selected.name for step in flow.steps for out in step.outputs
+                        )
+                    ),
+                    None,
+                )
+                if creator:
+                    operation = actions.get_start_operation(creator)
+                    add = next(button for button in buttons if button.operation == operation)
+                    buttons.remove(add)
+                    section.blocks[0].controls.append(add)
+            if add:
+                empty_action = True
+                if not (question_count == 1 or work and work.can_retry):
+                    add.tone = "primary"
+                add = None
+        listing = [section]
+        head["is_refreshed_with_dock"] |= refresh
+    if not overview:
+        content = [ui.SubjectActivity(row)] if activity else listing
+        return schemas.RecordPage(
+            **head,
+            controls=header_controls(buttons)
+            if empty_action
+            else row_controls(buttons, edit, add, work, question_count, disabled),
+            blocks=[*boxes, *metrics, *content],
+        )
+
+    main = []
+    facts = []
+    files = []
+    missing = []
+    editable_missing = [
+        entry.label for entry in entries if row.read_value(entry.name) in (None, "", [])
+    ]
+    inputs = await list_edit_fields(module, entries, records, services, lookups, row)
+    edits = dict(zip([entry.name for entry in entries], inputs, strict=True))
+    form_fields = []
+    if inputs and (
         not record.naming_field
         or record.title_field
         and not row.read_value(record.title_field.name)
-    )
+    ):
+        head["edit_title"] = record.get_singular()
+    drawn = set()
+    for field in record.fields:
+        if field.is_hidden or not field.preview or field.name in shown:
+            continue
+        if not (held := row.read_value(field.name)):
+            continue
+        preview_fields = {}
+        preview_values = {}
+        for part, candidates in field.preview.items():
+            for candidate in candidates:
+                if value := row.read_value(candidate):
+                    preview_fields[part] = candidate
+                    preview_values[candidate] = value
+                    if part != "file":
+                        drawn.add(candidate)
+                    break
+        accounts = lookups[field.name]
+        head.setdefault("drawings", []).append(
+            {
+                "label": field.get_label(),
+                "accounts": [
+                    {
+                        "service": field.type,
+                        "account": accounts.get(ident, "Account removed"),
+                        "fields": preview_fields,
+                    }
+                    for ident in (held if field.many else [held])
+                ],
+                "values": preview_values,
+            }
+        )
+        drawn.add(field.name)
+        main.append(ui.Section(name=f"drawing_{len(head['drawings']) - 1}", blocks=[]))
+    has_values = False
+    previous_picture = None
+    for field in record.fields:
+        name = field.name
+        label = field.get_label(record.name)
+        if field in lists:
+            if field == selected and not wide:
+                main.extend(listing)
+            continue
+        if name in edits:
+            form_fields.append(edits[name])
+        if field.is_hidden and name not in metric_names:
+            continue
+        cell = cells[name]
+        if field.type in records:
+            cell = await get_linked_row_cell(lookups[name].get(row.read_value(name)), account)
+        if field.is_counted:
+            if field.count_key == "count" and field.path in {each.name for each in lists}:
+                continue
+            if not cell.to_text():
+                cell = ui.TextValue("None yet")
+            has_values |= bool(values.get(name))
+        elif field.type == "approval":
+            if cell.text == "Not yet" and (event := approvals.get(name)):
+                answer = event.payload["result"]
+                who = (answer.get("answered_by") or "A person").partition("@")[0]
+                when = get_time_text(event.created_at, zone, inline=True)
+                decision = (
+                    "rejected it"
+                    if answer.get("action") == "stop"
+                    else "approved an earlier version"
+                )
+                cell.description = f"{who} {decision}, {when}"
+                if changed := answer.get("changed_fields"):
+                    retry = []
+                    for index, (flow, _) in enumerate(form_starts):
+                        if any(step.approves == name for step in flow.steps):
+                            button = buttons.pop(index)
+                            form_starts.pop(index)
+                            button.label = f"{flow.get_label()} again"
+                            retry.append(button)
+                            break
+                    boxes.append(
+                        ui.Callout(
+                            f"The approval is not valid: {', '.join(changed.values())} "
+                            "changed while the question was open.",
+                            title=f"{label} was not recorded",
+                            tone="warning",
+                            controls=retry,
+                        )
+                    )
+        elif not (field.key or field.title or field.is_status or field.type == "boolean"):
+            has_values |= row.read_value(name) not in (None, "", [])
+        if name in shown or name in drawn:
+            continue
+        if not cell.to_text().strip():
+            missing.append(label)
+            continue
+        if field.is_status:
+            continue
+        if field.type == "file":
+            file = row.read_value(name)
+            if file.id in lookups[name]:
+                files.append(ui.Section(title=label, blocks=[ui.Text(constants.FILE_GONE)]))
+            elif (
+                not field.is_image
+                and (is_picture(file) or file.content_type == "video/mp4")
+                and not any(name in drawing["values"] for drawing in head.get("drawings", []))
+            ):
+                media = get_file_block(ui.FileSummary.model_validate(file))
+                picture = ui.Section(title=label, blocks=[media, ui.Files(files=[file])])
+                if previous_picture and main[-1] is previous_picture:
+                    main[-1] = ui.Columns([previous_picture, picture])
+                    previous_picture = None
+                else:
+                    main.append(picture)
+                    previous_picture = picture
+            else:
+                files.append(ui.Files(title=label, files=[file]))
+            continue
+        if field.type in ("markdown", "text", None):
+            value = row.read_value(name)
+            texts = [text for text in value if text] if field.many else [value]
+            if field.type == "markdown" or any(
+                len(text) > 120 or len(text.splitlines()) > 4 for text in texts
+            ):
+                block = ui.Markdown if field.type == "markdown" else ui.Text
+                main.append(ui.Section(title=label, blocks=[block(text) for text in texts]))
+                continue
+        fact = ui.Fact(label, cell)
+        facts.append(fact)
+        if name not in edits:
+            form_fields.append(fact)
+    if edits:
+        head["edit_form"] = ui.Form(
+            layout="inplace",
+            title="Details",
+            fields=form_fields,
+            action=ui.Action(
+                label="Save changes",
+                operation=actions.get_record_operation("edit", record),
+                arguments=arguments,
+                tone="primary",
+            ),
+        )
+    start_box = False
+    if not has_values and not any(head["tab_counts"].values()) and not boxes and not add:
+        singular = record.get_singular()
+        if edit and len(editable_missing) >= 3:
+            start_box = True
+            edit.tone = "primary"
+            boxes.append(
+                ui.Callout(
+                    f"Start with the {spec.in_sentence(editable_missing[0])}, "
+                    "then add what else you know.",
+                    title=f"This {singular} is not filled in yet",
+                    controls=[edit],
+                )
+            )
+            edit = None
+        elif not edits:
+            writers = [
+                button
+                for button, (flow, _) in zip(buttons, form_starts, strict=True)
+                if button.operation not in disabled
+                and any(out.name in fields for step in flow.steps for out in step.outputs)
+            ]
+            if len(writers) == 1:
+                [writer] = writers
+                buttons.remove(writer)
+                start_box = True
+                writer.tone = "primary"
+                boxes.append(
+                    ui.Callout(
+                        f"“{writer.label}” fills it in.",
+                        title=f"This {singular} has nothing in it yet",
+                        controls=[writer],
+                    )
+                )
+    details = []
+    if facts or missing:
+        fill = None
+        if edit and set(missing).intersection(editable_missing):
+            fill = edit.model_copy(
+                update={
+                    "label": "Fill it in" if len(missing) == 1 else "Fill them in",
+                    "tone": "default",
+                }
+            )
+        details.append(ui.Facts(facts, missing=missing, fill=fill))
+    details.extend([*files, *links])
+    side = [ui.Section(name="details", title="Details", blocks=details)] if details else []
+    history = []
+    if line_count or work and work.state == RunState.FINISHED:
+        controls = []
+        if line_count > 10:
+            controls.append(
+                ui.Link(f"Show all {line_count}", page=head["activity_tab"], arguments=arguments)
+            )
+        lines = [ui.SubjectActivity(row, limit=5 if line_count > 10 else 10)] if line_count else []
+        history = [ui.Section(name="history", title="Activity", controls=controls, blocks=lines)]
+        if work and work.state == RunState.FINISHED:
+            head["cost"] = await AgentCall.get_cost_for_run(session, work.run)
+    above = []
+    if has_tabs or full_width_question or not boxes:
+        above = [*boxes, *metrics]
+        boxes = []
+        metrics = []
+    two_columns = (main or boxes or history) and len(facts) + len(files) >= 2
+    if two_columns:
+        body = [
+            ui.Columns(
+                [ui.Stack([*boxes, *metrics, *main, *history], gap="large"), *side],
+                layout="sidebar",
+            )
+        ]
+    else:
+        body = [*boxes, *metrics, *main, *side, *history]
+    if wide:
+        body.extend(listing)
     return schemas.RecordPage(
         **head,
-        question_links=question_links,
-        blocks=blocks,
-        controls=controls,
-        read_values=read_values,
-        edit_title=record.get_singular() if fallback else "",
+        controls=header_controls(buttons, edit=edit, add=add)
+        if start_box
+        else row_controls(buttons, edit, add, work, question_count, disabled),
+        blocks=[*above, *body, *removes],
     )
+
+
+def row_controls(starts, edit, add, work, question_count, disabled):
+    primary = None
+    if not (question_count == 1 or work and work.can_retry):
+        primary = add
+        if not primary and not (
+            work and work.state in (*STOPPED_STATES, RunState.SCHEDULED, RunState.RUNNING)
+        ):
+            primary = next((start for start in starts if start.operation not in disabled), None)
+    return header_controls(starts, edit=edit, add=add, primary=primary)
 
 
 async def get_linked_row_cell(row, account: Account | None) -> ui.TextValue:
@@ -2520,17 +3397,12 @@ async def list_start_actions(
         label = workflow.get_label()
         if len(form_starts) == 1:
             label = workflow.get_start_label()
-        # The first start is the main button of the header.
-        tone = "default"
-        if not starts:
-            tone = "primary"
         starts.append(
             ui.Action(
                 label=label,
                 operation=actions.get_start_operation(workflow),
                 arguments=arguments,
                 fields=fields,
-                tone=tone,
             )
         )
     return starts

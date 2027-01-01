@@ -561,10 +561,26 @@ export interface TextValue {
   image: FileSummary | null
   // Druks sets it on the cell that names a row of an App file.
   isTitle?: true
+  thumbnail?: boolean
+  work?: SubjectStatus
+  related?: StatusValue[]
+  groupNote?: string
+  groupState?: StatusValue
+  button?: string
+  entries?: string[]
+  layout?: 'chips' | 'lines' | 'numbers'
+  meta?: string
+  state?: StatusValue
+  detail?: string
+  question?: string
+  retry?: string
+  askedAt?: string
+  primary?: boolean
+  schedule?: string
+  zone?: string
+  nextAt?: string
   text: string
   description: string
-  // Druks sets it when the description names another row.
-  descriptionLink?: Link
   link: Link | null
 }
 
@@ -765,6 +781,7 @@ export type Block =
   | { block: 'quote'; text: string }
   | {
       block: 'section'
+      count?: number
       title: string
       name: string
       controls: (Action | Link)[]
@@ -796,7 +813,7 @@ export type Block =
     }
   | { block: 'image_gallery'; title: string; images: ImageBlock[] }
   | { block: 'metrics'; title: string; metrics: Metric[] }
-  | { block: 'facts'; title: string; facts: Fact[] }
+  | { block: 'facts'; title: string; facts: Fact[]; missing?: string[]; fill?: Link }
   | {
       block: 'table'
       title: string
@@ -870,20 +887,29 @@ export interface AccountPreview {
 
 // What a page function returned at one moment. It is the ``Page`` of the contract.
 export interface PageSnapshot {
-  readValues?: Record<string, Value | null>
+  editForm?: Extract<Block, { block: 'form' }>
+  activityTab?: string
+  disabledStarts?: Record<string, string>
+  questionCount?: number
+  overview?: boolean
+  image?: FileSummary
+  external?: Link
+  cost?: number
+  drawings?: { label: string; accounts: AccountPreview[]; values: Record<string, unknown> }[]
+  listTotal?: number
+  listSort?: Record<string, 'ascending' | 'descending'>
+  listLayout?: 'items' | 'ledger' | 'wide' | 'sheet'
   editTitle?: string
   listPlural?: string
   title: string
   previews?: FormPreview[]
-  redirect?: Link
   isRefreshedWithDock?: boolean
   status?: SubjectStatusValue | null
   parents?: Link[]
   tabCounts?: Record<string, number>
+  relatedMore?: Link
   questionLinks?: Link[]
   description: string
-  // Druks sets it when the description names another row.
-  descriptionLink?: Link
   controls: (Action | Link | Menu)[]
   filters?: Field[]
   blocks: Block[]

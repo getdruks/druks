@@ -13,6 +13,7 @@ from druks.testing import asgi_client, seed_run
 from test_manifest_apps import (
     APP_FILE,
     add_row,
+    blocks_of,
     call_as,
     load_records,
     mount_app_files,
@@ -102,7 +103,7 @@ async def test_navigation_places_the_view_between_the_lists(manifests, declared_
 async def test_an_app_view_shows_the_numbers_of_the_app_and_the_columns_of_the_record(
     manifests, declared_services, druks_db
 ):
-    """The view has its own heading and a link to the row. Only the list can add a row."""
+    """The view has its own heading and a link to the row. Its add action matches the list."""
     records = await load_records(manifests, druks_db, "desk_view", CALLS)
     call = await add_row(druks_db, records.Call, {"code": "First", "minutes": 5})
 
@@ -111,11 +112,11 @@ async def test_an_app_view_shows_the_numbers_of_the_app_and_the_columns_of_the_r
 
     assert (page["title"], page["description"]) == ("Calls by lead", "Each call, under its lead.")
     assert page["listPlural"] == "calls"
-    assert not page["controls"]
+    assert page["controls"][0]["operation"] == "add_call"
     metrics, section = page["blocks"]
     [metric] = metrics["metrics"]
     assert (metric["label"], metric["value"]["number"]) == ("Calls", 1)
-    assert section["title"] == "By lead"
+    assert not section["title"]
     [table] = section["blocks"]
     assert [column["label"] for column in table["columns"]] == ["Code", "Length"]
     assert read_cells(table) == [[("First", str(call)), 5]]
@@ -247,7 +248,8 @@ async def test_a_record_groups_by_link_without_app_views(manifests, declared_ser
         page = (await client.get("/api/contact_groups/pages/contact")).json()
 
     [row] = page["blocks"][0]["blocks"][0]["rows"]
-    assert row["group"] == row["cells"][1]
+    assert row["group"]["link"]["subject"]["subjectType"] == "lead"
+    assert len(row["cells"]) == 2
     assert row["group"]["text"] == "Lead without a company"
 
 
@@ -302,8 +304,8 @@ async def test_status_groups_put_work_before_choices_then_other_words_in_order(
     ]
 
 
-async def test_needs_you_shows_the_longest_wait_first(manifests, declared_services, druks_db):
-    """The time of the question comes before ``sort`` in "Needs you"."""
+async def test_needs_you_obeys_an_explicit_sort(manifests, declared_services, druks_db):
+    """Within a group, an explicit sort takes precedence over waiting time."""
     records = await load_records(manifests, druks_db, "by_wait", GROUPED_LEADS)
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     for company, hour in [("Beta", 11), ("Zed", 9), ("Acme", 10)]:
@@ -317,9 +319,9 @@ async def test_needs_you_shows_the_longest_wait_first(manifests, declared_servic
         table = await get_lead_table(client, "by_wait")
 
     assert [(row["group"], row["cells"][0]["text"]) for row in table["rows"]] == [
-        ("Needs you", "Zed"),
         ("Needs you", "Acme"),
         ("Needs you", "Beta"),
+        ("Needs you", "Zed"),
     ]
 
 
@@ -335,7 +337,7 @@ async def test_a_lead_stays_under_its_own_word_when_a_reply_waits(
         table = await get_lead_table(client, "reply_group")
 
     [row] = table["rows"]
-    assert (row["group"], row["cells"][0]["description"]) == ("Won", "“Quote” needs you")
+    assert (row["group"], row["cells"][0]["related"][0]["label"]) == ("Won", "“Quote” needs you")
 
 
 async def test_leads_with_no_status_come_last(manifests, declared_services, druks_db):
@@ -384,9 +386,14 @@ async def test_status_groups_use_the_same_number_of_queries_for_one_lead_and_man
                 table = await get_lead_table(client, name)
             counts.append(len(queries))
 
-    assert [(row["group"], row["cells"][0]["description"]) for row in table["rows"]] == [
-        (group, line.format(company)) for company in ("Acme", "Beta", "Cove", "Dune")
-    ]
+    assert [
+        (
+            row["group"],
+            cell["work"]["failure"] if group == "Failed" else cell["related"][0]["label"],
+        )
+        for row in table["rows"]
+        for cell in row["cells"][:1]
+    ] == [(group, line.format(company)) for company in ("Acme", "Beta", "Cove", "Dune")]
     assert 0 < counts[0] == counts[1]
 
 
@@ -449,7 +456,7 @@ async def test_local_days_have_relative_headings_and_no_time_comes_last(
     assert [row["group"] for row in table["rows"]] == [*headings, "No follow up time"]
 
 
-async def test_sort_by_a_stored_field_replaces_question_priority(
+async def test_sort_by_a_stored_field_keeps_question_priority(
     manifests, declared_services, druks_db
 ):
     app_file = LEADS_AND_CONTACTS.replace(
@@ -468,7 +475,7 @@ async def test_sort_by_a_stored_field_replaces_question_priority(
     async with call_as(ana) as client:
         table = await get_lead_table(client, "by_company")
 
-    assert [row["cells"][0]["text"] for row in table["rows"]] == ["Zed", "Apex"]
+    assert [row["cells"][0]["text"] for row in table["rows"]] == ["Apex", "Zed"]
 
 
 async def test_sort_by_a_count_then_a_name(manifests, declared_services, druks_db):
@@ -576,7 +583,9 @@ async def test_details_and_list_send_the_same_instant_without_a_distance(
     ]
     assert all(value["value"] == "time" and "description" not in value for value in shown)
     table = next(block for block in listing["blocks"] if block["name"] == "contact")["blocks"][0]
-    assert [row["cells"][-1] for row in table["rows"]] == shown[::-1]
+    assert [row["cells"][-1] for row in table["rows"]] == sorted(
+        shown, key=lambda cell: cell["when"]
+    )
 
 
 async def test_the_title_line_reads_a_count_on_the_list_the_row_and_a_details_link(
@@ -629,7 +638,7 @@ views:
     [row] = page["blocks"][0]["blocks"][0]["rows"]
     title, _, state = row["cells"]
     assert title["text"] == "One"
-    assert title["description"] == state["status"]["failure"] == "No phone."
+    assert title["work"]["failure"] == "No phone."
 
 
 async def test_a_retry_restores_the_title_line(manifests, declared_services, druks_db):
@@ -646,11 +655,11 @@ async def test_a_retry_restores_the_title_line(manifests, declared_services, dru
         await seed_run(druks_db, kind="retry_line.follow_up", subject=lead)
         after = await get_lead_table(client, "retry_line")
 
-    assert before["rows"][0]["cells"][0]["description"] == "No answer."
+    assert before["rows"][0]["cells"][0]["work"]["failure"] == "No answer."
     assert after["rows"][0]["cells"][0]["description"] == "New · Calls 0"
 
 
-async def test_a_failed_reply_replaces_the_line_of_the_lead(manifests, declared_services, druks_db):
+async def test_a_failed_reply_keeps_the_line_of_the_lead(manifests, declared_services, druks_db):
     """The lead names the reply and keeps its stage. Only the reply shows the reason."""
     app_file = LEADS_AND_REPLIES.replace(
         "  - name: Lead",
@@ -673,10 +682,11 @@ async def test_a_failed_reply_replaces_the_line_of_the_lead(manifests, declared_
         replies = (await client.get("/api/reply_reason/pages/reply")).json()
 
     title, state = leads["rows"][0]["cells"]
-    assert title["description"] == "“Quote” failed"
+    assert title["description"] == "Won"
+    assert title["related"][0]["label"] == "“Quote” failed"
     assert read_state(state) == "Won"
     [reply_row] = replies["blocks"][0]["blocks"][0]["rows"]
-    assert reply_row["cells"][0]["description"] == "No text."
+    assert reply_row["cells"][0]["work"]["failure"] == "No text."
 
 
 async def test_a_path_column_takes_its_label_and_line_from_the_owner(
@@ -730,16 +740,15 @@ async def test_the_line_of_a_key_without_a_title_shows_on_the_list_and_on_the_ro
     assert table["rows"][0]["cells"][0]["description"] == page["description"] == "Team Core"
 
 
-async def test_a_number_and_the_last_column_align_at_the_end(
-    manifests, declared_services, druks_db
-):
+async def test_only_a_number_column_aligns_at_the_end(manifests, declared_services, druks_db):
     """A count and a stored number align as numbers, and a text before the last column at
     the start."""
     tracker = COUNTED_ITEMS.replace(
         "{name: team, type: text}", "{name: team, type: text}\n      - {name: seats, type: number}"
     )
     tracker = tracker.replace("[name, items, open_items]", "[name, seats, team, items, roadmap]")
-    await load_records(manifests, druks_db, "number_columns", tracker)
+    records = await load_records(manifests, druks_db, "number_columns", tracker)
+    await add_row(druks_db, records.Product, {"name": "Desk"})
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/number_columns/pages/product")).json()
@@ -750,7 +759,7 @@ async def test_a_number_and_the_last_column_align_at_the_end(
         ("Seats", "end"),
         ("Team", "start"),
         ("Items", "end"),
-        ("Roadmap", "end"),
+        ("Roadmap", "start"),
     ]
 
 
@@ -783,7 +792,8 @@ async def test_a_picture_has_a_column_only_when_columns_names_it(
 ):
     """The picture before the name of the contact shows the photo already."""
     app_file = LEADS_AND_CONTACTS.replace("  - name: Contact\n", f"  - name: Contact\n{columns}")
-    await load_records(manifests, druks_db, name, app_file)
+    records = await load_records(manifests, druks_db, name, app_file)
+    await add_row(druks_db, records.Contact, {"name": "Ana"})
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(f"/api/{name}/pages/contact")).json()
@@ -825,9 +835,11 @@ async def test_a_tab_shows_the_cells_of_the_list(manifests, declared_services, d
         listing = await get_lead_table(client, "office_tab")
         page = (await client.get(f"/api/office_tab/pages/office/{office}/leads")).json()
 
-    cells = [row["cells"] for row in page["blocks"][0]["blocks"][0]["rows"]]
-    assert cells == [row["cells"] for row in listing["rows"]]
-    assert [title["description"] for title, *_ in cells] == ["No address.", "New · Calls 1"]
+    cells = [row["cells"] for row in next(blocks_of(page, "table"))["rows"]]
+    assert [row[0]["text"] for row in cells] == [row["cells"][0]["text"] for row in listing["rows"]]
+    assert next(blocks_of(page, "list"))["items"][0]["detail"] == "No address."
+    assert not cells[0][0]["work"]["failure"]
+    assert [title["description"] for title, *_ in cells] == ["New · Calls 1"] * 2
     for title, [chip], _ in cells:
         assert (title["image"]["id"], chip["text"]) == (logo.id, "Ana")
 
@@ -1053,6 +1065,41 @@ async def test_choices_have_words_in_the_list_and_in_the_edit_without_changing_t
     assert [option["label"] for option in stage["options"]] == ["New", "In progress"]
 
 
+@pytest.mark.parametrize(
+    ("width", "layout"), [(1, "items"), (2, "ledger"), (5, "wide"), (6, "sheet")]
+)
+async def test_empty_columns_count_towards_the_layout_and_the_time_heads_a_coded_list(
+    manifests, declared_services, druks_db, width, layout
+):
+    name = f"arrival_{width}"
+    fields = "".join(f"      - {{name: note_{i}, type: text}}\n" for i in range(width - 1))
+    records = await load_records(
+        manifests,
+        druks_db,
+        name,
+        """
+records:
+  - name: Arrival
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: starts_at, type: time, editable: true}
+"""
+        + fields,
+    )
+    starts = datetime(2026, 3, 5, 10, tzinfo=UTC)
+    await add_row(druks_db, records.Arrival, {"code": "box-2", "starts_at": starts})
+    async with asgi_client(mount_app_files()) as client:
+        home = (await client.get(f"/api/{name}/pages")).json()
+    assert home["listLayout"] == layout
+    [section] = home["blocks"]
+    [table] = section["blocks"]
+    [line] = table["rows"]
+    title, key, *rest = line["cells"]
+    assert title["isTitle"] and title["link"]["subject"]["subjectType"] == "arrival"
+    assert title["text"] != "box-2"
+    assert key["text"] == "box-2" and len(rest) == width - 1
+
+
 SITES = """
 records:
   - name: Site
@@ -1130,6 +1177,37 @@ async def test_a_list_shows_a_hidden_field_that_its_columns_name(
         page = (await client.get("/api/site_columns/pages/site")).json()
 
     assert "page-2" in str(read_table(page, "site"))
+
+
+async def test_a_hidden_text_does_not_name_a_row_with_no_key(
+    manifests, declared_services, druks_db
+):
+    app_file = """
+records:
+  - name: Reading
+    fields:
+      - {name: raw, type: text, hidden: true}
+      - {name: place, type: text}
+navigation: [Reading]
+instructions:
+  - name: read
+    prompt: Read it.
+    outputs: [{name: raw}]
+workflows:
+  - name: read
+    record: Reading
+    steps:
+      - {name: read, instruction: read}
+"""
+    records = await load_records(manifests, druks_db, "readings", app_file)
+    reading = await add_row(druks_db, records.Reading, {"raw": "secret-raw", "place": "Oslo"})
+
+    async with asgi_client(mount_app_files()) as client:
+        listing = await client.get("/api/readings/pages/reading")
+        page = await client.get(f"/api/readings/pages/reading/{reading}")
+
+    assert page.json()["title"] == "Oslo"
+    assert "secret" not in listing.text + page.text
 
 
 @pytest.mark.parametrize(

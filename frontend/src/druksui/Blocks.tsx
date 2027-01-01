@@ -3,7 +3,7 @@ import {
   Mail, Megaphone, Newspaper, Phone, Sprout, Truck, Users, Video as VideoIcon, type LucideIcon,
 } from 'lucide-react'
 import {
-  createContext, useContext, useEffect, useId, useRef,
+  createContext, useContext, useEffect, useId, useRef, useState,
   useSyncExternalStore, type DragEvent as ReactDragEvent, type ReactNode,
 } from 'react'
 import { Link as RouteLink } from 'wouter'
@@ -11,14 +11,17 @@ import { Link as RouteLink } from 'wouter'
 import type { Action, Block, CardBlock } from '../api/types'
 import { AppGlyph } from '../components/AppGlyph'
 import { Markdown } from '../components/Markdown'
+import { pageDuration, pageTime } from '../lib/format'
+import { useFormatters } from '../lib/preferences'
+import { AccountDrawing } from './PreviewTabs'
 import { workState } from '../lib/states'
 import { Calendar } from './Calendar'
 import { GateControls, WorkflowFailure } from './GateControls'
-import { Chart, Controls, Facts, ImageGallery, List, Metrics, Table } from './DataBlocks'
+import { Chart, Controls, Facts, ImageGallery, List, Metrics, PlainText, Table, WorkflowLine } from './DataBlocks'
 import { FoldedText } from './FoldedText'
 import { ActionButton, Form, useAction } from './Form'
 import { LinkControl } from './LinkControl'
-import { Files, Image, Progress, SubjectActivity, Timeline, Video } from './RunBlocks'
+import { Files, Image, Progress, Status, SubjectActivity, Timeline, Video } from './RunBlocks'
 import {
   HasTextFormContext,
   hrefForLink,
@@ -105,13 +108,15 @@ export function Blocks({ blocks }: { blocks: Block[] }) {
 
 function BlockContent({ block }: { block: Block }) {
   const enclosingRegion = useContext(RegionContext)
-  const { target, question } = useContext(PagesContext)
+  const { target, question, snapshot, inlineFilters } = useContext(PagesContext)
   const hasTextForm = useContext(HasTextFormContext)
 
   switch (block.block) {
     case 'text':
+      if (snapshot?.tabCounts) return <RecordText block={block} />
       return <p className="dui-text">{block.text}</p>
     case 'markdown':
+      if (snapshot?.tabCounts) return <RecordText block={block} />
       return <Markdown source={block.text} className="dui-markdown" />
     case 'quote':
       return <blockquote className="dui-quote">{block.text}</blockquote>
@@ -120,6 +125,7 @@ function BlockContent({ block }: { block: Block }) {
     case 'link':
       return <LinkControl link={block} />
     case 'action':
+      if (snapshot?.tabCounts && block.operation.startsWith('remove_')) return <div className="dui-page-end"><ActionButton action={block} /></div>
       return <ActionButton action={block} />
     case 'form':
       return (
@@ -138,6 +144,7 @@ function BlockContent({ block }: { block: Block }) {
       if (workState(block.status) === 'stopped') {
         return <WorkflowFailure key={block.status.run} status={block.status} />
       }
+      if (snapshot?.tabCounts && workState(block.status) === 'working') return <WorkflowLine status={block.status} />
       if (!block.status.gate || !block.status.run) return null
       return <GateControls key={block.status.run} run={block.status.run} expected={target?.parkedAt} />
     case 'subject_activity':
@@ -179,7 +186,7 @@ function BlockContent({ block }: { block: Block }) {
     case 'metrics':
       return <Metrics title={block.title} metrics={block.metrics} />
     case 'facts':
-      return <Facts title={block.title} facts={block.facts} />
+      return <Facts title={block.title} facts={block.facts} missing={block.missing} fill={block.fill} />
     case 'table':
       return (
         <Table
@@ -208,9 +215,9 @@ function BlockContent({ block }: { block: Block }) {
       return (
         <div className={className}>
           {block.blocks.map((column, index) => (
-            <div key={index} className="dui-column">
-              <BlockContent block={column} />
-            </div>
+            block.layout === 'sidebar' && index === 1 ? (
+              <aside key={index} className="dui-column"><BlockContent block={column} /></aside>
+            ) : <div key={index} className="dui-column"><BlockContent block={column} /></div>
           ))}
         </div>
       )
@@ -243,21 +250,35 @@ function BlockContent({ block }: { block: Block }) {
       if (!block.drop) return <CardsStatic block={block} />
       return <CardsDrop block={block} drop={block.drop} />
     case 'section': {
+      if (snapshot?.drawings && block.name.startsWith('drawing_')) {
+        const drawing = snapshot.drawings[Number(block.name.slice(8))]
+        if (drawing) return (
+          <section className="dui-section">
+            <h2 className="dui-section-title">{drawing.label}</h2>
+            {drawing.accounts.map((preview, index) => <AccountDrawing key={index} preview={preview} values={drawing.values} />)}
+          </section>
+        )
+      }
       const hasDecision = !question && block.blocks.some(
         (insideBlock) => insideBlock.block === 'gate_controls' && insideBlock.status.gate,
       )
       return (
         <section
           className={hasDecision ? 'dui-section dui-decision' : 'dui-section'}
+          id={snapshot?.tabCounts && block.name.startsWith('list_') ? block.name : undefined}
           data-region={block.name || undefined}
         >
           <RegionContext.Provider value={block.name || enclosingRegion}>
             {block.title || block.controls.length ? (
               <div className="dui-section-head">
-                {block.title && <h2 className="dui-section-title">{block.title}</h2>}
+                {block.title && <h2 className="dui-section-title">{block.title}
+                  {block.count != null && <> <small>{snapshot?.overview && (block.name === 'recent' || block.name.startsWith('next_')) ? '5 of ' : ''}{block.count}</small></>}
+                </h2>}
                 <Controls controls={block.controls} isInSectionHead />
               </div>
             ) : null}
+            {snapshot?.tabCounts && block.name === 'history' && <Finished />}
+            {block.name.startsWith('list_') && inlineFilters}
             <Blocks blocks={block.blocks} />
           </RegionContext.Provider>
         </section>
@@ -505,4 +526,32 @@ function CardsDrop({
       </div>
     </CardsZoneContext.Provider>
   )
+}
+
+function Finished() {
+  const { snapshot } = useContext(PagesContext)
+  const { timezone } = useFormatters()
+  const status = snapshot?.status?.status
+  if (status?.state !== 'finished') return null
+  const { label, triggeredAt, finishedAt, accountUsername } = status
+  const duration = finishedAt && triggeredAt && (Date.parse(finishedAt) - Date.parse(triggeredAt)) / 1000
+  return <p className="dui-finished">
+    <Status status={{ label: 'Finished', tone: 'success' }} /> {label}
+    {finishedAt && <> · {pageTime(finishedAt, timezone, true)}</>}
+    {accountUsername && <> · by {accountUsername.split('@')[0]}</>}
+    {duration && duration > 0 ? <> · {pageDuration(duration)}</> : null}
+    {snapshot?.cost ? <> · ${snapshot.cost.toFixed(2)}</> : null}
+  </p>
+}
+
+function RecordText({ block }: { block: Extract<Block, { block: 'text' | 'markdown' }> }) {
+  const [expanded, setExpanded] = useState(false)
+  const cut = block.text.length > 1200 ? block.text.lastIndexOf('\n\n', 1200) : -1
+  const text = cut > 0 && !expanded ? block.text.slice(0, cut) : block.text
+  return <div className="dui-record-text">
+    {block.block === 'markdown' ? <Markdown source={text} className="dui-markdown" /> : <p className="dui-text"><PlainText text={text} /></p>}
+    {cut > 0 && <button className="druks-action-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? 'Show less' : 'Show all'}
+    </button>}
+  </div>
 }

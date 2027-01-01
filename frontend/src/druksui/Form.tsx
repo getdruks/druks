@@ -9,7 +9,7 @@ import { ApiError, api } from '../api/client'
 import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
 import type {
-  Action, Block, Field, FileSummary, Menu as PageMenu, Operation, PageSnapshot,
+  Action, Block, Field, FileSummary, Menu as PageMenu, Operation, PageSnapshot, WorkflowStart,
 } from '../api/types'
 import { Menu } from '../components/Menu'
 import { MessageBar } from '../components/MessageBar'
@@ -190,7 +190,14 @@ export function ActionButton({
   values?: Record<string, unknown>
   disabled?: boolean
 }) {
-  const { operations } = useContext(PagesContext)
+  const { operations, snapshot } = useContext(PagesContext)
+  const reason = snapshot?.disabledStarts?.[action.operation]
+  if (reason !== undefined) return (
+    <div className="dui-disabled">
+      <button className="druks-button" disabled>{action.label}</button>
+      {reason.startsWith('Needs ') && <p className="dim">“{action.label}” needs {reason.slice(6)}</p>}
+    </div>
+  )
   const isKnown = operations.some((one) => one.id === action.operation)
   if (!isKnown) {
     return (
@@ -232,7 +239,7 @@ export function ActionMenu({ menu }: { menu: PageMenu }) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
   const [selectedAction, setSelectedAction] = useState<Action | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
-  const { operations } = useContext(PagesContext)
+  const { operations, snapshot } = useContext(PagesContext)
   const run = useAction()
   // The question takes the place of the button, so the focus goes back to the button after
   // it. A disabled button takes no focus, so the focus waits for the action to end.
@@ -268,7 +275,8 @@ export function ActionMenu({ menu }: { menu: PageMenu }) {
       <button
         type="button"
         ref={trigger}
-        className="druks-button druks-button--primary"
+        className={actionButtonClass((snapshot?.tabCounts || snapshot?.overview) &&
+          !menu.controls.some((item) => item.tone === 'primary') ? 'default' : 'primary')}
         aria-haspopup="menu"
         aria-expanded={Boolean(anchor)}
         disabled={run.blocked}
@@ -292,20 +300,24 @@ export function ActionMenu({ menu }: { menu: PageMenu }) {
                 return <LinkControl key={index} link={item} className="" onSelect={close} />
               }
               if (operations.some((one) => one.id === item.operation)) {
+                const reason = snapshot?.disabledStarts?.[item.operation]
                 return (
                   <button
                     key={index}
                     type="button"
                     role="menuitem"
                     data-tone={item.tone}
+                    aria-disabled={reason !== undefined || undefined}
                     tabIndex={-1}
                     onClick={() => {
+                      if (reason !== undefined) return
                       close()
                       if (item.fields.length) setSelectedAction(item)
                       else void run.call(item, {})
                     }}
                   >
                     {item.label}
+                    {reason && <small>{reason}</small>}
                   </button>
                 )
               }
@@ -538,7 +550,7 @@ export function useAction(fields: Field[] = [], {
   // The action that is asking and the payload it holds; null when none asks.
   const [asked, setAsked] = useState<{ action: Action; values: Payload } | null>(null)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
-  const { app, pages, operations, path: ownPath, manifest } = useContext(PagesContext)
+  const { app, pages, operations, path: ownPath, manifest, snapshot } = useContext(PagesContext)
   const { showMessage } = useContext(ActionMessageContext)
   const region = useContext(RegionContext)
   const queryClient = useQueryClient()
@@ -672,6 +684,9 @@ export function useAction(fields: Field[] = [], {
     const operationMessage = result && typeof result === 'object' && 'message' in result && result.message
     const text = typeof operationMessage === 'string' && operationMessage ? operationMessage : `${next.label} done.`
     const success: ActionMessage | null = isLive ? null : { role: 'status', text }
+    if (success && snapshot?.overview && !next.fields.length && next.operation.startsWith('start_')) {
+      success.run = (result as WorkflowStart).id
+    }
     const href = next.link ? hrefForLink(next.link, app, pages) : returnHref
     if (next.link && !href) throw new Error(`this action links to no page named ${next.link.page}`)
     if (href) {
