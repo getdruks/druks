@@ -10,11 +10,13 @@ You can also reply `yes` or `start` immediately. In WhatsApp, use `yes`. An inte
 
 ## Direct commands
 
-**These commands start work immediately.** Type `!` followed by the name of an installed workflow and its required inputs in order. Quote values that contain spaces.
+**These commands start work immediately.** Type `!` followed by the name of an installed workflow and its required inputs in order. Put a value with a space or an apostrophe in double quotes.
 
 - Workflow file — `!release-druks-app acme/web`
-- App file — `!vendor_review.research_vendor acme`
+- App file — `!vendor_review.shortlist acme`
 - Python app — `!software_factory.review acme/api 12`
+
+For a workflow that works on a row, name the row first. Use its title or key. Capitals do not matter. If it has neither, holds a sign-in, or shares its name with another row, use the number at the end of the row page’s address.
 
 Druks links to the run or shows how to correct the inputs. Unknown or inaccessible commands go to the agent as text.
 

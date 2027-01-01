@@ -806,7 +806,7 @@ async def test_a_tagged_command_gets_a_reply_in_the_thread_without_an_agent_turn
             druks_db,
             conversation,
             "software_factory_review",
-            {"repo": "acme/api", "prNumber": 12},
+            {"repo": "acme/api", "prNumber": "12"},
             allowed_tools=Toolkit.ALL,
             key_name=CHAT_KEY_NAME,
         )
