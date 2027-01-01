@@ -102,6 +102,15 @@ function ProjectDialog({
         event.preventDefault()
         if (!pending) onClose()
       }}
+      onClose={(event) => {
+        const element = event.currentTarget
+        // StrictMode runs the effect twice, so the event of the first close arrives when the
+        // dialog is open again.
+        if (element.isConnected && !element.open) {
+          if (pending) element.showModal()
+          else onClose()
+        }
+      }}
     >
       <header className="pj-dialog-head">
         <h2 id={titleId}>{title}</h2>

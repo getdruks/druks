@@ -169,6 +169,33 @@ describe('project dialogs', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
+  it('opens the dialog again when the browser closes it during a save, and shows the save error', async () => {
+    let fail!: (error: Error) => void
+    vi.mocked(projectsApi.create).mockReturnValue(new Promise((_, reject) => { fail = reject }))
+    renderPage([])
+    fireEvent.click(await screen.findByRole('button', { name: 'New project' }))
+    const name = screen.getByRole('textbox', { name: 'Project name' })
+    fireEvent.change(name, { target: { value: 'Acme' } })
+    fireEvent.submit(name.closest('form')!)
+    await screen.findByRole('button', { name: 'Saving…' })
+    const dialog = screen.getByRole('dialog', { name: 'New project' }) as HTMLDialogElement
+    act(() => dialog.close())
+    expect(dialog.open).toBe(true)
+    await act(async () => fail(new Error('name is taken')))
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('name is taken')
+    expect(dialog.open).toBe(true)
+  })
+
+  it('opens the dialog from New project after the browser closes it', async () => {
+    renderPage([])
+    const trigger = await screen.findByRole('button', { name: 'New project' })
+    fireEvent.click(trigger)
+    act(() => (screen.getByRole('dialog', { name: 'New project' }) as HTMLDialogElement).close())
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(trigger)
+    expect((screen.getByRole('dialog', { name: 'New project' }) as HTMLDialogElement).open).toBe(true)
+  })
+
   it('renames from the project actions and retains the draft on failure', async () => {
     vi.mocked(projectsApi.update).mockRejectedValueOnce(new Error('name is taken')).mockResolvedValue(project({ name: 'Renamed' }))
     renderPage([project()])
@@ -184,6 +211,22 @@ describe('project dialogs', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(projectsApi.update).toHaveBeenCalledWith(7, { name: 'Renamed' })
     await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Project actions for Target')))
+  })
+
+  it('keeps the rename dialog open when the browser closes it during a save', async () => {
+    let complete!: (value: Project) => void
+    vi.mocked(projectsApi.update).mockReturnValue(new Promise((resolve) => { complete = resolve }))
+    renderPage([project()])
+    await openActions()
+    fireEvent.click(screen.getByRole('button', { name: 'Rename project' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Project name' }), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save name' }))
+    await screen.findByRole('button', { name: 'Saving…' })
+    const dialog = screen.getByRole('dialog', { name: 'Rename project' }) as HTMLDialogElement
+    act(() => dialog.close())
+    expect(dialog.open).toBe(true)
+    await act(async () => complete(project({ name: 'Renamed' })))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
   it('keeps focus on the actions menu when an action is pressed', async () => {
