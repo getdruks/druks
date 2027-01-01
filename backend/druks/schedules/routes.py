@@ -95,9 +95,10 @@ async def create_schedule(
     When one of the person's schedules already does it for another thing, add an item to that
     schedule with change_schedule, and make no second schedule. Each call goes through the
     same checks as when you call the tool. Its runs report to this chat. With room, they
-    report at the top of that room, where everyone in it reads them. The bot and the person
-    must both be members of the room. A chat_run_task run with nothing to report posts
-    nothing. Local time is the timezone that each turn opens
+    report in that room, where everyone in it reads them. The first message of each run is at
+    the top of the room, and its later messages are replies in the thread under it. The bot
+    and the person must both be members of the room. A chat_run_task run with nothing to
+    report posts nothing. Local time is the timezone that each turn opens
     with. When the person gives the time in another timezone, convert it to local time
     for the cron. The answer's nextRunAt is local. Tell the person that time as it is,
     with the name of the local timezone. When Druks refuses the time, ask the person

@@ -23,8 +23,8 @@ class ConversationSource(StrEnum):
 
 class ConversationKind(StrEnum):
     DEFAULT = "default"
-    # Druks made it for a workflow that no chat started. The agent of the workflow tells
-    # the result there, and its person answers.
+    # Druks made it for a workflow that no chat started, or for one run that a schedule
+    # starts for a room. The agent tells the result there, and its person answers.
     WORKFLOW = "workflow"
     # Druks made it for a schedule's reports, at the top of a room. Its person reads it and
     # cannot write in it.

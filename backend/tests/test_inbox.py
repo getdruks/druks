@@ -275,6 +275,22 @@ async def test_a_task_does_not_end_the_failure_of_another_item_or_another_chat(
     assert {item["run"] for item in updates(client)} == failures
 
 
+async def test_a_later_task_of_a_schedule_ends_the_failure_of_its_item_in_another_chat(
+    client, druks_db, monkeypatch
+):
+    monkeypatch.setattr(Run, "list_inputs", AsyncMock(return_value={}))
+    account = await Account.get_or_create(druks_db, "op@example.com")
+
+    # Each run of a schedule that reports in a room has a conversation of its own.
+    for state, updated in (("failed", 1), ("finished", 0)):
+        chat = await Conversation.create(druks_db, account_id=account.id)
+        run = await seed_run(druks_db, kind=RunTask.kind, state=state)
+        run.conversation_id = chat.id
+        run.schedule_id, run.schedule_item = "repos", {"item": "acme/api"}
+        await druks_db.flush()
+        assert len(updates(client)) == updated
+
+
 async def test_the_update_of_a_failed_task_names_its_task_and_its_item(
     client, druks_db, monkeypatch
 ):

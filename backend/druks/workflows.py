@@ -67,6 +67,7 @@ from druks.browser.exceptions import BrowserProfileNeededError
 from druks.browser.models import BrowserProfile
 from druks.chat.bots.service import ask_for_answer, request_approval
 from druks.chat.constants import CREDIT_WAIT_MESSAGE, QUOTA_WAIT_MESSAGE, REFUSED_FIELDS
+from druks.chat.enums import ConversationKind
 from druks.chat.models import Conversation
 from druks.chat.service import (
     check_start_confirmation,
@@ -2458,6 +2459,9 @@ class Workflow:
                     raise PermissionDenied(
                         "This agent was deleted. Start a new chat with another agent."
                     )
+                if current_schedule_id.get() and conversation.kind == ConversationKind.SCHEDULE:
+                    # Each run that a schedule starts for a room has its own thread there.
+                    conversation_id = str(uuid7())
                 arguments[_CONVERSATION_INPUT_KEY] = conversation_id
             if is_called:
                 arguments[CALLED_INPUT_KEY] = True
@@ -2589,6 +2593,10 @@ class Workflow:
             if run_id != workflow_id:
                 # Another run holds the slot. That run is the live run of the subject.
                 return run_id
+            if conversation and conversation.id != conversation_id:
+                await conversation.create_run_conversation(
+                    session, conversation_id=conversation_id, title=cls.get_label()
+                )
             # The body also creates its row, idempotently. This one commits with the start.
             await Run.create_row(
                 session,

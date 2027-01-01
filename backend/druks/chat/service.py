@@ -178,14 +178,6 @@ def blocks_key(conversation_id: str, message_id: str) -> str:
     return f"chat:{conversation_id}:blocks:{message_id}"
 
 
-async def publish(conversation_id: str, event: dict) -> None:
-    key = constants.EVENTS_KEY.format(conversation_id=conversation_id)
-    async with get_client().pipeline(transaction=True) as transaction:
-        transaction.xadd(key, {"event": json.dumps(event)})
-        transaction.expire(key, SANDBOX_HOST_LEASE_SECONDS)
-        await transaction.execute()
-
-
 async def send_assistant_message(
     session: AsyncSession, conversation: Conversation, message: Message
 ) -> None:
@@ -208,7 +200,7 @@ async def send_assistant_message(
             await channel.send_reply(session, conversation, message)
         except Exception:
             logger.exception("Message %s did not reach its source.", message.id)
-    await publish(conversation.id, {"type": "messages"})
+    await conversation.publish({"type": "messages"})
 
 
 async def get_agent(
@@ -452,12 +444,6 @@ async def attach_sandbox(session: AsyncSession, identity: SandboxIdentity) -> Ho
         raise ChatSandboxGone("The account's Chat sandbox is gone.") from error
 
 
-async def reset_live_stream(conversation_id: str) -> None:
-    """Drop the live events; open pages reload the saved messages."""
-    await get_client().delete(constants.EVENTS_KEY.format(conversation_id=conversation_id))
-    await publish(conversation_id, {"type": "messages"})
-
-
 @DBOS.workflow(name="chat.deliver")
 async def deliver(conversation_id: str) -> None:
     # Before the lock, so a message behind a running turn is acknowledged at once.
@@ -636,7 +622,9 @@ async def record_failed(conversation_id: str, error_message: str) -> None:
     await DBOS.run_step_async(
         StepOptions(name="chat.deliver.failed"), end_turns, conversation_id, error_message
     )
-    await reset_live_stream(conversation_id)
+    async with step_session() as session:
+        conversation = await session.get(Conversation, conversation_id)
+    await conversation.reset_live_stream()
 
 
 async def acknowledge_pending(session: AsyncSession, conversation: Conversation) -> list[Message]:
@@ -879,7 +867,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
         if message.state == MessageState.PENDING:
             if await conversation.is_held(session):
                 return
-            await reset_live_stream(conversation.id)
+            await conversation.reset_live_stream()
             # A bot serves outside people, so only the operator reaches the enabled MCP
             # servers and holds their own sign-ins.
             mcp_servers, secret_refs, connections, sign_ins = (), [], [], []
@@ -1181,7 +1169,7 @@ async def send_turn(
             ),
             timeout=timeout,
         )
-        await publish(conversation.id, {"type": "messages"})
+        await conversation.publish({"type": "messages"})
         return turn
     return
 
@@ -1319,7 +1307,7 @@ async def _interrupt_and_notify(
             if conversation.connection:
                 await queue_reply(session, reply)
     await session.commit()
-    await reset_live_stream(conversation.id)
+    await conversation.reset_live_stream()
 
 
 async def get_turn_usage(
@@ -1398,7 +1386,7 @@ async def follow_turn(
                 # The bridge moved on to a newer message, which runs its own turn; end this one.
                 await conversation.interrupt_turn(session, message)
                 await session.commit()
-                await reset_live_stream(conversation.id)
+                await conversation.reset_live_stream()
                 return
             saved_position = await redis.get(position_key)
             position = json.loads(saved_position) if saved_position else {}
@@ -1407,9 +1395,8 @@ async def follow_turn(
             if conversation.kind == ConversationKind.PREVIEW:
                 cost, _ = await get_turn_usage(session, status)
                 if cost != last_cost:
-                    await publish(
-                        conversation.id,
-                        {"type": "cost", "messageId": message.id, "costUsd": cost},
+                    await conversation.publish(
+                        {"type": "cost", "messageId": message.id, "costUsd": cost}
                     )
                     last_cost = cost
             if events:
@@ -1480,7 +1467,7 @@ async def finish_turn(
             blocks_key(conversation.id, message.id),
             starts_key,
         )
-        await reset_live_stream(conversation.id)
+        await conversation.reset_live_stream()
         return
     state = MessageState(status["status"])
     await conversation.end_turn(session, state)
@@ -1598,7 +1585,7 @@ async def finish_turn(
         blocks_key(conversation.id, message.id),
         starts_key,
     )
-    await reset_live_stream(conversation.id)
+    await conversation.reset_live_stream()
 
 
 async def start_workflow_conversation(
@@ -1984,15 +1971,15 @@ async def name_conversation(
         if result.returncode == 0 and result.stdout.strip():
             conversation.title = result.stdout.strip()[:80]
             await session.commit()
-            await publish(conversation.id, {"type": "messages"})
+            await conversation.publish({"type": "messages"})
 
 
 @DBOS.workflow(name=constants.CANCEL_TURNS_WORKFLOW)
 async def cancel_turns(conversation_id: str) -> None:
     async def cancel() -> None:
-        await publish(conversation_id, {"type": "messages"})
         async with step_session() as session:
             conversation = await session.get(Conversation, conversation_id)
+            await conversation.publish({"type": "messages"})
             message = await session.scalar(
                 select(Message)
                 .where(
@@ -2026,7 +2013,7 @@ async def cancel_turn(session: AsyncSession, conversation: Conversation, message
     is_cancelled = await message.cancel_pending(session)
     await session.commit()
     if is_cancelled:
-        await publish(conversation.id, {"type": "messages"})
+        await conversation.publish({"type": "messages"})
     else:
         await session.refresh(message)
         await session.commit()

@@ -423,7 +423,7 @@ async def test_the_workflow_that_waits_stores_only_an_approved_plan(
     sleep, publish, start = AsyncMock(), AsyncMock(), AsyncMock()
     monkeypatch.setattr(workflows, "poll_sign_in", record_poll)
     monkeypatch.setattr(DBOS, "sleep_async", sleep)
-    monkeypatch.setattr(workflows.service, "publish", publish)
+    monkeypatch.setattr(Conversation, "publish", publish)
     monkeypatch.setattr(DBOS, "start_workflow_async", start)
     with monkeypatch.context() as clock:
         if ending == "deadline":
@@ -440,7 +440,7 @@ async def test_the_workflow_that_waits_stores_only_an_approved_plan(
         {"is_waiting": False, "conversation_id": next(iter(delivered), None)}
     ]
     assert sleep.await_args_list == [call(5)] * waits
-    publish.assert_awaited_once_with(onboarding.id, {"type": "messages"})
+    publish.assert_awaited_once_with({"type": "messages"})
     assert start.await_args_list == [call(deliver, conversation) for conversation in delivered]
     subscriptions = await VaultSecret.list_subscriptions(druks_db)
     assert [row.identity for row in subscriptions] == [{"email": "c@example.com"}] * len(delivered)

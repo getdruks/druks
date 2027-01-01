@@ -369,13 +369,13 @@ async def test_preview_cost_and_work_stay_out_of_agent_reads(druks_db, editor, c
             {**status, "status": "replied", "sequence": 2, "cost": 3.5},
         ]
     )
-    publish = AsyncMock(wraps=service.publish)
-    monkeypatch.setattr(service, "publish", publish)
+    publish = AsyncMock()
+    monkeypatch.setattr(Conversation, "publish", publish)
     await service.follow_turn(druks_db, conversation, message, bridge)
     assert [
-        call.args[1]["costUsd"]
+        call.args[0]["costUsd"]
         for call in publish.await_args_list
-        if call.args[1]["type"] == "cost"
+        if call.args[0]["type"] == "cost"
     ] == [1.0, 3.5]
     assert message.cost_usd == 3.5
     run = await seed_note_run(druks_db, account_id=editor.id, state="running")

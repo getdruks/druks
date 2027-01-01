@@ -19,7 +19,7 @@ from druks.chat.channels.slack import channel as slack_channel
 from druks.chat.channels.slack.constants import MARKDOWN_TEXT_LIMIT
 from druks.chat.channels.slack.delivery import get_blocks
 from druks.chat.constants import DELIVER_REPLY_WORKFLOW
-from druks.chat.enums import ConversationSource, MessageRole, MessageState
+from druks.chat.enums import ConversationKind, ConversationSource, MessageRole, MessageState
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation, Message
 from druks.database import configure_session, get_session
@@ -138,6 +138,8 @@ async def runtime():
                 9019,
                 9023,
                 9024,
+                9026,
+                9027,
             )
         )
         session.commit()
@@ -305,6 +307,7 @@ class _DeliverSpy:
         deep_link=None,
         outcome="",
         question_offset=None,
+        mention=None,
     ):
         self.calls.append(
             {
@@ -321,6 +324,7 @@ class _DeliverSpy:
                 "deep_link": deep_link,
                 "outcome": outcome,
                 "question_offset": question_offset,
+                "mention": mention,
             }
         )
         if self.hold and not message_ts:
@@ -1681,3 +1685,57 @@ async def test_a_replayed_run_reports_nothing_again(runtime, deliver_spy, status
     # Two waiters now share the topic. The cancel ends the run and both waiters.
     await _cancel(runtime, workflow_id)
     await _wait_deliveries(deliver_spy, lambda calls: len(calls) == 2)
+
+
+async def test_each_run_of_a_schedule_reports_in_its_own_thread_of_the_room(runtime, deliver_spy):
+    async def create():
+        await _install_slack()
+        account = await Account.get_default(db_session())
+        room = Conversation(
+            account_id=account.id,
+            source=ConversationSource.SLACK,
+            user_id="U41",
+            thread_id="C41",
+            kind=ConversationKind.SCHEDULE,
+        )
+        db_session().add(room)
+        await db_session().flush()
+        return room.id
+
+    room_id = await _seed(runtime, create)
+    with confirmed_chat(room_id):
+        schedule_reset = current_schedule_id.set("schedule-room")
+        try:
+            first_id = await runtime.InAppFlow.start(subject=NotificationProbe(id=9026))
+            second_id = await runtime.InAppFlow.start(subject=NotificationProbe(id=9027))
+        finally:
+            current_schedule_id.reset(schedule_reset)
+    first_question = await _wait_notification(runtime, first_id, "delivered")
+    second_question = await _wait_notification(runtime, second_id, "delivered")
+    await _cancel(runtime, first_id)
+    session = get_session(runtime.engine)
+    try:
+        retry_id = await (await session.get(Run, first_id)).retry()
+    finally:
+        await session.close()
+    retry_question = await _wait_notification(runtime, retry_id, "delivered")
+
+    first_run = await _run_snapshot(runtime, first_id)
+    second_run = await _run_snapshot(runtime, second_id)
+    retry = await _run_snapshot(runtime, retry_id)
+    assert len({room_id, first_run.conversation_id, second_run.conversation_id}) == 3
+    assert retry.conversation_id == first_run.conversation_id
+    posts = {call["token"]: call for call in deliver_spy.calls if not call["message_ts"]}
+    # The first question of each run starts the thread of the run. The retry asks in the
+    # thread of the run that it retries.
+    assert [
+        (post["channel"], post["thread_ts"], post["mention"])
+        for post in (
+            posts[question.correlation_token]
+            for question in (first_question, second_question, retry_question)
+        )
+    ] == [
+        ("C41", "", None),
+        ("C41", "", None),
+        ("C41", first_question.message_id.partition(":")[2], "U41"),
+    ]

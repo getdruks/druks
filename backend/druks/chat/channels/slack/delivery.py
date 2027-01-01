@@ -1025,6 +1025,7 @@ async def deliver(
     deep_link: str | None = None,
     outcome: str = "",
     question_offset: int | None = None,
+    mention: str | None = None,
     username: str | None = None,
     icon_url: str | None = None,
 ) -> dict:
@@ -1039,7 +1040,8 @@ async def deliver(
     With ``message_ts``, Druks edits that posted message. ``outcome`` then replaces its
     buttons and inputs. With ``user``, only that person sees the message.
     ``question_offset`` is where a chat agent's question starts in ``body``. The question
-    keeps its room when Druks cuts the rest to fit, with blocks and without.
+    keeps its room when Druks cuts the rest to fit, with blocks and without. ``mention`` is
+    the Slack user that the start of the message mentions.
 
     Before the post, Druks uploads to Slack the Druks file of each image that the message
     shows: in an image block, at any depth, or as the hero image of a card. The file is a
@@ -1054,6 +1056,15 @@ async def deliver(
     ``username`` and ``icon_url`` replace the app's name and picture on a new message.
     Returns Slack's answer, which names the message's channel and ts."""
     link = f"\n{deep_link}" if deep_link else ""
+    if mention:
+        tag = ui.Markdown(f"<@{mention}>")
+        body = f"{tag.text}\n\n{body}"
+        if question_offset:
+            question_offset += len(tag.text) + 2
+        if blocks:
+            # The mention joins the first block, so that each action keeps its position.
+            head = ui.Stack([tag, blocks[0]]).model_dump(mode="json", by_alias=True)
+            blocks = [head, *blocks[1:]]
     reply, question = body, ""
     if question_offset:
         reply, question = body[:question_offset], body[question_offset:]

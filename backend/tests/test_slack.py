@@ -2074,6 +2074,71 @@ async def test_at_the_top_of_a_room_the_agent_learns_that_everyone_reads_its_rep
     assert "This conversation is the top of a room." in room_prompt
     assert "This is a thread in a room." not in room_prompt
     assert "This conversation is the top of a room." not in thread_prompt
+    assert f"<@{ANA}>" not in thread_prompt
+
+    thread.room_conversation_id = room.id
+    _, run_prompt, _ = await service.get_agent(druks_db, thread)
+    assert f"person for something with <@{ANA}>." in run_prompt
+
+
+async def test_each_run_of_a_room_replies_under_its_own_first_message(card, druks_db, slack):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    room = await thread_conversation(druks_db, card, ana, thread_id="C1")
+    for conversation_id in ("run-1", "run-2"):
+        await room.create_run_conversation(
+            druks_db, conversation_id=conversation_id, title="Merges"
+        )
+    first = await druks_db.get(Conversation, "run-1")
+    second = await druks_db.get(Conversation, "run-2")
+    # Slack takes the first report in two pieces.
+    report = await first.create_message(druks_db, "a" * 12_001, role=MessageRole.ASSISTANT)
+    other_report = await second.create_message(druks_db, "Two", role=MessageRole.ASSISTANT)
+    failure = await first.create_message(druks_db, "It failed.", role=MessageRole.ASSISTANT)
+
+    await SlackChannel.send_reply(druks_db, first, report)
+    await SlackChannel.send_reply(druks_db, second, other_report)
+    await SlackChannel.send_reply(druks_db, first, failure)
+
+    # The fake Slack answers that each message is in D1.
+    assert [(sent["channel"], sent.get("thread_ts")) for _, sent in slack] == [
+        ("C1", None),
+        ("D1", "1.0"),
+        ("C1", None),
+        ("D1", "1.0"),
+    ]
+    assert (first.thread_id, second.thread_id) == ("D1:1.0", "D1:3.0")
+
+
+async def test_a_tag_under_the_question_of_a_run_reaches_the_agent_of_the_run(
+    card, druks_db, slack, delivery
+):
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    await link_person(druks_db, ana)
+    writer = await create_agent(druks_db, ana, "Writer")
+    helper = await create_agent(druks_db, ana, "Helper")
+    bind_ambient_session(druks_db)
+    room = await thread_conversation(druks_db, card, ana, thread_id="C1", agent_id=writer.id)
+    await room.create_run_conversation(druks_db, conversation_id="run-1", title="Merges")
+    conversation = await druks_db.get(Conversation, "run-1")
+    question = await Notification.create(
+        druks_db,
+        conversation_id=conversation.id,
+        reason="question.asked",
+        body="Which merges?",
+        question_offset=0,
+        actions=[{"id": "1", "label": "All"}],
+    )
+    # The question is the first message of the run, so it starts the thread.
+    message_id = await SlackChannel.post_buttons(druks_db, conversation, question)
+    room_id, _, ts = message_id.partition(":")
+    await bind_channel(druks_db, helper, room_id)
+
+    await receive(
+        room_event(channel=room_id, text=f"<@{BOT}> all of them", ts="20.0", thread_ts=ts)
+    )
+
+    await druks_db.refresh(conversation, ["messages"])
+    assert [message.body for message in conversation.messages] == ["all of them"]
 
 
 async def test_the_client_lists_the_channels_of_a_slack_user(monkeypatch):

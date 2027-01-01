@@ -1,3 +1,4 @@
+import asyncio
 import itertools
 import json
 import re
@@ -18,6 +19,7 @@ from druks.chat.channels.slack.constants import (
     MARKDOWN_TEXT_LIMIT,
     MESSAGE_BLOCKS_LIMIT,
     SECTION_TEXT_LIMIT,
+    SEND_LOCK,
     TIMELINE_TITLE,
 )
 from druks.chat.channels.slack.delivery import (
@@ -30,7 +32,7 @@ from druks.chat.channels.slack.delivery import (
     get_blocks,
     get_image_block,
 )
-from druks.chat.enums import ConversationSource
+from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
 from druks.chat.exceptions import FormError
 from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation
@@ -38,6 +40,7 @@ from druks.durable.models import AgentCall, Artifact, Run
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
 from druks.files.storage import LocalFileStorage, get_file_storage
+from druks.locks import lock
 from druks.notifications.buttons import (
     decode_action,
     decode_button,
@@ -63,6 +66,7 @@ from druks.testing import seed_call, seed_run
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
 from slack_sdk.errors import SlackApiError, SlackRequestError
+from sqlalchemy import update
 
 _BOT_TOKEN = "xoxb-delivery"
 # Where Slack takes the bytes of an upload.
@@ -1670,6 +1674,68 @@ async def test_a_question_after_blocks_too_long_for_slack_stays_whole_with_its_b
     assert len(cut["text"]) + len(question_block["text"]) <= MARKDOWN_TEXT_LIMIT
     assert question_block == {"type": "markdown", "text": "Which database?"}
     assert buttons["type"] == "actions"
+
+
+async def test_a_room_run_posts_its_first_message_at_the_top_and_the_rest_under_it(druks_db, slack):
+    conversation, second_question = await _question_after_blocks(druks_db)
+    room = Conversation(
+        account_id=conversation.account_id,
+        source=ConversationSource.SLACK,
+        user_id="U1",
+        thread_id="C1",
+        kind=ConversationKind.SCHEDULE,
+    )
+    druks_db.add(room)
+    await druks_db.flush()
+    conversation.thread_id, conversation.room_conversation_id = room.thread_id, room.id
+    first_question = await Notification.create(
+        druks_db,
+        conversation_id=conversation.id,
+        reason="question.asked",
+        body="Which region?",
+        question_offset=0,
+        actions=CHOICES,
+    )
+    result = await conversation.create_message(
+        druks_db, "The database is ready.", role=MessageRole.ASSISTANT
+    )
+    await druks_db.flush()
+
+    await SlackChannel.post_buttons(druks_db, conversation, first_question)
+    await SlackChannel.post_buttons(druks_db, conversation, second_question)
+    await SlackChannel.send_reply(druks_db, conversation, result)
+
+    top_post, question_reply, result_reply = slack.posts
+    assert ("thread_ts" in top_post, top_post["text"]) == (False, "Which region?")
+    assert conversation.thread_id == "C1:1.0"
+    assert [post["thread_ts"] for post in (question_reply, result_reply)] == ["1.0", "1.0"]
+    # Only the question in the thread mentions the person who answers it.
+    reply, facts, question_block, buttons = question_reply["blocks"]
+    assert reply == {"type": "markdown", "text": "<@U1>\n\nI compared both."}
+    assert (facts["type"], buttons["type"]) == ("section", "actions")
+    assert question_block == {"type": "markdown", "text": "Which database?"}
+    assert result_reply["text"] == "The database is ready."
+
+
+async def test_a_send_waits_for_the_send_that_starts_the_thread_of_its_run(druks_db, slack):
+    conversation, question = await _question_after_blocks(druks_db)
+
+    # Another send has the first message of the run.
+    with pytest.raises(TimeoutError):
+        async with lock(SEND_LOCK.format(conversation=conversation.id)), asyncio.timeout(0.5):
+            await SlackChannel.post_buttons(druks_db, conversation, question)
+    assert not slack.posts
+    # That send started the thread, and this send still holds the conversation without it.
+    await druks_db.execute(
+        update(Conversation)
+        .where(Conversation.id == conversation.id)
+        .values(thread_id="C1:7.0")
+        .execution_options(synchronize_session=False)
+    )
+    await SlackChannel.post_buttons(druks_db, conversation, question)
+
+    (post,) = slack.posts
+    assert post["thread_ts"] == "7.0"
 
 
 async def _approval(druks_db, *, is_in_a_chat: bool = False, **ask) -> Notification:

@@ -98,6 +98,12 @@ UNKNOWN_START_MESSAGE = (
     "Druks does not know if this started. A workflow that started reports in this "
     "conversation. Wait for its report before you try again."
 )
+# A person has one conversation with an agent in a thread. A run that reports in a room is
+# at the top of the room, with no thread yet, until its first message.
+ONE_PER_THREAD = (
+    "connection_id IS NOT NULL AND deleted_at IS NULL "
+    "AND (room_conversation_id IS NULL OR strpos(thread_id, ':') > 0)"
+)
 # Druks tells a run's conversation how the run ended with one of these templates.
 RESULT_MESSAGE = "[Internal: Run {run} ended. Its result:\n{result}]"
 NO_RESULT_MESSAGE = "[Internal: Run {run} ended with no result. Tell the person it is done.]"

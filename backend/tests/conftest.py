@@ -20,7 +20,7 @@ from druks.accounts.context import current_start_confirmed
 from druks.accounts.models import Account
 from druks.api.server import app
 from druks.apps import App
-from druks.chat.service import publish
+from druks.chat.models import Conversation
 from druks.database import create_engine_from_url
 from druks.db import db_session
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
@@ -148,24 +148,23 @@ async def connect_anthropic_subscription(email: str) -> VaultSecret:
     )
 
 
-async def publish_turn_text(conversation_id: str, message_id: str, texts: list[str]) -> None:
+async def publish_turn_text(conversation: Conversation, message_id: str, texts: list[str]) -> None:
     """Put each of ``texts`` in the conversation's live stream as a message chunk of the turn
     of ``message_id``, the way Druks copies the bridge events. The page's own entries come
     around them."""
-    await publish(conversation_id, {"type": "messages"})
+    await conversation.publish({"type": "messages"})
     for sequence, text in enumerate(texts, 1):
         update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
-        await publish(
-            conversation_id,
+        await conversation.publish(
             {
                 "type": "event",
                 "sequence": sequence,
                 "epoch": "sandbox-one",
                 "messageId": message_id,
                 "notification": {"sessionId": "session-one", "update": update},
-            },
+            }
         )
-    await publish(conversation_id, {"type": "cost", "messageId": message_id, "costUsd": 0.1})
+    await conversation.publish({"type": "cost", "messageId": message_id, "costUsd": 0.1})
 
 
 async def connect_service(slug: str, *, identity: dict, secrets: dict) -> VaultSecret:

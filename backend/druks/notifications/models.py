@@ -272,11 +272,13 @@ class Notification(Base, Uuid7Pk):
     async def mark_results_read(
         cls, session: AsyncSession, account: Account, conversation_id: str
     ) -> None:
-        """Mark as read each notice that tells ``account`` of a result in the chat. The
-        person opened that chat."""
+        """Mark as read each notice that tells ``account`` of a result that the chat shows.
+        The person opened that chat."""
         # druks.durable loads the chat models, which import this module.
+        from druks.chat.models import Conversation  # noqa: PLC0415
         from druks.durable.models import Run  # noqa: PLC0415
 
+        shown_ids = Conversation.select_shown_ids(conversation_id)
         now = cls.utc_now()
         await session.execute(
             update(cls)
@@ -284,7 +286,7 @@ class Notification(Base, Uuid7Pk):
                 cls.account_id == account.id,
                 cls.reason == constants.RUN_FINISHED_REASON,
                 cls.read_at.is_(None),
-                cls.run_id.in_(select(Run.id).where(Run.conversation_id == conversation_id)),
+                cls.run_id.in_(select(Run.id).where(Run.conversation_id.in_(shown_ids))),
             )
             .values(read_at=now, updated_at=now)
         )
@@ -306,16 +308,20 @@ class Notification(Base, Uuid7Pk):
     async def list_statuses(
         cls, session: AsyncSession, conversation_id: str
     ) -> "list[Row[Notification, Run]]":
-        """The status of each run that the conversation started, with the run that has it
-        now. The list holds the status of a run that ended, and a status whose delivery
-        failed."""
+        """The status of each run that the conversation started or, at the top of a room,
+        of each run that reports there, with the run that has it now. The list holds the
+        status of a run that ended, and a status whose delivery failed."""
         # druks.durable loads the chat models, which import this module.
+        from druks.chat.models import Conversation  # noqa: PLC0415
         from druks.durable.models import Run  # noqa: PLC0415
 
         rows = await session.execute(
             select(cls, Run)
             .join(Run, Run.id == cls.run_id)
-            .where(cls.conversation_id == conversation_id, cls.reason == constants.STATUS_REASON)
+            .where(
+                cls.conversation_id.in_(Conversation.select_shown_ids(conversation_id)),
+                cls.reason == constants.STATUS_REASON,
+            )
             # uuid7 ids are time-ordered. The oldest status thus comes first.
             .order_by(cls.id)
         )

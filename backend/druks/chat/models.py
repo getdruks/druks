@@ -42,6 +42,7 @@ from druks.models import Base, Model
 from druks.notifications.models import Notification
 from druks.redis import get_client
 from druks.registry import channel_registry, get_app, service_registry
+from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.secrets.models import VaultSecret
 from druks.user_settings.models import InstallationSettings
 
@@ -58,6 +59,7 @@ from .constants import (
     MODEL_CARD_PAGE,
     ONBOARDING_STEPS,
     ONBOARDING_TITLE,
+    ONE_PER_THREAD,
     SENT_PIECES_SECONDS,
     SHOWN_PAGE_ADDRESS,
     TEAMMATE_ONBOARDING_STEPS,
@@ -469,13 +471,18 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             "thread_id",
             "agent_id",
             unique=True,
-            postgresql_where=text("connection_id IS NOT NULL AND deleted_at IS NULL"),
+            postgresql_where=text(ONE_PER_THREAD),
             postgresql_nulls_not_distinct=True,
         ),
         Index(
             "chat_conversations_agent_idx",
             "agent_id",
             postgresql_where=text("agent_id IS NOT NULL"),
+        ),
+        Index(
+            "chat_conversations_room_idx",
+            "room_conversation_id",
+            postgresql_where=text("room_conversation_id IS NOT NULL"),
         ),
         Index(
             "chat_conversations_onboarding_idx",
@@ -513,6 +520,11 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     # The saved agent that answers instead of the Bot.
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
     agent: Mapped["Agent | None"] = relationship(lazy="joined")
+    # The conversation at the top of the room where this one reports: a run that a schedule
+    # starts for a room has a conversation of its own, so that it has its own thread there.
+    room_conversation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("chat_conversations.id", ondelete="CASCADE")
+    )
     # The newest message that the last review read. The key closes a cycle with the
     # messages, so create_all adds it after the tables.
     reviewed_message_id: Mapped[str | None] = mapped_column(
@@ -526,9 +538,11 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     )
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     messages: Mapped[list[Message]] = relationship(
+        secondary=lambda: shown_conversations,
+        primaryjoin=lambda: Conversation.is_shown_in(Conversation.id),
+        secondaryjoin=lambda: Message.conversation_id == shown_conversations.c.id,
         order_by=(Message.created_at, Message.id),
         viewonly=True,
-        foreign_keys=[Message.conversation_id],
     )
 
     @property
@@ -635,6 +649,59 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             return account_id == admin_account_id
         return True
 
+    @staticmethod
+    def is_shown_in(
+        conversation_id: str | sqlalchemy.ColumnElement[str],
+    ) -> sqlalchemy.ColumnElement[bool]:
+        """Whether the conversation with the id ``conversation_id`` shows the messages of a
+        row of ``shown_conversations``: its own and, at the top of a room, those of each run
+        that reports there."""
+        return sqlalchemy.or_(
+            shown_conversations.c.id == conversation_id,
+            shown_conversations.c.room_conversation_id == conversation_id,
+        )
+
+    @classmethod
+    def select_shown_ids(
+        cls, conversation_id: str | sqlalchemy.ColumnElement[str]
+    ) -> sqlalchemy.Select:
+        """The conversations whose messages the conversation shows."""
+        return select(shown_conversations.c.id).where(cls.is_shown_in(conversation_id))
+
+    @classmethod
+    def is_written_in(cls) -> sqlalchemy.ColumnElement[bool]:
+        """Whether the person wrote in the conversation."""
+        return (
+            select(Message.id)
+            .where(
+                Message.conversation_id == cls.id,
+                Message.role == MessageRole.USER,
+                Message.is_internal.is_(False),
+            )
+            .exists()
+        )
+
+    @classmethod
+    def is_report_only(cls) -> sqlalchemy.ColumnElement[bool]:
+        """Whether the conversation holds only what a run reports in a room. Its person reads
+        that in the chat of the room, so it is no chat of its own until they write in it."""
+        return sqlalchemy.and_(cls.room_conversation_id.is_not(None), ~cls.is_written_in())
+
+    async def publish(self, event: dict) -> None:
+        """Send a live event to the open pages of the conversation, and to those of the room
+        where it reports."""
+        async with get_client().pipeline(transaction=True) as transaction:
+            for conversation_id in filter(None, (self.id, self.room_conversation_id)):
+                key = EVENTS_KEY.format(conversation_id=conversation_id)
+                transaction.xadd(key, {"event": json.dumps(event)})
+                transaction.expire(key, SANDBOX_HOST_LEASE_SECONDS)
+            await transaction.execute()
+
+    async def reset_live_stream(self) -> None:
+        """Drop the live events; open pages reload the saved messages."""
+        await get_client().delete(EVENTS_KEY.format(conversation_id=self.id))
+        await self.publish({"type": "messages"})
+
     @classmethod
     async def get_or_none(
         cls, session: AsyncSession, conversation_id: str
@@ -682,6 +749,32 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         if body is not None:
             await conversation.create_message(session, body)
         return conversation
+
+    async def create_run_conversation(
+        self, session: AsyncSession, *, conversation_id: str, title: str
+    ) -> None:
+        """The conversation of one run that reports in this room, with the same person and
+        agent. It is at the top of the room until its first message starts its thread."""
+        session.add(
+            Conversation(
+                id=conversation_id,
+                account_id=self.account_id,
+                source=self.source,
+                connection_id=self.connection_id,
+                user_id=self.user_id,
+                agent_id=self.agent_id,
+                thread_id=self.thread_id,
+                room_conversation_id=self.id,
+                title=title,
+                kind=ConversationKind.WORKFLOW,
+            )
+        )
+        await session.flush()
+
+    def start_thread(self, message_id: str) -> None:
+        """Make the first message of a run in a room the start of the run's thread."""
+        if self.room_conversation_id and ":" not in self.thread_id:
+            self.thread_id = message_id
 
     @classmethod
     async def create_onboarding(cls, session: AsyncSession, *, account_id: str) -> "Conversation":
@@ -828,7 +921,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
             )
             .on_conflict_do_nothing(
                 index_elements=["connection_id", "account_id", "user_id", "thread_id", "agent_id"],
-                index_where=text("connection_id IS NOT NULL AND deleted_at IS NULL"),
+                index_where=text(ONE_PER_THREAD),
             )
         )
         conversation = await session.scalar(
@@ -839,6 +932,8 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
                 cls.user_id == user_id,
                 cls.thread_id == thread_id,
                 cls.agent_id.is_not_distinct_from(agent_id),
+                # A run that posted nothing yet has the address of its room.
+                sqlalchemy.or_(cls.room_conversation_id.is_(None), cls.thread_id.contains(":")),
             )
         )
         if user_name:
@@ -855,30 +950,35 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     ) -> "Agent | None":
         """The agent that owns a thread on a channel's connection: the agent of the
         conversation that a person last wrote in there, on the channel. In a thread where
-        no person wrote to an agent, the agent whose message starts the thread, such as a
-        schedule's post at the top of a room. A conversation with the Bot owns nothing."""
+        no person wrote to an agent, the agent of the run that reports there, or else the
+        agent whose message starts the thread. A conversation with the Bot owns nothing."""
         from druks.agents.models import Agent  # noqa: PLC0415
 
-        owners = (
+        agents = (
             select(Agent)
             .join(cls, cls.agent_id == Agent.id)
-            .join(Message, Message.conversation_id == cls.id)
             .where(cls.is_active, cls.connection_id == connection.id, Agent.is_active)
         )
-        return await session.scalar(
-            owners.where(
-                cls.thread_id == thread_id,
-                # Only what a person wrote on the channel has their role and a source
-                # id. An agent's reply has another role. A click on a button, a run's
-                # report and a message from the dashboard have no source id.
-                Message.role == MessageRole.USER,
-                Message.source_id.is_not(None),
+        authors = agents.join(Message, Message.conversation_id == cls.id)
+        return (
+            await session.scalar(
+                authors.where(
+                    cls.thread_id == thread_id,
+                    # Only what a person wrote on the channel has their role and a source
+                    # id. An agent's reply has another role. A click on a button, a run's
+                    # report and a message from the dashboard have no source id.
+                    Message.role == MessageRole.USER,
+                    Message.source_id.is_not(None),
+                )
+                .order_by(Message.created_at.desc(), Message.id.desc())
+                .limit(1)
             )
-            .order_by(Message.created_at.desc(), Message.id.desc())
-            .limit(1)
-        ) or await session.scalar(
+            # A question or a status can start the thread of a run, and neither is a message.
+            or await session.scalar(
+                agents.where(cls.thread_id == thread_id, cls.room_conversation_id.is_not(None))
+            )
             # On Slack, a thread's id is the source id of the message that starts it.
-            owners.where(Message.source_id == thread_id)
+            or await session.scalar(authors.where(Message.source_id == thread_id))
         )
 
     @classmethod
@@ -1147,6 +1247,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
                 cls.agent_id == agent_id,
                 cls.is_active,
                 cls.kind.not_in([ConversationKind.SCHEDULE, ConversationKind.PREVIEW]),
+                ~cls.is_report_only(),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
         )
@@ -1156,11 +1257,6 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
     async def list_for_account(
         cls, session: AsyncSession, account: Account
     ) -> list["Conversation"]:
-        own_message = select(Message.id).where(
-            Message.conversation_id == cls.id,
-            Message.role == MessageRole.USER,
-            Message.is_internal.is_(False),
-        )
         return list(
             await session.scalars(
                 select(cls)
@@ -1169,7 +1265,7 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
                     cls.is_active,
                     cls.in_current_scope(),
                     cls.kind != ConversationKind.PREVIEW,
-                    sqlalchemy.or_(cls.kind != ConversationKind.WORKFLOW, own_message.exists()),
+                    sqlalchemy.or_(cls.kind != ConversationKind.WORKFLOW, cls.is_written_in()),
                 )
                 .order_by(cls.last_message_at.desc(), cls.id.desc())
             )
@@ -1188,11 +1284,11 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         )
 
     async def get_message(self, session: AsyncSession, message_id: str) -> Message | None:
-        """One of the person's messages in this conversation."""
+        """One of the person's messages that this conversation shows."""
         return await session.scalar(
             select(Message).where(
                 Message.id == message_id,
-                Message.conversation_id == self.id,
+                Message.conversation_id.in_(self.select_shown_ids(self.id)),
                 Message.role == MessageRole.USER,
             )
         )
@@ -1439,23 +1535,28 @@ class Conversation(Base, Uuid7Pk, SoftDelete):
         self.session_file = file
 
 
+shown_conversations = Conversation.__table__.alias("shown_conversations")
+# As an array, the ids find the messages by index. With IN, Postgres can read every message
+# again for each chat of a list.
+_is_shown = Message.conversation_id == sqlalchemy.any_(
+    func.array(
+        Conversation.select_shown_ids(Conversation.id).correlate(Conversation).scalar_subquery()
+    )
+)
 Conversation.cost_usd = column_property(
     select(func.coalesce(func.sum(Message.cost_usd), 0.0))
-    .where(Message.conversation_id == Conversation.id)
+    .where(_is_shown)
     .correlate_except(Message)
     .scalar_subquery(),
     deferred=True,
 )
 Conversation.message_count = column_property(
-    select(func.count(Message.id))
-    .where(Message.conversation_id == Conversation.id)
-    .correlate_except(Message)
-    .scalar_subquery()
+    select(func.count(Message.id)).where(_is_shown).correlate_except(Message).scalar_subquery()
 )
 Conversation.last_message_at = column_property(
     func.coalesce(
         select(func.max(Message.created_at))
-        .where(Message.conversation_id == Conversation.id)
+        .where(_is_shown)
         .correlate_except(Message)
         .scalar_subquery(),
         Conversation.created_at,
@@ -1464,7 +1565,7 @@ Conversation.last_message_at = column_property(
 # A delivered message is the one the agent is answering now.
 Conversation.active_message_id = column_property(
     select(Message.id)
-    .where(Message.conversation_id == Conversation.id, Message.state == MessageState.DELIVERED)
+    .where(_is_shown, Message.state == MessageState.DELIVERED)
     .correlate_except(Message)
     .limit(1)
     .scalar_subquery()

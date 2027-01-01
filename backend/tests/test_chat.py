@@ -98,7 +98,11 @@ from druks.mcp.inbound import get_druks_account_token, get_druks_mcp_server
 from druks.mcp.models import McpServer
 from druks.models import Base
 from druks.notifications.clicks import take_choice
-from druks.notifications.constants import CLOSE_QUESTION_WORKFLOW, SEND_WORKFLOW
+from druks.notifications.constants import (
+    CLOSE_QUESTION_WORKFLOW,
+    RUN_FINISHED_REASON,
+    SEND_WORKFLOW,
+)
 from druks.notifications.exceptions import AlreadyAcknowledgedError, AnswerNotAllowedError
 from druks.notifications.models import Notification
 from druks.prompts import render_prompt
@@ -886,7 +890,7 @@ async def test_a_turn_whose_sandbox_is_gone_keeps_the_text_of_its_live_events(
     assert await message.mark_delivered(druks_db)
     message.harness = "claude"
     await druks_db.commit()
-    await publish_turn_text(conversation.id, message.id, texts)
+    await publish_turn_text(conversation, message.id, texts)
     monkeypatch.setattr(
         service, "get_turn_sandbox", AsyncMock(side_effect=ChatSandboxGone("expired"))
     )
@@ -1149,7 +1153,7 @@ async def test_a_turn_with_no_bridge_state_keeps_the_text_of_its_live_events(
     druks_db, conversation, monkeypatch
 ):
     message = await conversation.get_unanswered_message(druks_db)
-    await publish_turn_text(conversation.id, message.id, ["Found it."])
+    await publish_turn_text(conversation, message.id, ["Found it."])
 
     await _follow_interrupted(
         druks_db, conversation, monkeypatch, error="", status="missing", messageId="", harness=""
@@ -1165,7 +1169,7 @@ async def test_a_failed_delivery_to_a_deleted_chat_ends_its_messages_and_saves_n
     delivered = await slack_conversation.get_unanswered_message(druks_db)
     assert await delivered.mark_delivered(druks_db)
     pending = await slack_conversation.create_message(druks_db, "And its logs")
-    await publish_turn_text(slack_conversation.id, delivered.id, ["Found it."])
+    await publish_turn_text(slack_conversation, delivered.id, ["Found it."])
     slack_conversation.deleted_at = Base.utc_now()
     await druks_db.commit()
     monkeypatch.setattr(service, "step_session", session_scope)
@@ -3215,9 +3219,119 @@ async def test_each_open_page_receives_the_same_live_event(druks_db, conversatio
         await asyncio.wait_for(ready.wait(), 2)
         pages.append(received)
     event = {"type": "event", "messageId": 1, "sequence": 1, "epoch": "one"}
-    await service.publish(conversation.id, event)
+    await conversation.publish(event)
     await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 2)
     assert pages[0][-1] == pages[1][-1] == event
+
+
+@pytest.fixture
+async def room_chats(druks_db, conversation):
+    """The chat of a room, and the conversation of a run that reports there."""
+    room = Conversation(
+        account_id=conversation.account_id,
+        source=ConversationSource.SLACK,
+        user_id="U1",
+        thread_id="C1",
+        kind=ConversationKind.SCHEDULE,
+    )
+    druks_db.add(room)
+    await druks_db.flush()
+    await room.create_run_conversation(druks_db, conversation_id="run-1", title="Merges")
+    return room, await druks_db.get(Conversation, "run-1")
+
+
+async def test_the_chat_of_a_room_shows_what_its_runs_report(
+    druks_db, conversation, room_chats, tmp_path
+):
+    room, reporting = room_chats
+    await room.create_message(druks_db, "Druks skipped a call.", role=MessageRole.ASSISTANT)
+    turn = await reporting.create_message(druks_db, "The run finished.", is_internal=True)
+    turn.state, turn.cost_usd = MessageState.DELIVERED, 0.25
+    await druks_db.commit()
+    opened = asyncio.Event()
+    snapshots = []
+
+    async def send_json(event):
+        if event["type"] == "event":
+            raise WebSocketDisconnect()
+        snapshots.append([message["body"] for message in event["messages"]])
+        opened.set()
+
+    api = configure_app_for_test(settings=make_settings(tmp_path))
+    socket = SimpleNamespace(app=api, send_json=send_json)
+    stream = asyncio.create_task(sockets.stream_conversation(socket, room.id, conversation.account))
+    await asyncio.wait_for(opened.wait(), 2)
+    report = await reporting.create_message(druks_db, "Three merges.", role=MessageRole.ASSISTANT)
+    report.created_at = Base.utc_now() + timedelta(minutes=1)
+    await druks_db.commit()
+    await service.send_assistant_message(druks_db, reporting, report)
+    await room.publish({"type": "event", "messageId": 1, "sequence": 1, "epoch": "1"})
+    await asyncio.wait_for(asyncio.gather(stream, return_exceptions=True), 2)
+
+    assert snapshots[-1] == [*snapshots[0], "Three merges."]
+    await druks_db.refresh(room)
+    await druks_db.refresh(room, ["cost_usd"])
+    assert (room.message_count, room.cost_usd, room.active_message_id) == (3, 0.25, turn.id)
+    assert room.last_message_at == report.created_at
+    # The run has no chat of its own in the list.
+    listed = await Conversation.list_for_account(druks_db, conversation.account)
+    assert [chat.id for chat in listed] == [room.id, conversation.id]
+
+
+async def test_the_chat_of_a_room_shows_the_work_and_the_statuses_of_its_runs(
+    druks_db, conversation, room_chats, tmp_path
+):
+    room, reporting = room_chats
+    run, other_run = [await start_run(druks_db, chat.id) for chat in (reporting, conversation)]
+    for started in (run, other_run):
+        await _replace_status(started.id, None, ui.Stack([ui.Markdown("Writing.")]))
+    result = await Notification.create(
+        druks_db,
+        account_id=conversation.account_id,
+        run_id=run.id,
+        reason=RUN_FINISHED_REASON,
+        body="Three merges.",
+    )
+    await druks_db.commit()
+
+    active_runs = await Run.list_active_for_conversation(druks_db, room.id)
+    statuses = await read_statuses(room, tmp_path)
+    await Notification.mark_results_read(druks_db, conversation.account, room.id)
+
+    assert [active_run.id for active_run in active_runs] == [run.id]
+    assert [status["run"] for status in statuses] == [run.id]
+    await druks_db.refresh(result)
+    assert result.read_at
+
+
+async def test_send_again_and_stop_in_the_chat_of_a_room_act_where_the_run_reports(
+    druks_db, conversation, room_chats, tmp_path, monkeypatch
+):
+    room, reporting = room_chats
+    failed = await reporting.create_message(druks_db, "The run finished.", is_internal=True)
+    failed.state = MessageState.FAILED
+    other_message = await conversation.get_unanswered_message(druks_db)
+    await druks_db.commit()
+    start_workflow = AsyncMock()
+    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    api = configure_app_for_test(
+        settings=make_settings(tmp_path, identity={"mode": "header", "header": "X-User"}),
+        authenticated=False,
+    )
+    headers = {"X-User": "owner@example.com"}
+    address = f"/api/chat/conversations/{room.id}"
+
+    async with asgi_client(api) as client:
+        sent_again = await client.post(f"{address}/messages/{failed.id}/retry", headers=headers)
+        stopped = await client.post(
+            f"{address}/cancel", json={"messageId": sent_again.json()["id"]}, headers=headers
+        )
+        other = await client.post(f"{address}/messages/{other_message.id}/retry", headers=headers)
+
+    assert [response.status_code for response in (sent_again, stopped, other)] == [202, 204, 404]
+    message = await druks_db.get(Message, sent_again.json()["id"])
+    assert (message.conversation_id, message.state) == (reporting.id, MessageState.CANCELLED)
+    assert start_workflow.await_args_list == [call(service.deliver, reporting.id)] * 2
 
 
 async def test_conversation_recency_comes_from_messages_not_pins(druks_db):

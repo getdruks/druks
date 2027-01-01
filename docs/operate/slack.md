@@ -12,7 +12,7 @@ Naming an agent overrides the channel assignment. An existing thread keeps its o
 
 A [schedule](/use/schedules) can post to a channel. **Everyone in the channel can read the reports.** All your schedules with that agent in the same channel share a read-only Chat conversation, such as **Schedule reports in #eng**.
 
-Each report starts a thread owned by the reporting agent, except when the report asks a question.
+The first message of each run is at the top of the channel. Later messages of the same run, such as a question, its result or a failure, are replies in the thread under it. A question there mentions the person whose schedule it is. Tag the bot in the thread to reach the agent that reports there.
 
 ## Agent pictures
 

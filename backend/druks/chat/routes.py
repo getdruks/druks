@@ -68,7 +68,6 @@ from .service import (
     blocks_key,
     cancel_turn,
     deliver,
-    publish,
     question_key,
     upload_file,
     write_model_message,
@@ -245,7 +244,7 @@ async def create_message(
         )
     message = await conversation.create_message(session, body)
     await session.commit()
-    await publish(conversation.id, {"type": "messages"})
+    await conversation.publish({"type": "messages"})
     await DBOS.start_workflow_async(deliver, conversation.id)
     return message
 
@@ -282,6 +281,8 @@ async def retry_message(
             f"The message is {original_message.state}. Send again only a failed, "
             "interrupted, or cancelled message.",
         )
+    # A room shows the messages of its runs. A turn goes on where it started.
+    conversation = await session.get(Conversation, original_message.conversation_id)
     message = await conversation.create_message(
         session,
         original_message.body,
@@ -289,7 +290,7 @@ async def retry_message(
         is_internal=original_message.is_internal,
     )
     await session.commit()
-    await publish(conversation.id, {"type": "messages"})
+    await conversation.publish({"type": "messages"})
     await DBOS.start_workflow_async(deliver, conversation.id)
     return message
 
@@ -307,6 +308,8 @@ async def cancel(
     message = await conversation.get_message(session, message_id)
     if not message:
         raise HTTPException(404, "Message not found.")
+    # A room shows the messages of its runs. A turn stops where it started.
+    conversation = await session.get(Conversation, message.conversation_id)
     with suppress(ChatSandboxGone):
         await cancel_turn(session, conversation, message)
     await DBOS.start_workflow_async(deliver, conversation.id)

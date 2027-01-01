@@ -280,7 +280,7 @@ class ProposeLesson(Workflow):
                 )
                 await service.ask_about_lesson(session, conversation, lesson)
         if lesson:
-            await service.publish(conversation.id, {"type": "messages"})
+            await conversation.publish({"type": "messages"})
             return lesson.id
 
 
@@ -311,7 +311,9 @@ async def wait_for_sign_in(
     while poll["is_waiting"]:
         await DBOS.sleep_async(interval)
         poll = await DBOS.run_step_async(options, poll_sign_in, account_id, flow_id)
-    await service.publish(onboarding_id, {"type": "messages"})
+    async with step_session() as session:
+        onboarding = await session.get(Conversation, onboarding_id)
+    await onboarding.publish({"type": "messages"})
     if poll["conversation_id"]:
         await DBOS.start_workflow_async(service.deliver, poll["conversation_id"])
 

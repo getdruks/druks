@@ -1,7 +1,8 @@
 import json
 import logging
 import secrets
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, nullcontext
 from functools import partial
 
 import aiohttp
@@ -20,7 +21,8 @@ from druks.chat.models import Automation, Conversation, Message
 from druks.chat.service import deliver
 from druks.exceptions import ValidationError
 from druks.files.datastructures import File
-from druks.notifications.constants import CLOSED_MESSAGE
+from druks.locks import lock
+from druks.notifications.constants import CLOSED_MESSAGE, STATUS_REASON
 from druks.notifications.exceptions import ChannelUnavailableError, DeliveryError
 from druks.notifications.models import Notification, mint_correlation_token
 from druks.prompts import render_prompt
@@ -39,6 +41,7 @@ from .constants import (
     LINK_TTL_SECONDS,
     MARKDOWN_TEXT_LIMIT,
     MESSAGE_BLOCKS_LIMIT,
+    SEND_LOCK,
     THREAD_MESSAGES,
     UNACCEPTED_AUTOMATION_REPLY,
     UNLINKED_REPLY,
@@ -286,11 +289,13 @@ class SlackChannel(Channel):
     @classmethod
     async def get_prompt_context(cls, session: AsyncSession, conversation: Conversation) -> dict:
         """Whether the conversation is the top of a room, whether other people write in
-        its thread, and whether the person must tag the bot there. The agent's prompt
-        reads them. A thread in a direct message has only its person."""
+        its thread, whether the person must tag the bot there, and whom a question there
+        mentions. The agent's prompt reads them. A thread in a direct message has only its
+        person."""
         room, _, thread_ts = conversation.thread_id.partition(":")
         return {
             "is_room": bool(room and not thread_ts),
+            "mention": cls.get_mention(conversation),
             # The id of a direct message starts with D.
             "is_shared_thread": bool(room and not room.startswith("D")),
             "is_tag_required": await Conversation.is_tag_required_for_user(
@@ -365,6 +370,26 @@ class SlackChannel(Channel):
         )
 
     @classmethod
+    def get_mention(cls, conversation: Conversation) -> str | None:
+        """The Slack user that a question mentions: the person of a run that reports in the
+        thread of a room. Slack tells a person of a reply in a channel only when it
+        mentions them, or when they wrote in the thread."""
+        if conversation.room_conversation_id and ":" in conversation.thread_id:
+            return conversation.user_id
+
+    @classmethod
+    @asynccontextmanager
+    async def hold_thread(
+        cls, session: AsyncSession, conversation: Conversation
+    ) -> AsyncIterator[None]:
+        """Send one message of the conversation at a time. The first message of a run in a
+        room starts the thread of the run, and the next send reads the thread. Commit the
+        new thread before the block ends."""
+        async with lock(SEND_LOCK.format(conversation=conversation.id)):
+            await session.refresh(conversation, ["thread_id"])
+            yield
+
+    @classmethod
     async def send_reply(
         cls, session: AsyncSession, conversation: Conversation, reply: Message
     ) -> None:
@@ -373,31 +398,35 @@ class SlackChannel(Channel):
         goes out as one message, as a notice does: its text, then its blocks as Slack draws
         them. An agent's reply shows the agent's name and picture."""
         client = SlackClient(token=await Slack.get_bot_token())
-        room, _, thread_ts = conversation.thread_id.partition(":")
         sender = await cls.get_sender(conversation)
-        if reply.blocks:
-            blocks = reply.answer_blocks
-            posted = await deliver_notification(
-                client,
-                room or conversation.user_id,
-                ui.Stack(blocks).to_markdown(),
-                session=session,
-                account=conversation.account,
-                blocks=blocks,
-                thread_ts=thread_ts,
-                **sender,
-            )
-            reply.source_id = f"{posted['channel']}:{posted['ts']}"
-        else:
-            async for piece in reply.iter_unsent_pieces(MARKDOWN_TEXT_LIMIT):
-                posted = await client.post_markdown(
-                    room or conversation.user_id, piece, thread_ts=thread_ts, **sender
+        async with cls.hold_thread(session, conversation):
+            room, _, thread_ts = conversation.thread_id.partition(":")
+            if reply.blocks:
+                blocks = reply.answer_blocks
+                posted = await deliver_notification(
+                    client,
+                    room or conversation.user_id,
+                    ui.Stack(blocks).to_markdown(),
+                    session=session,
+                    account=conversation.account,
+                    blocks=blocks,
+                    thread_ts=thread_ts,
+                    **sender,
                 )
-                # A send that runs again skips this piece, so its id is saved now.
-                if not reply.source_id:
-                    reply.source_id = f"{posted['channel']}:{posted['ts']}"
-                    await session.commit()
-        await session.commit()
+                reply.source_id = f"{posted['channel']}:{posted['ts']}"
+                conversation.start_thread(reply.source_id)
+            else:
+                async for piece in reply.iter_unsent_pieces(MARKDOWN_TEXT_LIMIT):
+                    posted = await client.post_markdown(
+                        room or conversation.user_id, piece, thread_ts=thread_ts, **sender
+                    )
+                    # A send that runs again skips this piece, so its id is saved now.
+                    if not reply.source_id:
+                        reply.source_id = f"{posted['channel']}:{posted['ts']}"
+                        conversation.start_thread(reply.source_id)
+                        room, _, thread_ts = conversation.thread_id.partition(":")
+                        await session.commit()
+            await session.commit()
 
     @classmethod
     async def get_sender(cls, conversation: Conversation) -> dict:
@@ -535,58 +564,58 @@ class SlackChannel(Channel):
     ) -> str | None:
         """Post ``body`` and ``blocks`` as the message of the notification, where
         ``post_buttons`` says. A status gives its content as its message draws it."""
-        thread_ts, sender = "", {}
+        thread_ts, sender, mention = "", {}, None
         fields, actions = await notification.get_inputs(session)
         outcome = ""
         account = await notification.get_account(session)
-        if conversation:
-            room, _, thread_ts = conversation.thread_id.partition(":")
-            user_id = conversation.user_id
-            rooms = [room or user_id]
-            sender = await cls.get_sender(conversation)
-            if notification.is_acknowledged:
-                actions, fields, outcome = None, None, CLOSED_MESSAGE
-        else:
-            user_id = await cls.get_user_id(session, account.id)
-            rooms = [room for room in (account.notification_channel_id, user_id) if room]
-            if not rooms:
-                return
-        post = partial(
-            deliver_notification,
-            SlackClient(token=await Slack.get_bot_token()),
-            body=body,
-            session=session,
-            account=account,
-            blocks=blocks,
-            thread_ts=thread_ts,
-            actions=actions,
-            fields=fields,
-            token=notification.correlation_token,
-            deep_link=notification.deep_link,
-            outcome=outcome,
-            question_offset=notification.question_offset,
-            **sender,
-        )
-        status = await notification.get_posted_status(session)
-        # A chat in a thread has the status in that thread already.
-        if status and user_id and not thread_ts:
-            room, status_ts = status.message_id.split(":")
-            # In a channel, Slack tells a person of a reply only when it mentions them. The
-            # mention joins the first block, so that each action keeps its position.
-            mention = ui.Markdown(f"<@{user_id}>")
-            head = ui.Stack([mention, blocks[0]]).model_dump(mode="json", by_alias=True)
-            try:
-                posted = await post(
-                    room,
-                    body=f"{mention.text}\n\n{body}",
-                    blocks=[head, *blocks[1:]],
-                    thread_ts=status_ts,
-                )
-            except DeliveryError as error:
-                logger.warning("question %s left its thread: %s", notification.id, error)
+        async with cls.hold_thread(session, conversation) if conversation else nullcontext():
+            if conversation:
+                room, _, thread_ts = conversation.thread_id.partition(":")
+                user_id = conversation.user_id
+                rooms = [room or user_id]
+                sender = await cls.get_sender(conversation)
+                if notification.is_acknowledged:
+                    actions, fields, outcome = None, None, CLOSED_MESSAGE
+                elif notification.reason != STATUS_REASON:
+                    mention = cls.get_mention(conversation)
             else:
-                return f"{posted['channel']}:{posted['ts']}"
-        return await cls._post_to_rooms(rooms, post)
+                user_id = await cls.get_user_id(session, account.id)
+                rooms = [room for room in (account.notification_channel_id, user_id) if room]
+                if not rooms:
+                    return
+            post = partial(
+                deliver_notification,
+                SlackClient(token=await Slack.get_bot_token()),
+                body=body,
+                session=session,
+                account=account,
+                blocks=blocks,
+                thread_ts=thread_ts,
+                mention=mention,
+                actions=actions,
+                fields=fields,
+                token=notification.correlation_token,
+                deep_link=notification.deep_link,
+                outcome=outcome,
+                question_offset=notification.question_offset,
+                **sender,
+            )
+            status = await notification.get_posted_status(session)
+            # A chat in a thread has the status in that thread already.
+            if status and user_id and not thread_ts:
+                room, status_ts = status.message_id.split(":")
+                try:
+                    # In a channel, Slack tells a person of a reply only when it mentions them.
+                    posted = await post(room, thread_ts=status_ts, mention=user_id)
+                except DeliveryError as error:
+                    logger.warning("question %s left its thread: %s", notification.id, error)
+                else:
+                    return f"{posted['channel']}:{posted['ts']}"
+            message_id = await cls._post_to_rooms(rooms, post)
+            if conversation:
+                conversation.start_thread(message_id)
+                await session.commit()
+            return message_id
 
     @staticmethod
     async def _post_to_rooms(rooms: list[str], post: Callable) -> str:

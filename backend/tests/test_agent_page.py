@@ -85,6 +85,39 @@ async def test_waiting_matches_the_inbox(tmp_path: Path, druks_db, page_agent):
     assert {row["run"] for row in inbox} == expected
 
 
+async def test_a_report_in_a_room_is_a_chat_of_the_agent_only_after_its_person_writes(
+    tmp_path: Path, druks_db, page_agent
+):
+    agent, owner = page_agent
+    room = Conversation(
+        account_id=owner.id,
+        agent_id=agent.id,
+        source=ConversationSource.SLACK,
+        user_id="U1",
+        thread_id="C1",
+        kind=ConversationKind.SCHEDULE,
+    )
+    druks_db.add(room)
+    await druks_db.flush()
+    await room.create_run_conversation(druks_db, conversation_id="run-1", title="Merges")
+    report = await druks_db.get(Conversation, "run-1")
+    await report.create_message(druks_db, "Three merges.", role=MessageRole.ASSISTANT)
+    headers = {IDENTITY_HEADER: owner.username}
+    address = f"/api/agents/{agent.id}"
+
+    with header_client(tmp_path) as client:
+        chats = client.get(f"{address}/conversations", headers=headers).json()
+        usage = client.get(f"{address}/usage", headers=headers).json()
+        await report.create_message(druks_db, "Who merged them?")
+        written_chats = client.get(f"{address}/conversations", headers=headers).json()
+        written_usage = client.get(f"{address}/usage", headers=headers).json()
+
+    # The room itself is one conversation of the agent.
+    assert (chats, len(usage["conversations"])) == ([], 1)
+    assert [chat["id"] for chat in written_chats] == [report.id]
+    assert len(written_usage["conversations"]) == 2
+
+
 async def test_each_item_of_a_schedule_shows_its_latest_result_and_pages_its_runs(
     tmp_path, druks_db, page_agent, monkeypatch
 ):

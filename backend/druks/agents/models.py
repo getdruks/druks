@@ -990,7 +990,11 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             select(Account)
             .select_from(Conversation)
             .outerjoin(Conversation.account.and_(Account.kind == AccountKind.OPERATOR))
-            .where(Conversation.agent_id == self.id, Conversation.is_active)
+            .where(
+                Conversation.agent_id == self.id,
+                Conversation.is_active,
+                ~Conversation.is_report_only(),
+            )
             .order_by(Conversation.created_at, Conversation.id)
         )
         return {

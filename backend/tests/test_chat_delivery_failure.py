@@ -77,7 +77,7 @@ async def test_a_failed_delivery_ends_the_turn_and_the_pending_messages_and_says
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=held))
     show_working = AsyncMock()
     monkeypatch.setattr(channel_registry.get("slack"), "show_working", show_working)
-    await publish_turn_text(conversation.id, delivered.id, ["Found ", "it."])
+    await publish_turn_text(conversation, delivered.id, ["Found ", "it."])
 
     await inspect.unwrap(service.deliver)(conversation.id)
 

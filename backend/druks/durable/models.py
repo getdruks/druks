@@ -390,13 +390,16 @@ class Run(Base):
         cls, session: AsyncSession, conversation_id: str
     ) -> list["Run"]:
         """The runs of the conversation that still work or wait, oldest first, each
-        with its agent calls: the runs that it started, and the run that Druks made
-        it for."""
+        with its agent calls: the runs that it started, the run that Druks made it for,
+        and, at the top of a room, the runs that report there."""
+        # The chat models import this package.
+        from druks.chat.models import Conversation  # noqa: PLC0415
+
         return list(
             await session.scalars(
                 select(cls)
                 .where(
-                    cls.conversation_id == conversation_id,
+                    cls.conversation_id.in_(Conversation.select_shown_ids(conversation_id)),
                     cls.state.in_([state.value for state in ACTIVE_STATES]),
                 )
                 .order_by(cls.created_at, cls.id)
@@ -955,8 +958,8 @@ class Run(Base):
     @classmethod
     def has_newer_start(cls) -> sqlalchemy.ColumnElement:
         """Whether a later run of the same work replaces the run. The work is the workflow
-        for one account and for one item of a schedule. A task in words is the work of its
-        chat, because each such task is a run of one workflow."""
+        for one account and for one item of a schedule. A task in words that no schedule
+        starts is the work of its chat, because each such task is a run of one workflow."""
         # The chat workflows import the durable package. This import cannot be at the top.
         from druks.chat.workflows import RunTask  # noqa: PLC0415
 
@@ -969,7 +972,9 @@ class Run(Base):
                 newer.schedule_id.is_not_distinct_from(cls.schedule_id),
                 newer.schedule_item.is_not_distinct_from(cls.schedule_item),
                 sqlalchemy.or_(
-                    cls.kind != RunTask.kind, newer.conversation_id == cls.conversation_id
+                    cls.kind != RunTask.kind,
+                    cls.schedule_id.is_not(None),
+                    newer.conversation_id == cls.conversation_id,
                 ),
                 tuple_(newer.created_at, newer.id) > tuple_(cls.created_at, cls.id),
             )

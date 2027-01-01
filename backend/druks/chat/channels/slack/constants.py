@@ -4,6 +4,8 @@ LINK_KEY = "chat:slack:link:{token}"
 # A person who stays unlinked gets the welcome again after this long.
 WELCOME_TTL_SECONDS = 30 * 24 * 60 * 60
 WELCOME_KEY = "chat:slack:welcome:{user}"
+# One send of a conversation runs at a time.
+SEND_LOCK = "chat:slack:send:{conversation}"
 # Slack's status line while the agent works on a turn, after the agent's or the app's name.
 WORKING_STATUS = "is working…"
 # How much of a thread the agent reads.
