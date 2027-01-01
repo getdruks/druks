@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path
 
 from druks.accounts.context import current_account_id
-from druks.accounts.dependencies import current_account
+from druks.accounts.dependencies import current_account, is_from_person
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.exceptions import RunNotFound, agent_error_responses
@@ -35,7 +35,9 @@ async def get_gate(
     parkedAt. Echo parkedAt unchanged to answer_gate. ask.presentation is
     in_app when answer_gate takes this gate. A person answers an external ask at
     ask.url. ask.label says what it waits for. Do not call answer_gate on it. Report
-    where a person answers it instead."""
+    where a person answers it instead. An ask with allows gives the workflow a
+    permission, and answer_gate refuses it. Only the person answers it, on the run's page
+    in Druks. Tell the person to answer it there."""
     return await services.get_gate(session, run)
 
 
@@ -64,15 +66,18 @@ async def answer_gate(
     session: SessionDep,
     run: Annotated[str, Path(description="The parked run from get_gate.")],
     body: schemas.AnswerGateRequest,
+    is_from_person: Annotated[bool, Depends(is_from_person)],
 ) -> schemas.GateAnswerResponse:
     """Answer the gate that get_gate showed, and resume the run. parkedAt must echo
     get_gate's value unchanged. A second answer to the same parkedAt reports
     already_answered. request_changes needs a note when its control in get_gate's ask has
-    note_required."""
+    note_required. answer_gate refuses an ask with allows. Only the person answers it, on
+    the run's page in Druks."""
     return await services.answer_gate(
         session,
         run,
         current_account_id.get(),
+        is_from_person=is_from_person,
         parked_at=body.parked_at,
         control=body.control,
         answers=body.answers,

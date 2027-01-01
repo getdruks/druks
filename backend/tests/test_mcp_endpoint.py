@@ -31,6 +31,7 @@ from druks.api.exceptions import AgentApiError, InvalidToolArguments
 from druks.api.server import _agent_api_error_handler, mcp_app
 from druks.apps import App, loader
 from druks.browser.constants import BROWSER_TOOLS
+from druks.browser.models import BrowserProfile
 from druks.chat import service as chat
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
 from druks.chat.constants import CHAT_KEY_NAME, CONVERSATION_HEADER, REFUSED_MESSAGE
@@ -50,6 +51,7 @@ from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import InvalidAgentToolError
 from druks.mcp.inbound import check_arguments
 from druks.mcp.server import create_mcp_app
+from druks.notifications.constants import PERSON_ONLY_MESSAGE
 from druks.redis import get_client
 from druks.schedules.exceptions import ScheduleSkipped
 from druks.schedules.models import Schedule
@@ -748,6 +750,62 @@ async def test_gate_cycle_reads_answers_and_reports_stale_rounds(
             {"run": external.id, "parkedAt": gate["parkedAt"], "control": "approve"},
         )
     assert unanswerable["code"] == "GATE_NOT_ANSWERABLE"
+
+
+async def test_a_key_of_the_person_answers_a_question_unless_its_answer_gives_a_permission(
+    app, account, pat_token, druks_db, resume_spy
+):
+    profile = await BrowserProfile.create(
+        druks_db, account=account, site="linkedin.com", is_read_only=True
+    )
+    await profile.save_login(b'{"cookies": [], "origins": []}')
+    question = {
+        "presentation": "in_app",
+        "approver": account.username,
+        "controls": [
+            {"id": "continue", "note_required": False},
+            {"id": "stop", "note_required": False},
+        ],
+        "questions": [],
+    }
+    allow = {
+        **question,
+        "allows": profile.id,
+        "controls": [{"id": "continue", "note_required": False}],
+    }
+    waiting, continued, stopped = [
+        await seed_note_run(druks_db, state="parked", input_gate="ask", input_request=ask)
+        for ask in (allow, question, question)
+    ]
+
+    async with live(app), _client(app, pat_token) as client:
+        refusal = await _call_error(
+            client,
+            "answer_gate",
+            {
+                "run": waiting.id,
+                "parkedAt": waiting.input_requested_at.isoformat(),
+                "control": "continue",
+            },
+        )
+        for run, control in ((continued, "continue"), (stopped, "stop")):
+            answered = await client.call_tool(
+                "answer_gate",
+                {"run": run.id, "parkedAt": run.input_requested_at.isoformat(), "control": control},
+            )
+            assert answered.structured_content["result"] == "answered"
+
+    assert refusal == {
+        "code": "GATE_ANSWER_NOT_ALLOWED",
+        "message": PERSON_ONLY_MESSAGE,
+        "retryable": False,
+    }
+    assert [(call["id"], call["action"]) for call in resume_spy] == [
+        (continued.id, "continue"),
+        (stopped.id, "stop"),
+    ]
+    await druks_db.refresh(profile)
+    assert profile.workflows == []
 
 
 async def test_get_agent_call_serves_bounded_tails(app, pat_token, druks_db):

@@ -4,8 +4,10 @@ from pathlib import Path
 
 import pytest
 from conftest import connect_anthropic_subscription, connect_service
-from druks.accounts.models import Account
+from druks.accounts.models import Account, PersonalAccessToken
+from druks.api.client import call_route
 from druks.api.server import app
+from druks.browser.models import BrowserProfile
 from druks.chat.enums import MessageState
 from druks.chat.models import Conversation
 from druks.contrib.software_factory.app import SoftwareFactory
@@ -19,6 +21,7 @@ from druks.durable.models import AgentCall, Artifact, Run
 from druks.durable.reads import read_transcript_chunk
 from druks.files.datastructures import File
 from druks.mcp.gateway import services
+from druks.notifications.constants import PERSON_ONLY_MESSAGE
 from druks.services.exceptions import UnknownTicketError
 from druks.services.linear.exceptions import LinearAPIError
 from druks.teams.models import Team
@@ -938,6 +941,59 @@ async def test_the_resume_route_takes_only_a_valid_answer_to_an_open_gate(
     late = client.post(f"/api/runs/{run.id}/resume", json={"control": "approve"})
     assert late.status_code == 409
     assert len(resume_spy) == 1
+
+
+async def test_the_resume_route_takes_an_answer_that_gives_a_permission_from_the_person_only(
+    tmp_path, druks_db, account, resume_spy
+):
+    # With no sign-in, a request with no key is the one operator in their browser.
+    api = configure_app_for_test(
+        settings=make_settings(tmp_path, identity={"mode": "none"}), authenticated=False
+    )
+    profile = await BrowserProfile.create(
+        druks_db, account=account, site="linkedin.com", is_read_only=True
+    )
+    await profile.save_login(b'{"cookies": [], "origins": []}')
+    run = await seed_run(
+        druks_db,
+        kind=Summarize.kind,
+        subject=await Note.create(body="read the feed"),
+        state="parked",
+        input_gate="ask",
+        input_request={
+            "presentation": "in_app",
+            "approver": account.username,
+            "allows": profile.id,
+            "controls": [{"id": "continue", "note_required": False}],
+            "questions": [],
+        },
+    )
+    _, key = await PersonalAccessToken.create(druks_db, account_id=account.id, name="agent")
+    address = f"/api/runs/{run.id}/resume"
+    answer = {"control": "continue"}
+
+    with TestClient(api) as client:
+        with_key = client.post(address, json=answer, headers={"Authorization": f"Bearer {key}"})
+        from_druks = await call_route("POST", address, json=answer, account_id=account.id)
+
+        for refusal in (with_key, from_druks):
+            assert (refusal.status_code, refusal.json()["detail"]) == (403, PERSON_ONLY_MESSAGE)
+        assert resume_spy == []
+        await druks_db.refresh(profile)
+        assert profile.workflows == []
+
+        signed_in = client.post(address, json=answer)
+
+    assert signed_in.status_code == 204
+    assert resume_spy == [
+        {
+            "id": run.id,
+            "action": "continue",
+            "answers": {},
+            "note": "",
+            "answered_by": "op@example.com",
+        }
+    ]
 
 
 async def test_usage_agent_route_matches_the_service(client: TestClient, druks_db, account):

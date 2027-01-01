@@ -35,6 +35,8 @@ Use the ID from `ask.controls`. For example, a [YAML approval](/build/yaml/appro
 
 Read `result` and `message`. The first accepted answer returns `answered`. A repeat for that round returns `already_answered`.
 
+When `ask` has `allows`, `answer_gate` returns `GATE_ANSWER_NOT_ALLOWED`. Only the person can [allow a workflow to use a login](/use/workflow-browser). Send them to the run page.
+
 ## Tool errors
 
 Each error has `code`, `message` and `retryable`. Only retry when `retryable` is true. Read the current state first.

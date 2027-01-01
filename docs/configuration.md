@@ -10,6 +10,7 @@ Select your name at the end of the dock to open **Settings**.
 | My Chat model, theme or timezone | [Settings → Preferences](/use/preferences) |
 | A workflow schedule | [Studio → Schedules](/use/schedules) |
 | A service connection | [Settings → Connections](/services) |
+| Browser profiles | [Studio → Browsers](/use/browser). Only you can [allow a workflow to use a login](/use/workflow-browser). |
 | A model provider key or subscription | [Settings → Providers](/operate/providers) |
 | Shared model and billing defaults | [Settings → Instructions](/operate/models) |
 | Cloud invitations | [Clouds → Manage → Members](/operate/teams) |
