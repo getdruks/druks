@@ -309,7 +309,8 @@ class Field(Entry):
     """A field of a record. A field with ``choices`` or ``title: true`` needs no ``type``.
     It holds text. The field with ``status: true`` holds the word that a row shows as
     its state while no workflow gives it one. The file field with ``image: true`` holds
-    the picture that a list shows before the title of the row.
+    the picture that a list shows before the title of the row. A field with ``hidden: true``
+    is for the steps: a page shows it only where the file names it, such as in ``columns``.
 
     A field with ``count``, ``sum``, ``max`` or ``median`` is a counted field: a number
     that Druks counts over rows when it reads, and that no table holds. The key gives the
@@ -326,6 +327,7 @@ class Field(Entry):
     title: bool = False
     is_status: bool = pydantic.Field(False, alias="status")
     is_image: bool = pydantic.Field(False, alias="image")
+    is_hidden: bool = pydantic.Field(False, alias="hidden")
     editable: bool = False
     covers: list[Slug] = pydantic.Field([], alias="of")
     preview: dict[Slug, Annotated[list[Slug], pydantic.Field(min_length=1)]] = {}
@@ -790,6 +792,21 @@ class Record(Part):
     @property
     def status_field(self) -> Field | None:
         return next((field for field in self.fields if field.is_status), None)
+
+    def drop_hidden_fields(self, values: dict, records: dict[str, "Record"]) -> dict:
+        """What ``values``, the values of a row by name, holds for a page: each value but
+        those of the hidden fields, also in the rows that the row lists. ``records`` holds
+        the records of the app by name."""
+        shown = {}
+        for name, value in values.items():
+            field = self.fields_by_name.get(name)
+            if field and field.is_hidden:
+                continue
+            if value and field and field.many and field.type in records:
+                listed = records[field.type]
+                value = [listed.drop_hidden_fields(row, records) for row in value]
+            shown[name] = value
+        return shown
 
     @property
     def link_column(self) -> str:

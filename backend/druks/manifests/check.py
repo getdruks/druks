@@ -1292,6 +1292,11 @@ class Installation:
                     f"{key}.image",
                     "An app has no picture field. Put 'image' on a file of a record.",
                 )
+            if field.is_hidden:
+                yield (
+                    f"{key}.hidden",
+                    "Druks shows a field of the app only where the file names it. Remove 'hidden'.",
+                )
             if field.is_counted:
                 yield from self.check_counted_field(field, key, holder=None, records=records)
             else:
@@ -1565,6 +1570,15 @@ class Installation:
             yield (
                 f"{key}.image",
                 f"'{field.name}' holds no file. Put 'image' on a field of type 'file'.",
+            )
+        is_always_shown = (
+            field.key or field.title or field.is_status or field.is_image or field.editable
+        )
+        if field.is_hidden and (is_always_shown or (field.many and field.type in records)):
+            yield (
+                f"{key}.hidden",
+                "Druks always shows a key, a title, a status, a picture, an editable field and a "
+                "list of rows. Remove 'hidden'.",
             )
         if field.title and (field.many or field.type not in ("text", "slug", "repository")):
             yield (

@@ -882,10 +882,11 @@ def list_columns(record: spec.Record, subjects: set) -> list[str]:
     ``columns`` leaves it out.
     A markdown field has no cell, because a list cell holds one line. The field with
     ``status: true`` has none either, because ``status`` shows it, and the field with
-    ``image: true`` has none, because the picture before the title shows it. A record with
-    no key or title field starts with ``key``, a name that no field takes. The row
-    shows itself by its record and its id, and that cell links the row to its page.
-    A record outside ``subjects`` has no runs, so it has no ``status``."""
+    ``image: true`` has none, because the picture before the title shows it. A hidden field
+    has one only when ``columns`` names it. A record with no key or title field starts with
+    ``key``, a name that no field takes. The row shows itself by its record and its id, and
+    that cell links the row to its page. A record outside ``subjects`` has no runs, so it
+    has no ``status``."""
     key = record.key_field
     title = record.title_field
     if record.columns:
@@ -905,6 +906,7 @@ def list_columns(record: spec.Record, subjects: set) -> list[str]:
             and not field.key
             and not field.is_status
             and not field.is_image
+            and not field.is_hidden
             and field.type != "markdown"
         ]
         columns = [first.name if first else "key", *shown, "status"]
@@ -1070,14 +1072,16 @@ async def get_row_details(
 ) -> dict[int, str]:
     """What the table of a tab shows at the side for each of ``rows``, as Markdown, by the
     id of the row: its title, and each field with a value that has none of ``columns``. A
-    field that lists rows shows their number. A row with a title field omits its key.
-    ``values`` holds the counted numbers of each row."""
+    field that lists rows shows their number. A row with a title field omits its key, and
+    each row omits its hidden fields. ``values`` holds the counted numbers of each row."""
     record = model.record
     pages = app.page_routes.all()
     fields = [
         field
         for field in record.fields
-        if field.name not in columns and not (field.key and record.title_field)
+        if field.name not in columns
+        and not field.is_hidden
+        and not (field.key and record.title_field)
     ]
     names = [field.name for field in fields]
     lookups = await get_lookups(model, names, rows, account)
@@ -2001,7 +2005,7 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
     from ``list_start_actions``, and "Open on" with the site of the ``url`` of the record
     when it gives one web address. A record with ``metrics`` shows them above all of it.
     Details does not say again what the top of the page shows: a field of ``metrics`` and
-    the ``status`` field.
+    the ``status`` field. No part of it shows a hidden field, unless ``metrics`` names it.
 
     A row with editable fields shows them in one in-place form, which is Details and
     the card of each editable markdown and file. A field that nobody edits is a fact of
@@ -2055,6 +2059,7 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
         and not (field.many and field.type in records)
         and not (field.key and title_field)
         and not field.is_status
+        and not field.is_hidden
         and field.name not in [*metric_names, *edited]
     ]
     files = [field.name for field in record.fields if field.type == "file"]
@@ -2080,7 +2085,7 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
             details.append(inputs[field.name])
         elif field.name in shown:
             details.append(ui.Fact(field.get_label(), cells[field.name]))
-        if field.type not in ("markdown", "file"):
+        if field.is_hidden or field.type not in ("markdown", "file"):
             continue
         value = row.read_value(field.name)
         if not value:

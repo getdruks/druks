@@ -36,6 +36,10 @@ A question, failure or running workflow takes priority. A failure replaces the s
 | Details | Facts and links. Editable fields stay here even when shown as [metrics](/build/yaml/metrics) or state. |
 | Tabs | One per `many` record field in declaration order. Each shows a count and the child record’s [views](/build/yaml/views). [Activity](/build/yaml/activity) comes last when available. |
 
+Set `hidden: true` on a field that only your steps need, such as a raw export. Druks leaves it out of row pages, lists and run results. It still appears where the file names it, such as in `columns`, `metrics` or `ask`. This is not access control. Anyone who can use the app can still read the value through its tools.
+
+Keys, titles, statuses, pictures, editable fields and lists of rows cannot be hidden.
+
 The path above the title opens the list or, without a list, the owner row. A child’s [add form](/build/yaml/forms) supplies the parent link automatically. After an answer, Druks opens the next waiting row if there is one. A stale question leaves the page open.
 
 ## Available actions
