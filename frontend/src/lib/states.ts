@@ -11,6 +11,15 @@ export function workState(status?: Pick<SubjectStatus, 'state' | 'gate'>) {
   return 'working'
 }
 
+export function questionWord(approval?: boolean, waitingFor?: string | null) {
+  if (waitingFor) return `Waiting for ${waitingFor.split('@')[0]}`
+  return approval ? 'Needs your approval' : 'Needs you'
+}
+
+export function finishedWord(approved?: boolean | null) {
+  return approved == null ? 'Finished' : approved ? 'Approved' : 'Rejected'
+}
+
 interface StateStyle {
   color: string
   glyph: string

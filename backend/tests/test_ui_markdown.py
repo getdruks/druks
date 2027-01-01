@@ -211,9 +211,9 @@ def test_a_value_reads_as_its_words(value, written):
         ({"state": "running", "gate": None}, "summarizing"),
         ({"state": "scheduled", "gate": None}, "summarizing"),
         ({"state": "failed", "gate": None}, "Failed"),
-        ({"state": "cancelled", "gate": None}, "Failed"),
-        ({"state": "orphaned", "gate": None}, "Failed"),
-        ({"state": "finished", "gate": None}, ""),
+        ({"state": "cancelled", "gate": None}, "Stopped"),
+        ({"state": "orphaned", "gate": None}, "Stopped"),
+        ({"state": "finished", "gate": None}, "Finished"),
         ({"state": None, "gate": None}, ""),
     ],
 )

@@ -2,14 +2,25 @@ import { Circle, CircleCheck, CircleDot, CircleHelp, CircleMinus, CircleSlash, C
 
 import { appHome } from '../apps/registry'
 import { api } from '../api/client'
-import { cronWords } from './cron'
+import { cronWords, timetable } from './cron'
 import type { AgentListEntry, FileState, MappedWorkflow, RunState, RunStep, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRun } from '../api/types'
 
 const capitalize = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 export const uncapitalize = (words: string) => words.charAt(0).toLowerCase() + words.slice(1)
 
+export function withoutGroup(name: string) {
+  return name.replace(/^s\d\d[-_ ]+(?=.)/iu, '')
+}
+
+const services = new Map(['GitHub', 'GitLab', 'LinkedIn', 'YouTube'].map((name) => [name.toLowerCase(), name]))
+
 export function workflowLabel(name: string): string {
-  return capitalize(name.replaceAll(/[-_]/g, ' '))
+  const words = withoutGroup(name)
+    .replace(/GitHub|GitLab|LinkedIn|YouTube/gu, (word) => word[0] + word.slice(1).toLowerCase())
+    .replace(/([a-z])([A-Z])/gu, (_, first, next) => `${first} ${next.toLowerCase()}`)
+    .replaceAll(/[-_]/g, ' ')
+    .replace(/\b(api|url|id|crm|vat|pdf|ai|sms|faq|seo|csv|iban|cv|hr)\b/giu, (word) => word.toUpperCase())
+  return capitalize(words.split(' ').map((word) => services.get(word.toLowerCase()) ?? word).join(' '))
 }
 
 export function workflowAgent(value: string, agents: AgentListEntry[]) {
@@ -22,10 +33,10 @@ export function workflowAgent(value: string, agents: AgentListEntry[]) {
 
 /** The start by one of ``events``, such as "When a pull request opens in GitHub". An event
  * with no label shows its name. */
-export function eventWords(events: string[], labels: WorkflowEvents = {}): string {
+export function eventWords(events: string[], labels: WorkflowEvents = {}, onPage = false): string {
   const words = events.map((event) => {
     const label = labels[event]?.label
-    return label ? `when ${uncapitalize(label)}` : `on ${event}`
+    return label ? `when ${uncapitalize(label)}` : !onPage ? `on ${event}` : `when ${uncapitalize(workflowLabel(event.replaceAll('.', ' ')))}`
   })
   return capitalize(words.join(' or '))
 }
@@ -59,19 +70,22 @@ export function changeReaches(parts: WorkflowMap, key: string) {
 }
 
 /** What starts a workflow, in words. */
-export function whenItStarts({ runs, record }: MappedWorkflow, events?: WorkflowEvents) {
+export function whenItStarts({ runs, record }: MappedWorkflow, events?: WorkflowEvents, onMap = false) {
   const changed = new Set(runs.onRecordChange?.map((change) => change.split('.')[0]!))
   const starts = []
+  const noun = (name: string) => onMap ? uncapitalize(workflowLabel(name)) : workflowLabel(name)
   if (runs.onRecordAdd && record) {
     const isChanged = changed.delete(record)
-    starts.push(`When a ${workflowLabel(record)} is ${isChanged ? 'added or changed' : 'added'}`)
+    starts.push(`When a ${noun(record)} is ${isChanged ? 'added or changed' : 'added'}`)
   }
-  for (const name of changed) starts.push(`When a ${workflowLabel(name)} changes`)
+  for (const name of changed) starts.push(`When a ${noun(name)} changes`)
   // A schedule is a cron of five fields, or the name of the field that holds the time.
-  if (runs.onSchedule?.includes(' ')) starts.push(cronWords(runs.onSchedule))
-  else if (runs.onSchedule) starts.push(`At the time in ${runs.onSchedule}`)
-  if (runs.onEvent) starts.push(eventWords(Object.keys(runs.onEvent), events))
-  if (runs.onWorkflowFinished) starts.push(`After ${runs.onWorkflowFinished.map(workflowLabel).join(', ')}`)
+  if (runs.onSchedule?.includes(' ')) starts.push(onMap ? timetable(runs.onSchedule) : cronWords(runs.onSchedule))
+  else if (runs.onSchedule) starts.push(onMap && record
+    ? `At the ${noun(runs.onSchedule.split('.').at(-1)!.replace(/_(at|on)$/u, ''))} of each ${noun(record)}`
+    : `At the time in ${runs.onSchedule}`)
+  if (runs.onEvent) starts.push(eventWords(Object.keys(runs.onEvent), events, onMap))
+  if (runs.onWorkflowFinished) starts.push(`After ${runs.onWorkflowFinished.map((name) => onMap ? `“${workflowLabel(name)}”` : workflowLabel(name)).join(', ')}`)
   const words = starts.join(' · ')
   if (!runs.onDemand) return words || 'Has no start'
   if (words) return `${words}, or from Start`
@@ -99,12 +113,12 @@ export const STATE_NOTES: Partial<Record<FileState, string>> = {
 
 export const LOOKS: Record<RunState, [string, typeof CircleCheck, string]> = {
   finished: ['finished', CircleCheck, 'Finished'],
-  running: ['running', CircleDot, 'Running'],
-  scheduled: ['running', CircleDot, 'Running'],
+  running: ['running', CircleDot, 'Working'],
+  scheduled: ['running', CircleDot, 'Working'],
   parked: ['waits', CircleHelp, 'Waits for an answer'],
   failed: ['failed', CircleX, 'Failed'],
-  orphaned: ['failed', CircleX, 'Failed'],
-  cancelled: ['none', CircleSlash, 'Cancelled'],
+  orphaned: ['none', CircleSlash, 'Stopped'],
+  cancelled: ['none', CircleSlash, 'Stopped'],
 }
 
 export const STEP_LOOKS: Record<RunStep['state'], [string, typeof CircleCheck, string]> = {

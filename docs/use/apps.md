@@ -16,11 +16,11 @@ If the app has a side column, choose a list there. Look for a switch above the r
 
 ## Start work without a row
 
-On **Overview**, select a workflow in the header or choose one from **Start**. A workflow with no inputs starts immediately. For nested row inputs, start it from Chat. **Recent** shows the last five starts you can see. Select **Open** to inspect a run.
+On **Overview**, select a workflow in the header or choose one from **Start a task**. A workflow with no inputs starts immediately. For nested row inputs, start it from Chat. **Recent activity** shows the last five starts you can see. Select **Open** to inspect a run.
 
 ## Change a record
 
-Select **Edit**, change the fields and select **Save**. Only the fields you change are sent. To remove an attachment, select **Remove** beside its name. **Cancel** discards your edits.
+Select **Edit**, change the fields and select **Save changes**. Only the fields you change are sent. To remove an attachment, select **Remove** beside its name. **Cancel** discards your edits.
 
 If Druks says it saved the change but could not refresh the page, reload before editing again. The page can still show the previous values.
 

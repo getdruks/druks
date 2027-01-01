@@ -7,8 +7,8 @@ import { Markdown } from '../components/Markdown'
 import { zonedInput, zonedToUtc } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
 import { usePickedFile } from '../lib/usePickedFile'
-import { Datum, ExactTime, FactEntry, FactRow } from './DataBlocks'
-import { isTyped } from './fieldValues'
+import { Datum, ExactTime, FactEntry, FactRow, PlainText } from './DataBlocks'
+import { isTyped, startingValue } from './fieldValues'
 import { FoldedText } from './FoldedText'
 import { LinkControl } from './LinkControl'
 import { MarkdownEditor } from './MarkdownEditor'
@@ -39,7 +39,7 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
   const { fields, layout, title } = props
   const isInPlace = layout === 'inplace'
   const isAdd = props.layout === 'add'
-  const { previews } = useContext(PagesContext)
+  const { previews, readValues, manifest } = useContext(PagesContext)
   const controls: ReactNode[] = []
   const sharedEntries: ReactNode[] = []
   let sharedIndex = -1
@@ -57,7 +57,9 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
       continue
     }
     if (props.isReadOnly) {
-      const value = <FieldValue field={field} />
+      const reading = readValues?.[field.name]
+      if (reading === null) continue
+      const value = reading ? <Datum value={reading} /> : <FieldValue field={field} />
       if (hasOwnCard) {
         if (hasValue(field)) {
           entries.push(
@@ -83,14 +85,17 @@ export function Fields(props: { fields: (Field | Fact)[]; title?: string } & ({
     // Radio and multi-select are a group of inputs, not one input. The label then
     // names the group. It does not point at an id that no element has.
     const isGroup = ['radio', 'multi_select', 'rows'].includes(field.field)
-    const isMarkdown = field.field === 'text_area' && field.isMarkdown
+    const isMarkdown = !manifest && field.field === 'text_area' && field.isMarkdown
     const isShort = isAdd && [
       'upload', 'select', 'radio', 'multi_select', 'date_time', 'number', 'checkbox',
     ].includes(field.field)
+    const initial = startingValue(field)[1]
+    const empty = initial == null || initial === '' || (Array.isArray(initial) && !initial.length)
     const name = (
       <>
         {field.label}
-        {field.isRequired && <span className="dui-field-required"> *</span>}
+        {field.isRequired && (!manifest || (!isInPlace && empty)) &&
+          <span className="dui-field-required">{manifest ? ' required' : ' *'}</span>}
       </>
     )
     entries.push(
@@ -181,13 +186,18 @@ function fieldText(field: Field, value: unknown = 'value' in field ? field.value
 
 /** The value of a field as text, in the form that fits its kind. */
 function FieldValue({ field, value: given }: { field: Field; value?: unknown }) {
+  const { manifest } = useContext(PagesContext)
   if (field.field === 'secret') return null
   const value = given === undefined ? field.value : given
   // Zero and false are values.
+  if (manifest && (value == null || value === '' || Array.isArray(value) && !value.length)) {
+    return <span className="dim">Not set</span>
+  }
   if (value == null) return null
   switch (field.field) {
     case 'text': {
       const text = String(value)
+      if (manifest) return <PlainText text={text} />
       // A text that is one address of a site opens it, as in a cell of a list.
       if (isOutbound(text) && !/\s/.test(text) && URL.canParse(text)) {
         return <LinkControl link={{ block: 'link', url: text, label: text, arguments: {}, page: '', subject: null }} />
@@ -399,7 +409,7 @@ function Input({
           type="number"
           min={field.minimum ?? undefined}
           max={field.maximum ?? undefined}
-          step={field.step ?? undefined}
+          step={field.step ?? 'any'}
           value={String(value ?? '')}
           onChange={(event) =>
             onChange(field.name, event.target.value === '' ? null : Number(event.target.value))
@@ -423,7 +433,7 @@ function Input({
           onChange={(event) => onChange(field.name, event.target.value)}
         >
           {field.options.every((option) => option.value !== value) ? (
-            <option value="">—</option>
+            <option value="">{value && !field.isRequired ? 'None' : 'Choose one'}</option>
           ) : null}
           {groups.map((entry) =>
             entry.group ? (

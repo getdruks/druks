@@ -60,7 +60,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function renderBlocks(blocks: Block[], editHref?: string) {
+function renderBlocks(blocks: Block[], editHref?: string, manifest = false) {
   const location = memoryLocation({ path: '/field_notes/notes/new', record: true })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rendered = render(<Blocks blocks={blocks} />, {
@@ -68,7 +68,7 @@ function renderBlocks(blocks: Block[], editHref?: string) {
       <QueryClientProvider client={queryClient}>
         <Router hook={location.hook} searchHook={location.searchHook}>
           <ActionMessageProvider>
-            <PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS, editHref }}>
+            <PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations: OPERATIONS, editHref, manifest }}>
               <Page>{children}</Page>
             </PagesContext.Provider>
           </ActionMessageProvider>
@@ -389,7 +389,7 @@ describe('a form on a cached page', () => {
     await screen.findByText('Save')
     queryClient.setQueryData(key, cached)
     act(() => memory.navigate(path))
-    expect(screen.getByText('loading Field Notes')).toBeTruthy()
+    expect(screen.getByText('Loading Field Notes')).toBeTruthy()
     expect(screen.queryByLabelText(/Note/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
   }
@@ -414,10 +414,10 @@ describe('a form on a cached page', () => {
   it('offers a retry when it cannot read the saved values', async () => {
     readPage.mockRejectedValue(new Error('Read failed'))
     await openCachedDraft(draft('Old draft'))
-    await screen.findByText('Read failed', {}, { timeout: 3000 })
+    await screen.findByText('This page did not load', {}, { timeout: 3000 })
     expect(screen.queryByLabelText('Note')).toBeNull()
     readPage.mockResolvedValue(draft('Latest draft'))
-    fireEvent.click(screen.getByRole('button', { name: 'try again' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByDisplayValue('Latest draft')).toBeTruthy()
   })
 
@@ -522,7 +522,7 @@ describe('one in-place form for reading and editing', () => {
   it('shows the short fields as facts in one card without inputs or required marks', async () => {
     readPage.mockResolvedValue(noteWithForm([
       { ...AUTHOR, isRequired: true },
-      { ...BODY, field: 'date_time', name: 'due', label: 'Due', value: '2026-12-07T09:30:00Z' },
+      { ...BODY, field: 'date_time', name: 'due', label: 'Due', value: '2020-12-07T09:30:00Z' },
       { ...BODY, field: 'number', name: 'count', label: 'Count', value: 0, minimum: null, maximum: null, step: null },
       { ...BODY, field: 'checkbox', name: 'notify', label: 'Notify', value: false },
       BODY,
@@ -534,11 +534,11 @@ describe('one in-place form for reading and editing', () => {
     expect(Array.from(container.querySelectorAll('.dui-fact dt'), (label) => label.textContent))
       .toEqual(['Author', 'Due', 'Count', 'Notify', 'Note'])
     expect(Array.from(container.querySelectorAll('.dui-fact dd'), (cell) => cell.textContent))
-      .toEqual(['Ana', 'Mon 7 Dec, 09:30', '0', 'No', ''])
+      .toEqual(['Ana', 'Mon 7 Dec 2020, 09:30', '0', 'No', ''])
     expect(container.querySelector('input, textarea, select, .dui-field-required')).toBeNull()
   })
 
-  it('shows a time as its day and hour, with how far away it is only within 24 hours', async () => {
+  it('shows a near day and a date in the next year without a countdown', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-12-16T18:55:00Z'))
     try {
@@ -548,9 +548,9 @@ describe('one in-place form for reading and editing', () => {
       ]))
       const { container } = renderPage()
 
-      await screen.findByText('Thu 17 Dec, 09:00')
+      await screen.findByText('Tomorrow, 09:00')
       expect(Array.from(container.querySelectorAll('dd'), (cell) => cell.textContent))
-        .toEqual(['Thu 17 Dec, 09:00in 14h', 'Sun 3 Jan, 18:55'])
+        .toEqual(['Tomorrow, 09:00', 'Sun 3 Jan 2027, 18:55'])
     } finally {
       vi.useRealTimers()
     }
@@ -1048,7 +1048,7 @@ describe('in-place editing of a generated row', () => {
     readPage.mockResolvedValueOnce(rowPage('')).mockResolvedValue(note)
     renderPage()
     fireEvent.click(await screen.findByRole('link', { name: 'Edit' }))
-    expect(screen.queryByText('loading Field Notes')).toBeNull()
+    expect(screen.queryByText('Loading Field Notes')).toBeNull()
     const input = screen.getByLabelText<HTMLTextAreaElement>('Note')
     expect(input.value).toBe('')
     await waitFor(() => expect(input.value).toBe('Fan noise'))
@@ -1889,6 +1889,20 @@ describe('submitting a form', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-busy')).toBe('false'),
     )
+  })
+
+  it('names refused manifest fields and explains their limits without the server names', async () => {
+    callOperation.mockRejectedValueOnce(new ApiError('validation', 422, [
+      { loc: ['body', 'body'], type: 'string_too_long', ctx: { max_length: 40 } },
+      { loc: ['body', 'deal_value'], type: 'greater_than_equal' },
+    ]))
+    renderBlocks([form([BODY, {
+      ...BODY, name: 'deal_value', label: 'Value', field: 'number', minimum: 0, maximum: 100, step: null, value: 3,
+    }], action({ refresh: 'none' }))], undefined, true)
+    fireEvent.click(screen.getByText('Save'))
+    expect(await screen.findByText('2 fields need a change: Note and Value')).toBeTruthy()
+    expect(screen.getByText('Use 40 characters or fewer.')).toBeTruthy()
+    expect(screen.getByText('Give a number from 0 to 100.')).toBeTruthy()
   })
 
   it('puts a server validation error on the field it belongs to', async () => {

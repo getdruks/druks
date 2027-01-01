@@ -31,6 +31,27 @@ afterEach(() => {
 })
 
 describe('WorkflowPage', () => {
+  it('describes what each part gives and keeps code in technical details', async () => {
+    vi.spyOn(api, 'readWorkflow').mockResolvedValue({
+      ...workflow,
+      manifest: { name: 's01-plain-inputs', steps: [
+        { name: 'done', outputs: [{ name: 'result' }] },
+        { name: 's02_githubContact', call: 'github.issue', outputs: [{ name: 'url' }] },
+        { name: 'look', ask: ['lead.stage', 'lead.note'], approves: 'signoff' },
+        { name: 'count', run: 'wc -c', outputs: [{ name: 'byte_count' }] },
+      ] },
+    })
+    render(<QueryClientProvider client={new QueryClient()}><Router>
+      <WorkflowPage name="s01-plain-inputs" account={account} />
+    </Router></QueryClientProvider>)
+    expect(await screen.findByText('Fills in the result.')).toBeTruthy()
+    expect(screen.getByText('GitHub contact')).toBeTruthy()
+    expect(screen.getByText('Gets the URL from GitHub.')).toBeTruthy()
+    expect(screen.getByText('Asks you to approve the stage and note.')).toBeTruthy()
+    expect(screen.getByText('A script works out the byte count.')).toBeTruthy()
+    expect(screen.getByText('wc -c').closest('details')?.open).toBe(false)
+  })
+
   it('shows the start message and links to the new run', async () => {
     const operation = 'start_daily_tip_note'
     vi.spyOn(api, 'readWorkflow').mockResolvedValue({
@@ -41,7 +62,7 @@ describe('WorkflowPage', () => {
         blocks: [{
           block: 'form', title: '', description: '', fields: [], extraActions: [], submit: 'button', layout: 'stack',
           action: {
-            block: 'action', label: 'Start daily tip note', operation, arguments: {}, fields: [],
+            block: 'action', label: 'Daily tip note', operation, arguments: {}, fields: [],
             tone: 'default', confirm: '', refresh: 'page', link: null,
           },
         }],
@@ -57,9 +78,9 @@ describe('WorkflowPage', () => {
         </Router>
       </QueryClientProvider>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Start' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Daily tip note' }))
 
-    const link = await screen.findByRole('link', { name: 'Open the run' })
+    const link = await screen.findByRole('link', { name: 'Open' })
     expect(link.getAttribute('href')).toBe('/runs/r11')
     expect(screen.getByRole('status').textContent).toBe('Daily tip note started.')
   })
@@ -74,9 +95,9 @@ describe('WorkflowPage', () => {
         <Router><WorkflowPage name="daily-tip-note" account={account} /></Router>
       </QueryClientProvider>,
     )
-    const list = () => within(screen.getByRole('region', { name: 'Recent runs' })).getAllByRole('listitem')
+    const list = () => within(screen.getByRole('region', { name: 'History' })).getAllByRole('listitem')
 
-    await screen.findByRole('heading', { name: 'Recent runs' })
+    await screen.findByRole('heading', { name: 'History' })
     expect(list()).toHaveLength(5)
     fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
     expect(list()).toHaveLength(10)
@@ -85,8 +106,8 @@ describe('WorkflowPage', () => {
 
     expect(await screen.findByText('Finished. The oldest tip')).toBeTruthy()
     expect(list()).toHaveLength(13)
-    expect(within(list()[11]!).getByText('started by you')).toBeTruthy()
-    expect(within(list()[12]!).getByText('started by a watcher')).toBeTruthy()
+    expect(within(list()[11]!).getByText('By ana')).toBeTruthy()
+    expect(within(list()[12]!).getByText('By a watcher')).toBeTruthy()
     expect(older).toHaveBeenCalledWith('daily-tip-note', 'r9')
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
   })
@@ -115,8 +136,8 @@ describe('WorkflowPage', () => {
       </QueryClientProvider>,
     )
 
-    const next = await screen.findByRole('list', { name: 'Next runs in your timezone (Asia/Tokyo)' })
-    expect(within(next).getByText('Dec 27 05:15')).toBeTruthy()
+    const next = await screen.findByRole('list', { name: 'Next, your time' })
+    expect(within(next).getByText('Tomorrow, 05:15')).toBeTruthy()
     expect(screen.getByText('Every day at 20:15 (UTC)')).toBeTruthy()
   })
 
@@ -150,12 +171,12 @@ describe('WorkflowPage', () => {
       </QueryClientProvider>,
     )
 
-    await screen.findByRole('link', { name: 'Connect a Gmail sign-in' })
+    await screen.findByRole('link', { name: 'Connect Gmail' })
     void client.invalidateQueries({ queryKey: ['services'] })
     fireEvent.click(await screen.findByRole('switch', { name: 'Run this workflow on ana@example.com' }))
 
     expect(await screen.findByText('On')).toBeTruthy()
     expect(save).toHaveBeenCalledWith('s1', ['daily-tip-note'])
-    expect(screen.queryByRole('link', { name: 'Connect a Gmail sign-in' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Connect Gmail' })).toBeNull()
   })
 })

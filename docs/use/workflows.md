@@ -4,13 +4,13 @@ title: "Run a workflow"
 
 1. Open **Studio → Workflows**. Select an on-demand workflow. Check its description and steps.
 2. Enter the inputs or select **Use my last inputs**. If an option has disappeared, choose another one. If the form asks for a sign-in, follow the link to connect it.
-3. Start the workflow. Open the run to see its current step, result and cost.
+3. Start the workflow. Select **Open** to see progress and results.
 
 Open a scheduled workflow to see its next three runs and its history. Check the [Inbox](/use/inbox) for questions and failures.
 
 ## Follow a run
 
-For a workflow without a record, open the run to see its steps in file order. Expand a step for outputs, repeated attempts, agent transcripts or links to runs it started.
+For a workflow without a record, choose a start time under **History**. **Progress** lists the steps in file order, with outputs, repeated attempts and links to work they started. Expand a transcript to read the agent’s work.
 
 **Skipped** means the step did not apply. **Not reached** means the run never got there. Druks matches steps by name against the current file. Renaming a step can make it appear unreached in an older run.
 

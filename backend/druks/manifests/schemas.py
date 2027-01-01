@@ -32,27 +32,33 @@ class RedirectPage(ui.Page):
     redirect: ui.Link
 
 
-class RefreshedPage(ui.Page):
-    """The shell reads this page again each time it reads the dock. No stream reports a
+class ListPage(ui.Page):
+    """The pager names the rows even on a view with a different title.
+    Refresh the page with the dock when no stream reports a
     change to Overview, to a calendar, a chart or a timeline, to the numbers of the app,
     or to a number that Druks counts over the rows of another record. On a long list, the
     board stream misses changes to rows beyond its limit. It reports no change of a listed
     row to the list of the rows that list it."""
 
-    is_refreshed_with_dock: bool = True
+    list_plural: str = pydantic.Field("", exclude_if=lambda value: not value)
+    is_refreshed_with_dock: bool = pydantic.Field(False, exclude_if=lambda value: not value)
 
 
-class RecordPage(ui.Page):
+class RecordPage(ListPage):
     """The counts on the tabs, and a link to each row with a question for the caller, in
     the order of Needs you. ``description_link`` opens the listed row that the line under
     the title names. The shell reads a page that can name one, or that shows a number
     counted over the rows of another record, again with the dock, as it reads a
-    ``RefreshedPage``."""
+    ``ListPage``."""
 
     description_link: ui.Link | None = pydantic.Field(None, exclude_if=lambda link: not link)
+    # An editable value can have a different reading, or already be in the header.
+    read_values: dict[str, ui.Value | None] = pydantic.Field(
+        default_factory=dict, exclude_if=lambda values: not values
+    )
+    edit_title: str = pydantic.Field("", exclude_if=lambda value: not value)
     tab_counts: dict[str, int]
     question_links: list[ui.Link] = []
-    is_refreshed_with_dock: bool = pydantic.Field(False, exclude_if=lambda value: not value)
 
 
 class AddPage(ui.Page):

@@ -234,6 +234,9 @@ export interface SubjectSummary {
 }
 
 export interface SubjectStatus {
+  isApproval?: boolean
+  waitingFor?: string
+  approved?: boolean
   // Null when the subject has no status run. Druks never ran it.
   state: RunState | null
   // The status run's id.
@@ -398,6 +401,7 @@ export interface AgentLesson {
 
 // One run with its app and its subject. ``subject`` is null for a run about no subject.
 export interface RunDetail {
+  approved?: boolean
   subject: { app: string | null; type: string; id: string } | null
   run: RunSummary
   documents: ArtifactDescriptor[]
@@ -866,6 +870,9 @@ export interface AccountPreview {
 
 // What a page function returned at one moment. It is the ``Page`` of the contract.
 export interface PageSnapshot {
+  readValues?: Record<string, Value | null>
+  editTitle?: string
+  listPlural?: string
   title: string
   previews?: FormPreview[]
   redirect?: Link
@@ -901,8 +908,19 @@ export interface WorkflowManifest {
     onWorkflowFinished?: string[]
   }
   inputs?: { name: string, label?: string, type?: string, optional?: boolean }[]
-  instructions?: { name: string, prompt?: string }[]
-  steps: { name: string, run?: string, instruction?: string, ask?: string[], uses?: string, call?: string }[]
+  instructions?: { name: string, prompt?: string, outputs?: WorkflowValue[] }[]
+  steps: {
+    name: string
+    run?: string
+    instruction?: string
+    ask?: string[]
+    approves?: string
+    uses?: string
+    forEach?: Record<string, string>
+    call?: string
+    fail?: string
+    outputs?: WorkflowValue[]
+  }[]
 }
 
 export interface WorkflowRun {

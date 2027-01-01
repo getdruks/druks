@@ -10,6 +10,9 @@ import type { Block, Follows, Link, Operation, PageEntry, PageSnapshot, SubjectS
 export const PagesContext = createContext<{
   app: string
   icon?: string
+  manifest?: boolean
+  listPlural?: string
+  readValues?: PageSnapshot['readValues']
   target?: SubjectTarget
   pages: PageEntry[]
   operations: Operation[]

@@ -34,7 +34,7 @@ steps:
 
 1. When the editor shows **Valid**, select **Save**. Druks saves `greet-one-customer.yaml` on the server.
 2. [Load the saved workflow](/operate/install-files).
-3. In **Workflows**, open **Greet one customer**. Under **Start it**, enter `Sam` for **Customer** and select **Start**.
+3. In **Workflows**, open **Greet one customer**. Under **Start now**, enter `Sam` for **Customer** and select **Greet one customer**.
 4. Open the run and look for `Hello, Sam!` in the result.
 
 If you prefer the command line, save the example as `greet-one-customer.yaml` and [check the file](/build/check) before you [install it](/operate/install-files).

@@ -1,6 +1,6 @@
+import datetime
 import sys
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import ClassVar, Self
 
@@ -29,7 +29,7 @@ from druks.core.utils.time import ensure_utc
 from druks.exceptions import ValidationError
 from druks.files import File
 from druks.files.models import FileRecord
-from druks.models import Base, StoredSubject, snake_name
+from druks.models import Base, StoredSubject
 from druks.prompts.resolver import get_template_from_text
 from druks.services import Connection
 
@@ -50,7 +50,9 @@ class WatcherPosition(Base):
     )
     position = mapped_column(JSONB(none_as_null=True), nullable=True)
     run_id: Mapped[str]
-    updated_at: Mapped[datetime] = mapped_column(default=Base.utc_now, onupdate=Base.utc_now)
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        default=Base.utc_now, onupdate=Base.utc_now
+    )
 
 
 class Number(TypeDecorator):
@@ -87,18 +89,49 @@ class Times(Many):
 
     cache_ok = True
 
-    def process_bind_param(self, value: list[datetime | None] | None, dialect: object) -> list:
-        return [time and ensure_utc(time).astimezone(UTC).isoformat() for time in value or []]
+    def process_bind_param(
+        self, value: list[datetime.datetime | None] | None, dialect: object
+    ) -> list:
+        return [
+            time and ensure_utc(time).astimezone(datetime.UTC).isoformat() for time in value or []
+        ]
 
     def process_result_value(self, value: list[str | None], dialect: object) -> list:
-        return [time and datetime.fromisoformat(time) for time in value]
+        return [time and datetime.datetime.fromisoformat(time) for time in value]
+
+
+def get_time_text(
+    when: datetime.datetime,
+    zone: datetime.tzinfo,
+    day: datetime.date | None = None,
+    *,
+    inline: bool = False,
+) -> str:
+    """A date inside generated text, such as a title, a group or a list of times."""
+    local = when.astimezone(zone)
+    today = datetime.datetime.now(zone).date()
+    clock = local.strftime("%H:%M")
+    if day == local.date() and clock != "00:00":
+        return clock
+    relative = {-1: "Yesterday", 0: "Today", 1: "Tomorrow"}.get((local.date() - today).days)
+    if relative:
+        label = relative.lower() if inline else relative
+    else:
+        label = local.strftime("%a %-d %b" if local.year == today.year else "%a %-d %b %Y")
+    return label if clock == "00:00" else f"{label}, {clock}"
 
 
 async def get_rendered_text(template: str, **context: dict) -> str:
     """The text that ``template`` gives from the fields in ``context``. A template that
     fails gives an empty text."""
     try:
-        return await get_template_from_text(template).render_async(**context)
+        parts = []
+        async for part in get_template_from_text(template).generate_async(**context):
+            # A missing slot would leave its surrounding words on their own.
+            if not part:
+                return ""
+            parts.append(part)
+        return "".join(parts).strip()
     except constants.TEMPLATE_ERRORS:
         # A number over no rows is empty, and a template that divides by it fails.
         return ""
@@ -112,8 +145,45 @@ class RecordRow:
     records: ClassVar[dict[str, spec.Record]]
 
     def __str__(self) -> str:
-        """A row with no title and no key shows its record and its id, such as "peer 3"."""
-        return f"{snake_name(self.record.name).replace('_', ' ')} {self.id}"
+        return self.get_title(datetime.UTC)
+
+    def key_text(self) -> str:
+        key = self.record.key_field
+        return str(self.read_value(key.name))
+
+    def title_source(self) -> spec.Field | None:
+        """The field that names this row, including a fallback text or time. A hidden
+        field is no fallback."""
+        if field := self.record.naming_field:
+            return field
+        fallbacks = [field for field in self.record.stored_fields if not field.is_hidden]
+        for field in fallbacks:
+            if field.type == "text" and not field.many and not field.is_status:
+                text = self.read_value(field.name)
+                if text and text.strip() and len(text.splitlines()) == 1:
+                    return field
+        return next(
+            (
+                field
+                for field in fallbacks
+                if field.type == "time" and not field.many and self.read_value(field.name)
+            ),
+            None,
+        )
+
+    def get_title(self, zone: datetime.tzinfo) -> str:
+        record = self.record
+        field = self.title_source()
+        if not field:
+            return f"Untitled {record.get_singular()}"
+        value = self.read_value(field.name)
+        if field.title and not (value and value.strip()):
+            return record.missing_title()
+        if field.key:
+            return self.key_text()
+        if field.type == "time":
+            return f"{record.get_label()} of {get_time_text(value, zone, inline=True)}"
+        return spec.choice_label(value) if field.choices else value
 
     @classmethod
     def get_model(cls, name: str) -> type[Self]:
@@ -211,11 +281,6 @@ class RecordRow:
         )
         return {row_id: file for row_id, file in pictures.items() if file.id not in deleted}
 
-    async def get_small_line(self, values: dict) -> str:
-        """The small line of this row: what the ``description`` of its title in ``columns``
-        gives from ``values``, its fields as ``get_row_values`` gives them."""
-        return await get_rendered_text(self.record.title_description, record=values)
-
     @classmethod
     def select_list_rows(
         cls,
@@ -295,8 +360,8 @@ class RecordRow:
         cls,
         account: Account | None,
         calendar: spec.Calendar,
-        start: datetime,
-        end: datetime | None = None,
+        start: datetime.datetime,
+        end: datetime.datetime | None = None,
         owner: StoredSubject | None = None,
     ) -> Select:
         """Each row that ``account`` sees with each different time that ``calendar``
@@ -397,7 +462,9 @@ class RecordRow:
             rows = rows.join(child, child.c[link] == target.c.id)
             target = child
         if field.days:
-            conditions.append(target.c.created_at >= func.now() - timedelta(days=field.days))
+            conditions.append(
+                target.c.created_at >= func.now() - datetime.timedelta(days=field.days)
+            )
         fields = model.record.fields_by_name
         for name in field.where:
             column = model.get_field_value(fields[name], target, account)

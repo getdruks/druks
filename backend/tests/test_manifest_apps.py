@@ -2429,14 +2429,14 @@ async def test_the_list_page_shows_each_field_of_a_row_in_its_cell(
         ("Repo", ("getdruks/druks", "peer", str(peer))),
         ("Title", "Druks"),
         ("Handle", "druks"),
-        ("Stage", "new"),
+        ("Stage", "New"),
         ("Score", 12),
         ("Active", "No"),
-        ("Compared at", "Mon 7 Dec, 00:00"),
+        ("Compared", "2026-12-07T00:00:00Z"),
         ("Product", ("druks", "product", str(product))),
         ("Tags", "fast, small"),
         ("Features", ["Pages"]),
-        ("State", "subject_status"),
+        ("Status", "subject_status"),
     ]
 
 
@@ -2457,12 +2457,12 @@ async def test_the_columns_of_a_record_give_the_columns_of_its_list_in_their_ord
         page = (await client.get("/api/home_columns/pages/peer")).json()
 
     assert read_table(page, "peer") == (
-        ["Score", "State", "Repo"],
+        ["Score", "Status", "Repo"],
         [[1.5, "subject_status", ("getdruks/druks", "peer", str(peer))]],
     )
 
 
-async def test_a_row_with_no_key_shows_its_record_and_id_and_links_to_its_page(
+async def test_a_row_with_no_key_shows_its_first_text_and_links_to_its_page(
     manifests, declared_services, druks_db
 ):
     records = await load_records(
@@ -2489,7 +2489,7 @@ workflows:
 
     assert read_table(page, "memo") == (
         ["Memo", "Body"],
-        [[(f"memo {memo}", "memo", str(memo)), "Ship it"]],
+        [[("Ship it", "memo", str(memo)), "Ship it"]],
     )
 
 
@@ -2591,7 +2591,7 @@ async def test_a_row_sent_as_the_add_form_sends_it_shows_in_the_list(
         "",
         "",
         "Yes",
-        "Mon 7 Dec, 04:00",
+        "2026-12-07T04:00:00Z",
         "druks",
         "fast, small",
     ]
@@ -2696,15 +2696,13 @@ async def test_the_add_form_of_a_record_whose_key_is_a_sign_in_lists_the_sign_in
 
     [own, other, none] = [page["blocks"][0]["fields"][0] for page in pages]
     assert own["field"] == "select"
-    assert [option["value"] for option in own["options"]] == ["Ana@Example.com", "ana-g"]
+    assert [option["value"] for option in own["options"]] == ["ana-g", "Ana@Example.com"]
     assert [option["value"] for option in other["options"]] == ["bo@example.com"]
     assert (none["options"], none["helpText"]) == (
         [],
-        "You have no sign-in to Gmail yet. Connect one on this page.",
+        "Gmail is not connected.",
     )
-    assert read_links(pages[2]) == [
-        ("Connect a Gmail sign-in", "/api/oauth/gmail/connect?next=/mail_form")
-    ]
+    assert read_links(pages[2]) == [("Connect Gmail", "/api/oauth/gmail/connect?next=/mail_form")]
     table = sys.modules["druks_manifest_mail_form.manifest"].Mailbox.__table__
     assert added.status_code == 201
     assert await druks_db.scalar(select(table.c.account)) == second.id
@@ -2817,7 +2815,7 @@ async def test_an_edit_refuses_a_value_that_is_no_account_and_lists_the_accounts
     assert stored["facebook_pages"] == ["102", "101"]
 
 
-async def test_the_list_and_the_row_show_granted_account_names_and_keep_missing_ids(
+async def test_the_list_and_the_row_show_granted_account_names_and_mark_removed_accounts(
     manifests, granted_accounts, druks_db
 ):
     records = await load_records(manifests, druks_db, "channel_list", GRANTED_ACCOUNTS)
@@ -2831,7 +2829,7 @@ async def test_the_list_and_the_row_show_granted_account_names_and_keep_missing_
         page = (await client.get(f"/api/channel_list/pages/channel/{row}")).json()
 
     _, [cells] = read_table(listing, "channel")
-    assert cells[1] == "South, 103"
+    assert cells[1] == "South, Account removed"
     form, fields = read_row_form(page)
     assert fields["facebook_pages"]["value"] == ["102", "103"]
     assert form["fields"][-1]["value"]["text"] == "North"
@@ -2865,7 +2863,7 @@ async def add_account_posts(druks_db, records):
         await add_row(druks_db, records.Post, post)
 
 
-async def test_a_path_shows_the_name_of_each_account_and_keeps_a_missing_id(
+async def test_a_path_shows_the_name_of_each_account_and_marks_a_removed_account(
     manifests, granted_accounts, druks_db
 ):
     records = await load_records(manifests, druks_db, "account_paths", ACCOUNT_POSTS)
@@ -2875,10 +2873,10 @@ async def test_a_path_shows_the_name_of_each_account_and_keeps_a_missing_id(
         listing = (await client.get("/api/account_paths/pages/campaign")).json()
 
     _, [cells] = read_table(listing, "campaign")
-    assert cells[1] == "studio and 203"
+    assert cells[1] == "studio and Account removed"
 
 
-async def test_a_chart_shows_the_name_of_each_account_and_keeps_a_missing_id(
+async def test_a_chart_shows_the_name_of_each_account_and_marks_a_removed_account(
     manifests, granted_accounts, druks_db
 ):
     records = await load_records(manifests, druks_db, "account_charts", ACCOUNT_POSTS)
@@ -2888,7 +2886,7 @@ async def test_a_chart_shows_the_name_of_each_account_and_keeps_a_missing_id(
         page = (await client.get("/api/account_charts/pages/post")).json()
 
     [chart] = page["blocks"][0]["blocks"]
-    assert chart["categories"] == ["studio", "203"]
+    assert chart["categories"] == ["studio", "Account removed"]
 
 
 async def test_a_step_saves_no_listed_row_with_a_value_that_is_no_account(
@@ -3001,9 +2999,7 @@ async def test_an_input_typed_with_a_service_takes_a_select_of_sign_ins(
     mailbox = page["blocks"][0]["fields"][1]
     assert (mailbox["name"], mailbox["isRequired"]) == ("mailbox", False)
     assert [option["value"] for option in mailbox["options"]] == ["ana@example.com"]
-    assert read_links(page) == [
-        ("Connect a Gmail sign-in", "/api/oauth/gmail/connect?next=/input_sign_in")
-    ]
+    assert read_links(page) == [("Connect Gmail", "/api/oauth/gmail/connect?next=/input_sign_in")]
 
 
 async def test_the_page_of_a_row_links_the_sign_in_that_its_start_takes(
@@ -3017,9 +3013,7 @@ async def test_the_page_of_a_row_links_the_sign_in_that_its_start_takes(
     async with call_as(ana) as client:
         page = (await client.get(f"/api/start_sign_in/pages/memo/{memo}")).json()
 
-    assert read_links(page) == [
-        ("Connect a Gmail sign-in", "/api/oauth/gmail/connect?next=/start_sign_in")
-    ]
+    assert read_links(page) == [("Connect Gmail", "/api/oauth/gmail/connect?next=/start_sign_in")]
 
 
 USER_FIELD = """
@@ -3364,12 +3358,10 @@ async def test_a_row_shows_an_image_plays_an_mp4_links_each_other_file_and_says_
         listing = (await client.get("/api/file_page/pages/creative")).json()
         page = (await client.get(f"/api/file_page/pages/creative/{creative}")).json()
 
-    columns = next(block for block in page["blocks"][0]["blocks"] if block["block"] == "columns")
-    main, details = columns["blocks"]
-    [facts] = details["blocks"]
+    main = page["blocks"][0]
     cards = [block for block in main["blocks"] if block["block"] != "gate_controls"]
     table = next(section for section in listing["blocks"] if section["name"] == "creative")
-    assert [fact["label"] for fact in facts["facts"]] == ["Title"]
+    assert page["title"] == "Launch"
     # A field with no file shows no card.
     assert [(card["title"], card["blocks"]) for card in cards] == [
         (
@@ -3403,12 +3395,12 @@ async def test_home_opens_the_only_visible_row_and_its_path_opens_the_list(
         assert path == f"/mailbox/{row.id}"
         page = (await client.get(f"/api/mail_home/pages{path}")).json()
         [parent] = page["parents"]
-        assert (parent["page"], parent["label"]) == (listing.name, "Mailboxs")
+        assert (parent["page"], parent["label"]) == (listing.name, "Mailboxes")
         own = (await client.get(f"/api/mail_home/pages{listing.route}")).json()
 
     assert [control["label"] for control in own["controls"]] == ["Add mailbox"]
     assert read_table(own, "mailbox") == (
-        ["Account", "Label", "State"],
+        ["Account", "Label", "Status"],
         [[("Ana@Example.com", "mailbox", str(row.id)), "", "subject_status"]],
     )
 
@@ -3421,12 +3413,12 @@ async def test_home_shows_the_empty_list_and_add_when_all_rows_belong_to_someone
     async with call_as(bo) as client:
         page = (await client.get("/api/mail_empty/pages")).json()
 
-    assert page["title"] == "Mailboxs"
+    assert page["title"] == "Mailboxes"
     [add] = page["controls"]
     assert add["label"] == "Add mailbox"
     [table] = page["blocks"][0]["blocks"]
     assert not table["rows"]
-    assert table["empty"]["title"] == "No Mailbox yet."
+    assert table["empty"]["title"] == "No mailboxes yet"
 
 
 async def test_home_lists_the_callers_rows_or_opens_their_only_row(
@@ -4071,18 +4063,11 @@ async def test_a_start_reads_each_need_through_a_link_or_a_list(
 
     # The shelf of the row has a label, and the shelf that the call gives has none.
     assert through_the_row.status_code == listed.status_code == 202
-    assert through_the_call.json()["detail"] == (
-        "The workflow 'read_book' cannot start, because these needs are empty: "
-        "'shelf.label'. Give each a value in the call or in the row, then start the "
-        "workflow again."
-    )
+    assert through_the_call.json()["detail"] == ("“Read book” needs the label of the shelf.")
     assert unknown.json()["detail"] == (
         "'shelf' gives the key 'zz', and it names no row of 'shelf'. Give the key of one row."
     )
-    assert unlisted.json()["detail"] == (
-        "The workflow 'sort_shelf' cannot start, because these needs are empty: 'books'. "
-        "Give each a value in the call or in the row, then start the workflow again."
-    )
+    assert unlisted.json()["detail"] == ("“Sort shelf” needs the books of the shelf.")
 
 
 async def test_a_start_of_a_workflow_with_no_record_reads_each_need_in_the_call(
@@ -4096,10 +4081,7 @@ async def test_a_start_of_a_workflow_with_no_record_reads_each_need_in_the_call(
             "/api/start_alone/actions/workflows/count_shelves/start", json={"floor": "two"}
         )
 
-    assert refused.json()["detail"] == (
-        "The workflow 'count_shelves' cannot start, because these needs are empty: 'floor'. "
-        "Give each a value in the call, then start the workflow again."
-    )
+    assert refused.json()["detail"] == ("“Count shelves” needs the floor.")
     assert started.status_code == 202
 
 
@@ -4125,10 +4107,7 @@ async def test_a_need_that_is_false_is_empty_and_the_number_0_is_not(
             json={"is_open": False, "count": 0},
         )
 
-    assert refused.json()["detail"] == (
-        "The workflow 'open_shelves' cannot start, because these needs are empty: 'is_open'. "
-        "Give each a value in the call, then start the workflow again."
-    )
+    assert refused.json()["detail"] == ("“Open shelves” needs the open.")
 
 
 async def test_a_start_that_leaves_out_a_required_input_with_a_default_takes_the_default(
@@ -4873,7 +4852,7 @@ async def test_the_list_includes_posts_from_conversations_and_manual_adds(
         page = (await client.get("/api/post_lists/pages/post")).json()
 
     _, rows = read_table(page, "post")
-    assert {row[0][0] for row in rows} == {"First post", "reply"}
+    assert {row[0][0] for row in rows} == {"First post", "Post without a name"}
 
 
 async def test_the_list_shows_the_newest_hundred_rows_without_a_table_title(
@@ -4881,7 +4860,9 @@ async def test_the_list_shows_the_newest_hundred_rows_without_a_table_title(
 ):
     records = await load_records(manifests, druks_db, "post_hundred", POST_LISTS)
     codes = [f"post-{index}" for index in range(101)]
-    await druks_db.execute(insert(records.Post.__table__), [{"code": code} for code in codes])
+    await druks_db.execute(
+        insert(records.Post.__table__), [{"code": code, "name": code} for code in codes]
+    )
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/post_hundred/pages/post")).json()
@@ -4963,7 +4944,7 @@ def test_the_question_table_uses_the_key_when_the_title_is_empty():
     ]
 
 
-def test_a_question_shows_the_name_of_each_account_and_keeps_a_missing_id():
+def test_a_question_shows_the_name_of_each_account_and_marks_a_removed_account():
     article = spec.Record(
         name="Article",
         fields=[
@@ -4990,7 +4971,7 @@ def test_a_question_shows_the_name_of_each_account_and_keeps_a_missing_id():
         "| Name | Account |",
         "| --- | --- |",
         "| Launch | studio |",
-        "| Second | 203 |",
+        "| Second | Account removed |",
     ]
     assert facts.to_markdown() == "- **Account**: studio"
 
@@ -5193,7 +5174,7 @@ async def test_a_missing_row_page_uses_the_record_label(manifests, declared_serv
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/missing_post/pages/article/42")).json()
 
-    assert page["title"] == "No Post with id 42"
+    assert page["title"] == "This post is not here"
 
 
 async def test_a_remove_names_the_row_by_title(manifests, declared_services, druks_db):
@@ -5216,7 +5197,7 @@ async def test_a_start_names_the_row_by_title(manifests, declared_services, druk
             f"/api/post_start/actions/records/article/{post}/workflows/write_post/start"
         )
 
-    assert started.json()["message"] == "**Write post** started for Launch video."
+    assert started.json()["message"] == "“Write post” started for “Launch video”."
 
 
 async def test_a_title_keeps_unicode_letters_and_digits_and_groups_separators(
@@ -5314,8 +5295,8 @@ async def test_an_edit_reports_only_a_repeated_key_as_a_duplicate(
 @pytest.mark.parametrize(
     ("name", "columns", "shown"),
     [
-        ("post_title_last", "[status, name]", ["State", "Name"]),
-        ("post_title_left_out", "[status, code]", ["Name", "State"]),
+        ("post_title_last", "[status, name]", ["Status", "Name"]),
+        ("post_title_left_out", "[status, code]", ["Name", "Status"]),
     ],
 )
 async def test_a_title_keeps_its_place_in_the_columns_and_is_first_when_they_leave_it_out(
@@ -5335,7 +5316,7 @@ async def test_a_title_keeps_its_place_in_the_columns_and_is_first_when_they_lea
     assert ("Launch video", "article", str(post)) in [row[shown.index("Name")] for row in rows]
 
 
-async def test_a_list_links_the_title_first_and_falls_back_to_the_key(
+async def test_a_missing_title_keeps_the_key_below_the_fallback(
     manifests, declared_services, druks_db
 ):
     records = await load_records(manifests, druks_db, "post_names", POSTS)
@@ -5348,28 +5329,28 @@ async def test_a_list_links_the_title_first_and_falls_back_to_the_key(
 
     assert home["title"] == "Posts"
     columns, rows = read_table(home, "article")
-    assert columns == ["Name", "State"]
+    assert columns == ["Name", "Status"]
     assert [row[0] for row in rows] == [
-        ("second", "article", str(last)),
+        ("Post without a name", "article", str(last)),
         ("Launch video", "article", str(first)),
     ]
-    assert page["title"] == "second"
+    assert (page["title"], page["description"]) == ("Post without a name", "Code second")
 
 
-async def test_a_listed_row_with_no_page_or_key_uses_its_id_when_the_title_is_empty(
+async def test_a_listed_row_with_no_page_or_key_names_its_empty_title_field(
     manifests, declared_services, druks_db
 ):
     posts = POSTS.replace("name: text, type: text, key: true", "name: text, title: true")
     posts = posts.replace("name: write,", "name: write, outputs: [{name: drafts}],")
     records = await load_records(manifests, druks_db, "post_drafts", posts)
     post = await add_row(druks_db, records.Article, {"code": "launch"})
-    draft = await add_row(druks_db, records.Draft, {"_article_id": post})
+    await add_row(druks_db, records.Draft, {"_article_id": post})
 
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(f"/api/post_drafts/pages/article/{post}/drafts")).json()
 
     _, rows = read_table(page, "list_drafts")
-    assert rows == [[f"draft {draft}"]]
+    assert rows == [["Draft without a text"]]
 
 
 async def test_a_listed_detail_shows_the_title_in_place_of_the_key(
@@ -5387,7 +5368,7 @@ async def test_a_listed_detail_shows_the_title_in_place_of_the_key(
         page = (await client.get(f"/api/post_details/pages/article/{post}/drafts")).json()
 
     [table] = page["blocks"][0]["blocks"]
-    assert [row["detail"] for row in table["rows"]] == ["## Intro", "## second"]
+    assert [row["detail"] for row in table["rows"]] == ["## Intro", "## Draft without a name"]
 
 
 async def read_reply_page(manifests, session, name):
@@ -5420,6 +5401,22 @@ async def test_a_select_shows_the_title_sends_the_stored_key_and_opens_the_chose
         "subjectType": "article",
         "subjectId": str(post),
     }
+
+
+async def test_a_select_distinguishes_equal_titles_by_key(manifests, declared_services, druks_db):
+    records = await load_records(manifests, druks_db, "post_options", POSTS)
+    for code in ("spring", "autumn"):
+        post = await add_row(druks_db, records.Article, {"code": code, "name": "Launch video"})
+    reply = await add_row(
+        druks_db, records.Reply, {"code": "one", "article": post, "_article_id": post}
+    )
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/post_options/pages/reply/{reply}")).json()
+    _, fields = read_row_form(page)
+    assert [option["label"] for option in fields["article"]["options"]] == [
+        "Launch video · autumn",
+        "Launch video · spring",
+    ]
 
 
 async def test_a_move_that_would_duplicate_a_name_does_not_report_the_hidden_key(
@@ -5513,7 +5510,7 @@ async def test_a_row_offers_its_start_in_the_header_and_remove_beside_save(
     assert (remove["label"], remove["tone"], remove["confirm"]) == (
         "Remove post",
         "danger",
-        "Remove Launch video? Druks stops the work on it.",
+        "Remove Launch video? You cannot undo this.",
     )
     save = form["action"]
     assert (save["operation"], save["arguments"], save["link"]) == (
@@ -5535,7 +5532,7 @@ async def test_a_row_without_editable_fields_keeps_remove_on_overview(
         page = (await client.get(f"/api/post_read/pages/article/{post}")).json()
 
     assert [control["label"] for control in page["controls"]] == [
-        "Start write post",
+        "Write post",
         "Remove post",
     ]
 
@@ -5550,7 +5547,7 @@ async def test_an_empty_list_tab_names_the_list_in_the_table_and_empty_message(
         page = (await client.get(f"/api/post_empty_list/pages/article/{post}/replies")).json()
 
     [table] = page["blocks"][0]["blocks"]
-    assert (table["title"], table["empty"]["title"]) == ("Comments", "No Comments yet.")
+    assert (table["title"], table["empty"]["title"]) == ("Comments", "No replies yet.")
 
 
 PAGE_RECORDS = """
@@ -5662,9 +5659,8 @@ async def test_overview_shows_details_as_one_form_with_a_fact_for_the_field_that
     gate, form, card = section["blocks"]
     assert gate["block"] == "gate_controls"
     assert (form["layout"], form["title"]) == ("inplace", "Details")
-    # Each value keeps the place that the record gives it, so the fact is first.
-    repo, *fields = form["fields"]
-    assert (repo["label"], repo["value"]["text"]) == ("Repo", "getdruks/druks")
+    # The repo already names the page.
+    fields = form["fields"]
     assert [(field["name"], field["value"]) for field in fields] == [
         ("title", "Druks"),
         ("score", 12),
@@ -5724,7 +5720,7 @@ async def test_start_lists_only_the_on_demand_workflows_of_this_row(
         page = (await client.get(f"/api/peer_menu/pages/peer/{peer}")).json()
 
     [menu] = page["controls"]
-    assert (menu["block"], menu["label"]) == ("menu", "Start")
+    assert (menu["block"], menu["label"]) == ("menu", "Start a task")
     compare, scout = menu["controls"]
     assert (compare["label"], scout["label"]) == ("Compare again", "Scout peer")
     assert [field["name"] for field in compare["fields"]] == ["depth", "score"]
@@ -5747,7 +5743,7 @@ async def test_an_editable_markdown_is_a_field_of_the_form_and_the_key_is_its_fa
 
     form, fields = read_row_form(page)
     assert (fields["profile"]["isMarkdown"], fields["profile"]["value"]) == (True, "## Site")
-    assert [entry["label"] for entry in form["fields"] if "field" not in entry] == ["Repo"]
+    assert [entry["label"] for entry in form["fields"] if "field" not in entry] == []
     # The form shows the text, so the page has no second card for it.
     assert [block["block"] for block in page["blocks"][0]["blocks"]] == ["gate_controls", "form"]
 
@@ -5810,8 +5806,8 @@ async def test_an_editable_row_without_a_workflow_shows_its_fields_in_one_form(
     assert page["tabCounts"] == {"peer.features": 1}
     assert not page["controls"]
     [edit] = section["blocks"]
-    repo, field = edit["fields"]
-    assert (repo["label"], repo["value"]["text"]) == ("Repo", "acme/site")
+    [field] = edit["fields"]
+    assert page["title"] == "acme/site"
     assert (field["name"], field["value"]) == ("title", "Site")
     # No workflow works on a peer, so nothing removes one.
     assert (edit["action"]["operation"], edit["extraActions"]) == ("edit_peer", [])
@@ -6102,8 +6098,8 @@ async def test_the_page_of_a_row_with_the_sign_in_of_another_person_is_empty(
 
     assert own["title"] == "Ana@Example.com"
     _, fields = read_row_form(own)
-    assert (list(fields), own["controls"][0]["label"]) == (["label"], "Start sort mail")
-    assert page["title"] == f"No Mailbox with id {row.id}"
+    assert (list(fields), own["controls"][0]["label"]) == (["label"], "Sort mail")
+    assert page["title"] == "This mailbox is not here"
     assert page["blocks"][0]["block"] == "empty_state"
 
 
@@ -6356,12 +6352,12 @@ async def test_overview_lists_the_five_newest_runs_of_the_workflows_that_start_w
 
     recent = next(block for block in page["blocks"] if block.get("name") == "recent")
     [table] = recent["blocks"]
-    assert recent["title"] == "Recent"
+    assert recent["title"] == "Recent activity"
     cells = [row["cells"] for row in table["rows"]]
     assert [(name["text"], state["label"]) for name, state, *_ in cells] == [
         ("Stock now", "Working"),
-        ("Nest shelves", "Waits for an answer"),
-        ("Stock now", "Cancelled"),
+        ("Nest shelves", "Waiting for bo"),
+        ("Stock now", "Stopped"),
         ("Stock now", "Failed"),
         ("Stock now", "Finished"),
     ]
@@ -6383,7 +6379,7 @@ async def test_overview_puts_more_than_two_starts_in_a_menu(manifests, declared_
         page = (await client.get("/api/stock_menu/pages")).json()
 
     [menu] = page["controls"]
-    assert (menu["block"], menu["label"]) == ("menu", "Start")
+    assert (menu["block"], menu["label"]) == ("menu", "Start a task")
     labels = [start["label"] for start in menu["controls"]]
     assert labels == ["Count shelves", "Stock now", "Sweep floor"]
 
@@ -6458,7 +6454,7 @@ async def test_overview_shows_each_question_without_a_record_that_the_dock_count
     assert len(rows) == counts["byPage"]["/stock_review"] == 2
     assert rows[0] == [
         "Stock now",
-        "",
+        "Needs you",
         "2026-01-01T00:00:00Z",
         ("Review", f"/runs/{first.id}"),
     ]
@@ -6583,7 +6579,7 @@ async def test_overview_shows_only_the_failure_that_gives_the_row_its_status(
     [table] = page["blocks"][0]["blocks"]
     assert table["title"] == "Failed"
     columns, [row] = read_table(page, "attention")
-    assert columns == ["", "State", "Since", ""]
+    assert columns == ["", "Status", "Since", ""]
     assert row[0] == ("acme/two", "peer", str(failed_id))
     title, status, *_ = table["rows"][0]["cells"]
     assert title["description"] == "The file is missing."
@@ -6638,7 +6634,7 @@ async def test_overview_leaves_out_a_failure_on_another_persons_row(
     async with call_as(ana) as client:
         page = (await client.get("/api/mail_overview/pages")).json()
 
-    assert page["blocks"][0]["blocks"] == [{"block": "text", "text": "Nothing waits for you."}]
+    assert page["blocks"][0]["blocks"] == [{"block": "text", "text": "Nothing needs you."}]
 
 
 async def test_overview_and_the_list_show_a_failure_that_the_row_owner_cannot_retry(
@@ -6810,7 +6806,7 @@ async def test_another_persons_question_keeps_the_row_out_of_both_tables(
     async with call_as(ana) as client:
         page = (await client.get("/api/peer_question/pages")).json()
 
-    assert page["blocks"][0]["blocks"] == [{"block": "text", "text": "Nothing waits for you."}]
+    assert page["blocks"][0]["blocks"] == [{"block": "text", "text": "Nothing needs you."}]
 
 
 @pytest.mark.parametrize(
@@ -6933,12 +6929,12 @@ async def test_a_list_puts_the_callers_questions_then_failures_before_the_cutoff
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     bo = await Account.get_or_create(druks_db, "bo@example.com")
     for code, person in (("first", ana), ("second", ana), ("third", bo)):
-        post = await add_row(druks_db, records.Post, {"code": code})
+        post = await add_row(druks_db, records.Post, {"code": code, "name": code})
         await seed_question(
             druks_db, "post_priority.publish", await druks_db.get(records.Post, post), person
         )
     for code in ("fourth", "fifth"):
-        post = await add_row(druks_db, records.Post, {"code": code})
+        post = await add_row(druks_db, records.Post, {"code": code, "name": code})
         await seed_run(
             druks_db,
             kind="post_priority.publish",
@@ -6946,7 +6942,8 @@ async def test_a_list_puts_the_callers_questions_then_failures_before_the_cutoff
             state="failed",
         )
     await druks_db.execute(
-        insert(records.Post.__table__), [{"code": f"post-{index}"} for index in range(100)]
+        insert(records.Post.__table__),
+        [{"code": f"post-{index}", "name": f"post-{index}"} for index in range(100)],
     )
 
     path = "/api/post_priority/pages/post"
@@ -6979,9 +6976,9 @@ async def test_the_home_page_starts_each_workflow_with_no_record_that_runs_on_de
     async with call_as(await Account.get_or_create(druks_db, "ana@example.com")) as client:
         page = (await client.get("/api/home_starts/pages")).json()
 
-    assert page["title"] == "Overview"
+    assert page["title"] == "Home Starts"
     attention, _, note = page["blocks"]
-    assert attention["blocks"] == [{"block": "text", "text": "Nothing waits for you."}]
+    assert attention["blocks"] == [{"block": "text", "text": "Nothing needs you."}]
     count, stock = page["controls"]
     assert (count["label"], count["tone"]) == ("Count shelves", "primary")
     assert (stock["label"], stock["tone"]) == ("Stock now", "default")
@@ -6998,7 +6995,7 @@ async def test_the_home_page_starts_each_workflow_with_no_record_that_runs_on_de
     )
     assert note == {
         "block": "text",
-        "text": "Start Nest shelves from Chat: a form cannot hold its inputs.",
+        "text": "“Nest shelves” is started from Chat: a form cannot hold its inputs.",
     }
 
 
@@ -7027,7 +7024,7 @@ async def test_a_start_from_the_rows_of_a_form_gives_the_workflow_its_rows(
         refused = await client.post(path, json={"crates": [{"size": None, "note": "a"}]})
 
     assert answer.status_code == 202
-    assert answer.json() == {"id": "run-1", "message": "**Stock now** started."}
+    assert answer.json() == {"id": "run-1", "message": "“Stock now” started."}
     assert started == [
         {
             "floor": "ground",
@@ -7157,7 +7154,7 @@ async def test_the_workflows_page_lists_each_workflow_file_that_runs_on_demand(
         "Scans the dependencies of a repository.",
     )
     [form] = detail["start"]["blocks"]
-    assert (form["action"]["label"], form["fields"][0]["value"]) == ("Start osv scan deps", 2)
+    assert (form["action"]["label"], form["fields"][0]["value"]) == ("Osv scan deps", 2)
     [operation] = detail["operations"]
     assert operation == {
         "id": "start_osv_scan_deps",

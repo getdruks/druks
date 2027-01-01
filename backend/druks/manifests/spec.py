@@ -95,10 +95,145 @@ def keep_each_once(names: list[str]) -> list[str]:
     return list(dict.fromkeys(names))
 
 
-def make_label(name: str) -> str:
-    """The label that Druks shows for ``name`` when the file gives none: ``compared_at``
-    is "Compared at", and the Workflow file ``osv-scan`` is "Osv scan"."""
-    words = name.replace("_", " ").replace("-", " ")
+_CAPITALS = [
+    "API",
+    "URL",
+    "ID",
+    "CRM",
+    "VAT",
+    "PDF",
+    "AI",
+    "SMS",
+    "FAQ",
+    "SEO",
+    "CSV",
+    "IBAN",
+    "CV",
+    "HR",
+]
+_TIME_WORDS = {
+    "starts",
+    "ends",
+    "send",
+    "start",
+    "end",
+    "finish",
+    "publish",
+    "post",
+    "visit",
+    "call",
+    "follow up",
+    "ship",
+    "pay",
+    "run",
+    "expire",
+    "sign",
+    "close",
+    "open",
+}
+_HEAD_ENDS = {
+    "of",
+    "for",
+    "to",
+    "from",
+    "with",
+    "without",
+    "in",
+    "on",
+    "at",
+    "by",
+    "about",
+    "after",
+    "before",
+    "under",
+    "per",
+    "that",
+    "who",
+    "which",
+    "whose",
+    "when",
+    "where",
+    "not",
+    "awaiting",
+    "waiting",
+    "due",
+}
+_UNCHANGED = {
+    "news",
+    "staff",
+    "equipment",
+    "information",
+    "feedback",
+    "data",
+    "series",
+    "media",
+    "hardware",
+    "software",
+}
+_IRREGULAR = {"person": "people", "child": "children", "man": "men", "woman": "women"}
+
+
+def without_group(name: str) -> str:
+    return re.sub(r"^[Ss]\d{2}[-_ ]+(?=.)", "", name)
+
+
+def _service_words() -> dict[str, str]:
+    # Names can mention a service that this installation has not loaded.
+    words = {"github": "GitHub", "gitlab": "GitLab", "linkedin": "LinkedIn", "youtube": "YouTube"}
+    for service in service_registry.declared():
+        if service.title.lower() == service.slug:
+            words[service.slug] = service.title
+    return words
+
+
+def make_label(name: str, *, app: bool = False) -> str:
+    """Write a manifest name as a label. Only an app name takes title case."""
+    name = without_group(name)
+    services = _service_words()
+    for service in services.values():
+        if service in name:
+            name = name.replace(service, service[:1] + service[1:].lower())
+    words = (
+        re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
+        .replace("_", " ")
+        .replace("-", " ")
+        .lower()
+        .split()
+    )
+    fixed = services | {word.lower(): word for word in _CAPITALS}
+    small = {"and", "or", "of", "to", "for", "the", "a", "in", "on"}
+    return " ".join(
+        fixed.get(word, word.capitalize() if not index or app and word not in small else word)
+        for index, word in enumerate(words)
+    )
+
+
+def in_sentence(label: str) -> str:
+    first = label.partition(" ")[0]
+    if any(letter.isupper() for letter in first[1:]) or first in _service_words().values():
+        return label
+    return label[:1].lower() + label[1:]
+
+
+def _plural(word: str) -> str:
+    lower = word.lower()
+    if lower in _IRREGULAR:
+        plural = _IRREGULAR[lower]
+        return plural.capitalize() if word[0].isupper() else plural
+    if lower in _UNCHANGED or lower.endswith("s") and not lower.endswith(("ss", "us", "is")):
+        return word
+    if re.search("[^aeiou]y$", lower):
+        return word[:-1] + "ies"
+    if lower.endswith(("s", "x", "z", "ch", "sh")):
+        return word + "es"
+    return word + "s"
+
+
+def choice_label(choice: str) -> str:
+    """Keep the capitals that the author wrote."""
+    words = choice.replace("_", " ").replace("-", " ")
+    if words.lower() == "vip":
+        return "VIP"
     return words[:1].upper() + words[1:]
 
 
@@ -243,8 +378,24 @@ class Entry(Part):
         that name to give its type."""
         return bool(self.type or self.choices)
 
-    def get_label(self) -> str:
-        return self.label or make_label(self.name)
+    @property
+    def uses_choice_label(self) -> bool:
+        return bool(self.choices)
+
+    def get_label(self, record_name: str = "") -> str:
+        if self.label:
+            return self.label
+        name = self.name
+        if self.type == "boolean":
+            name = name.removeprefix("is_") or name
+        label = make_label(name)
+        if self.type == "time":
+            label = label.removesuffix(" at").removesuffix(" on")
+            if record_name and label == make_label(record_name):
+                return "When"
+            if label.lower() in _TIME_WORDS:
+                return f"{label} time"
+        return label
 
     @model_validator(mode="after")
     def refuse_choices_of_a_type_with_no_text(self) -> "Entry":
@@ -337,6 +488,10 @@ class Field(Entry):
     median: str = pydantic.Field("", min_length=1)
     where: dict[Slug, JsonValue] = {}
     days: Annotated[int, at_least(1)] = 0
+
+    @property
+    def uses_choice_label(self) -> bool:
+        return self.is_status or super().uses_choice_label
 
     @property
     def count_keys(self) -> set[str]:
@@ -769,8 +924,35 @@ class Record(Part):
     def get_label(self) -> str:
         return self.label or make_label(self.name)
 
+    def missing_title(self) -> str:
+        label = in_sentence(self.title_field.get_label())
+        article = "an" if label[:1].lower() in "aeiou" else "a"
+        return f"{self.get_label()} without {article} {label}"
+
+    def get_singular(self) -> str:
+        return in_sentence(self.get_label())
+
     def get_list_label(self) -> str:
-        return f"{self.get_label()}s"
+        words = self.get_label().split()
+        tail = next(
+            (i for i, word in enumerate(words) if i and word.lower() in _HEAD_ENDS), len(words)
+        )
+        words[tail - 1] = _plural(words[tail - 1])
+        if any(word.lower() in ("and", "or") for word in words[tail:]):
+            words[-1] = _plural(words[-1])
+        return " ".join(words)
+
+    def get_plural(self) -> str:
+        return in_sentence(self.get_list_label())
+
+    def action_label(self, verb: str) -> str:
+        label = f"{verb} {self.get_singular()}"
+        return label if len(label) <= 30 else verb
+
+    def get_count(self, count: int) -> str:
+        if not count:
+            return f"No {self.get_plural()}"
+        return f"{count:,} {self.get_singular() if count == 1 else self.get_plural()}"
 
     @property
     def key_field(self) -> Field | None:
@@ -1344,6 +1526,17 @@ class WorkflowPart(Part):
             return f"{source} '{name}'"
 
     @property
+    def agent_source_label(self) -> str | None:
+        """The name of a dynamic agent on the workflow page and map."""
+        if read := self.agent_read:
+            root, name = read
+            source = "input" if root == "workflow" else "field"
+            label = next(
+                (entry.get_label() for entry in self.inputs if entry.name == name), make_label(name)
+            )
+            return f"{source} “{label}”"
+
+    @property
     def can_request_changes(self) -> bool:
         """Whether a step has ``requestChanges``. Each step of such a workflow reads
         ``workflow.note``, what the person wants changed."""
@@ -1354,7 +1547,7 @@ class WorkflowPart(Part):
 
     def get_start_label(self) -> str:
         """The text of a button that only starts this workflow."""
-        return self.label or f"Start {self.get_label().lower()}"
+        return self.label or (self.get_label() if len(self.get_label()) <= 30 else "Start now")
 
     @model_validator(mode="after")
     def refuse_a_start_that_cannot_happen(self) -> "WorkflowPart":

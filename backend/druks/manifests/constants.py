@@ -3,7 +3,7 @@ import re
 from jinja2 import TemplateError
 
 from druks.durable.enums import RunState
-from druks.ui.constants import FAILED, WORKING
+from druks.ui import constants as ui_constants
 
 # A save and a remove each check the folder and then change it, so one runs at a time.
 FOLDER_LOCK = "manifests"
@@ -78,7 +78,12 @@ TIME_LIMIT = 60
 FILE_GONE = "The file is gone."
 # The state of the step that a run is at, by the state of the run, when the step has no
 # checkpoint. A step with a script has none before its end.
-STEP_STATES = {"running": "running", "parked": "waiting", "cancelled": "cancelled"}
+STEP_STATES = {
+    "orphaned": "cancelled",
+    "running": "running",
+    "parked": "waiting",
+    "cancelled": "cancelled",
+}
 # The same for a step with a checkpoint. Only such a step failed. A finished run did not
 # end the step when the step had nothing to ask, or when a person stopped the run there.
 BEGUN_STEP_STATES = STEP_STATES | {"failed": "failed", "finished": "skipped"}
@@ -91,11 +96,11 @@ WEB_ADDRESS = re.compile(r"https?://[^\s<>()\\]+")
 RECENT_RUNS = 5
 # The word and the tone of a run in that list, by its state.
 RECENT_STATES = {
-    RunState.SCHEDULED: (WORKING, "active"),
-    RunState.RUNNING: (WORKING, "active"),
-    RunState.PARKED: ("Waits for an answer", "warning"),
-    RunState.FINISHED: ("Finished", "neutral"),
-    RunState.FAILED: (FAILED, "danger"),
-    RunState.ORPHANED: (FAILED, "danger"),
-    RunState.CANCELLED: ("Cancelled", "neutral"),
+    RunState.SCHEDULED: (ui_constants.WORKING, "active"),
+    RunState.RUNNING: (ui_constants.WORKING, "active"),
+    RunState.PARKED: (ui_constants.NEEDS_YOU, "warning"),
+    RunState.FINISHED: ("Finished", "success"),
+    RunState.FAILED: (ui_constants.FAILED, "danger"),
+    RunState.ORPHANED: (ui_constants.STOPPED, "neutral"),
+    RunState.CANCELLED: (ui_constants.STOPPED, "neutral"),
 }

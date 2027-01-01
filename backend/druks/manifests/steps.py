@@ -661,7 +661,7 @@ def declare_steps(
                                 {
                                     "service": field.type,
                                     # An account that the install no longer has shows its ID.
-                                    "account": account_names.get(account) or account,
+                                    "account": account_names.get(account) or "Account removed",
                                     "fields": fields,
                                 }
                                 for account in (picked if field.many else [picked])
@@ -2355,6 +2355,12 @@ def get_asked(
         if is_empty(value):
             continue
         form = spec.get_asked_form(declaration, records)
+        if declaration.choices:
+            value = (
+                [spec.choice_label(each) for each in value if each]
+                if declaration.many
+                else spec.choice_label(value)
+            )
         if form:
             fact_list = None
         if form == "questions":
@@ -2392,21 +2398,15 @@ def get_asked(
                     elif field.type in accounts:
                         cells.append(pages.get_account_names(accounts[field.type], field, cell))
                     else:
-                        cells.append(str(cell))
+                        cells.append(pages.get_value_cell(field, cell, ZoneInfo("UTC")))
                 table_rows.append(ui.TableRow(cells))
             columns = [ui.TableColumn(field.get_label()) for field in fields]
             blocks.append(ui.Table(columns=columns, rows=table_rows))
         else:
             if declaration.type in accounts:
                 fact = pages.get_account_names(accounts[declaration.type], declaration, value)
-            elif declaration.many:
-                fact = to_json(value).decode()
-            elif declaration.type == "time":
-                fact = ui.TimeValue(value)
-            elif declaration.type == "boolean":
-                fact = "Yes" if value else "No"
             else:
-                fact = str(value)
+                fact = pages.get_value_cell(declaration, value, ZoneInfo("UTC"))
             if not fact_list:
                 fact_list = ui.Facts()
                 blocks.append(fact_list)
@@ -3306,7 +3306,7 @@ async def write_fields(
         raise FatalError(f"{failure} wrote no field: {error.detail}") from error
     except IntegrityError as error:
         raise FatalError(
-            f"{failure} wrote no field, because the {record.get_label().lower()} refused the "
+            f"{failure} wrote no field, because the {record.get_singular()} refused the "
             f"value: {error.orig}"
         ) from error
 
@@ -3476,7 +3476,7 @@ async def save_rows(
     except IntegrityError as error:
         raise FatalError(
             f"{failure} saved no row of '{field.name}', because the "
-            f"{listed.get_label().lower()} refused the row: {error.orig}"
+            f"{listed.get_singular()} refused the row: {error.orig}"
         ) from error
     if any(counts.values()):
         changed.setdefault((owner.name, owner_id), {owner.name}).add(f"{owner.name}.{field.name}")

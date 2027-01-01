@@ -29,13 +29,13 @@ const PAGES: PageEntry[] = [
   },
 ]
 
-function renderBlocks(blocks: Block[], operations: Operation[] = []) {
+function renderBlocks(blocks: Block[], operations: Operation[] = [], manifest = false, listPlural?: string) {
   const { hook } = memoryLocation({ path: '/field_notes' })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={queryClient}>
       <Router hook={hook}>
-        <PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations }}>
+        <PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations, manifest, listPlural }}>
           <ActionMessageProvider><Blocks blocks={blocks} /></ActionMessageProvider>
         </PagesContext.Provider>
       </Router>
@@ -367,13 +367,13 @@ describe('values', () => {
     expect(screen.getByText('Needs you').classList.contains('dui-status-warning')).toBe(true)
   })
 
-  it.each(['failed', 'cancelled', 'orphaned'] as const)('shows Failed and the reason for %s work', (state) => {
+  it.each(['failed', 'cancelled', 'orphaned'] as const)('distinguishes failure from stopped work for %s', (state) => {
     const work = subjectStatus({
       state, failure: 'The crawl timed out.', triggeredAt: '2026-08-29T09:14:02Z',
     })
     renderBlocks([{ block: 'list', title: '', items: [work] }])
 
-    const label = screen.getByText('Failed')
+    const label = screen.getByText(state === 'failed' ? 'Failed' : 'Stopped')
     expect(label.classList.contains(state === 'failed' ? 'dui-status-danger' : 'dui-status-stopped')).toBe(true)
     expect(label.classList.contains('dui-status')).toBe(true)
     expect(label.nextElementSibling?.textContent).toBe('The crawl timed out.')
@@ -539,6 +539,39 @@ describe('Table', () => {
     text: 'Shop',
     link: { block: 'link', label: '', page: 'note', arguments: { note_id: '9' }, url: '', subject: null },
   }
+
+  it('uses the whole number column and shows empty values on generated pages', () => {
+    const row = { cells: [TEXT, NUMBER], group: '', detail: '', key: '' }
+    renderBlocks([{ ...peers, columns: [...peers.columns, { label: 'Time', align: 'end' }], rows: [
+      row,
+      { ...row, cells: [{ ...TEXT, text: '' }, { ...NUMBER, number: -1.234 }] },
+    ] }], [], true)
+    expect(screen.getByText('1,234.00')).toBeTruthy()
+    expect(screen.getByText('−1.23')).toBeTruthy()
+    expect(screen.getByText('Not set')).toBeTruthy()
+  })
+
+  it('links plain contact details and keeps the address behind a short label', () => {
+    const items = ['https://www.example.org/news', 'Ana, ana@example.org', '+1 (415) 555-1234'].map((text) => ({ ...TEXT, text }))
+    items.push({ ...TEXT, text: 'Gallery', description: 'https://www.example.org/gallery' })
+    renderBlocks([{ block: 'list', title: '', items }], [], true)
+    expect(screen.getByText('example.org/gallery').getAttribute('href')).toBe('https://www.example.org/gallery')
+    expect(screen.getByText('example.org/news').getAttribute('href')).toBe('https://www.example.org/news')
+    expect(screen.getByText('ana@example.org').getAttribute('href')).toBe('mailto:ana@example.org')
+    expect(screen.getByText('+1 (415) 555-1234').getAttribute('href')).toBe('tel:+14155551234')
+  })
+
+  it('names the approval, its reader and the decision', () => {
+    const items = [
+      subjectStatus({ state: 'parked', gate: 'ask', isApproval: true }),
+      subjectStatus({ state: 'parked', gate: 'ask', waitingFor: 'ana@example.org' }),
+      subjectStatus({ state: 'finished', approved: false }),
+    ]
+    renderBlocks([{ block: 'list', title: '', items }], [], true)
+    expect(screen.getByText('Needs your approval')).toBeTruthy()
+    expect(screen.getByText('Waiting for ana')).toBeTruthy()
+    expect(screen.getByText('Rejected')).toBeTruthy()
+  })
 
   it('shows only Failed in the state cell when the title gives the reason', () => {
     const failure = 'The estimate is missing.'
@@ -845,6 +878,11 @@ describe('Table', () => {
     function listShownPeers() {
       return within(screen.getByRole('table')).getAllByRole('row').slice(1).map((row) => row.textContent)
     }
+
+    it('uses the name of the rows in a manifest view with a different title', () => {
+      renderBlocks([{ ...peers, title: 'By country', rows: peerRows(25) }], [], true, 'peers')
+      expect(screen.getByText('1 to 10 of 25 peers')).toBeTruthy()
+    })
 
     it('shows ten rows at a time, in order, and says which of all the rows', () => {
       renderBlocks([{ ...peers, rows: peerRows(25) }])

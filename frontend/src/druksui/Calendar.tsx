@@ -82,7 +82,8 @@ export function Calendar({ month, items }: { month: string; items: TimelineItem[
                       {Number(day.slice(8))}
                     </time>
                     {days.get(day)?.map((item, index) => {
-                      const label = `${clockTime(item.when)} ${item.title}`
+                      const clock = clockTime(item.when)
+                      const label = clock === '00:00' ? item.title : `${clock} ${item.title}`
                       return (
                         <div className="dui-calendar-entry" key={index} data-tone={item.status?.tone}>
                           {item.link ? <LinkControl link={item.link} label={label} /> : label}

@@ -90,7 +90,9 @@ async def test_an_add_form_without_the_account_opens_in_a_dialog(
     async with asgi_client(mount_app_files()) as client:
         listing = (await client.get("/api/plain_notices/pages/notice")).json()
 
-    assert listing["controls"][0]["operation"] == "add_notice"
+    # The empty list offers the add. Its button holds the fields, so it opens no page.
+    [empty] = listing["blocks"][-1]["blocks"]
+    assert empty["controls"][0]["operation"] == "add_notice"
 
 
 @pytest.mark.parametrize(

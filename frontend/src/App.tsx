@@ -476,7 +476,7 @@ function AppShell({
                 <EventsPage />
               </Route>
               <Route path="/runs/:id">
-                {(params) => <RunPage id={params.id} />}
+                {(params) => <RunPage id={params.id} username={account.username} />}
               </Route>
               <Route path="/workflows">
                 <WorkflowsPage isAdmin={isAdmin} />

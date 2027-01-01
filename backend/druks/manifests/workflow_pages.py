@@ -87,15 +87,20 @@ async def list_rows(
     )
     # A later row of a kind replaces an earlier one, so each kind keeps its newest question.
     questions = dict(waiting.all())
-    agents = {agent.slug: agent.name for agent in await Agent.list_for_account(session, account)}
+    agents = {
+        agent.slug: spec.without_group(agent.name)
+        for agent in await Agent.list_for_account(session, account)
+    }
     rows = []
     for file in files:
         manifest = file.shown_manifest
         loaded = registry.get_workflow(manifest.name)
-        if source := manifest.agent_source:
+        if source := manifest.agent_source_label:
             agent = f"From {source}"
         else:
-            agent = agents.get(manifest.agent, manifest.agent)
+            agent = agents.get(manifest.agent) or (
+                spec.make_label(manifest.agent) if manifest.agent else None
+            )
         schedule = manifest.runs.on_schedule
         is_paused = False
         if loaded and loaded.every:
@@ -228,7 +233,7 @@ async def get_workflow(
         # A Workflow file has no app, so it has no module and no records.
         entries = actions.list_start_entries(manifest, records={})
         if pages.holds_rows_in_a_row(entries):
-            block = ui.Text("Start it from Chat: a form cannot hold its inputs.")
+            block = ui.Text("Start it from Chat. A form cannot hold its inputs.")
         else:
             fields = [
                 await pages.get_form_field(
@@ -240,7 +245,7 @@ async def get_workflow(
                 label=manifest.get_start_label(), operation=actions.get_start_operation(manifest)
             )
             block = ui.Form(fields=fields, action=action)
-        start = ui.Page("Start it", blocks=[block])
+        start = ui.Page(manifest.get_label(), blocks=[block])
         operations = [
             Operation(
                 id=actions.get_start_operation(manifest),
@@ -422,7 +427,9 @@ def list_first_inputs(
     whose value is its ID, name no run."""
     services = {service.slug for service in registry.service_registry.declared()}
     return {
-        run_id: values[first.name]
+        run_id: spec.choice_label(values[first.name])
+        if first.choices and not first.many and values[first.name]
+        else values[first.name]
         for first in manifest.inputs[:1]
         if not first.fields and first.type not in services
         for run_id, values in given.items()

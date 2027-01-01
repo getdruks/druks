@@ -507,7 +507,7 @@ describe('a declared page', () => {
   it('marks a pending read as busy until the app has supplied the title', async () => {
     readPage.mockReturnValueOnce(new Promise(() => {}))
     const { container } = renderAt('/field_notes', 'notes', NOTES)
-    expect(await screen.findByText('loading Field Notes')).toBeTruthy()
+    expect(await screen.findByText('Loading Field Notes')).toBeTruthy()
     expect(container.querySelector('[aria-busy="true"] .dui-skeleton-row')).toBeTruthy()
     await waitFor(() => expect(container.querySelector('h1[data-loading]')).toBeTruthy())
   })
@@ -529,10 +529,10 @@ describe('a declared page', () => {
     )
 
     await waitFor(() =>
-      expect(screen.getByText('Field Notes could not render this page')).toBeTruthy(),
+      expect(screen.getByText(failed ? 'This page did not load' : 'You cannot see this')).toBeTruthy(),
     )
-    expect(screen.getByText('try again')).toBeTruthy()
-    expect(screen.getByText(error.message)).toBeTruthy()
+    expect(screen.getByText('Try again')).toBeTruthy()
+    expect(screen.getByText(failed ? 'Druks could not read it. Try again.' : 'Ask an admin to add you to a team that uses Field Notes.')).toBeTruthy()
     expect(document.querySelector('.dui-empty-mark')?.hasAttribute('data-failed')).toBe(failed)
   })
 })
@@ -549,7 +549,7 @@ describe('a page whose read fails', () => {
     })
 
     expect(screen.getByText('a jotted observation')).toBeTruthy()
-    expect(screen.queryByText(/could not render/)).toBeNull()
+    expect(screen.queryByText(/did not load/)).toBeNull()
   })
 
   it('keeps the page and says that the save worked when the read after it fails', async () => {
@@ -578,10 +578,10 @@ describe('a page whose read fails', () => {
       void queryClient.invalidateQueries({ queryKey: ['page', 'field_notes'] })
     })
 
-    expect(await screen.findByText('This page does not exist')).toBeTruthy()
-    expect(screen.getByText('Druks has no note with the id 7.')).toBeTruthy()
+    expect(await screen.findByText('This page is not here')).toBeTruthy()
+    expect(screen.getByText('It may have been removed, or you may not have access to it.')).toBeTruthy()
     expect(screen.queryByText('a jotted observation')).toBeNull()
-    expect(screen.queryByText(/could not render/)).toBeNull()
+    expect(screen.queryByText(/did not load/)).toBeNull()
   })
 
   it('says that the page does not exist when the id in its address is not a number', async () => {
@@ -598,9 +598,9 @@ describe('a page whose read fails', () => {
       </QueryClientProvider>,
     )
 
-    expect(await screen.findByText('This page does not exist')).toBeTruthy()
-    expect(screen.getByText('Someone deleted it, or the address has a wrong id.')).toBeTruthy()
-    expect(screen.queryByText(/could not render/)).toBeNull()
+    expect(await screen.findByText('This page is not here')).toBeTruthy()
+    expect(screen.getByText('It may have been removed, or you may not have access to it.')).toBeTruthy()
+    expect(screen.queryByText(/did not load/)).toBeNull()
     expect(screen.queryByText(/VALIDATION_ERROR/)).toBeNull()
   })
 })
@@ -899,8 +899,8 @@ describe('a page snapshot the renderer cannot walk', () => {
     renderAt('/field_notes', 'notes', broken as unknown as PageSnapshot)
 
     await waitFor(() =>
-      expect(screen.getByText('Field Notes could not render this page')).toBeTruthy(),
+      expect(screen.getByText('This page did not load')).toBeTruthy(),
     )
-    expect(screen.getByText('the page snapshot was not renderable')).toBeTruthy()
+    expect(screen.getByText('Druks could not read it. Try again.')).toBeTruthy()
   })
 })

@@ -4,6 +4,8 @@ title: "Names and reserved words"
 
 Give each YAML manifest a `name` that is unique across the installation. Druks looks up the YAML `name`, regardless of the filename. Workflow, Step and Watcher names use at least two lowercase words separated by hyphens. Within a file, use lowercase identifiers such as `compare_peer` for steps, fields, inputs and outputs. A step name identifies its checkpoint.
 
+Use `label` to choose the exact wording where a manifest allows it. Otherwise Druks splits names at underscores, hyphens and transitions from lowercase to uppercase. For example, `crm_url` becomes **CRM URL**. A time field such as `follow_up_at` reads **Follow up time**, and the boolean `is_hot` reads **Hot**. A group prefix such as `s01_` stays out of the displayed name.
+
 | Object | Reserved names and limits |
 | --- | --- |
 | App | `workflows`, `transcripts` and installed app names |

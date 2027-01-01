@@ -24,11 +24,11 @@ import { useFormatters } from '../lib/preferences'
 import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { isActiveRun, workState } from '../lib/states'
 import { useRawLocation } from '../lib/useRawLocation'
-import { LOOKS } from '../lib/workflows'
+import { LOOKS, withoutGroup } from '../lib/workflows'
 import { RunResults } from '../pages/RunPage'
 import { AppSurface } from './AppSurface'
 import { Blocks, EmptyPanel } from './Blocks'
-import { Controls, SubjectStatus, WorkflowLine } from './DataBlocks'
+import { Controls, PlainText, SubjectStatus, TitleText, WorkflowLine } from './DataBlocks'
 import { Fields } from './Fields'
 import { formsNeedFreshValues, listForms } from './fieldValues'
 import { StopReason } from './GateControls'
@@ -215,6 +215,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const [extraActionsElement, setExtraActionsElement] = useState<HTMLDivElement | null>(null)
   const roster = useQuery({ queryKey: ['apps'], queryFn: api.listApps, staleTime: 60_000 })
   const installed = roster.data?.find((entry) => entry.name === app)
+  const label = appLabel(installed?.hasAppFile ? withoutGroup(app) : app)
   const pages = installed?.pages ?? []
   const operations = installed?.operations ?? []
   const path = location.slice(`/${app}`.length)
@@ -278,7 +279,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       <Page inset className="dui-page">
         {!!pages.length && <PageChrome {...chrome} />}
         <div aria-busy="true">
-          <span className="dim">loading {appLabel(app)}</span>
+          <span className="dim">Loading {label}</span>
           <div className="dui-skeleton-row" aria-hidden="true"><span /><span /><span /></div>
         </div>
       </Page>
@@ -286,14 +287,14 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
   if (snapshot.isError || !snapshot.data) {
     if (isNotFound(snapshot.error)) {
-      // A 404 says what Druks did not find. A 422 names the parameter for a developer.
-      const said = snapshot.error.detail
-      const reason = typeof said === 'string' ? said : 'Someone deleted it, or the address has a wrong id.'
-      return appError(app, reason, () => snapshot.retry(), 'missing')
+      const detail = snapshot.error.detail
+      const title = typeof detail === 'string' && detail.startsWith('This ') ? detail : 'This page is not here'
+      return appError(title, 'It may have been removed, or you may not have access to it.', () => snapshot.retry(), 'missing')
     }
-    const detail = snapshot.error instanceof Error ? snapshot.error.message : ''
-    const locked = snapshot.error instanceof ApiError && snapshot.error.status === 403
-    return appError(app, detail, () => snapshot.retry(), locked ? 'locked' : 'failed')
+    if (snapshot.error instanceof ApiError && snapshot.error.status === 403) {
+      return appError('You cannot see this', `Ask an admin to add you to a team that uses ${label}.`, () => snapshot.retry(), 'locked')
+    }
+    return appError('This page did not load', 'Druks could not read it. Try again.', () => snapshot.retry())
   }
 
   let editHref
@@ -398,7 +399,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     <AppSurface
       key={path}
       fallback={(clear) =>
-        appError(app, 'the page snapshot was not renderable', () => {
+        appError('This page did not load', 'Druks could not read it. Try again.', () => {
           clear()
           snapshot.retry()
         })
@@ -418,7 +419,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
         value={{
           app, pages, operations, target, formActionsElement, extraActionsElement, editHref, cancelHref, question,
           previews: snapshot.data.previews, icon: installed?.icon,
-          isOnPage: true,
+          isOnPage: true, manifest: installed?.hasAppFile, readValues: snapshot.data.readValues,
+          listPlural: snapshot.data.listPlural,
         }}
       >
         <Page
@@ -468,7 +470,7 @@ export function AppPagesProvider({ app, path, children }: { app?: string | null;
   const installed = roster.data?.find((entry) => entry.name === app)
   return (
     <PagesContext.Provider
-      value={{ app: app ?? '', icon: installed?.icon, pages: installed?.pages ?? [], operations: installed?.operations ?? [], path }}
+      value={{ app: app ?? '', icon: installed?.icon, manifest: installed?.hasAppFile, pages: installed?.pages ?? [], operations: installed?.operations ?? [], path }}
     >
       {children}
     </PagesContext.Provider>
@@ -541,8 +543,12 @@ function PageChrome({
 }) {
   // The title is the app's to compute, so it is held rather than
   // guessed: a page label would show the wrong words first.
-  const { title = '…', description, descriptionLink, controls, status, parents, tabCounts } = snapshot ?? {}
-  const { editHref, cancelHref } = useContext(PagesContext)
+  const { title: original = '…', editTitle, description: line, descriptionLink, controls, status, parents, tabCounts } = snapshot ?? {}
+  const { editHref, cancelHref, manifest } = useContext(PagesContext)
+  const editing = manifest && cancelHref
+  const name = editing && editTitle || original
+  const title = editing ? `Edit ${name}` : name
+  const description = editing && editTitle ? original : line
   const long = title.length > 80 || /\S{29}/u.test(title)
   function tabLabel(tab: PageEntry) {
     const count = tabCounts?.[tab.name]
@@ -571,12 +577,12 @@ function PageChrome({
       <div className="dui-page-head">
         <div className="dui-page-head-copy">
           <div className="dui-title-row">
-            <h1 className="dui-title" data-long={long || undefined} data-loading={!snapshot || undefined}>{title}</h1>
+            <h1 className="dui-title" data-long={long || undefined} data-loading={!snapshot || undefined}>{editing && 'Edit '}{manifest ? <TitleText text={name} /> : name}</h1>
             {status && <SubjectStatus value={status} isInHeader />}
           </div>
           {description && (
             <p className="dui-description">
-              {descriptionLink ? <LinkControl link={descriptionLink} label={description} /> : description}
+              {descriptionLink && !(editing && editTitle) ? <LinkControl link={descriptionLink} label={description} /> : manifest ? <PlainText text={description} /> : description}
             </p>
           )}
           <WorkflowLine status={status?.status} />
@@ -666,7 +672,7 @@ function isNotFound(error: unknown): error is ApiError {
 }
 
 function appError(
-  app: string,
+  title: string,
   detail: string,
   retry: () => void,
   kind: 'missing' | 'locked' | 'failed' = 'failed',
@@ -675,12 +681,12 @@ function appError(
   return (
     <Page inset className="dui-page">
       <EmptyPanel
-        title={kind === 'missing' ? 'This page does not exist' : `${appLabel(app)} could not render this page`}
+        title={title}
         mark={<Icon size={28} />}
         failed={kind === 'failed'}
         description={detail}
       >
-        <Button variant="primary" onClick={retry}>try again</Button>
+        <Button variant="primary" onClick={retry}>Try again</Button>
       </EmptyPanel>
     </Page>
   )

@@ -136,6 +136,38 @@ export function calendarDaysSince(date: Date, timeZone: string, now = new Date()
   return (Date.UTC(today.year, today.month - 1, today.day) - Date.UTC(day.year, day.month - 1, day.day)) / 86_400_000
 }
 
+/** Relative days are local calendar dates, even across a clock change. */
+export function pageTime(iso: string, timeZone: string, inline = false): string {
+  const date = new Date(iso)
+  const now = new Date()
+  const day = zonedParts(date, timeZone)
+  const weekday = _formatter('en-GB', { timeZone, weekday: 'short' }).format(date)
+  const year = day.year === zonedParts(now, timeZone).year ? '' : ` ${day.year}`
+  const relative = ['Tomorrow', 'Today', 'Yesterday'][calendarDaysSince(date, timeZone, now) + 1]
+  const label = relative
+    ? inline ? relative.toLowerCase() : relative
+    : `${weekday} ${day.day} ${_MONTHS[day.month - 1]}${year}`
+  const clock = clockTime(iso, timeZone)
+  return clock === '00:00' ? label : `${label}, ${clock}`
+}
+
+export function pageNumber(value: number, decimals = !Number.isInteger(value)): string {
+  const digits = decimals ? 2 : 0
+  return value.toLocaleString('en-US', {
+    minimumFractionDigits: digits, maximumFractionDigits: digits,
+  }).replace('-', '−')
+}
+
+export function pageDuration(seconds: number): string {
+  if (seconds < 1) return ''
+  if (seconds < 60) return `${Math.floor(seconds)} ${seconds < 2 ? 'second' : 'seconds'}`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} min`
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+  const days = Math.floor(minutes / 1440)
+  return `${days} ${days === 1 ? 'day' : 'days'}`
+}
+
 export function initials(name: string): string {
   return name.trim().split(/\s+/).slice(0, 2).map((word) => Array.from(word)[0]).join('').toLocaleUpperCase()
 }

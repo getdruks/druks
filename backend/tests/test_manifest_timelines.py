@@ -91,7 +91,7 @@ async def test_a_note_without_a_time_has_no_entry(manifests, declared_services, 
         page = (await client.get("/api/note_times/pages/lead_note")).json()
 
     [empty] = page["blocks"][0]["blocks"]
-    assert (empty["block"], empty["title"]) == ("empty_state", "No LeadNote yet.")
+    assert (empty["block"], empty["title"]) == ("empty_state", "No lead notes yet")
 
 
 async def test_the_notes_tab_shows_only_the_notes_of_its_lead(
@@ -123,7 +123,7 @@ async def test_a_list_shows_its_last_100_notes_and_a_tab_shows_each_note(
     codes = [str(number) for number in range(101)]
     for number, code in enumerate(codes):
         written_at = WRITTEN_AT + timedelta(minutes=number)
-        values = {"_lead_id": lead, "code": code, "written_at": written_at}
+        values = {"_lead_id": lead, "code": code, "text": code, "written_at": written_at}
         await add_row(druks_db, records.LeadNote, values)
 
     async with asgi_client(mount_app_files()) as client:

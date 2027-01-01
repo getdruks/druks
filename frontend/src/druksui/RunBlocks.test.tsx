@@ -244,7 +244,7 @@ describe('Files', () => {
 
     expect(screen.getByText('sweep.csv').getAttribute('href')).toBe('/api/files/a')
     expect(screen.getByText('text/csv')).toBeTruthy()
-    expect(screen.getByText('4.1 kB')).toBeTruthy()
+    expect(screen.getByText('4 KB')).toBeTruthy()
   })
 
   it('previews an image file', () => {

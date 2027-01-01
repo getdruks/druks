@@ -10,14 +10,15 @@ import { Page } from '../components/Page'
 import { queryGate } from '../components/QueryGate'
 import { RunTranscript } from '../components/RunTranscript'
 import { StatusGlyph } from '../components/StatusGlyph'
-import { relTimeFromIso } from '../lib/format'
-import { isActiveRun } from '../lib/states'
+import { useFormatters } from '../lib/preferences'
+import { pageNumber, pageTime } from '../lib/format'
+import { finishedWord, isActiveRun, questionWord } from '../lib/states'
 import { LOOKS, STEP_LOOKS, workflowLabel } from '../lib/workflows'
 import { RunBlock } from '../components/RunBlock'
 import '../workflows.css'
 
 // A run opens on its work item's page when its app has one; any other run renders here.
-export function RunPage({ id }: { id: string }) {
+export function RunPage({ id, username }: { id: string; username: string }) {
   const [, navigate] = useLocation()
   const query = useQuery({
     queryKey: ['run', id],
@@ -37,22 +38,28 @@ export function RunPage({ id }: { id: string }) {
   if (query.error instanceof ApiError && query.error.status === 404)
     return (
       <Page inset>
-        <p role="alert">This run does not exist or is no longer available.</p>
+        <p role="alert">This work is not here. It may have been removed.</p>
       </Page>
     )
-  const gate = queryGate(query, { loadingMsg: 'loading run', errorMsg: `could not load run ${id}` })
-  if (gate || subjectPath) return <Page inset>{gate}</Page>
+  const gate = queryGate(query, { loadingMsg: 'Loading', errorMsg: 'This page did not load', errorSub: 'Druks could not read it. Try again.' })
+  if (gate || subjectPath || !data) return <Page inset>{gate}</Page>
+  const { state, inputRequest } = data.run
+  const approver = inputRequest?.approver
+  const status = state === 'parked'
+    ? questionWord(Boolean(inputRequest?.approves), approver !== username ? approver : null)
+    : state === 'finished' ? finishedWord(data.approved) : LOOKS[state][2]
   return (
     <Page inset className="ins page-subject">
       <RunBlock
-        run={data!.run}
+        run={data.run}
+        pageStatus={status}
         newest
         selected={false}
-        failureBelow={data!.steps.some((step) => step.error)}
-        callBelow={data!.steps.some((step) => step.agentCalls.includes(data!.run.agentCalls.at(-1)?.id ?? ''))}
+        failureBelow={data.steps.some((step) => step.error)}
+        callBelow={data.steps.some((step) => step.agentCalls.includes(data.run.agentCalls.at(-1)?.id ?? ''))}
         onRetried={(runId) => navigate(`/runs/${runId}`)}
       />
-      <RunResults detail={data!} />
+      <RunResults detail={data} />
     </Page>
   )
 }
@@ -62,8 +69,8 @@ export function RunResults({ detail }: { detail: RunDetail }) {
   return (
     <>
       {detail.steps.length > 0 && (
-        <section className="review-artifact" aria-label="Steps">
-          <div className="review-artifact-title">Steps</div>
+        <section className="review-artifact" aria-label="Progress">
+          <div className="review-artifact-title">Progress</div>
           <ol className="run-steps">
             {detail.steps.map((step) => <Step key={step.name} step={step} detail={detail} />)}
           </ol>
@@ -82,10 +89,15 @@ export function RunResults({ detail }: { detail: RunDetail }) {
 
 /** The words of a value. A list of long texts, such as the answers of the runs that a step
  * started, keeps each text apart. */
-function wordsOf(value: unknown): string {
+function wordsOf(value: unknown, timezone: string): string {
+  if (value == null || value === '') return 'Not set'
+  if (typeof value === 'number') return pageNumber(value)
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No'
+  if (typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d/u.test(value) && !Number.isNaN(Date.parse(value))) return pageTime(value, timezone)
   if (typeof value === 'string') return value
-  if (!Array.isArray(value)) return JSON.stringify(value)
-  const items = value.map(wordsOf)
+  if (!Array.isArray(value)) return Object.entries(value).map(([name, item]) =>
+    `${workflowLabel(name)}: ${wordsOf(item, timezone)}`).join('\n')
+  const items = value.map((item) => wordsOf(item, timezone))
   return items.join(items.some((item) => item.includes('\n')) ? '\n\n---\n\n' : ', ')
 }
 
@@ -94,6 +106,7 @@ function wordsOf(value: unknown): string {
  * steps, so it does not show here. A try that gave another text shows it. Each other text
  * of more than one line opens under its label. */
 function Step({ step, detail }: { step: RunStep; detail: RunDetail }) {
+  const { timezone } = useFormatters()
   const [look, Icon, word] = STEP_LOOKS[step.state]
   // A step that repeats gave its values once for each try.
   const answers = step.tries.length > 1 ? step.tries : [step.gave]
@@ -101,7 +114,7 @@ function Step({ step, detail }: { step: RunStep; detail: RunDetail }) {
     Object.entries(answer)
       .filter(([name, value]) => value != null && value !== detail.texts[name])
       .map(([name, value]): [string, string] =>
-        [`${answers.length > 1 ? `Try ${index + 1}: ` : ''}${workflowLabel(name)}`, wordsOf(value)]))
+        [`${answers.length > 1 ? `Try ${index + 1}: ` : ''}${workflowLabel(name)}`, wordsOf(value, timezone)]))
   const lines = values.filter(([, line]) => !line.includes('\n'))
   const texts = values.filter(([, text]) => text.includes('\n'))
   const calls = detail.run.agentCalls.filter((call) => step.agentCalls.includes(call.id))
@@ -122,7 +135,7 @@ function Step({ step, detail }: { step: RunStep; detail: RunDetail }) {
         {step.runs.length > 0 && (
           <ul>
             {step.runs.map((started, index) => {
-              const name = started.item == null ? 'Run' : wordsOf(started.item)
+              const name = started.item == null ? 'Open' : wordsOf(started.item, timezone)
               return (
                 <li key={started.run ?? index}>
                   {started.state && <StatusGlyph state={started.state} />}
@@ -141,6 +154,7 @@ function Step({ step, detail }: { step: RunStep; detail: RunDetail }) {
 }
 
 function StepCall({ call }: { call: AgentCallSummary }) {
+  const { timezone } = useFormatters()
   const [open, setOpen] = useState(false)
   return (
     <>
@@ -150,7 +164,7 @@ function StepCall({ call }: { call: AgentCallSummary }) {
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        {open ? '▾' : '▸'} transcript <span className="dim">{relTimeFromIso(call.startedAt)}</span>
+        {open ? '▾' : '▸'} transcript <span className="dim">{pageTime(call.startedAt, timezone, true)}</span>
       </button>
       {open && (
         <RunTranscript basePath={subjectApi.transcriptBase(call.id)} isLive={call.status === 'running'} />

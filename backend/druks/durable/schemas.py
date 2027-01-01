@@ -179,6 +179,10 @@ class SubjectStatus(Schema):
     # A parked run's gate identity. The app's UI maps it to its own words. The
     # ask's content rides the timeline's ``input_request``.
     gate: str | None = None
+    is_approval: bool = Field(False, exclude_if=lambda value: not value)
+    waiting_for: str | None = Field(None, exclude_if=lambda value: not value)
+    # ast-grep-ignore: rule-2 -- False reports a rejection. None means no answer.
+    approved: bool | None = Field(None, exclude_if=lambda value: value is None)
     # The status run's message: a crash's error, or the reason the operator typed
     # at cancel. It is a message, not a state. Read ``state`` to tell failed from
     # cancelled. ``reason`` is its machine-readable classification

@@ -3561,7 +3561,7 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
         waiting = await session.get(Run, second.json()["id"])
         await research.cancel(await session.get(research.subject, peer_id))
     assert (first.status_code, second.status_code) == (202, 202)
-    assert first_start["message"] == "**Research peer** started for getdruks/start."
+    assert first_start["message"] == "“Research peer” started for “getdruks/start”."
     assert waiting.state == RunState.SCHEDULED
     assert joined.json() == second.json()
     assert run.account_id == caller.id
@@ -3569,8 +3569,8 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
     _, card = columns["blocks"][0]["blocks"]
     assert card["title"] == "What happened"
     assert [line["text"] for line in card["blocks"][0]["lines"]] == [
-        "caller@example.com started Research peer.",
-        "caller@example.com started Research peer.",
+        "caller@example.com started “Research peer”.",
+        "caller@example.com started “Research peer”.",
     ]
     # ``stars`` and ``repo`` are named like fields: the start requires neither, and the
     # field holds the value, not the default.
@@ -3658,7 +3658,7 @@ async def test_a_start_of_a_workflow_file_runs_once_as_the_caller_with_no_record
             )
         ).all()
     assert started.status_code == 202
-    assert result["message"] == "**Count open peers** started."
+    assert result["message"] == "“Count open peers” started."
     assert refused.status_code == 422
     assert [(run.id, run.account_id, run.subject_key) for run in runs] == [
         (result["id"], caller.id, None)
@@ -8649,7 +8649,7 @@ async def test_a_start_cannot_use_an_approval_for_another_cover(runtime, box):
         )
 
     assert refused.status_code == 422
-    assert "'approval'" in refused.json()["detail"]
+    assert refused.json()["detail"] == "“Publish post” needs the approval of the placement."
 
 
 async def test_another_cover_with_the_same_name_empties_the_approval_and_starts_its_listeners(
@@ -8671,7 +8671,7 @@ async def test_another_cover_with_the_same_name_empties_the_approval_and_starts_
     await wait_for_the_end(runtime.engine, started["run"])
     assert not list_stdins(box, "check_post")[-1]["record"]["approval"]
     assert refused.status_code == 422
-    assert "'approval'" in refused.json()["detail"]
+    assert refused.json()["detail"] == "“Publish post” needs the approval of the placement."
 
 
 async def test_an_edit_while_the_run_waits_leaves_the_approval_empty(runtime, box):
@@ -8723,15 +8723,15 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
         row = (await client.get(path, params={"key": post.key})).json()["rows"][0]
         assert row["fields"]["approval"] == approval
         approved_at = datetime.fromisoformat(approval["at"])
-        assert await cell() == ui.TextValue(
-            approval["by"], description=f"{approved_at:%a %-d %b, %H:%M}"
-        )
+        name = approval["by"].partition("@")[0]
+        time = pages.get_time_text(approved_at, UTC, inline=True)
+        assert await cell() == ui.TextValue(f"{name}, {time}")
 
         await client.patch(f"{path}/{post.id}/edit", json={"body": "Changed"})
 
         row = (await client.get(path, params={"key": post.key})).json()["rows"][0]
         assert not row["fields"]["approval"]
-        assert await cell() == ui.TextValue("")
+        assert await cell() == ui.TextValue("Not yet")
 
 
 async def test_stop_writes_no_approval(runtime, box):
