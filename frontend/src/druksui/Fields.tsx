@@ -1,4 +1,4 @@
-import { CircleAlert, File as FileIcon } from 'lucide-react'
+import { CalendarDays, CircleAlert, File as FileIcon, X } from 'lucide-react'
 import { useContext, useId, useRef, useState, type ReactNode } from 'react'
 
 import type { Block, Cell, Fact, Field, FileSummary, Option, RowsField } from '../api/types'
@@ -16,7 +16,7 @@ import { isOutbound, PagesContext } from './pages'
 import { PreviewCard } from './PreviewTabs'
 import { FileLink, Files, fileSize, Image, Video } from './RunBlocks'
 
-type FieldLayout = Extract<Block, { block: 'form' }>['layout'] | 'add'
+type FieldLayout = Extract<Block, { block: 'form' }>['layout'] | 'add' | 'start'
 
 /** An add form shows one card in field order. A row gives each long text and each
  * upload its own card. The other fields share a card. Facts always show as text. */
@@ -347,6 +347,7 @@ function Input({
       if (field.isMarkdown && layout !== 'inplace' && layout !== 'add') {
         return (
           <MarkdownEditor
+            toolbar={layout === 'start'}
             key={resets}
             field={field}
             id={id}
@@ -388,6 +389,14 @@ function Input({
       )
     }
     case 'date_time':
+      if (layout === 'start') {
+        return <div className="wf-date">
+          <input {...shared} className="dui-input" type="text" placeholder="Choose a date and time"
+            title="Day month year, 24-hour time" value={String(value ?? '')}
+            onChange={event => onChange(field.name, event.target.value)} />
+          <CalendarDays size={18} aria-hidden />
+        </div>
+      }
       return (
         <input
           {...shared}
@@ -416,6 +425,8 @@ function Input({
         />
       )
     case 'select': {
+      if (layout === 'start' && field.options.length > 10)
+        return <SearchSelect field={field} id={id} value={String(value ?? '')} onChange={onChange} describedBy={describedBy} />
       // Options that share a group, one after another, go in one <optgroup>.
       const groups: { group: string; options: Option[] }[] = []
       for (const option of field.options) {
@@ -430,7 +441,7 @@ function Input({
           value={String(value ?? '')}
           onChange={(event) => onChange(field.name, event.target.value)}
         >
-          {field.options.every((option) => option.value !== value) ? (
+          {(layout === 'start' && !field.isRequired) || field.options.every((option) => option.value !== value) ? (
             <option value="">{value && !field.isRequired ? 'None' : 'Choose one'}</option>
           ) : null}
           {groups.map((entry) =>
@@ -460,6 +471,7 @@ function Input({
           field={field}
           id={id}
           chosen={Array.isArray(value) ? (value as string[]) : []}
+          chips={layout === 'start' && field.options.length > 12}
           onChange={onChange}
           group={group}
         />
@@ -630,6 +642,39 @@ function Input({
   }
 }
 
+function SearchSelect({ field, id, value, onChange, describedBy }: {
+  field: Extract<Field, { field: 'select' }>; id: string; value: string; describedBy?: string
+  onChange: (name: string, value: unknown) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const button = useRef<HTMLButtonElement>(null)
+  const shown = field.options.filter(option => option.label.toLowerCase().includes(query.trim().toLowerCase()))
+  function close() {
+    setOpen(false)
+    setQuery('')
+    button.current?.focus()
+  }
+  return <div className="dui-choices-search">
+    <button className="druks-button" type="button" ref={button} id={id} aria-expanded={open} aria-describedby={describedBy}
+      onClick={() => open ? close() : setOpen(true)}>{field.options.find(one => one.value === value)?.label || 'Choose one'}</button>
+    {open && <>
+      <input type="search" autoFocus aria-label={'Search ' + field.label} className="dui-input" value={query}
+        onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+          if (event.key === 'Enter') event.preventDefault()
+          if (event.key === 'Escape') { event.preventDefault(); close() }
+        }} />
+      <div className="dui-choices dui-choices-list">
+        {value && !field.isRequired && <button className="druks-action-link" type="button"
+          onClick={() => { onChange(field.name, ''); close() }}>None</button>}
+        {shown.map(option => <button key={option.value} type="button" className="druks-action-link" aria-pressed={option.value === value}
+          onClick={() => { onChange(field.name, option.value); close() }}>{option.label}</button>)}
+        {!shown.length && <span className="dui-choices-none">No match.</span>}
+      </div>
+    </>}
+  </div>
+}
+
 /** The checkboxes of a multi-select. A searchable one hides, in the browser, each
  * option whose label does not hold the search. A hidden option keeps its check,
  * and the form still sends it. */
@@ -637,9 +682,11 @@ function MultiSelect({
   field,
   id,
   chosen,
+  chips,
   onChange,
   group,
 }: {
+  chips?: boolean
   field: Extract<Field, { field: 'multi_select' }>
   id: string
   chosen: string[]
@@ -651,7 +698,7 @@ function MultiSelect({
   const shown = field.options.filter((option) => option.label.toLowerCase().includes(needle))
   const choices = (
     <div
-      className={field.isSearchable ? 'dui-choices dui-choices-list' : 'dui-choices'}
+      className={chips || field.isSearchable ? 'dui-choices dui-choices-list' : 'dui-choices'}
       role="group"
       {...group}
     >
@@ -675,8 +722,8 @@ function MultiSelect({
       {needle && shown.length === 0 ? <span className="dui-choices-none">No match.</span> : null}
     </div>
   )
-  if (!field.isSearchable) return choices
-  return (
+  if (!chips && !field.isSearchable) return choices
+  const picker = (
     <div className="dui-choices-search">
       <input
         className="dui-input"
@@ -694,6 +741,16 @@ function MultiSelect({
       {choices}
     </div>
   )
+  if (!chips) return picker
+  return <div className="wf-chips">
+    {chosen.map(value => {
+      const label = field.options.find(one => one.value === value)?.label ?? value
+      return <span key={value} className="dui-chip">{label}
+        <button type="button" aria-label={'Remove ' + label} onClick={() => onChange(field.name, chosen.filter(one => one !== value))}><X size={14} aria-hidden /></button>
+      </span>
+    })}
+    <details><summary>Choose from {field.options.length}</summary>{picker}</details>
+  </div>
 }
 
 /** A text area with one value on each line. It keeps the text that the operator types,

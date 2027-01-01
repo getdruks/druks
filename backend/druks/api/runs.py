@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
+from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from druks.accounts.context import current_account_id, current_conversation_id
@@ -26,11 +27,11 @@ from druks.api.schemas import (
 )
 from druks.chat.models import Conversation
 from druks.durable.enums import RunState
-from druks.durable.models import Artifact, Run
+from druks.durable.models import AgentCall, Artifact, Run
 from druks.durable.reads import get_run_response
 from druks.events.feed import FeedItem
 from druks.events.models import Event
-from druks.manifests.workflow_pages import list_steps, list_texts
+from druks.manifests import workflow_pages
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
 from druks.sandbox.models import IssuedSandboxSecret
@@ -54,11 +55,28 @@ async def get_run(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
     workflow = run.workflow
     # Only the workflow of a manifest file names its steps and the types of their answers.
+    details = {}
     texts, steps = {}, []
     if workflow and workflow.manifest:
-        texts = await list_texts(workflow, run.id)
-        steps = await list_steps(session, workflow, run, account)
+        details = await workflow_pages.get_run_context(session, workflow, run, account)
+        texts = await workflow_pages.list_texts(workflow, run.id)
+        steps = await workflow_pages.list_steps(session, workflow, run, account)
+    retried = None
+    if run.state == RunState.FAILED:
+        retried = await session.scalar(
+            select(Run.id)
+            .where(Run.retry_from == run.id, Run.is_visible_to(account))
+            .order_by(Run.created_at.desc())
+            .limit(1)
+        )
     return RunDetailResponse(
+        **details,
+        cost=(await AgentCall.list_costs(session, [run.id])).get(run.id),
+        can_retry=not retried and run.id in await Run.list_retryable_ids(session, [run], account),
+        retried=retried,
+        started_by=run.started_by,
+        phase=run.live_phase,
+        phase_ends_at=run.live_phase_ends_at,
         subject=await run.get_subject(),
         run=await get_run_response(run),
         approved=(await Run.approval_answers(session, [run])).get(run.id),

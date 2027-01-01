@@ -288,13 +288,13 @@ describe('a row header', () => {
 
   it.each([
     ['failed', 'The file is missing.', 'The file is missing.'],
-    ['failed', null, 'Something went wrong.'],
+    ['failed', null, 'Druks did not record a reason.'],
     ['cancelled', 'Wrong file.', 'Wrong file.'],
     ['cancelled', null, null],
   ] as const)('explains %s with reason %s when the person cannot retry', async (state, failure, reason) => {
     renderPage(overview({ state, failure }))
 
-    const title = await screen.findByRole('heading', { name: state === 'failed' ? 'Make roadmap failed' : '“Make roadmap” was stopped' })
+    const title = await screen.findByRole('heading', { name: state === 'failed' ? 'Make roadmap failed' : 'Stopped' })
     const card = within(title.closest('section')!)
     if (reason) expect(card.getByText(reason)).toBeTruthy()
     else expect(title.closest('section')!.querySelector('p')).toBeNull()
@@ -364,26 +364,32 @@ describe('a row header', () => {
       return title.closest('section')!
     }
 
-    it('cancels that run while another workflow waits, and shows why it stopped', async () => {
+    async function workingBox() {
+      const words = await screen.findByText('“Summarize” is working. This page updates by itself.')
+      return words.closest('section')!
+    }
+
+    it('stops that run while another workflow waits, and shows why it stopped', async () => {
       getRun.mockResolvedValue(runDetail({ state: 'running' }))
       vi.mocked(api.getGate).mockResolvedValue(question)
       renderPage(overview(waiting), '?run=selected')
-      const card = within(await selectedCard())
-      expect(card.getByText('Running')).toBeTruthy()
-      expect(screen.getAllByRole('button', { name: 'cancel run' })).toHaveLength(1)
+      const box = within(await workingBox())
+      expect(screen.getAllByRole('button', { name: 'Stop the work' })).toHaveLength(1)
 
-      fireEvent.click(card.getByRole('button', { name: 'cancel run' }))
-      fireEvent.change(card.getByRole('textbox', { name: 'Reason for cancellation' }), { target: { value: 'Wrong file.' } })
+      fireEvent.click(box.getByRole('button', { name: 'Stop the work' }))
+      const dialog = within(screen.getByRole('dialog', { name: 'Stop “Summarize”?' }))
+      fireEvent.change(dialog.getByRole('textbox', { name: 'Reason optional' }), { target: { value: 'Wrong file.' } })
       vi.mocked(api.cancelRun).mockResolvedValue({ run: 'selected', result: 'cancelled' })
       getRun.mockResolvedValue(runDetail({ state: 'cancelled', failure: 'Wrong file.' }))
-      fireEvent.click(card.getByRole('button', { name: 'confirm cancel' }))
+      fireEvent.click(dialog.getByRole('button', { name: 'Stop the work' }))
 
-      expect(await card.findByText('Cancelled', {}, { timeout: 4000 })).toBeTruthy()
+      const card = within((await screen.findByRole('heading', { name: /^Stopped / })).closest('section')!)
       expect(api.cancelRun).toHaveBeenCalledWith('selected', 'Wrong file.')
       expect(card.getByText('Wrong file.')).toBeTruthy()
       expect(card.queryByRole('button')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Stop the work' })).toBeNull()
       expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
-    }, 10_000)
+    })
 
     it('starts the failed run again beside the question of another workflow, and names the new run', async () => {
       getRun.mockImplementation(async (id) => runDetail(
@@ -392,8 +398,8 @@ describe('a row header', () => {
       vi.mocked(api.getGate).mockResolvedValue(question)
       vi.mocked(api.retryRun).mockResolvedValue({ run: 'next', message: '**Summarize** started again.' })
       renderPage(overview(waiting), '?run=selected')
-      const card = within(await selectedCard())
-      expect(card.getByText('Failed')).toBeTruthy()
+      const card = within((await screen.findByRole('heading', { name: 'Summarize failed' })).closest('section')!)
+      expect(card.getByText('Sun 20 Dec 2026, 10:05').getAttribute('datetime')).toBe('2026-12-20T10:05:00Z')
       expect(card.getByText('The file is missing.')).toBeTruthy()
       expect(await screen.findByRole('button', { name: 'Approve' })).toBeTruthy()
       expect(api.getGate).toHaveBeenCalledWith('question')
@@ -403,23 +409,24 @@ describe('a row header', () => {
       expect((await screen.findByRole('status')).textContent).toBe('Summarize started again.')
       expect(api.retryRun).toHaveBeenCalledWith('selected')
       expect(window.location.search).toBe('?run=next')
-      expect(await screen.findByText('Running')).toBeTruthy()
+      expect(await workingBox()).toBeTruthy()
+      expect(screen.queryByRole('heading', { name: 'Summarize failed' })).toBeNull()
       expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
     })
 
     it.each([
-      ['cancelled', 'Wrong file.', 'Cancelled', 'Wrong file.'],
-      ['cancelled', null, 'Cancelled', 'Someone cancelled this workflow.'],
-      ['orphaned', null, 'Failed', 'Druks did not record a reason.'],
-    ] as const)('explains a %s run with reason %s and offers no retry', async (state, failure, word, reason) => {
+      ['cancelled', 'Wrong file.', 'Wrong file.'],
+      ['cancelled', null, null],
+      ['orphaned', null, null],
+    ] as const)('explains a %s run with reason %s and offers no retry', async (state, failure, reason) => {
       getRun.mockResolvedValue(runDetail({ state, failure }))
       vi.mocked(api.getGate).mockResolvedValue(question)
       renderPage(overview(waiting), '?run=selected')
 
-      const card = within(await selectedCard())
-      expect(card.getByText(word)).toBeTruthy()
-      expect(card.getByText(reason)).toBeTruthy()
-      expect(card.queryByRole('button')).toBeNull()
+      const section = (await screen.findByRole('heading', { name: 'Stopped Sun 20 Dec 2026, 10:05' })).closest('section')!
+      if (reason) expect(within(section).getByText(reason)).toBeTruthy()
+      else expect(section.querySelector('p')).toBeNull()
+      expect(within(section).queryByRole('button')).toBeNull()
     })
 
     it('puts the new run in the place of the failed run of the row and keeps the rest of the address', async () => {
@@ -479,7 +486,7 @@ describe('a row header', () => {
       getRun.mockResolvedValue(runDetail({ id: 'failed-work', failure: 'The file is missing.' }))
       renderPage(row({ state: 'failed', run: 'failed-work' }), '?run=failed-work')
 
-      const card = within(await selectedCard())
+      const card = within((await screen.findByRole('heading', { name: 'Summarize failed' })).closest('section')!)
       expect(card.getByText('The file is missing.')).toBeTruthy()
       expect(card.queryByRole('button')).toBeNull()
     })
@@ -491,8 +498,10 @@ describe('a row header', () => {
         '?run=failed-work',
       )
 
-      await selectedCard()
+      expect(await screen.findAllByText('The file is missing.')).toHaveLength(1)
+      await waitFor(() => expect(getRun).toHaveBeenCalledWith('failed-work'))
       expect(screen.getAllByText('The file is missing.')).toHaveLength(1)
+      expect(screen.getAllByRole('heading', { name: 'Make roadmap failed' })).toHaveLength(1)
       expect(screen.getAllByRole('button', { name: 'Make roadmap again' })).toHaveLength(1)
       expect(screen.queryByRole('alert')).toBeNull()
     })
@@ -502,7 +511,8 @@ describe('a row header', () => {
       vi.mocked(api.getGate).mockResolvedValue(question)
       renderPage(overview(waiting), '?run=question')
 
-      expect(within(await selectedCard()).getByText('Waits for an answer')).toBeTruthy()
+      const box = (await screen.findByText('“Summarize” waits for an answer.')).closest('section')!
+      expect(within(box).getByRole('button', { name: 'Stop the work' })).toBeTruthy()
       expect(await screen.findAllByRole('button', { name: 'Approve' })).toHaveLength(1)
       expect(screen.queryByRole('alert')).toBeNull()
     })
@@ -518,9 +528,9 @@ describe('a row header', () => {
 
       const section = await selectedCard()
       const card = within(section)
-      expect(card.getByText('Finished', { selector: 'header span' })).toBeTruthy()
-      expect(section.querySelector('header time')?.getAttribute('datetime')).toBe('2026-12-20T10:05:00Z')
-      expect(card.getByRole('region', { name: 'Steps' }).textContent).toContain('Count words FinishedWords12')
+      expect(section.querySelector('.dui-section-head .dim')!.textContent).toBe('Finished Sun 20 Dec 2026, 10:05')
+      expect(section.querySelector('time')?.getAttribute('datetime')).toBe('2026-12-20T10:05:00Z')
+      expect(card.getByRole('region', { name: 'Progress' }).textContent).toContain('Count words')
       expect(card.getByRole('region', { name: 'Daily tip' }).textContent).toContain('Count the words.')
       expect(await card.findByText('A one-pass hash map.')).toBeTruthy()
     })
@@ -530,8 +540,7 @@ describe('a row header', () => {
       renderPage(row(waiting), '?run=selected')
 
       const section = await selectedCard()
-      expect(within(section).getByText('Finished')).toBeTruthy()
-      expect(section.querySelector('time')?.textContent).toMatch(/^ended /)
+      expect(section.querySelector('.dui-section-head .dim')!.textContent).toBe('Finished Sun 20 Dec 2026, 10:05')
       expect(within(section).queryByRole('region')).toBeNull()
     })
 
@@ -547,8 +556,8 @@ describe('a row header', () => {
 
       expect((await screen.findByRole('alert')).textContent).toBe('This run is unavailable.')
       expect(screen.getByText('Saved facts')).toBeTruthy()
-      expect(screen.queryByRole('heading', { name: 'Summarize' })).toBeNull()
-      expect(screen.queryByRole('button', { name: 'cancel run' })).toBeNull()
+      expect(screen.queryByText(/Summarize/)).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Stop the work' })).toBeNull()
     })
 
     it('reads the run again from Try again after a read that got no answer', async () => {
@@ -565,21 +574,22 @@ describe('a row header', () => {
     it('shows only the run that the address names now', async () => {
       getRun.mockImplementation(async (id) => runDetail({ id, label: id === 'first' ? 'Summarize' : 'Translate' }))
       renderPage(row({}), '?run=first')
-      await selectedCard()
+      await screen.findByRole('heading', { name: 'Summarize failed' })
 
       await act(async () => { window.history.pushState(null, '', '?run=second') })
 
-      expect(await screen.findByRole('heading', { name: 'Translate' })).toBeTruthy()
-      expect(screen.queryByRole('heading', { name: 'Summarize' })).toBeNull()
+      expect(await screen.findByRole('heading', { name: 'Translate failed' })).toBeTruthy()
+      expect(screen.queryByRole('heading', { name: 'Summarize failed' })).toBeNull()
     })
   })
 
-  it('cancels the working run of the row with the reason that the person gives', async () => {
+  it('stops the working run of the row with the reason that the person gives', async () => {
     renderPage(row({ run: 'work' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'cancel run' }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Reason for cancellation' }), { target: { value: 'Wrong file.' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop the work' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Stop the work?' }))
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Reason optional' }), { target: { value: 'Wrong file.' } })
     vi.mocked(api.cancelRun).mockResolvedValue({ run: 'work', result: 'cancelled' })
-    fireEvent.click(screen.getByRole('button', { name: 'confirm cancel' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Stop the work' }))
     await waitFor(() => expect(api.cancelRun).toHaveBeenCalledWith('work', 'Wrong file.'))
 
     readPage.mockResolvedValue(overview({ state: 'cancelled', run: 'work', failure: 'Wrong file.' }))

@@ -7000,9 +7000,11 @@ async def test_a_list_puts_the_callers_questions_then_failures_before_the_cutoff
     bo = await Account.get_or_create(druks_db, "bo@example.com")
     for code, person in (("first", ana), ("second", ana), ("third", bo)):
         post = await add_row(druks_db, records.Post, {"code": code, "name": code})
-        await seed_question(
+        question = await seed_question(
             druks_db, "post_priority.publish", await druks_db.get(records.Post, post), person
         )
+        # A tie in the time asked leaves the newest row first.
+        question.input_requested_at = datetime(2026, 1, 1, tzinfo=UTC)
     for code in ("fourth", "fifth"):
         post = await add_row(druks_db, records.Post, {"code": code, "name": code})
         await seed_run(

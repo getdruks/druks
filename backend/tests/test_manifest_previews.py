@@ -1,10 +1,11 @@
 import re
 
 import pytest
+from druks.files import File
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
 from druks.testing import asgi_client
-from test_manifest_apps import APP_FILE, load_records, mount_app_files
+from test_manifest_apps import APP_FILE, add_row, load_records, mount_app_files
 from test_manifest_apps import granted_accounts as granted_accounts
 
 POSTS = """
@@ -53,6 +54,30 @@ async def test_the_add_page_names_the_fields_that_fill_the_drawing_of_each_accou
             "inputs": {"text": ["caption", "body"], "file": ["clip"]},
         },
     ]
+
+
+async def test_the_post_keeps_the_file_of_each_preview_after_the_question_closes(
+    manifests, granted_accounts, druks_db
+):
+    records = await load_records(manifests, druks_db, "reviewed_posts", POSTS)
+    clip = await File.create(
+        name="bags.jpg",
+        content_type="image/jpeg",
+        content=b"photo",
+        app="reviewed_posts",
+        uploaded_by=None,
+    )
+    row = await add_row(
+        druks_db,
+        records.Post,
+        {"code": "spring", "pages": ["101", "102"], "profile": "201", "clip": clip},
+    )
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/reviewed_posts/pages/post/{row}")).raise_for_status().json()
+
+    first, second = page["drawings"]
+    assert first["values"]["clip"] == second["values"]["clip"]
+    assert first["values"]["clip"]["url"] == f"/api/files/{clip.id}"
 
 
 NOTICES = """

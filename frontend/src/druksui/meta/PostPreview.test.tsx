@@ -11,7 +11,7 @@ afterEach(cleanup)
 it('shows a Facebook post without a file', () => {
   render(<FacebookPost account="Studio" values={{ text: 'Hello' }} />)
 
-  expect(screen.getByText('Public')).toBeTruthy()
+  expect(screen.getByText('Facebook · Public')).toBeTruthy()
   expect(screen.getByText('Hello')).toBeTruthy()
   expect(screen.queryByText('No file yet')).toBeNull()
   expect(screen.getByText('Like').closest('[aria-hidden="true"]')).toBeTruthy()

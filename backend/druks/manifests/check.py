@@ -2705,6 +2705,10 @@ class Installation:
                 yield from check_template(
                     step.repeat.until, f"{key}.repeat.until", records, [(record, reads[number + 1])]
                 )
+            if step.message:
+                yield from check_template(
+                    step.message, f"{key}.message", records, [(record, values)]
+                )
             if step.fail:
                 yield from check_template(step.fail, f"{key}.fail", records, [(record, values)])
             if step.announce:

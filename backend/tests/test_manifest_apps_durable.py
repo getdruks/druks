@@ -345,7 +345,9 @@ workflows:
       - {name: brief, type: markdown, optional: true}
       - {name: questions, type: text, many: true, optional: true}
     steps:
-      - {name: clarify, ask: [brief, questions]}
+      - name: clarify
+        ask: [brief, questions]
+        message: "What do you need from {{ record.repo }}?"
       - {name: tell, run: cat}
   - name: price_peer
     record: Peer
@@ -3939,7 +3941,7 @@ async def test_an_ask_step_parks_the_run_with_its_questions_under_its_markdown(r
     run, ask = await wait_for_the_ask(runtime.engine, run_id)
 
     assert run.input_gate == "ask"
-    assert ask["label"] == "Clarify"
+    assert ask["label"] == "What do you need from getdruks/ask?"
     assert ask["context"] == [{"block": "markdown", "text": "# Plans"}]
     assert ask["questions"] == [
         {"id": "0", "prompt": "Which plan?", "options": []},
@@ -3949,6 +3951,7 @@ async def test_an_ask_step_parks_the_run_with_its_questions_under_its_markdown(r
     assert "note" not in ask["reply_fields"]
     async with get_session(runtime.engine) as session:
         message = await get_rendered_ask(session, await session.get(Run, run_id))
+    assert message["body"].startswith("# What do you need from getdruks/ask?")
     # A channel with inputs, such as Slack, shows one text input for each question.
     assert [(field["field"], field["name"]) for field in message["fields"]] == [
         ("text_area", "question:0"),
@@ -4009,7 +4012,7 @@ async def test_activity_shows_the_approval_and_announcements_without_skips_or_wr
     assert [(line["text"], line["mark"]) for line in lines] == [
         ("Sent to the printer.", "app"),
         ("op@example.com approved the memo.", "person"),
-        ("Druks asked for approval.", "app"),
+        ("Approve this memo?", "app"),
         ("Drafted Poster: First.", "app"),
     ]
     assert lines[0]["workflow"] == "Review memo"
@@ -4123,7 +4126,7 @@ async def test_a_failure_leaves_the_three_newest_lines_under_the_failure_card(ru
     assert [line["text"] for line in history["lines"]] == [
         failed.failure,
         "op@example.com approved the memo.",
-        "Druks asked for approval.",
+        "Approve this memo?",
         "Drafted Flyer: First.",
     ]
 
@@ -4271,7 +4274,7 @@ async def test_an_answer_without_approval_names_the_row_as_it_is_now(runtime, bo
     assert answer["message"] == "Answer sent for **New date**."
     assert [line["text"] for line in await list_activity(memo)] == [
         "op@example.com answered.",
-        "Druks asked a question.",
+        "When?",
     ]
 
 
@@ -4283,6 +4286,15 @@ async def test_an_answer_without_a_row_names_the_workflow(runtime, box):
     await wait_for_the_end(runtime.engine, run_id)
 
     assert answer["message"] == "Answer sent for **Review a reply**."
+    api = admin_api()
+    api.include_router(runs_api.router)
+    async with asgi_client(api) as client:
+        detail = (await client.get(f"/api/runs/{run_id}")).json()
+    assert detail["inputs"] == {"reply": "Thanks"}
+    assert detail["canStart"]
+    [rounds] = detail["answers"].values()
+    assert rounds[0]["label"] == "Check the reply"
+    assert rounds[0]["action"] == "continue"
 
 
 async def test_a_covered_text_without_editable_stays_read_only(runtime, box):
@@ -4680,7 +4692,7 @@ async def test_stop_ends_the_run_as_finished_and_the_feed_names_the_person(runti
     ]
     assert [line["text"] for line in await list_activity(peer)] == [
         "op@example.com stopped the work.",
-        "Druks asked a question.",
+        "What do you need from getdruks/stop?",
     ]
 
 
@@ -8514,7 +8526,11 @@ async def test_an_approval_gives_the_shell_the_account_of_the_row_to_draw(
     _, ask = await wait_for_the_ask(runtime.engine, run_id)
     async with session_scope(runtime.engine) as session:
         await service_registry.get(service).disconnect(session)
-        message = await get_rendered_ask(session, await session.get(Run, run_id))
+        run = await session.get(Run, run_id)
+        item = pages.question_item(run, row, None, UTC, short=True)
+        assert item.image.url == cover.url
+        assert item.button == "Review" and not item.question
+        message = await get_rendered_ask(session, run)
     await answer_the_ask(runtime.engine, run_id, "stop", {})
     await wait_for_the_end(runtime.engine, run_id)
 

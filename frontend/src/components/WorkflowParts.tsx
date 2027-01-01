@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import { Bot, CircleDashed, CircleHelp, CircleSlash, Clock, Play, Plug, Puzzle, Terminal, Workflow, Zap } from 'lucide-react'
+import { ArrowRight, Check, Download, Hash, Info, List, Pencil, Trash2, Bot, CircleDashed, CircleHelp, CircleSlash, Clock, Play, Plug, Puzzle, Terminal, Workflow, Zap } from 'lucide-react'
 import { Link } from 'wouter'
 
 import type { RunState, WorkflowEvents, WorkflowManifest, WorkflowRun } from '../api/types'
 import { cronWords } from '../lib/cron'
-import { eventWords, EXAMPLES, isFailed, LOOKS, uncapitalize, workflowEventsQuery, workflowLabel } from '../lib/workflows'
+import { eventWords, EXAMPLES, isFailed, stepLabels, LOOKS, uncapitalize, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 
 /** The icon and the word of the state of a run. ``question`` is the run that waits for the person. */
 export function RunStateLabel({ run, question }: { run?: WorkflowRun; question?: string | null }) {
@@ -62,19 +62,13 @@ export function StartWhen({ manifest, schedule, isPaused, isAdmin }: { manifest:
 }
 
 function stepDescription(step: WorkflowManifest['steps'][number], manifest: WorkflowManifest) {
-  const label = (name: string) => {
-    const words = workflowLabel(name.split('.').at(-1)!)
-    return /^[A-Z][A-Z]/u.test(words) ? words : uncapitalize(words)
-  }
-  const instruction = manifest.instructions?.find((one) => one.name === step.instruction)
-  const outputs = [...step.outputs ?? [], ...instruction?.outputs ?? []]
-  const names = step.ask?.map(label) ?? outputs.map((field) => field.label ? `“${field.label}”` : label(field.name))
-  const labels = new Intl.ListFormat('en-GB').format(names)
+  const labels = stepLabels(step, manifest)
+  if (step.remove) return 'Removes the ' + uncapitalize(workflowLabel(step.remove)) + '.'
   if (step.fail) return 'Can stop here with a message.'
   if (step.uses) {
     const item = Object.keys(step.forEach ?? {})[0]
     const workflow = workflowLabel(step.uses)
-    return item ? `Starts “${workflow}” for each ${label(item)}.` : `Runs “${workflow}”.`
+    return item ? `Starts “${workflow}” for each ${uncapitalize(workflowLabel(item))}.` : `Runs “${workflow}”.`
   }
   if (!labels) return 'Does its part.'
   if (step.ask) return `Asks you ${step.approves ? 'to approve' : 'about'} the ${labels}.`
@@ -88,8 +82,21 @@ function stepDescription(step: WorkflowManifest['steps'][number], manifest: Work
 export function StepList({ manifest, stepFiles, onPage }: { onPage?: boolean; manifest: WorkflowManifest; stepFiles: string[] }) {
   const prompts = Object.fromEntries((manifest.instructions ?? []).map((one) => [one.name, one.prompt ?? '']))
   return (
-    <ol className="wf-steps">
+    <ol className={onPage ? "wf-progress" : "wf-steps"}>
       {manifest.steps.map((step) => {
+        if (onPage) {
+          const Mark = step.ask ? step.approves ? Check : CircleHelp : step.uses ? ArrowRight : step.remove ? Trash2 :
+            step.fail ? Info : step.instruction ? Pencil : step.call ? Download : step.run ? List : step.outputs?.length ? Hash : Info
+          const technical = step.run?.trim().split('\n')[0] || (step.instruction && prompts[step.instruction]) || step.call
+          return <li key={step.name}>
+            <span className="dim"><Mark size={18} aria-hidden /></span>
+            <div>
+              <div className="wf-step-title"><strong>{workflowLabel(step.name)}</strong>{step.ask && <span className="dim">Question</span>}</div>
+              <p>{stepDescription(step, manifest)}</p>
+              {technical && <details><summary>Technical details</summary><pre>{technical}</pre></details>}
+            </div>
+          </li>
+        }
         const [Icon, kind, text] = step.run
           ? [Terminal, 'Script', <code key="run">{step.run.trim().split('\n')[0]}</code>]
           : step.instruction
@@ -101,15 +108,13 @@ export function StepList({ manifest, stepFiles, onPage }: { onPage?: boolean; ma
                 : !step.uses
                   ? [CircleSlash, 'Results', 'Gives the results in the file.']
                   : stepFiles.includes(step.uses)
-                    ? [Puzzle, onPage ? 'Shared' : 'Shared step', `Runs ${workflowLabel(step.uses)}.`]
+                    ? [Puzzle, 'Shared step', `Runs ${workflowLabel(step.uses)}.`]
                     : [Workflow, 'Workflow', `Runs ${workflowLabel(step.uses)}.`]
         return (
           <li key={step.name}>
             <span className="wf-mark" aria-hidden="true"><Icon size={16} /></span>
             <div><strong>{workflowLabel(step.name)}</strong>
-              <p>{onPage ? stepDescription(step, manifest) : text}</p>
-              {onPage && (step.run || step.instruction || step.call) && text &&
-                <details><summary>Technical details</summary><p>{text}</p></details>}
+              <p>{text}</p>
             </div>
             <span className="wf-who">{kind}</span>
           </li>

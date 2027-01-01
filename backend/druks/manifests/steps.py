@@ -619,9 +619,24 @@ def declare_steps(
                     if not (questions or blocks or editable_texts):
                         ended[workflow_step.name] = ui.StatusValue("skipped")
                         break
+                    fields = pages.question_fields(workflow_step, workflow, records, givers, shown)
+                    message = given.get("message") or pages.question_heading(
+                        workflow,
+                        workflow_step,
+                        fields,
+                        questions,
+                        record,
+                        {
+                            name: shown[name]
+                            for name, entry in other_values
+                            if entry.type == "text" and not entry.choices
+                        },
+                    )
                     request = {
                         "presentation": "in_app",
-                        "label": workflow_step.get_label(),
+                        "label": message,
+                        "step": workflow_step.name,
+                        "fields": fields,
                         # The question of an approval reads Approve and Reject.
                         "approves": workflow_step.approves,
                         # Run.get_ask gives the last document of the run to an ask that names none.
@@ -1181,6 +1196,8 @@ def declare_step(
     async def read_asked(self: Workflow, values: dict) -> dict | None:
         given = await read(self, values)
         if given:
+            if workflow_step.message:
+                given["message"] = await pages.get_rendered_text(workflow_step.message, **given)
             # The names of an install can change while the run waits for its answer, so the
             # checkpoint keeps the names that the question shows.
             services = registry.service_registry.list_granted_account_services()

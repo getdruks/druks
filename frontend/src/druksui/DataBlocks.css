@@ -290,26 +290,11 @@
 .dui-work .dui-list > li:has(> .dui-thumbnail) { position: relative; padding-left: 52px; }
 .dui-work li > .dui-thumbnail { position: absolute; left: 0; top: 12px; }
 .dui-work .dui-list:has(.dui-short) { border-top: 0; }
-.dui-work .dui-list > .dui-short {
-  padding: 16px 20px;
-  background: var(--druks-color-status-warning-surface);
-  border: 1px solid var(--druks-color-status-warning-line);
-  border-radius: var(--druks-radius-surface);
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-}
+.dui-work .dui-list > .dui-short { display: block; padding: 0; border: 0; }
 .dui-work .dui-short + li { margin-top: 12px; }
-.dui-work .dui-short > * { grid-area: auto; }
-.dui-work .dui-short .dui-section-title { margin: 0; }
-.dui-short .review-artifact { padding: 0; background: transparent; border: 0; }
 .dui-short .dui-fact-list { display: flex; flex-wrap: wrap; gap: 8px 24px; border: 0; }
 .dui-short .dui-fact { display: block; padding: 0; border: 0; }
-.dui-short .review-text { max-width: var(--dui-measure); }
-.dui-page .dui-short .druks-button.review-btn-stop { color: var(--druks-color-status-danger); }
-.dui-inline-answer { min-width: 0; font-weight: 400; }
-.dui-inline-answer > .ins-needs { border: 0; padding: 0; margin: 0; background: transparent; }
-.dui-inline-answer .review-controls { justify-content: flex-start; }
-.dui-work .dui-inline-answer .review-btn { margin-inline-start: 0; }
+.dui-short .review-long { flex-basis: 100%; }
 .dui-generated .nv-path .dui-app-menu { margin-left: auto; }
 .dui-generated .nv-path .dui-app-menu summary { display: flex; align-items: center; gap: 6px; }
 .dui-generated .dui-table-block th[scope="rowgroup"] .dui-status { margin-right: 6px; }
@@ -363,8 +348,6 @@
   .dui-generated .page-shell-body:has(.dui-question) .dui-column { margin-top: 16px; }
   .dui-generated .page-shell-body:has(.dui-question) .dui-section { margin-top: 20px; }
   .dui-generated .page-shell-body:has(.dui-question) .dui-page-end { order: 3; }
-  .dui-work .dui-list > .dui-short { padding-inline: 16px; }
-  .dui-short .review-controls .druks-button { flex: 1; }
   .dui-work .dui-list > li:not(.dui-short) { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
   .dui-work-copy > :first-child, .dui-work-meta, .dui-work-detail { grid-column: 1; grid-row: auto; }
   .dui-work .dui-links { grid-column: 2; grid-row: 1 / span 2; }

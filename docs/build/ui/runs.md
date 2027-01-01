@@ -10,11 +10,11 @@ ui.GateControls(peer)
 
 The block stays empty until a question, failure or cancellation needs attention. In an App file, the [row page](/build/yaml/rows) shows the question.
 
-The card is for the run that sets the [state](#where-the-work-stands). A link to another run of the same row shows [that run in its own card](/build/yaml/rows#open-a-run).
+The block is for the run that sets the [state](#where-the-work-stands). A link to another run of the same row shows [that run above the other content](/build/yaml/rows#open-a-run).
 
 ## Answer a question
 
-The card shows the options, recommendation, context and artifact. Without options, it shows a text box. A [gate](/build/python/gates) must declare `note` for the note box to appear. In YAML `ask`, **Request changes** opens it.
+The row page and Inbox show the same card. The gate’s label heads the card. The context and artifact appear above the answers. Each question shows its options and recommendation or a text box. A [gate](/build/python/gates) must declare `note` for the note box to appear. In YAML `ask`, **Request changes** opens it.
 
 The dashboard uses the signed-in session for both calls.
 
@@ -25,7 +25,7 @@ In a package app, the region refreshes in place and removes the answered questio
 
 ## Retry a failure
 
-The card shows which workflow stopped, when and why. Missing reasons appear as “Druks did not record a reason.” or “Someone cancelled this workflow.”
+The card shows which workflow stopped, when and why. Open **Technical details** for error codes and logs when available. Cancelled work shows a notice with the time and any reason.
 
 Only failures offer a retry. The viewer needs access to the work and workflow. If a conversation started it, that conversation must still be active.
 

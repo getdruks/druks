@@ -10,7 +10,7 @@
 .ib > div { min-width: 0; overflow: auto; }
 .ib .druks-tabs { display: flex; margin: 0; padding: 0 8px; }
 .ib-n { margin-left: 4px; color: var(--druks-color-text-tertiary); font-weight: 400; }
-.ib .dim { margin: 0; padding: 16px; font-size: 13px; }
+.ib .dim:not(.dui-decision *) { margin: 0; padding: 16px; font-size: 13px; }
 .ib-item {
   display: block;
   width: 100%;
@@ -30,7 +30,6 @@
 .ib-ask.bad { color: var(--druks-color-status-danger); }
 .ib-d { padding: 16px; }
 .ib-d .dui-workflow-failure button { margin-top: 0; }
-.ib-d .dui-workflow-failure .review-controls { margin-top: 16px; }
 .ib-d .wf-card { margin-top: 16px; }
 .ib-d .dui-activity { margin-top: 14px; }
 .ib-d > button { margin-bottom: 12px; }
@@ -46,7 +45,7 @@
 .ib-d .dui-question:has(> footer) .ib-body { white-space: pre-wrap; }
 .ib-d .dui-question > footer + p { margin-top: 12px; }
 .ib-body { margin: 0; font-size: 14px; line-height: 1.55; }
-.ib-d .dui-question:has(.review-changes) > header { display: none; }
+
 .ib-none { display: grid; place-items: center; align-content: center; gap: 8px; padding: 48px 16px; text-align: center; color: var(--druks-color-text-secondary); }
 .ib-none h2 { margin: 8px 0 0; font-size: 18px; font-weight: 600; color: var(--druks-color-text-primary); }
 .ib-none p { margin: 0 0 12px; max-width: 420px; font-size: 14px; line-height: 1.5; }

@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
 from conftest import connect_service
 from dbos import DBOS
 from druks import ui
@@ -10,7 +11,7 @@ from druks.notifications.services import get_rendered_ask
 from druks.sandbox import SandboxSecret
 from druks.sandbox.layout import get_repo_root
 from druks.testing import run_workflow, seed_run
-from druks.workflows import current_workflow
+from druks.workflows import OperatorReply, current_workflow
 from druks_field_notes.app import FieldNotes
 from druks_field_notes.contracts import GistOutput
 from druks_field_notes.models import Note, Repository
@@ -28,8 +29,9 @@ async def test_dispatch_starts_the_workflow_for_the_note(monkeypatch):
     start.assert_awaited_once_with(subject=note)
 
 
+@pytest.mark.parametrize("heading", ["Review", "Does this note describe the fault?"])
 async def test_a_review_shows_its_facts_and_table_on_the_dashboard_and_in_the_approval(
-    druks_db, monkeypatch
+    druks_db, monkeypatch, heading
 ):
     note = await Note.create(body="Fan noise on rack 3.")
     run = await seed_run(druks_db, kind=Summarize.kind, subject=note)
@@ -53,17 +55,26 @@ async def test_a_review_shows_its_facts_and_table_on_the_dashboard_and_in_the_ap
     monkeypatch.setattr(DBOS, "enqueue_workflow_async", mock.AsyncMock())
     monkeypatch.setattr(DBOS, "recv_async", answer)
 
-    reply = await workflow.review(
-        context=[
-            ui.Facts([ui.Fact("Body", note.body)]),
-            ui.Table(columns=[ui.TableColumn("Rack")], rows=[ui.TableRow(["3"])]),
-        ]
-    )
+    context = [
+        ui.Facts([ui.Fact("Body", note.body)]),
+        ui.Table(columns=[ui.TableColumn("Rack")], rows=[ui.TableRow(["3"])]),
+    ]
+    token = current_workflow.set(workflow)
+    try:
+        if heading == "Review":
+            reply = await workflow.review(context=context)
+        else:
+            reply = await OperatorReply.wait(
+                input_request={"label": heading, "presentation": "in_app", "context": context}
+            )
+    finally:
+        current_workflow.reset(token)
 
     assert reply.action == "approve"
+    assert shown["ask"]["label"] == heading
     assert [block["block"] for block in shown["ask"]["context"]] == ["facts", "table"]
     assert shown["approval"]["body"] == (
-        "# Review\n\n- **Body**: Fan noise on rack 3.\n\n| Rack |\n| --- |\n| 3 |"
+        f"# {heading}\n\n- **Body**: Fan noise on rack 3.\n\n| Rack |\n| --- |\n| 3 |"
     )
 
 

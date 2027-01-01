@@ -117,20 +117,20 @@ describe('GateControls', () => {
   })
 
   it('says so when the run is no longer waiting', async () => {
-    getGate.mockRejectedValue(new Error('Run run-6f0a is not parked'))
+    getGate.mockRejectedValue(new ApiError('Run run-6f0a is not parked', 409, null))
     renderControls()
 
-    expect(await screen.findByText('The input request is unavailable.')).toBeTruthy()
+    expect(await screen.findByText('This question has an answer already')).toBeTruthy()
     expect(screen.queryByText('Approve')).toBeNull()
     getGate.mockResolvedValue(GATE)
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('Approve')).toBeTruthy()
   })
 
   it('rejects an owner link for a different request round', async () => {
     getGate.mockResolvedValue(GATE)
     renderControls({ expected: '2026-08-29T09:14:02.000001Z' })
-    expect(await screen.findByText(/This input request has changed/)).toBeTruthy()
+    expect(await screen.findByText(/This question has changed/)).toBeTruthy()
     expect(screen.queryByText('Approve')).toBeNull()
     expect(answerGate).not.toHaveBeenCalled()
   })
@@ -158,7 +158,7 @@ describe('GateControls', () => {
       </QueryClientProvider>,
     )
     expect(screen.queryByText('Approve')).toBeNull()
-    expect(await screen.findByText(/This input request has changed/)).toBeTruthy()
+    expect(await screen.findByText(/This question has changed/)).toBeTruthy()
     expect(screen.queryByText('Approve')).toBeNull()
   })
 
@@ -255,9 +255,9 @@ describe('GateControls', () => {
 
     getGate.mockRejectedValue(CLOSED)
     await act(() => client.invalidateQueries({ queryKey: ['gate'] }))
-    expect(screen.queryByText('The input request is unavailable.')).toBeNull()
+    expect(screen.queryByText('This question has an answer already')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
-    expect((screen.getByText('Approve') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByText('Sending…') as HTMLButtonElement).disabled).toBe(true)
 
     await act(async () => reply())
     await waitFor(() => expect(onAnswer).toHaveBeenCalledOnce())
@@ -287,7 +287,7 @@ describe('GateControls', () => {
     fireEvent.click(await screen.findByText('Approve'))
 
     await waitFor(() => expect(showMessage).toHaveBeenCalledWith({
-      role: 'alert', text: 'This input request has changed.',
+      role: 'alert', text: 'This question has changed.',
     }, '/'))
     await waitFor(() => expect(getGate).toHaveBeenCalledTimes(2))
     expect(screen.queryByText(/is not parked/)).toBeNull()
@@ -326,7 +326,7 @@ describe('GateControls', () => {
     renderControls({ onAnswer })
     fireEvent.click(await screen.findByText('Approve'))
     await waitFor(() => expect(onAnswer).toHaveBeenCalled())
-    expect(screen.queryByText('The input request is unavailable.')).toBeNull()
+    expect(screen.queryByText('This question has an answer already')).toBeNull()
     expect(screen.queryByText('Approve')).toBeNull()
   })
 
@@ -341,8 +341,34 @@ describe('GateControls', () => {
     await screen.findByText('Approve')
     getGate.mockRejectedValue(new ApiError('The gate is no longer open.', status, null))
     await act(() => client.invalidateQueries({ queryKey: ['gate', GATE.run] }))
-    expect(await screen.findByText('The input request is unavailable.')).toBeTruthy()
+    expect(await screen.findByText('This question has an answer already')).toBeTruthy()
     expect(screen.queryByText('Approve')).toBeNull()
     expect(screen.queryByText(/Your draft is retained/)).toBeNull()
   })
+})
+
+it('keeps the original question under a long message and names the answer', async () => {
+  const label = 'Will you send this announcement? ' + 'Some context. '.repeat(12)
+  getGate.mockResolvedValue({ ...GATE, workflow: 'Check the plan', gate: 'ask', ask: {
+    presentation: 'in_app', label, questions: [{ id: '0', prompt: 'When should it go?', options: [] }],
+    controls: [{ id: 'continue', label: 'Continue', note_required: false }], after: 'Nothing else follows.',
+  } })
+  renderControls()
+  expect(await screen.findByRole('heading', { name: 'One question for you' })).toBeTruthy()
+  expect(screen.getByText(label.trim())).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: 'When should it go?' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Send answer' }).getAttribute('aria-describedby')).toBe(screen.getByText('Sends your answer. Nothing else follows.').id)
+})
+
+it('offers the account link once, then confirmation and stop', async () => {
+  getGate.mockResolvedValue({ ...GATE, gate: 'ask', workflow: 'Send it', ask: {
+    presentation: 'in_app', sign_in: 'gmail', label: 'Connect your Gmail account', app_title: 'Mail',
+    context: [{ block: 'link', url: '/connections', label: 'Gmail', page: '', subject: null, arguments: {} }],
+    controls: [{ id: 'continue', label: 'Continue', note_required: false }, { id: 'stop', label: 'Stop', note_required: false }],
+  } })
+  renderControls()
+  expect((await screen.findByRole('link', { name: 'Open my sign-ins' })).getAttribute('href')).toBe('/connections')
+  expect(screen.getAllByRole('link')).toHaveLength(1)
+  expect(screen.getByRole('button', { name: 'I have allowed it' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Stop the work' })).toBeTruthy()
 })

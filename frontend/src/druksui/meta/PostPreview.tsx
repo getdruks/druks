@@ -19,7 +19,7 @@ export function PostPreview({ network, account, audience, note, children }: {
           <span aria-hidden="true">{Array.from(account)[0]}</span>
           <div>
             <strong>{account}</strong>
-            {audience && <div className="dui-post-audience">{audience}</div>}
+            <div className="dui-post-audience">{network}{audience && <> · {audience}</>}</div>
           </div>
         </header>
         {children}
@@ -29,10 +29,12 @@ export function PostPreview({ network, account, audience, note, children }: {
   )
 }
 
-export function PostMedia({ file, cover }: { file: PostFile | null; cover: PostFile | null }) {
+export function PostMedia({ network, file, cover }: { network: string; file: PostFile | null; cover: PostFile | null }) {
   if (!file) return null
   const contentType = file instanceof File ? file.type : file.contentType
-  return contentType.startsWith('video/') ? <PostVideo file={file} cover={cover} /> : <PostImage file={file} />
+  if (contentType === 'video/mp4') return <PostVideo file={file} cover={cover} />
+  if (contentType.startsWith('image/')) return <PostImage file={file} />
+  return <p>{network} cannot show {file.name}.</p>
 }
 
 // A picked file has no address of its own.

@@ -25,7 +25,7 @@ import { useFormatters } from '../lib/preferences'
 import { finishedWord, questionWord, workState } from '../lib/states'
 import { useRawLocation } from '../lib/useRawLocation'
 import { timetable } from '../lib/cron'
-import { GateControls, RetryWorkflow } from './GateControls'
+import { Busy, GateControls, RetryWorkflow } from './GateControls'
 import { ActionButton, ActionMenu } from './Form'
 import { LinkControl } from './LinkControl'
 import { HasExactTimesContext, HasTextFormContext, pageFilterSearch, PagesContext, subjectIdentity } from './pages'
@@ -152,10 +152,10 @@ export function WorkflowLine({ status, isInCell = false }: {
   const state = workState(status)
   const { label, triggeredAt, finishedAt } = status ?? {}
   if (manifest && label) {
-    if (state === 'working' && !isInCell) return <div className="dui-busy">
-      “{label}” is working. This page updates by itself.
+    if (state === 'working' && !isInCell && status?.run) return <Busy run={status.run} label={label}
+      phase={status.state === 'scheduled' ? 'scheduled' : status.phase} until={status.phaseEndsAt}>
       {triggeredAt && <p className="dim">Started {pageTime(triggeredAt, timezone, true)}{status?.accountUsername && ` by ${status.accountUsername.split('@')[0]}`}</p>}
-    </div>
+    </Busy>
     const when = state === 'working' ? triggeredAt : state === 'finished' ? finishedAt : null
     if (!when) return null
     const words = <>“{label}” {state === 'working' ? 'started' : 'finished'} <time dateTime={when}>{pageTime(when, timezone, true)}</time>.</>
@@ -1034,14 +1034,7 @@ function WorkLine({ item }: { item: TextValue }) {
   if (item.question) {
     return (
       <li className="dui-short">
-        <div className="dui-work-meta">
-          {item.state && <Status status={item.state} />} {item.meta && <>{item.meta} · </>}{title}{time && <> · asked {time}</>}
-        </div>
-        {item.detail && <h3 className="dui-section-title">{item.detail}</h3>}
-        {item.image && <Thumbnail file={item.image} />}
-        <div className="dui-inline-answer">
-          <GateControls run={item.question} expected={item.askedAt} short onAnswer={refresh} />
-        </div>
+        <GateControls run={item.question} expected={item.askedAt} short={title} onAnswer={refresh} />
       </li>
     )
   }

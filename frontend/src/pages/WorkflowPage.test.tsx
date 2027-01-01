@@ -32,6 +32,7 @@ afterEach(() => {
 
 describe('WorkflowPage', () => {
   it('describes what each part gives and keeps code in technical details', async () => {
+    vi.spyOn(api, 'services').mockResolvedValue([])
     vi.spyOn(api, 'readWorkflow').mockResolvedValue({
       ...workflow,
       manifest: { name: 's01-plain-inputs', steps: [
@@ -78,11 +79,43 @@ describe('WorkflowPage', () => {
         </Router>
       </QueryClientProvider>,
     )
-    fireEvent.click(await screen.findByRole('button', { name: 'Daily tip note' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Start now' }))
 
     const link = await screen.findByRole('link', { name: 'Open' })
     expect(link.getAttribute('href')).toBe('/runs/r11')
     expect(screen.getByRole('status').textContent).toBe('Daily tip note started.')
+  })
+
+  it('asks for inputs in a dialog and keeps the draft on a refusal', async () => {
+    const operation = 'start_daily_tip_note'
+    vi.spyOn(api, 'readWorkflow').mockResolvedValue({
+      ...workflow, runs: [], weekRuns: 0,
+      operations: [{ id: operation, method: 'POST', path: '/api/workflows/daily-tip-note/start' }],
+      start: { title: '', description: '', controls: [], follows: null, blocks: [{
+        block: 'form', title: '', description: '', extraActions: [], submit: 'button', layout: 'stack',
+        fields: ['Topic', 'Notes'].map(label => ({ field: 'text', name: label.toLowerCase(), label,
+          value: '', isRequired: true, helpText: '', placeholder: '' })),
+        action: { block: 'action', label: 'Daily tip note', operation, arguments: {}, fields: [],
+          tone: 'default', confirm: '', refresh: 'page', link: null },
+      }] },
+    })
+    const call = vi.spyOn(api, 'callOperation').mockResolvedValue({ id: 'r11', message: '**Daily tip note** started.' })
+    render(<QueryClientProvider client={new QueryClient()}><Router><ActionMessageProvider>
+      <WorkflowPage name="daily-tip-note" account={account} />
+    </ActionMessageProvider></Router></QueryClientProvider>)
+    expect(await screen.findByText('Nothing yet. Each start shows here.')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start now' }))
+    const form = within(screen.getByRole('dialog'))
+    fireEvent.change(form.getByLabelText(/Topic/), { target: { value: 'Design' } })
+    fireEvent.click(form.getByRole('button', { name: 'Daily tip note' }))
+    expect(form.getByText('Fill this in.')).toBeTruthy()
+    expect(call).not.toHaveBeenCalled()
+    fireEvent.change(form.getByLabelText(/Notes/), { target: { value: 'Keep it short' } })
+    fireEvent.click(form.getByRole('button', { name: 'Daily tip note' }))
+    await screen.findByRole('link', { name: 'Open' })
+    expect(call).toHaveBeenCalledWith('POST', '/api/workflows/daily-tip-note/start', { topic: 'Design', notes: 'Keep it short' })
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('shows more runs, then the older ones page by page, until the oldest', async () => {
@@ -104,9 +137,9 @@ describe('WorkflowPage', () => {
     expect(older).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
 
-    expect(await screen.findByText('Finished. The oldest tip')).toBeTruthy()
+    expect(await screen.findByText('The oldest tip')).toBeTruthy()
     expect(list()).toHaveLength(13)
-    expect(within(list()[11]!).getByText('By ana')).toBeTruthy()
+    expect(within(list()[11]!).getByText('By you')).toBeTruthy()
     expect(within(list()[12]!).getByText('By a watcher')).toBeTruthy()
     expect(older).toHaveBeenCalledWith('daily-tip-note', 'r9')
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
@@ -173,10 +206,75 @@ describe('WorkflowPage', () => {
 
     await screen.findByRole('link', { name: 'Connect Gmail' })
     void client.invalidateQueries({ queryKey: ['services'] })
-    fireEvent.click(await screen.findByRole('switch', { name: 'Run this workflow on ana@example.com' }))
+    fireEvent.click(await screen.findByRole('switch', { name: 'Start it for ana@example.com' }))
 
     expect(await screen.findByText('On')).toBeTruthy()
     expect(save).toHaveBeenCalledWith('s1', ['daily-tip-note'])
     expect(screen.queryByRole('link', { name: 'Connect Gmail' })).toBeNull()
   })
+})
+
+it('searches long option lists and sends each date and number separately', async () => {
+  const operation = 'start_daily_tip_note'
+  const options = Array.from({ length: 13 }, (_, i) => ({ value: String(i), label: 'Person ' + i, group: '' }))
+  const base = { isRequired: false, helpText: '' }
+  const list = { ...base, field: 'text_area' as const, value: '', placeholder: '', rows: 4, isList: true, isMarkdown: false }
+  vi.spyOn(api, 'readWorkflow').mockResolvedValue({
+    ...workflow, manifest: { ...workflow.manifest, inputs: [{ name: 'dates', type: 'time' }, { name: 'sizes', type: 'number' }] },
+    operations: [{ id: operation, method: 'POST', path: '/api/workflows/daily-tip-note/start' }],
+    start: { title: '', description: '', controls: [], follows: null, blocks: [{
+      block: 'form', title: '', description: '', extraActions: [], submit: 'button', layout: 'stack',
+      fields: [
+        { ...base, field: 'select', name: 'owner', label: 'Owner', value: '', options },
+        { ...base, field: 'multi_select', name: 'team', label: 'Team', value: [], options },
+        { ...list, name: 'dates', label: 'Dates' }, { ...list, name: 'sizes', label: 'Sizes' },
+      ],
+      action: { block: 'action', label: 'Daily tip note', operation, arguments: {}, fields: [],
+        tone: 'default', confirm: '', refresh: 'page', link: null },
+    }] },
+  })
+  const call = vi.spyOn(api, 'callOperation').mockResolvedValue({ id: 'r11', message: 'Started.' })
+  render(<QueryClientProvider client={new QueryClient()}><Router><ActionMessageProvider>
+    <WorkflowPage name="daily-tip-note" account={account} />
+  </ActionMessageProvider></Router></QueryClientProvider>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Start now' }))
+  const form = within(screen.getByRole('dialog'))
+  fireEvent.click(form.getByText('Choose one'))
+  fireEvent.change(form.getByLabelText('Search Owner'), { target: { value: '12' } })
+  fireEvent.click(form.getByRole('button', { name: 'Person 12' }))
+  fireEvent.click(form.getByText('Choose from 13'))
+  fireEvent.click(form.getByRole('checkbox', { name: 'Person 3' }))
+  expect(form.getByRole('button', { name: 'Remove Person 3' })).toBeTruthy()
+  fireEvent.click(form.getByText('+ Add one'))
+  fireEvent.change(form.getByLabelText('Dates 1'), { target: { value: '7 Jan 2027, 09:00' } })
+  fireEvent.click(form.getByText('+ Add'))
+  fireEvent.change(form.getByLabelText('Sizes 1'), { target: { value: '3' } })
+  fireEvent.click(form.getByRole('button', { name: 'Daily tip note' }))
+  await screen.findByRole('link', { name: 'Open' })
+  expect(call).toHaveBeenCalledWith('POST', '/api/workflows/daily-tip-note/start', {
+    owner: '12', team: ['3'], dates: [expect.stringMatching(/^2027-01-07T/)], sizes: ['3'],
+  })
+})
+
+it.each(['member', 'admin'] as const)('shows the shared services used by the workflow to a %s', async role => {
+  vi.spyOn(api, 'readWorkflow').mockResolvedValue({
+    ...workflow, manifest: { name: 'digest', steps: [{ name: 'review', call: 'github.issue' }, { name: 'send', call: 'slack.send' }] },
+  })
+  vi.spyOn(api, 'services').mockResolvedValue([
+    { slug: 'github', title: 'GitHub', connected: true, usedBy: ['digest'] },
+    { slug: 'slack', title: 'Slack', connected: false, usedBy: ['digest'] },
+    { slug: 'linear', title: 'Linear', connected: true, usedBy: ['other'] },
+  ] as Service[])
+  render(<QueryClientProvider client={new QueryClient()}><Router>
+    <WorkflowPage name="digest" account={{ ...account, role }} />
+  </Router></QueryClientProvider>)
+  const details = within(await screen.findByRole('region', { name: 'Details' }))
+  expect((await details.findByText('Connected')).parentElement!.textContent).toBe('GitHub Connected')
+  expect(details.queryByText('Linear')).toBeNull()
+  if (role === 'admin')
+    expect(details.getByRole('link', { name: 'Connect Slack' }).getAttribute('href')).toBe('/settings/connections?service=slack&view=connect')
+  else {
+    expect(details.getByText('Ask an admin to connect Slack.')).toBeTruthy()
+    expect(details.queryByRole('link', { name: 'Connect Slack' })).toBeNull()
+  }
 })

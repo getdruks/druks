@@ -2480,42 +2480,180 @@ async def get_row_and_head(
     return row, statuses.get(row.id), values[row.id], head
 
 
-def question_words(run: Run, record: spec.Record | None) -> str:
-    """The question in a work list, from the parked request, never from newer row values."""
-    ask = run.input_request or {}
-    prompts = [question["prompt"] for question in ask.get("questions", [])]
-    label = ask.get("label", "")
-    step = next(
-        (step for step in run.workflow.manifest.steps if step.ask and step.get_label() == label),
-        None,
-    )
-    if len(prompts) == 1 and (len(prompts[0].split()) > 1 or prompts[0].endswith("?")):
+def question_fields(step, workflow, records, givers, shown: dict) -> list[dict]:
+    """Labels and positions in the parked context. Older questions kept only the blocks,
+    so a missing field or a boundary between two lists may be unknown."""
+    fields = []
+    record = records.get(workflow.record)
+    for name in step.ask:
+        entry = spec.find_asked(name, workflow, records, givers)
+        if not entry:
+            continue
+        form = spec.get_asked_form(entry, records)
+        field = {"name": name, "label": entry.get_label(workflow.record or ""), "form": form}
+        if record and record.naming_field and name == record.naming_field.name:
+            field["title"] = True
+        if record and name in record.fields_by_name and record.fields_by_name[name].preview:
+            field["preview"] = True
+        if name in shown and shown[name] in (None, "", []):
+            field["missing"] = True
+        elif form == "questions":
+            if name in shown:
+                field["count"] = sum(bool(text) for text in shown[name])
+            if entry.help:
+                field["help"] = entry.help
+        elif form == "file" and name in shown:
+            field["file"] = ui.FileSummary.model_validate(shown[name]).model_dump(by_alias=True)
+        elif form == "rows" and entry.type in records:
+            field["plural"] = records[entry.type].get_list_label()
+        fields.append(field)
+    return fields
+
+
+def joined_labels(labels: list[str]) -> str:
+    words = [
+        f"“{label}”" if len(label.split()) >= 3 else spec.in_sentence(label) for label in labels
+    ]
+    if len(words) > 3:
+        words = [*words[:2], f"{len(words) - 2} more"]
+    return ", ".join(words[:-1]) + (" and " if len(words) > 1 else "") + words[-1]
+
+
+def question_heading(workflow, step, fields, prompts, record, texts) -> str:
+    if len(prompts) == 1:
         return prompts[0]
-    if not prompts and len(ask.get("editable_texts", [])) == 1 and not ask.get("approves"):
-        [field] = ask["editable_texts"]
-        text = field["value"]
-        if text and len(text) <= 120 and "\n" not in text:
-            return text if text.endswith("?") else f"{field['label']}: “{text}”"
+    short = [
+        (field["label"], text)
+        for field in fields
+        if not field.get("title")
+        and (text := texts.get(field["name"]))
+        and len(text) <= 120
+        and "\n" not in text
+    ]
+    if not prompts and len(short) == 1:
+        [(label, value)] = short
+        return value if value.endswith("?") else f"{label}: “{value}”"
     if prompts and all(text.endswith("?") for text in prompts):
         return f"Answer {len(prompts)} questions"
-    if len(label.split()) >= 3 and not label.startswith("Ask ") and label != run.label:
-        return label
-    if ask.get("approves") and record:
-        return f"Approve this {record.get_singular()}?"
-    if step:
-        labels = [
-            record.fields_by_name[name].get_label(record.name)
-            if record and name in record.fields_by_name
-            else spec.make_label(name)
-            for name in step.ask
+    name = step.get_label()
+    if len(name.split()) >= 3 and not name.startswith("Ask ") and name != workflow.get_label():
+        return name
+    labels = joined_labels(
+        [field["label"] for field in fields]
+        or [spec.make_label(key.split(".")[-1]) for key in step.ask]
+    )
+    if step.approves:
+        return f"Approve this {record.get_singular()}?" if record else f"Approve the {labels}?"
+    if prompts:
+        lists = [field["label"] for field in fields if field["form"] == "questions"]
+        if lists:
+            return f"Your note on each of the {joined_labels(lists)}"
+    return f"Check the {labels}"
+
+
+def question_step(workflow, ask):
+    # Before ask steps kept their name, the step label was the heading.
+    return next(
+        (
+            step
+            for step in workflow.steps
+            if step.ask
+            and (
+                step.name == ask["step"] if "step" in ask else step.get_label() == ask.get("label")
+            )
+        ),
+        None,
+    )
+
+
+def describe_question(run: Run, ask: dict) -> dict:
+    """Read the parked snapshot, including questions that predate field labels."""
+    if run.input_gate != "ask":
+        return ask
+    if slug := ask.get("sign_in"):
+        service = registry.service_registry.get(slug)
+        title = service.title if service else spec.make_label(slug)
+        return ask | {
+            "label": f"Connect your {title} account",
+            "app_title": registry.get_app(run.app).title,
+        }
+    if ask.get("allows"):
+        # Earlier browser requests kept the site only in the question.
+        label = ask.get("label", "")
+        if label.startswith("Sign in to "):
+            site = label.removeprefix("Sign in to ").partition(", so that ")[0]
+            return ask | {"site": site, "label": f"Sign in to {site}"}
+        if "browser profile for " in label:
+            site = label.rpartition("browser profile for ")[2].removesuffix("?")
+            return ask | {
+                "site": site,
+                "label": f"Allow “{run.label}” to use your {site} sign-in?",
+            }
+        return ask
+    workflow = run.workflow.manifest if run.workflow else None
+    if not workflow:
+        return ask
+    step = question_step(workflow, ask)
+    if not step:
+        return ask
+    records = run.workflow.records
+    record = records.get(workflow.record)
+    if "step" not in ask:
+        givers = run.workflow.givers
+        fields = question_fields(step, workflow, records, givers, {})
+        prompts = [q["prompt"] for q in ask.get("questions", [])]
+        editable = {field["name"] for field in ask.get("editable_texts", [])}
+        names = [
+            field["name"]
+            for field in fields
+            if field["form"] == "text" and field["name"] not in editable
         ]
-        if prompts:
-            return f"Your note on each of the {spec.in_sentence(labels[-1])}"
-        words = [spec.in_sentence(name) for name in labels]
-        return (
-            "Check the " + (", ".join(words[:-1]) + " and " if len(words) > 1 else "") + words[-1]
+        values = [block["text"] for block in ask.get("context", []) if block["block"] == "text"]
+        texts = dict(zip(names, values, strict=True)) if len(names) == len(values) else {}
+        heading = question_heading(workflow, step, fields, prompts, record, texts)
+        ask = ask | {"label": heading, "fields": fields}
+    return ask | {
+        "singular": record.get_singular() if record else "",
+        "description": workflow.description,
+        "after": after_question(run.workflow, step),
+    }
+
+
+def after_question(loaded, step) -> str:
+    workflow = loaded.manifest
+    following = workflow.steps[workflow.steps.index(step) + 1 :]
+    if not following:
+        return "Nothing else follows."
+    next_step = following[0]
+    if next_step.ask:
+        return "You are then asked again."
+    if next_step.uses and next_step.for_each:
+        item = spec.in_sentence(spec.make_label(next(iter(next_step.for_each))))
+        return f"“{spec.make_label(next_step.uses)}” then starts for each {item}."
+    outputs = next_step.outputs
+    if next_step.instruction:
+        source = registry.get_app(loaded.app).manifest if loaded.app else workflow
+        outputs = next(
+            entry.outputs for entry in source.instructions if entry.name == next_step.instruction
         )
-    return label if len(label.split()) > 1 else f"Review “{run.label}”"
+    if not outputs:
+        return "The work then goes on."
+    labels = joined_labels(
+        [(spec.find_declaration(output, loaded.givers) or output).get_label() for output in outputs]
+    )
+    if next_step.instruction:
+        return f"An agent then writes the {labels}."
+    if next_step.call:
+        slug = next_step.call.partition(".")[0]
+        service = registry.service_registry.get(slug)
+        return f"{service.title if service else spec.make_label(slug)} then gives the {labels}."
+    if next_step.run:
+        return f"A script then works out the {labels}."
+    return f"The work then fills in the {labels}."
+
+
+def question_words(run: Run) -> str:
+    return describe_question(run, run.input_request or {}).get("label") or f"Review “{run.label}”"
 
 
 def can_answer_here(run: Run) -> bool:
@@ -2529,10 +2667,14 @@ def can_answer_here(run: Run) -> bool:
         return False
     texts = [entry["value"] for entry in ask.get("editable_texts", [])]
     pictures = values = 0
+    short_text = False
     for block in ask.get("context", []):
         match block:
             case {"block": "facts", "facts": facts}:
                 values += len(facts)
+            case {"block": "text", "text": text} if len(text) <= 120 and "\n" not in text:
+                short_text = True
+                values += 1
             case {"block": "text" | "markdown", "text": text}:
                 texts.append(text)
             case {"block": "image"}:
@@ -2541,7 +2683,7 @@ def can_answer_here(run: Run) -> bool:
                 return False
     return (
         bool(texts or pictures or values)
-        and values <= 4
+        and values <= (5 if short_text and not texts else 4)
         and pictures <= 1
         and len(texts) <= 1
         and all(len(text) <= 300 for text in texts)
@@ -2552,6 +2694,14 @@ def question_item(run: Run, row, image, zone: ZoneInfo, *, short: bool) -> schem
     ask = run.input_request or {}
     word = get_status_word(run.input_gate, run.state, is_approval=bool(ask.get("approves")))
     title = row.get_title(zone) if row else run.subject_key or run.label
+    if not image and (preview := ask.get("preview")):
+        pictures = (
+            ui.FileSummary.model_validate(preview["values"][name])
+            for part in ("file", "cover")
+            for account in preview["accounts"]
+            if (name := account["fields"].get(part))
+        )
+        image = next((picture for picture in pictures if is_picture(picture)), None)
     link = ui.Link(subject=row) if row else ui.Link(url=f"/runs/{run.id}")
     return schemas.WorkItem(
         title,
@@ -2559,7 +2709,7 @@ def question_item(run: Run, row, image, zone: ZoneInfo, *, short: bool) -> schem
         image=image,
         meta=run.label if row or run.subject_key else "",
         state=ui.StatusValue(word, tone="warning"),
-        detail=question_words(run, row.record if row else None),
+        detail=question_words(run),
         button="Answer" if ask.get("questions") else "Review",
         question=run.id if short and can_answer_here(run) else "",
         asked_at=run.input_requested_at,
@@ -2599,7 +2749,7 @@ async def get_related_work(app, rows, account) -> list[schemas.WorkItem]:
                 )
             else:
                 detail = (
-                    question_words(asks[status.run], row.record)
+                    question_words(asks[status.run])
                     if status.gate
                     else (status.failure or "").partition("\n\n")[0]
                 )
@@ -2815,9 +2965,7 @@ async def get_record_page(
         run = await session.get(Run, work.run)
         if work.waiting_for:
             boxes.append(
-                ui.Callout(
-                    question_words(run, record), title=row_status_word(row, work), tone="warning"
-                )
+                ui.Callout(question_words(run), title=row_status_word(row, work), tone="warning")
             )
         else:
             attention = await list_rows_needing_attention(app, account)
@@ -2830,14 +2978,7 @@ async def get_record_page(
                 block["block"] == "table" for block in asked.get("context", [])
             )
             workflow = app.workflows.get(work.kind).manifest
-            step = next(
-                (
-                    step
-                    for step in workflow.steps
-                    if step.ask and step.get_label() == asked.get("label")
-                ),
-                None,
-            )
+            step = question_step(workflow, asked)
             if approves := asked.get("approves"):
                 shown.add(approves)
                 # The card holds a snapshot. A newer value on the row must still be visible.
@@ -2852,7 +2993,11 @@ async def get_record_page(
                 )
             elif step:
                 shown.update(
-                    name for name in step.ask if name in values and values[name] not in ("", None)
+                    name
+                    for name in step.ask
+                    if name in fields
+                    and fields[name] in record.stored_fields
+                    and row.read_value(name) not in ("", None, [])
                 )
             boxes.append(ui.GateControls(row))
     elif work and work.state in (*STOPPED_STATES, RunState.SCHEDULED, RunState.RUNNING):
@@ -3094,7 +3239,9 @@ async def get_record_page(
             for candidate in candidates:
                 if value := row.read_value(candidate):
                     preview_fields[part] = candidate
-                    preview_values[candidate] = value
+                    preview_values[candidate] = (
+                        ui.FileSummary.model_validate(value) if part in ("file", "cover") else value
+                    )
                     if part != "file":
                         drawn.add(candidate)
                     break
@@ -3111,6 +3258,10 @@ async def get_record_page(
                     for ident in (held if field.many else [held])
                 ],
                 "values": preview_values,
+                "markdown": any(
+                    part == "text" and fields[name].type == "markdown"
+                    for part, name in preview_fields.items()
+                ),
             }
         )
         drawn.add(field.name)

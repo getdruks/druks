@@ -9,13 +9,17 @@ Use `ask` to pause a run. For a decision about specific record fields, add `appr
 ```yaml
 steps:
   - {name: scout, instruction: discover}
-  - {name: clarify, ask: [profile, questions]}
+  - name: clarify
+    ask: [profile, questions]
+    message: "What should we check about {{ record.company }}?"
   - {name: enrich, instruction: discover}
 ```
 
+Use `message` to write the question people see in Druks, Slack and Teams. Druks fills the [template](/build/yaml/templates) when the workflow pauses. Without it, Druks builds a heading from the question and its fields. Only a step with `ask` takes `message`.
+
 Druks looks in the workflow first, then in the record. A `many` text field supplies one question per item. Use text, Markdown, files or rows for context. If all values are empty, the run ends. To skip the question instead, use [`needs`](/build/yaml/steps).
 
-**Continue** gives later steps `workflow.answers` in question order. Blank answers are empty strings. The next `ask` replaces this list. **Stop** ends the run and skips the remaining steps.
+**Send answers** gives later steps `workflow.answers` in question order. Blank answers are empty strings. The next `ask` replaces this list. **Stop without answering** ends the run and skips the remaining steps.
 
 ## Who answers?
 

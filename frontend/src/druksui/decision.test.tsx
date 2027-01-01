@@ -192,7 +192,7 @@ it('shows the next question of the row after an answer', async () => {
   })
   await act(async () => vi.mocked(useSSE).mock.calls.at(-1)?.[1].handlers.snapshot?.({}))
 
-  expect(await screen.findByText('Reading the input request…')).toBeTruthy()
+  expect(await screen.findByText('Loading the question…')).toBeTruthy()
 })
 
 it('keeps direct app visits actionable', async () => {
@@ -295,9 +295,9 @@ it('shows the question, context, controls and time above the facts', async () =>
   const card = heading.closest('section')!
   expect(within(card).getAllByText('Approve this post?')).toHaveLength(1)
   expect(within(card).getByText('The draft')).toBeTruthy()
-  expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual(['Continue', 'Stop'])
+  expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual(['Confirm', 'Stop the work'])
   expect(card.querySelector('time')?.getAttribute('datetime')).toBe(parkedAt)
-  expect(card.querySelector('time')?.textContent).toBe('Asked Sun 6 Sep 2020')
+  expect(card.querySelector('time')?.textContent).toBe('Sun 6 Sep 2020')
   expect(card.nextElementSibling?.textContent).toBe('Details')
 })
 
@@ -366,20 +366,20 @@ it.each([
   expect(screen.queryByRole('heading', { name: /Cached question/ })).toBeNull()
   await act(async () => finishRead(page))
   await screen.findByRole('heading', { name: heading })
-  if (path) expect(screen.getByText('1 of 1')).toBeTruthy()
+  if (path) expect(screen.queryByRole('navigation', { name: 'Questions' })).toBeNull()
   const message = screen.getByRole('status')
-  expect(message.textContent).toBe(expected)
+  expect(message.textContent).toBe(expected + (path ? ' Another question is below.' : ''))
   expect(message.querySelector('strong')?.textContent).toBe(title)
 })
 
 it('opens the earlier row that still waits after the last question', async () => {
   openRow('reply', '', questionLinks, 'Answer sent for **Dana Whitfield**.')
   await screen.findByText('2 of 2')
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
 
   await screen.findByRole('heading', { name: 'Approve this post?' })
   expect(window.location.pathname).toBe('/posts/post/1')
-  expect(screen.getByRole('status').textContent).toBe('Answer sent for Dana Whitfield.')
+  expect(screen.getByRole('status').textContent).toBe('Answer sent. Another question is below.')
 })
 
 it('sends the note of Request changes, says that changes are requested and opens the row that still waits', async () => {
@@ -394,12 +394,12 @@ it('sends the note of Request changes, says that changes are requested and opens
   expect(api.answerGate).toHaveBeenCalledWith('reply', {
     parkedAt, control: 'request_changes', answers: {}, note: 'Name the film.',
   })
-  expect(screen.getByRole('status').textContent).toBe('Changes requested for Dana Whitfield.')
+  expect(screen.getByRole('status').textContent).toBe('Changes requested for Dana Whitfield. Another question is below.')
 })
 
 it('opens no row whose question another person answered after the read of the list', async () => {
   openRow()
-  const button = await screen.findByRole('button', { name: 'Continue' })
+  const button = await screen.findByRole('button', { name: 'Confirm' })
   vi.mocked(api.readPage).mockImplementation(async (_app, path) => {
     if (path === '/reply/1') return rowPage('reply', [])
     return { title: 'Overview', controls: [], description: '', follows: null, blocks: [] }
@@ -409,7 +409,7 @@ it('opens no row whose question another person answered after the read of the li
   await screen.findByRole('heading', { name: 'Overview' })
   expect(window.location.pathname).toBe('/posts')
   expect(api.readPage).toHaveBeenCalledWith('posts', '/reply/1')
-  expect(screen.getByRole('status').textContent).toBe('Answer sent for Launch video.')
+  expect(screen.getByRole('status').textContent).toBe('Answer sent.')
 })
 
 it('keeps the form and the typed text when the answer comes during Edit', async () => {
@@ -417,11 +417,11 @@ it('keeps the form and the typed text when the answer comes during Edit', async 
   const input = await screen.findByRole('textbox', { name: 'Title' })
   expect(screen.getByRole('link', { name: 'Cancel' })).toBeTruthy()
   fireEvent.change(input, { target: { value: 'Launch video, second cut' } })
-  fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }))
 
   await waitFor(() => {
     const messages = screen.getAllByRole('status').map((message) => message.textContent)
-    expect(messages).toContain('Answer sent for Launch video.')
+    expect(messages).toContain('Answer sent.')
   })
   expect(window.location.pathname).toBe('/posts/post/1')
   expect(window.location.search).toBe('?edit=1')
@@ -447,7 +447,7 @@ it('keeps a half-written request for changes on Edit and on Cancel', async () =>
 
 it('stays on Edit and shows the message of the answer when the person opens Edit during the wait', async () => {
   openRow()
-  const button = await screen.findByRole('button', { name: 'Continue' })
+  const button = await screen.findByRole('button', { name: 'Confirm' })
   let finishRead!: (page: PageSnapshot) => void
   vi.mocked(api.readPage).mockReturnValueOnce(new Promise((resolve) => {
     finishRead = resolve
@@ -459,15 +459,15 @@ it('stays on Edit and shows the message of the answer when the person opens Edit
   await screen.findByRole('heading', { name: /Launch video/ })
   await act(async () => finishRead(rowPage('reply', questionLinks.slice(1))))
 
-  const message = (await screen.findByText('Launch video', { selector: '.message-bar strong' })).closest('.message-bar')
-  expect(message?.textContent).toBe('Answer sent for Launch video.')
+  const message = (await screen.findByText('Answer sent.', { selector: '.message-bar *' })).closest('.message-bar')
+  expect(message?.textContent).toBe('Answer sent.')
   expect(window.location.pathname).toBe('/posts/post/1')
   expect(window.location.search).toBe('?edit=1')
 })
 
 it('stays on the page that the person opened before Druks accepted the answer', async () => {
   openRow('reply')
-  const button = await screen.findByRole('button', { name: 'Continue' })
+  const button = await screen.findByRole('button', { name: 'Confirm' })
   let accept!: () => void
   const accepted = new Promise<void>((resolve) => {
     accept = resolve
@@ -492,7 +492,7 @@ it('stays on the page that the person opened before Druks accepted the answer', 
 
 it('reads the answered row without its card on Back', async () => {
   openRow('post', `?${new URLSearchParams({ run: 'post', parkedAt })}`)
-  fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }))
   await screen.findByRole('heading', { name: 'Send the reply?' })
 
   vi.mocked(api.readPage).mockResolvedValue(answeredPage)
@@ -507,10 +507,10 @@ it('reads the answered row without its card on Back', async () => {
 
 it.each([
   ['already_answered', 'This question has an answer already.'],
-  [404, 'This input request has changed.'],
+  [404, 'This question has changed.'],
 ] as const)('stays and removes the closed question of a link after %s', async (result, text) => {
   openRow('post', `?${new URLSearchParams({ run: 'post', parkedAt })}`)
-  const button = await screen.findByRole('button', { name: 'Continue' })
+  const button = await screen.findByRole('button', { name: 'Confirm' })
   vi.mocked(api.readPage).mockResolvedValue(answeredPage)
   vi.mocked(api.getGate).mockRejectedValue(new ApiError('Closed', 409, null))
   if (result === 404) {
@@ -531,8 +531,7 @@ it.each([
 
 it('stays and shows the new question when Druks refuses the old round of a link with 409', async () => {
   openRow('post', `?${new URLSearchParams({ run: 'post', parkedAt })}`)
-  const button = await screen.findByRole('button', { name: 'Continue' })
-  expect(screen.getByRole('heading', { name: 'Review' }).nextElementSibling?.textContent).toBe('Waits for an answer')
+  const button = await screen.findByRole('button', { name: 'Confirm' })
   vi.mocked(api.answerGate).mockRejectedValue(new ApiError('Stale question', 409, null))
   vi.mocked(api.getGate).mockResolvedValue({
     ...gate, run: 'post', parkedAt: '2020-09-07T00:00:00Z',
@@ -542,13 +541,13 @@ it('stays and shows the new question when Druks refuses the old round of a link 
 
   await screen.findByRole('heading', { name: 'Approve the new draft?' })
   expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
-  expect(screen.getByRole('alert').textContent).toBe('This input request has changed.')
+  expect(screen.getByRole('alert').textContent).toBe('This question has changed.')
   expect(window.location.pathname).toBe('/posts/post/1')
   expect(api.readPage).toHaveBeenCalledTimes(2)
 })
 
 it('keeps the only filled button on the short question beside a failed run', async () => {
-  vi.mocked(api.getGate).mockResolvedValue(gate)
+  vi.mocked(api.getGate).mockResolvedValue({ ...gate, ask: { ...gate.ask, label: 'Send the parcel?' } })
   const failed = gateControls('failed')
   failed.status = { ...failed.status, gate: null, state: 'failed', canRetry: true }
   mount([failed, {

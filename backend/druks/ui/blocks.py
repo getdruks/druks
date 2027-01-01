@@ -826,6 +826,8 @@ class SubjectActivity(PageBlock):
             text = facts.get("failure", f"“{workflow}” failed.")
             return line | {"text": text, "mark": "failure"}
         if topic == "workflow.parked":
+            if facts["input_request"].get("step"):
+                return line | {"text": facts["input_request"]["label"]}
             if facts["input_request"].get("approves"):
                 return line | {"text": "Druks asked for approval."}
             return line | {"text": "Druks asked a question."}

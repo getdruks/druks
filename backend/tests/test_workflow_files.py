@@ -968,6 +968,8 @@ async def test_the_page_of_a_workflow_gives_the_first_input_of_each_run_that_has
     async with read_page_as(admin) as client:
         page = (await client.get("/api/workflows/osv-scan-deps")).json()
 
+    assert page["runCount"] == 2
+    assert page["questions"] == []
     assert page["inputs"] == {started.id: 3, other.id: 6}
     assert page["lastInputs"] == {"depth": 3}
 

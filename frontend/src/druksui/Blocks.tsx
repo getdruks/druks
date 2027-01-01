@@ -13,7 +13,7 @@ import { AppGlyph } from '../components/AppGlyph'
 import { Markdown } from '../components/Markdown'
 import { pageDuration, pageTime } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
-import { AccountDrawing } from './PreviewTabs'
+import { PostFigure } from './PreviewTabs'
 import { workState } from '../lib/states'
 import { Calendar } from './Calendar'
 import { GateControls, WorkflowFailure } from './GateControls'
@@ -108,7 +108,7 @@ export function Blocks({ blocks }: { blocks: Block[] }) {
 
 function BlockContent({ block }: { block: Block }) {
   const enclosingRegion = useContext(RegionContext)
-  const { target, question, snapshot, inlineFilters } = useContext(PagesContext)
+  const { target, snapshot, inlineFilters } = useContext(PagesContext)
   const hasTextForm = useContext(HasTextFormContext)
 
   switch (block.block) {
@@ -255,16 +255,15 @@ function BlockContent({ block }: { block: Block }) {
         if (drawing) return (
           <section className="dui-section">
             <h2 className="dui-section-title">{drawing.label}</h2>
-            {drawing.accounts.map((preview, index) => <AccountDrawing key={index} preview={preview} values={drawing.values} />)}
+            <div className="review-preview">
+              <PostFigure accounts={drawing.accounts} values={drawing.values} markdown={Boolean(drawing.markdown)} />
+            </div>
           </section>
         )
       }
-      const hasDecision = !question && block.blocks.some(
-        (insideBlock) => insideBlock.block === 'gate_controls' && insideBlock.status.gate,
-      )
       return (
         <section
-          className={hasDecision ? 'dui-section dui-decision' : 'dui-section'}
+          className="dui-section"
           id={snapshot?.tabCounts && block.name.startsWith('list_') ? block.name : undefined}
           data-region={block.name || undefined}
         >

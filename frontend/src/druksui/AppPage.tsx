@@ -16,21 +16,21 @@ import { api, ApiError } from '../api/client'
 import type { Block, Field, Follows, PageEntry, PageSnapshot, RunDetail } from '../api/types'
 import { Button } from '../components/Control'
 import { Page } from '../components/Page'
-import { RelTime } from '../components/RelTime'
 import { CancelRun } from '../components/RunControls'
 import { inboxWaitingQuery, refreshInbox } from '../lib/inbox'
+import { pageTime } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import { type ActionMessage, ActionMessageContext, AppPathContext } from '../lib/shell'
 import { isActiveRun, workState } from '../lib/states'
 import { useRawLocation } from '../lib/useRawLocation'
-import { LOOKS, withoutGroup } from '../lib/workflows'
+import { withoutGroup } from '../lib/workflows'
 import { RunResults } from '../pages/RunPage'
 import { AppSurface } from './AppSurface'
 import { Blocks, EmptyPanel } from './Blocks'
 import { Controls, PlainText, SubjectStatus, TitleText, WorkflowLine } from './DataBlocks'
 import { Fields } from './Fields'
 import { formsNeedFreshValues, listForms } from './fieldValues'
-import { StopReason } from './GateControls'
+import { Busy, WorkflowFailure } from './GateControls'
 import { LinkControl } from './LinkControl'
 import {
   followedSubjects,
@@ -259,14 +259,14 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
   const parent = current && isDetail(pages, current) ? parentOf(pages, current) : undefined
   const openedTab = useContext(OpenedTabContext)
-  let back: Tab | undefined
+  let backLink: Tab | undefined
   if (parent) {
     const href = hrefUnder(location, parent)
     // A parent that is no tab is closer to this page than the tab, so its link stays.
     const parentTab = tabAt(installed?.navigation ?? [], pages, href)
-    back = parentTab && openedTab ? openedTab : { href, label: parent.label }
+    backLink = parentTab && openedTab ? openedTab : { href, label: parent.label }
   }
-  const chrome = { app, page, location, back, root, tabs }
+  const chrome = { app, page, location, back: backLink, root, tabs }
   const [, navigate] = useLocation()
   const { showMessage } = useContext(ActionMessageContext)
   const appPath = useContext(AppPathContext)
@@ -323,6 +323,22 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   let kind: 'row' | 'overview' | undefined
   if (counts || current?.subjectType) kind = 'row'
   else if (snapshot.data.overview || page === 'app:overview') kind = 'overview'
+  const narrow = !installed?.hasAppFile && !kind && !tabs.length && !pageFilters?.length && !snapshot.data.previews?.length &&
+    blocks.length > 0 && blocks.every(isReadingBlock)
+  const inPath = !!snapshot.data.parents?.length
+  const menu = solo && <details className="dui-app-menu" onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+  }} onKeyDown={(event) => {
+    if (event.key === 'Escape') {
+      event.currentTarget.open = false
+      event.currentTarget.querySelector('summary')?.focus()
+    }
+  }}>
+    <summary className="druks-button druks-button--quiet" aria-label={inPath ? label : 'App menu'}>{inPath && label}<Ellipsis aria-hidden="true" /></summary>
+    <div className="dui-menu">{!inPath && solo.home}{solo.controls}</div>
+  </details>
+  const filterBar = pageFilters?.length ? <PageFilters fields={pageFilters} /> : null
+  const inlineView = counts && tabs.length === 0
   const { questionLinks = [], status } = snapshot.data
   const statusRun = status?.status
   let selectedDetail: RunDetail | undefined
@@ -343,24 +359,12 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       hasSelectionFailed = !!error
     }
   }
-  // An address with a run leaves Cancel to the selection.
-  const cancellableRun = !run && statusRun && isActiveRun(statusRun) ? statusRun.run : null
-  const narrow = !installed?.hasAppFile && !kind && !tabs.length && !pageFilters?.length && !snapshot.data.previews?.length &&
-    blocks.length > 0 && blocks.every(isReadingBlock)
-  const inPath = !!snapshot.data.parents?.length
-  const menu = solo && <details className="dui-app-menu" onBlur={(event) => {
-    if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
-  }} onKeyDown={(event) => {
-    if (event.key === 'Escape') {
-      event.currentTarget.open = false
-      event.currentTarget.querySelector('summary')?.focus()
-    }
-  }}>
-    <summary className="druks-button druks-button--quiet" aria-label={inPath ? label : 'App menu'}>{inPath && label}<Ellipsis aria-hidden="true" /></summary>
-    <div className="dui-menu">{!inPath && solo.home}{solo.controls}</div>
-  </details>
-  const filterBar = pageFilters?.length ? <PageFilters fields={pageFilters} /> : null
-  const inlineView = counts && tabs.length === 0
+  // The page of an App file stops the work from its working box and from the question of
+  // the reader. Its header offers the stop only for a question that waits for someone else.
+  const stopsInPlace = !!installed?.hasAppFile && !!statusRun &&
+    (workState(statusRun) === 'working' || (!!statusRun.gate && !statusRun.waitingFor))
+  // An address with a run leaves the stop to the selection.
+  const cancellableRun = !run && statusRun && isActiveRun(statusRun) && !stopsInPlace ? statusRun.run : null
   const heading = (
     <>
       <PageChrome
@@ -403,7 +407,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
         }
         // The person can be on another page by now, and that page stays open.
         if (window.location.pathname !== rawPath) return
-        const sent: ActionMessage = { role: 'status', text: message }
+        const sent: ActionMessage = { role: message.includes(' is not valid:') ? 'alert' : 'status', text: message }
         // Another page would discard what the person typed in the form of this row.
         if (new URLSearchParams(window.location.search).get('edit') === '1') {
           // The person opened Edit after the answer, so the address is a new one.
@@ -412,7 +416,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
         }
         const destination = waitingPath ?? appHome(app)
         navigate(destination)
-        showMessage(sent, destination)
+        showMessage(waitingPath ? { ...sent, text: message + ' Another question is below.' } : sent, destination)
       },
     }
   }
@@ -464,7 +468,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
             {hasSelectionFailed && !target && (
               <p role="alert">
                 Druks could not read this run.{' '}
-                <button type="button" className="druks-button druks-button--compact" onClick={() => void selection.refetch()}>
+                <button type="button" className="druks-button" onClick={() => void selection.refetch()}>
                   Try again
                 </button>
               </p>
@@ -474,9 +478,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
                 key={selectedDetail.run.id}
                 detail={selectedDetail}
                 canRetry={statusRun?.run === run ? statusRun.canRetry : true}
-                hasFailureCard={gateStatuses(blocks).some(
-                  (shown) => shown.run === run && workState(shown) === 'stopped',
-                )}
+                hasFailureCard={gateStatuses(blocks).some((shown) => shown.run === run && workState(shown) === 'stopped')}
+                hasStop={stopsInPlace && statusRun?.run === run}
               />
             )}
             <Blocks blocks={hasMetricsAboveFilters ? blocks.slice(1) : blocks.slice(beforeTabs.length)} />
@@ -519,31 +522,37 @@ function TimelineLink({ subject }: { subject: Follows }) {
   )
 }
 
-function SelectedRun({ detail, canRetry, hasFailureCard }: {
+/** The run that the address names: what it gave, why it stopped, or that it goes on.
+ * A failure and a stop that the page has already are not shown again. */
+function SelectedRun({ detail, canRetry, hasFailureCard, hasStop }: {
   detail: RunDetail
   /** Whether the person can start the run again, when it failed. */
   canRetry: boolean
   hasFailureCard: boolean
+  /** Whether the page offers to stop this run in another place. */
+  hasStop: boolean
 }) {
-  const { absTime } = useFormatters()
-  const { id, label, state, failure = null, updatedAt } = detail.run
+  const { timezone } = useFormatters()
+  const { id, label, state, failure = null, gate, updatedAt } = detail.run
+  if (state === 'finished') {
+    return (
+      <section className="dui-section dui-selected-run" aria-label={label}>
+        <div className="dui-section-head">
+          <h2 className="dui-section-title">{label}</h2>
+          <span className="dim">Finished <time dateTime={updatedAt}>{pageTime(updatedAt, timezone, true)}</time></span>
+        </div>
+        <RunResults detail={detail} />
+      </section>
+    )
+  }
   // The gate of a run is current only while the run is parked.
-  const isStopped = workState({ state, gate: null }) === 'stopped'
-  return (
-    <section className="dui-selected-run">
-      <header>
-        <h2>{label}</h2>
-        <span>{LOOKS[state][2]}</span>
-        {isActiveRun(detail.run) ? <CancelRun runId={id} /> : (
-          <time dateTime={updatedAt} title={absTime(updatedAt)}>
-            ended <RelTime iso={updatedAt} isInWords />
-          </time>
-        )}
-      </header>
-      {isStopped && !hasFailureCard && <StopReason status={{ run: id, label, state, failure, canRetry }} />}
-      {state === 'finished' && <RunResults detail={detail} />}
-    </section>
-  )
+  if (workState({ state, gate: null }) === 'stopped') {
+    if (hasFailureCard) return null
+    return <WorkflowFailure status={{ run: id, label, state, failure, canRetry: state === 'failed' && canRetry, finishedAt: updatedAt }} />
+  }
+  if (hasStop) return null
+  return <Busy run={id} label={label} waits={state === 'parked' && !!gate}
+    phase={state === 'scheduled' ? state : detail.phase} until={detail.phaseEndsAt} />
 }
 
 // The frame a page wears whether or not its body has arrived: where it sits,

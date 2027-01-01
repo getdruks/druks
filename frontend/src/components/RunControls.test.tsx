@@ -122,7 +122,7 @@ describe('InAppReview', () => {
     if (guidance === 'answer') {
       fireEvent.click(screen.getByRole('radio', { name: /Use a flag/ }))
     } else {
-      fireEvent.change(screen.getByPlaceholderText(/optional note/), {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Your note' }), {
         target: { value: 'keep the migration reversible' },
       })
     }
@@ -253,7 +253,7 @@ describe('InAppReview', () => {
     expect(screen.getByText('Stop')).toBeTruthy()
   })
 
-  it('shows the questions of an ask step one at a time, with Back, Next, Continue, and Stop on each', async () => {
+  it('shows each question with its answer and sends them together', async () => {
     const fetchMock = stubFetch()
     render(
       <InAppReview
@@ -273,22 +273,9 @@ describe('InAppReview', () => {
     )
 
     expect(screen.getByRole('textbox', { name: 'Which plan?' })).toBeTruthy()
-    expect(screen.queryByRole('textbox', { name: 'Why?' })).toBeNull()
-    expect(screen.queryByText('Back')).toBeNull()
-    expect(screen.queryByText('Continue')).toBeNull()
-    expect(screen.getByText('Stop')).toBeTruthy()
     fireEvent.change(screen.getByRole('textbox', { name: 'Which plan?' }), { target: { value: 'Free' } })
-    fireEvent.click(screen.getByText('Next'))
-
-    expect(screen.queryByRole('textbox', { name: 'Which plan?' })).toBeNull()
-    expect(screen.queryByText('Next')).toBeNull()
-    expect(screen.getByText('Stop')).toBeTruthy()
     fireEvent.change(screen.getByRole('textbox', { name: 'Why?' }), { target: { value: 'Cheaper' } })
-    fireEvent.click(screen.getByText('Back'))
-
-    expect((screen.getByRole('textbox', { name: 'Which plan?' }) as HTMLTextAreaElement).value).toBe('Free')
-    fireEvent.click(screen.getByText('Next'))
-    fireEvent.click(screen.getByText('Continue'))
+    fireEvent.click(screen.getByText('Send answers'))
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     const [, init] = fetchMock.mock.calls[0]!
@@ -299,7 +286,8 @@ describe('InAppReview', () => {
     })
   })
 
-  it('shows Continue and Stop as plain buttons on a question with no approval', () => {
+  it('confirms a stop before sending it', async () => {
+    const fetchMock = stubFetch()
     render(
       <InAppReview
         runId="run-123"
@@ -312,11 +300,15 @@ describe('InAppReview', () => {
       />,
     )
 
-    expect(screen.getByText('Continue').className).not.toContain('druks-button--primary')
-    expect(screen.getByText('Stop').className).not.toContain('druks-button--quiet')
+    expect(screen.getByText('Confirm').className).toContain('druks-button--primary')
+    fireEvent.click(screen.getByText('Stop the work'))
+    expect(fetchMock).not.toHaveBeenCalled()
+    fireEvent.click(within(screen.getByRole('dialog')).getByText('Stop the work'))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toEqual({ control: 'stop', answers: {}, note: '' })
   })
 
-  it('shows the answer of an approval as the primary button and the control that stops as quiet text', async () => {
+  it('shows the answer of an approval as the primary button and Reject as a danger button', async () => {
     const send = vi.fn(async () => {})
     render(
       <InAppReview
@@ -334,7 +326,7 @@ describe('InAppReview', () => {
 
     expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Approve', 'Reject'])
     expect(screen.getByText('Approve').className).toContain('druks-button--primary')
-    expect(screen.getByText('Reject').className).toContain('druks-button--quiet')
+    expect(screen.getByText('Reject').className).toContain('druks-button--danger')
     fireEvent.click(screen.getByText('Reject'))
 
     await waitFor(() => expect(send).toHaveBeenCalledWith({ control: 'stop', answers: {}, note: '' }))
@@ -345,38 +337,38 @@ describe('InAppReview', () => {
     expect(screen.getByText('Reply')).toBeTruthy()
     expect(screen.getByText('Dear Sam')).toBeTruthy()
     expect(screen.queryByRole('textbox')).toBeNull()
-    const edit = screen.getByRole('button', { name: 'Edit' })
+    const edit = screen.getByRole('button', { name: 'Edit reply' })
     expect(edit.className).toContain('druks-action-link')
     fireEvent.click(edit)
 
     expect((screen.getByRole('textbox', { name: 'Reply' }) as HTMLTextAreaElement).value).toBe('Dear Sam')
   })
 
-  it('draws each account of the question in a tab, from the values of the row', () => {
+  it('draws both networks at once with separate editors', () => {
     renderPost()
 
     const preview = screen.getByRole('article', { name: 'Preview of the Facebook post' })
-    expect(preview.textContent).toContain('**First**')
+    expect(preview.textContent).toContain('First')
     expect(within(preview).getByRole('img', { name: 'shop.jpg' })).toBeTruthy()
     expect(screen.getByText('Tue 5 Jan, 09:00')).toBeTruthy()
     expect(screen.queryByText('The whole question')).toBeNull()
     expect(screen.getByText('Dear Sam')).toBeTruthy()
     expect(screen.queryByText('Text for Instagram')).toBeNull()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Instagram · studio.shop' }))
+    expect(preview.textContent).not.toContain('**')
     expect(screen.getByRole('article', { name: 'Preview of the Instagram post' }).textContent).toContain('Second')
-    // Each tab edits the one text that it draws.
-    expect(screen.getAllByText('Edit the text')).toHaveLength(1)
-    expect(screen.getByText('Text for Instagram')).toBeTruthy()
+    expect(screen.getAllByText('Edit text')).toHaveLength(1)
+    expect(screen.getByText('Edit text for Instagram')).toBeTruthy()
   })
 
   it('draws the text that the person types, and sends that text', async () => {
     const send = vi.fn(async () => {})
     renderPost(send)
 
-    fireEvent.click(screen.getByText('Edit the text'))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Text' }), { target: { value: 'New words' } })
-    expect(screen.getByRole('article').textContent).toContain('New words')
+    fireEvent.click(screen.getByText('Edit text'))
+    fireEvent.click(screen.getByText('Markdown'))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Text in Markdown' }), { target: { value: 'New words' } })
+    expect(screen.getByRole('article', { name: 'Preview of the Facebook post' }).textContent).toContain('New words')
     fireEvent.click(screen.getByText('Approve'))
     await waitFor(() => expect(send).toHaveBeenCalledWith({
       control: 'continue', answers: {}, edits: { caption: 'New words' }, note: '',
@@ -385,25 +377,26 @@ describe('InAppReview', () => {
 
   it('shows the accounts as the row holds them under a request for changes', () => {
     renderPost()
-    fireEvent.click(screen.getByText('Edit the text'))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Text' }), { target: { value: 'New words' } })
-    expect(screen.getByRole('article').textContent).toContain('New words')
+    fireEvent.click(screen.getByText('Edit text'))
+    fireEvent.click(screen.getByText('Markdown'))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Text in Markdown' }), { target: { value: 'New words' } })
+    expect(screen.getByRole('article', { name: 'Preview of the Facebook post' }).textContent).toContain('New words')
 
     fireEvent.click(screen.getByText('Request changes'))
     expect(screen.getByRole('textbox', { name: 'What must change?' })).toBeTruthy()
-    expect(screen.getByRole('article').textContent).toContain('**First**')
-    expect(screen.queryByText('Edit the text')).toBeNull()
+    expect(screen.getByRole('article', { name: 'Preview of the Facebook post' }).textContent).toContain('First')
+    expect(screen.queryByText('Edit text')).toBeNull()
   })
 
-  it('opens each of two accounts that have one name', () => {
+  it('lists accounts together and keeps a separate text editable', () => {
     const accounts = ['caption', 'story'].map((text) => (
       { service: 'facebook_pages', account: 'Studio', fields: { text } }
     ))
     renderPost(undefined, { ...POST, preview: { ...POST.preview!, accounts } })
 
-    expect(screen.getByRole('article').textContent).toContain('**First**')
-    fireEvent.click(screen.getAllByRole('tab', { name: 'Facebook · Studio' })[1]!)
-    expect(screen.getByRole('article').textContent).toContain('Second')
+    expect(screen.getByRole('article', { name: 'Preview of the Facebook post' }).textContent).toContain('First')
+    expect(screen.getAllByText('Studio')).toHaveLength(3)
+    expect(screen.getByText('Second')).toBeTruthy()
   })
 
   it('shows the whole question when the shell has no drawing of the service', () => {
@@ -415,12 +408,12 @@ describe('InAppReview', () => {
     expect(screen.queryByText('Tue 5 Jan, 09:00')).toBeNull()
   })
 
-  it('discards the edit on Cancel and approves the original text', async () => {
+  it('discards the edit on Undo changes and approves the original text', async () => {
     const send = vi.fn(async () => {})
     render(<InAppReview runId="memo" gate="ask" ask={APPROVAL} send={send} />)
-    fireEvent.click(screen.getByText('Edit'))
+    fireEvent.click(screen.getByText('Edit reply'))
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Discard' } })
-    fireEvent.click(screen.getByText('Cancel'))
+    fireEvent.click(screen.getByText('Undo changes'))
 
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(screen.getByText('Dear Sam')).toBeTruthy()
@@ -440,8 +433,9 @@ describe('InAppReview', () => {
     }
     render(<InAppReview runId="memo" gate="ask" ask={ask} />)
     expect(screen.getByText('Sam').tagName).toBe('STRONG')
-    for (const edit of screen.getAllByText('Edit')) fireEvent.click(edit)
-    fireEvent.change(screen.getByRole('textbox', { name: 'Reply' }), { target: { value: 'Hello Sam\n' } })
+    for (const edit of screen.getAllByText(/^Edit /)) fireEvent.click(edit)
+    fireEvent.click(screen.getByText('Markdown'))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Reply in Markdown' }), { target: { value: 'Hello Sam\n' } })
     fireEvent.change(screen.getByRole('textbox', { name: 'When?' }), { target: { value: 'Friday' } })
     fireEvent.click(screen.getByText('Approve'))
 
@@ -454,7 +448,7 @@ describe('InAppReview', () => {
 
   it('blocks only Approve while a text box is blank', () => {
     render(<InAppReview runId="memo" gate="ask" ask={APPROVAL} />)
-    fireEvent.click(screen.getByText('Edit'))
+    fireEvent.click(screen.getByText('Edit reply'))
     const reply = screen.getByRole('textbox')
     fireEvent.change(reply, { target: { value: '  ' } })
 
@@ -489,22 +483,22 @@ describe('InAppReview', () => {
     )
 
     expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual([
-      'Continue', 'Request changes', 'Stop',
+      'Send answer', 'Request changes', 'Stop without answering',
     ])
-    expect(screen.getByText('Stop').className).toContain('druks-button--quiet')
+    expect(screen.getByText('Stop without answering').className).toContain('druks-button--danger')
     expect(screen.queryByLabelText('Your note')).toBeNull()
     fireEvent.change(screen.getByRole('textbox', { name: 'Which day?' }), { target: { value: 'Monday' } })
     fireEvent.click(screen.getByText('Request changes'))
 
-    expect(screen.queryByText('Check the date')).toBeNull()
+    expect(screen.getByText('Check the date')).toBeTruthy()
     expect(screen.queryByText('Which day?')).toBeNull()
     expect(screen.getByText('Dear Sam')).toBeTruthy()
-    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Send request', 'Cancel'])
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Send request', 'Back to the question'])
     const sendRequest = screen.getByText('Send request') as HTMLButtonElement
     expect(sendRequest.disabled).toBe(true)
     fireEvent.change(screen.getByRole('textbox', { name: 'What must change?' }), { target: { value: '  ' } })
     expect(sendRequest.disabled).toBe(true)
-    fireEvent.click(screen.getByText('Cancel'))
+    fireEvent.click(screen.getByText('Back to the question'))
 
     expect(screen.getByText('Check the date')).toBeTruthy()
     expect((screen.getByRole('textbox', { name: 'Which day?' }) as HTMLTextAreaElement).value).toBe('Monday')

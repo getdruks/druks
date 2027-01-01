@@ -21,6 +21,9 @@ class GateResponse(Schema):
     run: str
     gate: str
     parked_at: datetime
+    workflow: str
+    expires_at: datetime | None
+    waiting_for: str | None
     ask: dict[str, Any]
     artifact: ArtifactContent | None = None
 

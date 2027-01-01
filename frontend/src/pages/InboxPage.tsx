@@ -510,7 +510,7 @@ function WorkflowDetail({ item, apps, username, isClosed, onAnswer }: DetailProp
       {'doneAt' in item && <DoneCard item={item} username={username} />}
       {'at' in item && <UpdateCard item={item} />}
       {isClosed && <p role="status">This question no longer waits for an answer.</p>}
-      {question && <GateControls key={question.askedAt} run={question.run} />}
+      {question && <GateControls key={question.askedAt} run={question.run} expected={question.askedAt} />}
     </PagesContext.Provider>
   )
 }
@@ -594,11 +594,13 @@ export function InboxPage({ apps, active, username }: { apps?: App[], active: bo
   }, [unread, markRead, tab])
 
   function onAnswer(answered: NeedsYouItem, message: string) {
-    client.setQueryData<NeedsYouItem[]>(needsYouQuery.queryKey, (items) =>
+    const left = client.setQueryData<NeedsYouItem[]>(needsYouQuery.queryKey, (items) =>
       items?.filter((item) => itemId(item) !== itemId(answered) || item.askedAt !== answered.askedAt),
     )
+    const next = isWide && left?.[Math.min(open?.at ?? 0, left.length - 1)]
+    if ('run' in answered && next && 'run' in next) message += ' Another question is below.'
     setOpen((open) => open?.id === itemId(answered) ? { ...open, question: undefined } : open)
-    showMessage({ role: 'status', text: message })
+    showMessage({ role: message.includes(' is not valid:') ? 'alert' : 'status', text: message })
   }
 
   function retry() {

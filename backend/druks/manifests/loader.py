@@ -635,6 +635,7 @@ def declare_workflow(
     every = None
     if workflow.runs.on_schedule and is_cron(workflow.runs.on_schedule):
         every = workflow.runs.on_schedule
+    givers = spec.list_typed_values(workflow, records, instructions, step_files, workflow_files)
     type(
         workflow.name,
         (Workflow,),
@@ -647,13 +648,12 @@ def declare_workflow(
                 instructions=instructions,
                 step_files=step_files,
                 workflow_files=workflow_files,
-                givers=spec.list_typed_values(
-                    workflow, records, instructions, step_files, workflow_files
-                ),
+                givers=givers,
             ),
             "kind": workflow.name,
             "manifest": workflow,
             "records": records,
+            "givers": givers,
             "text_answers": spec.list_text_answers(workflow, instructions, step_files),
             "_run_input_model": python_types.create_model(
                 f"{workflow.name}_input", inputs, schemas.ManifestInput
