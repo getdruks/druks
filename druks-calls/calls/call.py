@@ -35,6 +35,7 @@ from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketTransport,
 )
 from pipecat.turns.user_mute import MuteUntilFirstBotCompleteUserMuteStrategy
+from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 logger = logging.getLogger(__name__)
@@ -75,11 +76,15 @@ def get_model(
             system_instruction=instructions,
             session_properties=SessionProperties(audio=audio, tools=tools),
         )
-        # OpenAI's own voice detection reports the caller's turns.
+        # OpenAI's own voice detection reports the caller's turns. Without these
+        # strategies, the call first loads a local turn model that it never uses, and
+        # the load holds up the audio of every live call.
         return (
             OpenAIRealtimeLLMService(api_key=voice["api_key"], settings=settings),
             LLMUserAggregatorParams(
-                user_idle_timeout=no_speech_seconds, user_mute_strategies=mute_strategies
+                user_idle_timeout=no_speech_seconds,
+                user_mute_strategies=mute_strategies,
+                user_turn_strategies=ExternalUserTurnStrategies(),
             ),
             OPENAI_INPUT_SAMPLE_RATE,
         )
