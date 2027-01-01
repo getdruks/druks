@@ -114,7 +114,9 @@ class WorkflowUpdate(Schema):
     can_retry: bool
     # Only a failure has the reason.
     failure: str | None = None
-    # Only a wait for a quota has these two.
+    # Only a wait has the phase, waiting_for_quota or waiting_for_credit, and the provider.
+    # Only a wait for a quota has the time.
+    phase: str | None = None
     provider: str | None = None
     resumes_at: datetime | None = None
     # The task in words that the run does, and the item that the task is for.

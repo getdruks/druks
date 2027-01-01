@@ -142,6 +142,12 @@ describe('runSubLine', () => {
     }
   })
 
+  it('names a wait for credit without the end of an earlier quota wait', () => {
+    expect(runSubLine(run(), 'waiting_for_credit', true, '2026-08-01T14:19:00Z', 'UTC')).toBe(
+      'Waiting for credit on the API key…',
+    )
+  })
+
   it('falls back to the state when nothing is running yet', () => {
     expect(runSubLine(run({ state: 'scheduled' }), null, true)).toBe('scheduled')
   })

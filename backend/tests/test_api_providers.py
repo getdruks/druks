@@ -220,6 +220,18 @@ def _stub_directory(monkeypatch, catalogs: dict[str, list[dict]]) -> None:
     monkeypatch.setattr(directory, "check_key", check_key)
 
 
+@pytest.mark.parametrize("provider", ["anthropic", "groq"])
+def test_a_pasted_key_wakes_the_runs_that_wait_for_credit(tmp_path: Path, monkeypatch, provider):
+    _stub_directory(monkeypatch, {"groq": [{"id": "groq/llama-4", "label": "Llama 4"}]})
+    monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
+    wake = AsyncMock()
+    monkeypatch.setattr(Instruction, "wake_runs_waiting_for_provider", wake)
+    with _build_client(tmp_path) as client:
+        response = client.post(f"/api/providers/{provider}/key", json={"key": "sk-new"})
+    assert response.status_code == 200, response.text
+    wake.assert_awaited_once()
+
+
 async def test_a_key_for_a_directory_provider_adds_it(tmp_path: Path, druks_db, monkeypatch):
     _stub_directory(monkeypatch, {"groq": [{"id": "groq/llama-4", "label": "Llama 4"}]})
     with _build_client(tmp_path) as client:
@@ -417,7 +429,7 @@ async def test_a_pasted_setup_token_is_the_requesting_accounts_subscription(
 def test_a_pasted_token_wakes_the_runs_waiting_out_a_quota(tmp_path: Path, monkeypatch):
     _sign_in_with(monkeypatch, tmp_path, "setup_token")
     wake = AsyncMock()
-    monkeypatch.setattr(Instruction, "wake_runs_waiting_for_quota", wake)
+    monkeypatch.setattr(Instruction, "wake_runs_waiting_for_provider", wake)
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     with _build_client(tmp_path) as client:
         client.post("/api/providers/anthropic/sign-in/token", json={"token": "sk-ant-oat01-x"})

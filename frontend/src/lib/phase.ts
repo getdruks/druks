@@ -7,6 +7,7 @@ const PHASE_LINES: Record<string, string> = {
   queued_for_vm: 'Waiting for a sandbox slot…',
   sandbox_building: 'Building sandbox…',
   waiting_for_quota: 'Waiting for the usage window…',
+  waiting_for_credit: 'Waiting for credit on the API key…',
 }
 
 export function phaseLine(

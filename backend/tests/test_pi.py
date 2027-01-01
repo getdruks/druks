@@ -11,6 +11,7 @@ from druks.harnesses.base import Harness
 from druks.harnesses.datastructures import Manifest
 from druks.harnesses.exceptions import (
     HarnessAuthError,
+    HarnessCreditError,
     HarnessError,
     HarnessInvalidOutputError,
     HarnessOverloadedError,
@@ -294,6 +295,65 @@ def test_parse_classifies_a_provider_error_by_status(
 
     with pytest.raises(expected) as error:
         _parse(stdout, tmp_path)
+
+    assert type(error.value) is expected
+    assert str(error.value) == detail
+
+
+_ANTHROPIC_LOW_CREDIT = (
+    'Anthropic API error (400): {"type":"error","error":{"type":"invalid_request_error",'
+    '"message":"Your credit balance is too low to access the Anthropic API. Please go to '
+    'Plans & Billing to upgrade or purchase credits."}}'
+)
+_OPENAI_NO_CREDIT = (
+    'OpenAI API error (429): {"error":{"message":"Your credit balance is exhausted.",'
+    '"type":"insufficient_quota","code":"credit_balance_exhausted"}}'
+)
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        (_ANTHROPIC_LOW_CREDIT, HarnessCreditError),
+        (_OPENAI_NO_CREDIT, HarnessCreditError),
+        (
+            'OpenAI API error (429): {"error":{"message":"You exceeded your current quota, '
+            'please check your plan and billing details.","type":"insufficient_quota",'
+            '"code":"insufficient_quota"}}',
+            HarnessCreditError,
+        ),
+        # The same status, and no credit that a person adds: the limits end by themselves.
+        (
+            'OpenAI API error (429): {"error":{"message":"Rate limit reached for requests",'
+            '"type":"requests","code":"rate_limit_exceeded"}}',
+            HarnessRateLimitError,
+        ),
+        (
+            'OpenAI API error (429): {"error":{"message":"The project reached its spend '
+            'limit.","type":"insufficient_quota","code":"project_spend_limit_exceeded"}}',
+            HarnessRateLimitError,
+        ),
+    ],
+)
+def test_parse_tells_used_up_credit_from_another_limit(
+    tmp_path: Path, detail: str, expected: type[HarnessError]
+) -> None:
+    stdout = _message_end(
+        "assistant",
+        stopReason="error",
+        errorMessage=detail,
+        usage={"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "cost": {"total": 0}},
+    )
+    (tmp_path / "run-1").mkdir()
+    (tmp_path / "run-1" / "stdout.jsonl").write_bytes(stdout)
+    harness = _harness()
+
+    with pytest.raises(expected) as error:
+        harness.parse(
+            HarnessRunResult(returncode=0, stdout=stdout, stderr=b""),
+            artifact_dir=tmp_path,
+            run_id="run-1",
+        )
 
     assert type(error.value) is expected
     assert str(error.value) == detail

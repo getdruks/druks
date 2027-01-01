@@ -82,7 +82,7 @@ async def update_settings(session: SessionDep, body: UpdateSettingsRequest) -> I
         if any(field in fields for field in _EXECUTION_DEFAULTS):
             await check_agent_configs(session, settings)
         if "default_model" in fields or "default_billing" in fields:
-            await Instruction.wake_runs_waiting_for_quota(session)
+            await Instruction.wake_runs_waiting_for_provider(session)
     return settings
 
 
@@ -245,6 +245,6 @@ async def update_app_settings(
         await apply_schedules(session)
 
     if body.instruction_models or body.instruction_billings:
-        await Instruction.wake_runs_waiting_for_quota(session)
+        await Instruction.wake_runs_waiting_for_provider(session)
 
     return await get_app_settings(session, account)

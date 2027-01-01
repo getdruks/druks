@@ -66,6 +66,11 @@ function updateText(item: InboxUpdate, timezone: string) {
     }
   }
   const source = item.app ? appLabel(item.app) : 'Workflow'
+  if (item.phase === 'waiting_for_credit') {
+    const key = `the ${item.provider} API key`
+    const body = `The credit of ${key} is used up. An admin can add credit at ${item.provider}, or enter another key in Settings → Providers. The workflow then continues by itself.`
+    return { title, source, action: `Waits for credit on ${key}`, heading: 'The workflow waits', body }
+  }
   if (item.resumesAt) {
     const provider = item.provider ? ` of ${subscriptionPlan(item.provider)}` : ''
     const isToday = calendarDaysSince(new Date(item.resumesAt), timezone) === 0
@@ -86,7 +91,7 @@ function DayAndTime({ time }: { time: string }) {
 function UpdateCard({ item }: { item: InboxUpdate }) {
   const { timezone } = useFormatters()
   const { heading, body } = updateText(item, timezone)
-  const failure = 'run' in item && !item.resumesAt ? item : undefined
+  const failure = 'run' in item && !item.phase ? item : undefined
   const task = 'run' in item ? taskWords(item) : ''
   const events = useQuery({
     queryKey: ['runEvents', failure?.run],
@@ -111,7 +116,7 @@ function UpdateCard({ item }: { item: InboxUpdate }) {
     <>
       <h2 className="ib-h">{item.title}</h2>
       {task && <p className="run-task" title={task}>{task}</p>}
-      <section className={'run' in item && item.resumesAt ? 'dui-decision dui-question' : 'dui-workflow-failure'}>
+      <section className={'run' in item && item.phase ? 'dui-decision dui-question' : 'dui-workflow-failure'}>
         <header>
           <h2>{heading}</h2>
           <DayAndTime time={item.at} />
@@ -315,7 +320,7 @@ function ItemRow({ item, isOpen, username, onOpen }: {
   if (days === 0) when = clockTime(time)
   else if (days === 1) when = 'Yesterday'
   const isResult = 'conversation' in item && 'at' in item
-  const isWaiting = 'resumesAt' in item && Boolean(item.resumesAt)
+  const isWaiting = 'phase' in item && Boolean(item.phase)
   const isProblem = 'at' in item && !isResult && !isWaiting
   const isUnread = isResult || ('unreadNotification' in item && Boolean(item.unreadNotification))
   const className = isOpen ? 'ib-item on' : 'ib-item'

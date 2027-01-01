@@ -7,6 +7,7 @@ from druks.durable.constants import STALE_PARKED_FAILURE
 from druks.durable.models import Run
 from druks.files.storage import reap_deleted_file_bytes
 from druks.harnesses.constants import LOGIN_EXPIRING_MESSAGE, LOGIN_WARNING_MARGIN
+from druks.harnesses.credit import ModelCredit
 from druks.harnesses.datastructures import RotationResult
 from druks.harnesses.directory import refresh_added_catalogs
 from druks.harnesses.providers import get_provider, get_providers
@@ -19,11 +20,12 @@ from druks.sandbox import gate
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.models import SandboxIdentity
 from druks.secrets.datastructures import Audience
+from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceStoppedError
 from druks.services.health import clear_stop, mark_stopped
 from druks.usage.models import UsageScrape
-from druks.workflows import task
+from druks.workflows import Instruction, task
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +87,20 @@ async def refresh_usage() -> None:
             db_session(), subscription, now=Base.utc_now()
         ):
             await provider.poll_usage(db_session(), subscription)
+
+
+@task(every="*/5 * * * *")
+async def recheck_credit() -> None:
+    """Ask the provider of each model that runs wait for whether the API key has credit
+    again. One small request answers for all of them, and it starts no sandbox."""
+    has_ended_hold = False
+    for model in await Run.list_models_without_credit(db_session()):
+        audience = Audience.provider(model.partition("/")[0])
+        api_key = await VaultSecret.lookup(db_session(), SecretKind.STATIC, audience)
+        if api_key and await ModelCredit(api_key, model).recheck():
+            has_ended_hold = True
+    if has_ended_hold:
+        await Instruction.wake_runs_waiting_for_provider(db_session())
 
 
 @task(every="0 * * * *")

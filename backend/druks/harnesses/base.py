@@ -50,6 +50,21 @@ class Harness(ABC):
     # match stays a bare, never-retried HarnessError. The terminal event has no
     # structured error subtype, so words are the only signal.
     failure_markers: ClassVar[dict[str, type[exceptions.HarnessError]]] = {}
+    # The phrases of a provider's answer for an API key whose credit is used up.
+    credit_markers: ClassVar[tuple[str, ...]] = (
+        "credit balance is too low",
+        "credit balance too low",
+        "credit_balance_exhausted",
+        "insufficient_quota",
+        "exceeded your current quota",
+    )
+    # The phrases of another limit. OpenAI gives the type ``insufficient_quota`` also to a
+    # spend limit, and Google words a rate limit as a used-up quota.
+    other_limit_markers: ClassVar[tuple[str, ...]] = (
+        "spend_limit_exceeded",
+        "organization_usage_limit_exceeded",
+        "resource_exhausted",
+    )
     default_effort: ClassVar[str] = "high"
     default_timeout: ClassVar[int] = 1800
     # Claude's slowest measured cold start is under 60 seconds. This margin
@@ -119,8 +134,14 @@ class Harness(ABC):
     @classmethod
     def classify_failure(cls, text: str) -> "type[exceptions.HarnessError] | None":
         """The failure ``text`` names, by the first marker found in declaration order, or
-        None when none matches. The one place that reads this CLI's terminal vocabulary."""
+        None when none matches. Used-up credit comes first, because the answer that names
+        it also has the status of a rate limit. The one place that reads this CLI's
+        terminal vocabulary."""
         lowered = text.lower()
+        names_credit = any(marker in lowered for marker in cls.credit_markers)
+        names_other_limit = any(marker in lowered for marker in cls.other_limit_markers)
+        if names_credit and not names_other_limit:
+            return exceptions.HarnessCreditError
         for marker, error in cls.failure_markers.items():
             if marker in lowered:
                 return error

@@ -17,6 +17,10 @@ NOTIFICATIONS_QUEUE = "druks_notifications"
 # that fails, or a process that dies with the claim, blocks the round no longer than that.
 ANSWER_CLAIM_KEY = "run:{run}:answer:{parked_at}"
 ANSWER_CLAIM_SECONDS = 60
+# The phase of a run that waits for the end of a usage limit, and of one that waits until
+# someone adds credit to an API key.
+QUOTA_WAIT_PHASE = "waiting_for_quota"
+CREDIT_WAIT_PHASE = "waiting_for_credit"
 # The failure a run records when a newer run replaces it.
 REPLACED_FAILURE = "A newer run replaced this run."
 # The failure a run records when Druks cancels it, still parked after its ask expired.

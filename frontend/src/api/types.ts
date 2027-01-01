@@ -99,6 +99,8 @@ export interface WorkflowUpdate {
   failure: string | null
   reconnect: WorkflowRow['reconnect']
   canRetry: boolean
+  /** Only a wait has the phase: `waiting_for_quota` or `waiting_for_credit`. */
+  phase: string | null
   provider: string | null
   resumesAt: string | null
   // The task in words that the run does, and the item that the task is for.

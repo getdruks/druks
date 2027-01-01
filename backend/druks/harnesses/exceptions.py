@@ -5,9 +5,11 @@ from druks.exceptions import DruksError
 
 
 class Retry(StrEnum):
-    # Spaced attempts now, once the quota window resets, or not at all.
+    # Spaced attempts now, once the quota window resets, once a person adds credit, or
+    # not at all.
     TRANSIENT = "transient"
     QUOTA = "quota"
+    CREDIT = "credit"
     NEVER = "never"
 
 
@@ -54,6 +56,24 @@ class HarnessKnownLimitError(HarnessUsageLimitError):
 
 class HarnessSpendLimitError(HarnessError):
     code = "spend_limit"
+
+
+class HarnessCreditError(HarnessError):
+    """The credit of the API key that the call bills is used up. No time ends this: a
+    person adds credit at the provider. The call gives its ``model`` and the fingerprint of
+    its key, which a new key changes. A call on a subscription has no key."""
+
+    code = "credit_exhausted"
+    retry = Retry.CREDIT
+    key_fingerprint: str | None = None
+    model: str = ""
+
+
+class HarnessKnownCreditError(HarnessCreditError):
+    """The provider refused another call of the model on the API key, and Druks still holds
+    the calls back. Druks did not start this call, so no provider refused it."""
+
+    wait_seconds: float = 0
 
 
 class HarnessAuthError(HarnessError):

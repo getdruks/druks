@@ -423,6 +423,12 @@ class CodexHarness(Harness):
             "tokenFiles": [f"{sandbox_home}/.codex/sessions/**/rollout-*.jsonl"],
         }
 
+    # Codex writes one sentence for used-up credit, for the quota of a plan, and for the
+    # usage limit of an organization, so a key that such a limit stops waits for credit.
+    credit_markers = (
+        *Harness.credit_markers,
+        "quota exceeded. check your plan and billing details",
+    )
     # The CLI's terminal {"type":"error"} event carries prose, not status
     # shapes: stream drops after its internal retries, usage windows, 429s.
     failure_markers = {

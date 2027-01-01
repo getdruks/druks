@@ -377,7 +377,7 @@ async def test_a_quota_wait_leaves_updates_when_the_phase_changes(client, druks_
     )
 
     [item] = updates(client)
-    assert item["provider"] == "Anthropic"
+    assert (item["phase"], item["provider"]) == ("waiting_for_quota", "Anthropic")
     assert datetime.fromisoformat(item["at"]) == started
     assert datetime.fromisoformat(item["resumesAt"]) == resumes
     assert item["unreadNotification"] == notice.id
@@ -387,6 +387,65 @@ async def test_a_quota_wait_leaves_updates_when_the_phase_changes(client, druks_
         .where(workflow_events.c.workflow_uuid == run.id, workflow_events.c.key == "phase")
         .values(value=json.dumps("agent_running"))
     )
+    assert updates(client) == []
+
+
+async def _seed_credit_wait(druks_db, **facts):
+    """A run that waits for credit on an Anthropic API key. It still has the end of an
+    earlier wait for a quota."""
+    run = await seed_run(druks_db, kind=Summarize.kind, **facts)
+    stale_end = Base.utc_now() + timedelta(hours=2)
+    for key, value in [
+        ("phase", "waiting_for_credit"),
+        ("phase_model", "anthropic/claude"),
+        ("phase_started_at", Base.utc_now().isoformat()),
+        ("phase_ends_at", stale_end.isoformat()),
+    ]:
+        await druks_db.execute(
+            workflow_events.insert().values(
+                workflow_uuid=run.id,
+                key=key,
+                value=json.dumps(value),
+                serialization="portable_json",
+            )
+        )
+    return run
+
+
+@pytest.mark.parametrize("ending", ["another_phase", "cancel"])
+async def test_a_credit_wait_has_its_provider_and_no_time_until_the_wait_ends(
+    client, druks_db, ending
+):
+    run = await _seed_credit_wait(druks_db, subject=await Note.create(body="A note"))
+    notice = await Notification.create(
+        druks_db, account_id=run.account_id, reason="run.credit_wait", body="Wait.", run_id=run.id
+    )
+    # The notification of an earlier wait for a quota is not the notification of this wait.
+    await Notification.create(
+        druks_db, account_id=run.account_id, reason="run.quota_wait", body="Wait.", run_id=run.id
+    )
+    other = await Account.get_or_create(druks_db, "other@example.com")
+    await _seed_credit_wait(
+        druks_db, account_id=other.id, subject=await Note.create(body="Other note")
+    )
+
+    [item] = updates(client)
+    assert (item["run"], item["phase"], item["provider"]) == (
+        run.id,
+        "waiting_for_credit",
+        "Anthropic",
+    )
+    assert (item["resumesAt"], item["failure"], item["canRetry"]) == (None, None, False)
+    assert item["unreadNotification"] == notice.id
+
+    if ending == "cancel":
+        await run.cancel()
+    else:
+        await druks_db.execute(
+            update(workflow_events)
+            .where(workflow_events.c.workflow_uuid == run.id, workflow_events.c.key == "phase")
+            .values(value=json.dumps("agent_running"))
+        )
     assert updates(client) == []
 
 

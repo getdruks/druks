@@ -18,7 +18,7 @@ You see questions for you and the [default account](/operate/teams) in apps you 
 
 Open a failed run to see its cause and events. [Check for completed actions](/fix/runs) before you select **Start it again**. A new run of the same work clears the failure. Failures for deleted rows disappear from the Inbox.
 
-A [usage limit](/use/limits) notice clears when work resumes. A result from a web chat stays here until you open that conversation.
+A [usage limit or credit](/use/limits) notice clears when work resumes. A result from a web chat stays here until you open that conversation.
 
 Admins also see [Agent files that did not load](/build/agent-file#if-the-agent-did-not-load), other invalid files, local [watchers](/use/watchers) without subscribers and failed skill syncs.
 

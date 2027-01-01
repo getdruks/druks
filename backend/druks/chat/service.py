@@ -8,7 +8,7 @@ import shlex
 import tempfile
 from collections.abc import Sequence
 from contextlib import suppress
-from datetime import datetime, timedelta
+from datetime import timedelta
 from operator import attrgetter
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
@@ -49,6 +49,7 @@ from druks.harnesses.config import (
 from druks.harnesses.exceptions import (
     AgentConfigError,
     HarnessAuthError,
+    HarnessCreditError,
     HarnessNotConnectedError,
     Retry,
 )
@@ -1266,9 +1267,10 @@ async def _interrupt_and_notify(
 ) -> None:
     """End the turn as interrupted and, on a live channel that runs turns, tell the person it
     stopped before it finished — otherwise they wait for a reply that never comes. A usage or
-    rate limit, and a refused key or sign-in, name themselves and point an operator at
-    Providers, like the disconnected-provider reply; everyone else gets the plain line. The
-    web chat shows its own Interrupted state, and the notice only when it names the cause."""
+    rate limit, used-up credit of an API key, and a refused key or sign-in, name themselves
+    and point an operator at Providers, like the disconnected-provider reply; everyone else
+    gets the plain line. The web chat shows its own Interrupted state, and the notice only
+    when it names the cause."""
     messages = await conversation.interrupt_turn(session, turn, bridge_reply)
     person_messages = [message for message in messages if not message.is_internal]
     if person_messages and conversation.is_active and not await conversation.is_held(session):
@@ -1284,6 +1286,9 @@ async def _interrupt_and_notify(
             cause = constants.USAGE_LIMIT_INTERRUPTED_MESSAGE
         elif is_operator and failure is HarnessAuthError:
             cause = constants.AUTH_INTERRUPTED_MESSAGE
+        # A turn on a subscription bills no key.
+        elif is_operator and failure is HarnessCreditError and not turn.subscription_id:
+            cause = constants.CREDIT_INTERRUPTED_MESSAGE
         if cause and (endpoint := get_settings().urls.endpoint.rstrip("/")):
             cause += f" Open {endpoint}/settings/providers"
         if cause or conversation.connection:
@@ -1808,33 +1813,27 @@ async def report_cancel(run_id: str) -> str | None:
         )
 
 
-async def report_quota_wait(session: AsyncSession, run: Run, *, resumes_at: datetime) -> None:
-    """Tell the person in the run's chat that the run waits for the usage limit, and when
-    it continues, in the installation's timezone. No agent turn runs."""
+async def report_wait(session: AsyncSession, run: Run, *, body: str) -> None:
+    """Tell the person in the run's chat why the run waits. No agent turn runs."""
     conversation = await session.get(Conversation, run.conversation_id)
     if not conversation.is_active:
         logger.info(
             "Druks does not report run %s to deleted conversation %s.", run.id, conversation.id
         )
         return
-    local_time = resumes_at.astimezone(ZoneInfo(get_settings().timezone))
-    notice = await conversation.create_message(
-        session,
-        constants.QUOTA_WAIT_MESSAGE.format(resumes_at=local_time),
-        role=MessageRole.ASSISTANT,
-    )
+    notice = await conversation.create_message(session, body, role=MessageRole.ASSISTANT)
     await session.commit()
     await send_assistant_message(session, conversation, notice)
 
 
-async def report_quota_resume(session: AsyncSession, run: Run) -> str | None:
-    """Tell the chat of a run that it continues after its usage-limit wait. Returns the
-    conversation to deliver."""
+async def report_resume(session: AsyncSession, run: Run) -> str | None:
+    """Tell the chat of a run that it continues after its wait for the provider. Returns
+    the conversation to deliver."""
     return await report_run(
         session,
         run,
-        constants.QUOTA_RESUMED_MESSAGE.format(run=run.id),
-        outcome="continues after its usage-limit wait",
+        constants.RESUMED_MESSAGE.format(run=run.id),
+        outcome="continues after its wait for the provider",
     )
 
 

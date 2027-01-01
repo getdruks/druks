@@ -19,6 +19,7 @@ from druks.harnesses.config import AgentConfig, get_config
 from druks.harnesses.datastructures import Manifest
 from druks.harnesses.exceptions import (
     HarnessAuthError,
+    HarnessCreditError,
     HarnessError,
     HarnessHookError,
     HarnessOverloadedError,
@@ -787,6 +788,77 @@ def test_check_returncode_classifies_the_terminal_error(
     assert type(excinfo.value) is expected
     assert excinfo.value.code == code
     assert str(excinfo.value).startswith(f"{harness.name} exited with 1. ")
+
+
+@pytest.mark.parametrize(
+    ("harness", "stdout"),
+    [
+        (ClaudeHarness, _claude_result_event("Credit balance is too low")),
+        (
+            ClaudeHarness,
+            _claude_result_event(
+                "Credit balance too low · Add funds: https://platform.claude.com/settings/billing"
+            ),
+        ),
+        (
+            ClaudeHarness,
+            _claude_result_event(
+                'API Error: 400 {"type":"error","error":{"type":"invalid_request_error",'
+                '"message":"Your credit balance is too low to access the Anthropic API. '
+                'Please go to Plans & Billing to upgrade or purchase credits."}}'
+            ),
+        ),
+        (
+            CodexHarness,
+            b'{"type":"error","message":"Quota exceeded. Check your plan and billing details."}\n',
+        ),
+    ],
+)
+def test_check_returncode_names_used_up_credit(harness: type[Harness], stdout: bytes):
+    with pytest.raises(HarnessCreditError) as excinfo:
+        harness.check_returncode(HarnessRunResult(returncode=1, stdout=stdout, stderr=b""))
+
+    assert excinfo.value.retry is Retry.CREDIT
+
+
+@pytest.mark.parametrize(
+    ("harness", "stdout", "expected"),
+    [
+        (
+            ClaudeHarness,
+            _claude_result_event(
+                'API Error: 429 {"type":"error","error":'
+                '{"type":"rate_limit_error","message":"Request rate limit exceeded"}}'
+            ),
+            HarnessRateLimitError,
+        ),
+        (
+            ClaudeHarness,
+            _claude_result_event(
+                "You've hit your individual spend limit · ask your admin for a higher limit"
+            ),
+            HarnessSpendLimitError,
+        ),
+        (
+            CodexHarness,
+            b'{"type":"error","message":"You\'ve hit your usage limit."}\n',
+            HarnessUsageLimitError,
+        ),
+        (
+            CodexHarness,
+            b'{"type":"error","message":"You hit your spend cap set by the owner of your '
+            b'workspace."}\n',
+            HarnessSpendLimitError,
+        ),
+    ],
+)
+def test_check_returncode_tells_another_limit_from_used_up_credit(
+    harness: type[Harness], stdout: bytes, expected: type[HarnessError]
+):
+    with pytest.raises(HarnessError) as excinfo:
+        harness.check_returncode(HarnessRunResult(returncode=1, stdout=stdout, stderr=b""))
+
+    assert type(excinfo.value) is expected
 
 
 def test_agent_result_names_the_agent_in_its_failure():

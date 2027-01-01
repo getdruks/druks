@@ -35,12 +35,13 @@ from druks.browser.models import BrowserProfile
 from druks.chat.constants import (
     CANCELLED_MESSAGE,
     CONVERSATION_HEADER,
+    CREDIT_WAIT_MESSAGE,
     POST_CANCEL_WORKFLOW,
     SKIPPED_MESSAGE,
 )
 from druks.chat.dependencies import current_conversation
 from druks.chat.models import Conversation, Message, Reminder
-from druks.core.tasks import record_step_changes
+from druks.core.tasks import recheck_credit, record_step_changes
 from druks.database import configure_session, get_session, session_scope
 from druks.db import atomic, db_session
 from druks.durable import FatalError, Run, RunState, WorkflowError, engine, get_run_phase
@@ -64,7 +65,8 @@ from druks.durable.enums import AgentCallStatus, WorkflowEvent
 from druks.durable.models import AgentCall, Artifact
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied, SessionNotBoundError
-from druks.harnesses.exceptions import HarnessTimeoutError
+from druks.harnesses.credit import CreditAnswer, ModelCredit
+from druks.harnesses.exceptions import HarnessCreditError, HarnessTimeoutError
 from druks.harnesses.registry import get_harnesses
 from druks.mcp.constants import RIG_SERVER_NAME
 from druks.mcp.server import create_mcp_app
@@ -810,7 +812,7 @@ async def test_a_quota_wake_reaches_only_the_runs_waiting_out_a_quota(runtime, d
         await _wait_for_phase(quota_id, "waiting_for_quota")
         await _wait_for_phase(checks_id, "Waiting for checks")
         async with session_scope(runtime.engine) as session:
-            await Instruction.wake_runs_waiting_for_quota(session)
+            await Instruction.wake_runs_waiting_for_provider(session)
 
         await _wait_for_run(runtime.engine, quota_id, lambda run: run.state == RunState.FINISHED)
         assert (await _get_run(runtime.engine, checks_id)).state == RunState.RUNNING
@@ -1348,6 +1350,183 @@ async def test_body_level_agent_output_lands_on_the_journal(runtime, monkeypatch
     workflow_id = await runtime.AgentBodyFlow.start(subject=None, repo="owner/app")
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
     assert "body-journal:1:ship" in SINK
+
+
+def _fake_ephemeral_refusing_for_credit(refusals: int, *, attempts: list[datetime]):
+    """A box whose first ``refusals`` agent calls the provider refuses, because the credit
+    of the API key is used up. The calls after them succeed. Each call adds its time to
+    ``attempts``."""
+
+    @contextlib.asynccontextmanager
+    async def _fake_ephemeral(self, **_kwargs):
+        async def _run_agent(_harness, _manifest, **kwargs):
+            attempts.append(datetime.now(UTC))
+            is_refused = len(attempts) <= refusals
+            return AgentResult(
+                output=None if is_refused else {"action": "ship"},
+                run_id=kwargs["call_id"],
+                sandbox_host_id="host-test",
+                model="claude",
+                agent=kwargs["agent"],
+                status=AgentCallStatus.FAILED if is_refused else AgentCallStatus.SUCCEEDED,
+                started_at=datetime.now(UTC),
+                error=HarnessCreditError("Credit balance is too low") if is_refused else None,
+            )
+
+        yield SimpleNamespace(run_agent=_run_agent, id="host-test", work_root="/root/work")
+
+    return _fake_ephemeral
+
+
+async def _bill_an_api_key(engine, monkeypatch) -> AsyncMock:
+    """Make the agent calls of the test bill the Anthropic key of the installation. Return
+    the check of its credit, which gets no answer."""
+    check = AsyncMock(return_value=CreditAnswer.UNKNOWN)
+    monkeypatch.setattr(ModelCredit, "_check", check)
+    audience = Audience.provider("anthropic")
+    async with session_scope(engine) as session:
+        admin = await Account.get_or_create(session, "op@example.com")
+        await VaultSecret.paste(session, audience, "test-key", pasted_by=admin)
+    get_config = Instruction._get_config
+
+    async def _get_config(self, session, **kwargs):
+        config = await get_config(self, session, **kwargs)
+        key = await VaultSecret.lookup(session, SecretKind.STATIC, audience)
+        return replace(config, subscription=None, api_key=key, billing="api_key")
+
+    monkeypatch.setattr(Instruction, "_get_config", _get_config)
+    return check
+
+
+async def test_a_run_waits_for_credit_and_finishes_when_the_key_has_credit(runtime, monkeypatch):
+    await _bill_an_api_key(runtime.engine, monkeypatch)
+    attempts: list[datetime] = []
+    reaped: list[str] = []
+
+    async def reap(self, *, is_ending: bool = False) -> None:
+        reaped.append(self.workflow_id)
+
+    monkeypatch.setattr(Workflow, "_reap_run", reap)
+    monkeypatch.setattr(
+        "druks.sandbox.client.Client.ephemeral",
+        _fake_ephemeral_refusing_for_credit(2, attempts=attempts),
+    )
+    monkeypatch.setattr("druks.workflows.get_template", _fake_template)
+    monkeypatch.setattr(ModelCredit, "hold_seconds", 1)
+
+    workflow_id = await runtime.AgentBodyFlow.start(subject=None, repo="owner/app")
+
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
+    # Each of the two waits releases the sandbox, and so does the end of the run.
+    assert len(attempts) == 3
+    assert reaped == [workflow_id] * 3
+    async with get_session(runtime.engine) as session:
+        failure_codes = await session.scalars(
+            select(AgentCall.failure_code).where(AgentCall.run_id == workflow_id)
+        )
+        assert sorted(failure_codes) == ["", "credit_exhausted", "credit_exhausted"]
+
+
+async def test_a_run_that_waits_for_credit_continues_when_a_check_finds_some(runtime, monkeypatch):
+    check = await _bill_an_api_key(runtime.engine, monkeypatch)
+    check.return_value = CreditAnswer.REFUSED
+    attempts: list[datetime] = []
+    monkeypatch.setattr(
+        "druks.sandbox.client.Client.ephemeral",
+        _fake_ephemeral_refusing_for_credit(1, attempts=attempts),
+    )
+    monkeypatch.setattr("druks.workflows.get_template", _fake_template)
+    workflow_id = await runtime.AgentBodyFlow.start(subject=None, repo="owner/app")
+    async with asyncio.timeout(15):
+        while await DBOS.get_event_async(workflow_id, "waiting_on", timeout_seconds=0) != (
+            "agents.quota"
+        ):
+            await asyncio.sleep(0.05)
+    await _wait_for_phase(workflow_id, "waiting_for_credit")
+
+    async with session_scope(runtime.engine):
+        await recheck_credit._function()
+    assert await get_run_phase(workflow_id) == "waiting_for_credit"
+    assert len(attempts) == 1
+
+    check.return_value = CreditAnswer.ACCEPTED
+    async with session_scope(runtime.engine):
+        await recheck_credit._function()
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
+    assert len(attempts) == 2
+
+
+async def test_a_cancel_ends_a_run_that_waits_for_credit(runtime, monkeypatch):
+    await _bill_an_api_key(runtime.engine, monkeypatch)
+    attempts: list[datetime] = []
+    monkeypatch.setattr(
+        "druks.sandbox.client.Client.ephemeral",
+        _fake_ephemeral_refusing_for_credit(1, attempts=attempts),
+    )
+    monkeypatch.setattr("druks.workflows.get_template", _fake_template)
+    workflow_id = await runtime.AgentBodyFlow.start(subject=None, repo="owner/app")
+    await _wait_for_phase(workflow_id, "waiting_for_credit")
+
+    async with session_scope(runtime.engine) as session:
+        await (await session.get(Run, workflow_id)).cancel()
+
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.CANCELLED)
+    # The call that would succeed never starts.
+    await asyncio.sleep(0.5)
+    assert len(attempts) == 1
+
+
+async def test_a_wait_for_credit_keeps_its_time_and_its_reports_after_a_restart(
+    runtime, monkeypatch
+):
+    await _bill_an_api_key(runtime.engine, monkeypatch)
+    attempts: list[datetime] = []
+    monkeypatch.setattr(
+        "druks.sandbox.client.Client.ephemeral",
+        _fake_ephemeral_refusing_for_credit(1, attempts=attempts),
+    )
+    monkeypatch.setattr("druks.workflows.get_template", _fake_template)
+    monkeypatch.setattr(ModelCredit, "hold_seconds", 4)
+    reports: list[str] = []
+
+    async def report_wait(session, run, *, body) -> None:
+        reports.append(body)
+
+    async def report_resume(session, run) -> None:
+        reports.append("resumed")
+
+    monkeypatch.setattr("druks.workflows.report_wait", report_wait)
+    monkeypatch.setattr("druks.workflows.report_resume", report_resume)
+    account_id = await _get_or_create_account_id(runtime.engine, "op@example.com")
+    async with session_scope(runtime.engine) as session:
+        conversation = await Conversation.create(session, account_id=account_id, body="Decide")
+    token = current_conversation_id.set(conversation.id)
+    try:
+        with confirmed_start():
+            workflow_id = await runtime.AgentBodyFlow.start(subject=None, repo="owner/app")
+    finally:
+        current_conversation_id.reset(token)
+    await _wait_for_phase(workflow_id, "waiting_for_credit")
+    # The process stops three seconds into the wait of four, and it starts again.
+    await asyncio.sleep(3)
+
+    await DBOS.cancel_workflow_async(workflow_id)
+    await DBOS.resume_workflow_async(workflow_id)
+
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
+    # The run keeps the end of its wait, so the call runs four seconds after the refusal.
+    # A new wait would end seven seconds after it.
+    [refused, retried] = attempts
+    assert timedelta(seconds=4) <= retried - refused < timedelta(seconds=6.5)
+    assert reports == [CREDIT_WAIT_MESSAGE, "resumed"]
+    async with get_session(runtime.engine) as session:
+        told = await session.scalars(
+            select(Notification.account_id).where(
+                Notification.run_id == workflow_id, Notification.reason == "run.credit_wait"
+            )
+        )
+        admins = await Account.list_admins(session)
+        assert sorted(told) == sorted(admin.id for admin in admins)
 
 
 async def test_durable_task_enqueue(runtime):

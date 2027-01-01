@@ -47,7 +47,7 @@ async def connect_subscription(
     # account, so the new subscription's own scrape commits with the wake.
     if provider.has_usage(subscription):
         await provider.poll_usage(session, subscription)
-    await Instruction.wake_runs_waiting_for_quota(session)
+    await Instruction.wake_runs_waiting_for_provider(session)
     await session.commit()
     try:
         # The flow is already spent, so a failed refresh only logs. The rollback expires
@@ -79,7 +79,7 @@ async def connect_token(
         expires_at=expires_at,
     )
     await Notification.resolve_notices(session, account=account, subscription_id=subscription.id)
-    await Instruction.wake_runs_waiting_for_quota(session)
+    await Instruction.wake_runs_waiting_for_provider(session)
     # Commit before provider I/O: flushed rows hold their locks across an await.
     await session.commit()
     await provider.refresh_catalog(session, subscription)
@@ -95,6 +95,7 @@ async def connect_key(
     stored = await VaultSecret.paste(
         session, Audience.provider(provider.id), key, pasted_by=account
     )
+    await Instruction.wake_runs_waiting_for_provider(session)
     await provider.refresh_catalog(session, stored)
     await set_shared_defaults(session, account, stored)
     return stored

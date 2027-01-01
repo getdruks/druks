@@ -15,7 +15,7 @@ const failure: WorkflowUpdate = {
   run: 'run-1', workflow: null, startedAt: '2026-12-17T08:30:00Z', startedBy: 'schedule', app: 'chat',
   title: 'Run task', subjectType: null, subjectId: null, subjectLabel: null, parents: [],
   at: '2026-12-17T09:00:00Z', unreadNotification: null, failure: 'Connect your Anthropic subscription.',
-  reconnect: null, canRetry: false, provider: null, resumesAt: null,
+  reconnect: null, canRetry: false, phase: null, provider: null, resumesAt: null,
 }
 
 beforeEach(() => {

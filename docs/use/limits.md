@@ -9,11 +9,16 @@ Open the run to see the next attempt. Druks checks usage hourly during a wait. I
 | Subscription limit with a reset time | Druks retries shortly after the last relevant reset. An account limit affects all models. A model limit affects only that model. |
 | Usage check fails or shows no limit | Druks checks again in five minutes. A second unexplained refusal fails the call. |
 | API key limit | Druks retries once after five minutes. |
+| API key without credit | Druks asks the provider again every five minutes until the key has credit or you cancel the run. One small request asks for all runs that wait for the same model and key, and it starts no sandbox. |
 | Subscription with a setup token that cannot report usage | The call fails immediately. |
 
-For an hour after a subscription limit blocks a model, new calls with the same model and sign-in can wait without starting another sandbox. A reset or fresh quota can end the wait sooner. Calls with a running sandbox and calls inside a Python `@step` still contact the provider.
+**To end a wait for credit, add credit at the provider.** The runs usually continue within five minutes. To continue immediately, save the key again in Settings → Providers, the same one or another. Codex uses the same error for used-up credit and an organization’s usage limit, so Druks waits for both.
 
-An agent call inside a Python `@step` fails at the limit. Other workflow calls can wait. Chat reports changes to the retry time. See [Notifications](/use/notifications) for long waits.
+This works with each provider that reports used-up credit with the HTTP status 402 or in its message. Anthropic and OpenAI name it in their message. Most other providers use 402. The small request can fail to show whether the key has credit, for example when a little credit is left that pays for the request but not for a call. One call then retries each hour for all the runs.
+
+For an hour after a subscription limit blocks a model, new calls with the same model and sign-in can wait without starting another sandbox. A reset or fresh quota can end the wait sooner. An API key without credit holds new calls in the same way. Calls with a running sandbox and calls inside a Python `@step` still contact the provider.
+
+An agent call inside a Python `@step` fails at the limit or without credit. Other workflow calls can wait. Chat reports changes to the retry time. See [Notifications](/use/notifications) for long waits.
 
 ## What survives a wait
 
