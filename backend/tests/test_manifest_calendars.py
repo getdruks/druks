@@ -48,7 +48,8 @@ async def test_the_first_view_opens_with_the_choices_in_file_order(
         "      - table: {}\n      - calendar: {time: follow_up_at}",
         "      - calendar: {time: follow_up_at}\n      - table: {}",
     )
-    await load_records(manifests, druks_db, "lead_views", app_file)
+    records = await load_records(manifests, druks_db, "lead_views", app_file)
+    await add_row(druks_db, records.Lead, {"code": "acme"})
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/lead_views/pages/lead")).json()
         listing = (await client.get("/api/lead_views/pages/lead?view=table")).json()
@@ -67,7 +68,8 @@ async def test_the_calendar_keeps_the_header_add_action_and_metrics(
     manifests, declared_services, druks_db
 ):
     """The calendar replaces only the table."""
-    await load_records(manifests, druks_db, "lead_header", LEAD_CALENDAR)
+    records = await load_records(manifests, druks_db, "lead_header", LEAD_CALENDAR)
+    await add_row(druks_db, records.Lead, {"code": "acme"})
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/lead_header/pages/lead?view=calendar")).json()
 
@@ -158,7 +160,8 @@ async def test_the_address_selects_the_month_on_the_home_list(
     manifests, declared_services, druks_db
 ):
     """The home of an app with one list takes both parameters."""
-    await load_records(manifests, druks_db, "lead_month", LEAD_CALENDAR)
+    records = await load_records(manifests, druks_db, "lead_month", LEAD_CALENDAR)
+    await add_row(druks_db, records.Lead, {"code": "acme"})
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/lead_month/pages?view=calendar&month=2027-02-01")).json()
 
@@ -169,7 +172,8 @@ async def test_no_month_opens_today_in_the_callers_time_zone(
     manifests, declared_services, druks_db
 ):
     """Tokyo has entered January while UTC still shows December."""
-    await load_records(manifests, druks_db, "lead_today", LEAD_CALENDAR)
+    records = await load_records(manifests, druks_db, "lead_today", LEAD_CALENDAR)
+    await add_row(druks_db, records.Lead, {"code": "acme"})
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     ana.timezone = "Asia/Tokyo"
     # The page reads the account in its own session.
@@ -228,13 +232,14 @@ async def test_a_hidden_lead_has_no_entry(manifests, declared_services, druks_db
     async with asgi_client(mount_app_files()) as client:
         calendar = await get_december_calendar(client, "private_lead")
 
-    assert calendar["items"] == []
+    assert calendar["block"] == "empty_state"
 
 
 async def test_a_calendar_alone_has_no_switch(manifests, declared_services, druks_db):
     """A record with one view opens it without a filter."""
     app_file = LEAD_CALENDAR.replace("      - table: {}\n", "")
-    await load_records(manifests, druks_db, "only_calendar", app_file)
+    records = await load_records(manifests, druks_db, "only_calendar", app_file)
+    await add_row(druks_db, records.Lead, {"code": "acme"})
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/only_calendar/pages/lead")).json()
 

@@ -22,7 +22,7 @@ workflows:
       - {name: review, ask: [reference]}
 ```
 
-When a guest adds a request, Druks fills `sender` from the conversation. A call and a WhatsApp message from the same phone number identify the same guest. Without a number, Druks uses the channel’s sender ID. Each anonymous call gets a new ID. Rows added by operators have no guest.
+When a guest adds a request, Druks fills `sender` from the conversation. A call and a WhatsApp message from the same phone number identify the same guest. Without a number, Druks uses the channel’s sender ID. Each anonymous call gets a new ID. A page shows the phone number, and “A guest without a phone number” in place of a sender ID. Rows added by operators have no guest.
 
 ## What guests can do
 

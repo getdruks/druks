@@ -24,6 +24,8 @@ import { phaseLine } from '../lib/phase'
 import { useFormatters } from '../lib/preferences'
 import { finishedWord, questionWord, workState } from '../lib/states'
 import { useRawLocation } from '../lib/useRawLocation'
+import { timetable } from '../lib/cron'
+import { GateControls, RetryWorkflow } from './GateControls'
 import { ActionButton, ActionMenu } from './Form'
 import { LinkControl } from './LinkControl'
 import { HasExactTimesContext, HasTextFormContext, pageFilterSearch, PagesContext, subjectIdentity } from './pages'
@@ -45,6 +47,12 @@ export function Datum({ value, decimals }: { value: Value; decimals?: boolean })
 
   switch (value.value) {
     case 'text':
+      if (value.entries?.length) return (
+        <span className={`dui-entries dui-entries-${value.layout}`}>
+          {value.entries.map((entry, index) => <span key={index}><PlainText text={entry} /></span>)}
+        </span>
+      )
+      if (manifest && !value.text && !value.description) return <span className="dim">Not set</span>
       return <TextDatum {...value} />
     case 'number':
       return (
@@ -54,6 +62,7 @@ export function Datum({ value, decimals }: { value: Value; decimals?: boolean })
         </span>
       )
     case 'status':
+      if (!value.label && manifest) return <span className="dim">Not set</span>
       return <Status status={value} />
     case 'subject_status':
       return <SubjectStatus value={value} />
@@ -143,7 +152,10 @@ export function WorkflowLine({ status, isInCell = false }: {
   const state = workState(status)
   const { label, triggeredAt, finishedAt } = status ?? {}
   if (manifest && label) {
-    if (state === 'working' && !isInCell) return <p className="dui-busy">“{label}” is working. This page updates by itself.</p>
+    if (state === 'working' && !isInCell) return <div className="dui-busy">
+      “{label}” is working. This page updates by itself.
+      {triggeredAt && <p className="dim">Started {pageTime(triggeredAt, timezone, true)}{status?.accountUsername && ` by ${status.accountUsername.split('@')[0]}`}</p>}
+    </div>
     const when = state === 'working' ? triggeredAt : state === 'finished' ? finishedAt : null
     if (!when) return null
     const words = <>“{label}” {state === 'working' ? 'started' : 'finished'} <time dateTime={when}>{pageTime(when, timezone, true)}</time>.</>
@@ -221,7 +233,7 @@ export function PlainText({ text }: { text: string }) {
   return <span>{text}</span>
 }
 
-function TextDatum({ text, description, descriptionLink, link, image }: TextValue) {
+function TextDatum({ text, description, link, image }: TextValue) {
   const { manifest } = useContext(PagesContext)
   const label = manifest && address.test(text) ? text.replace(/^https:\/\/(www\.)?|^www\./iu, '') : text
   const name = link ? <LinkControl link={link} label={label} /> : manifest ? <PlainText text={text} /> : <span>{text}</span>
@@ -231,8 +243,7 @@ function TextDatum({ text, description, descriptionLink, link, image }: TextValu
       {name}
       {description && (
         <span className="dui-value-desc dim">
-          {descriptionLink ? <LinkControl link={descriptionLink} label={description} /> :
-            manifest ? <PlainText text={description} /> : description}
+          {manifest ? <PlainText text={description} /> : description}
         </span>
       )}
     </span>
@@ -268,7 +279,7 @@ function Chips({ values }: { values: TextValue[] }) {
         title={rest.map((chip) => chip.text).join(', ')}
         onClick={() => setIsOpen(!isOpen)}
       >
-        {isOpen ? 'Less' : `+${rest.length}`}
+        {isOpen ? manifest ? 'Show less' : 'Less' : manifest ? `and ${rest.length} more` : `+${rest.length}`}
       </button>,
     )
   }
@@ -536,7 +547,21 @@ export function ImageGallery({ title, images }: { title: string; images: ImageBl
 }
 
 export function Metrics({ title, metrics }: { title: string; metrics: Metric[] }) {
+  const { snapshot } = useContext(PagesContext)
   if (!metrics.length) return null
+  if (snapshot?.overview && title) return (
+    <section className="dui-section">
+      <h2 className="dui-section-title">{title}</h2>
+      <dl className="dui-fact-list">
+        {metrics.map((metric) => (
+          <FactEntry key={metric.label} label={metric.label} text="">
+            <Datum value={metric.value} />
+            {metric.description && <span className="dui-value-desc">{metric.description}</span>}
+          </FactEntry>
+        ))}
+      </dl>
+    </section>
+  )
   return (
     <div className="dui-metrics">
       {title && <h2 className="dui-block-title">{title}</h2>}
@@ -555,16 +580,26 @@ export function Metrics({ title, metrics }: { title: string; metrics: Metric[] }
   )
 }
 
-export function Facts({ title, facts }: { title: string; facts: Fact[] }) {
-  if (!facts.length) return null
+export function Facts({ title, facts, missing = [], fill }: {
+  title: string; facts: Fact[]; missing?: string[]; fill?: Link
+}) {
+  if (!facts.length && !missing.length) return null
+  const names = new Intl.ListFormat('en-GB').format(missing)
+  const link = fill && <> · <LinkControl link={fill} /></>
   return (
     <div className="dui-facts">
       {title && <h2 className="dui-block-title">{title}</h2>}
-      <dl className="dui-fact-list">
+      {facts.length > 0 && <dl className="dui-fact-list" data-many={facts.length >= 7 || undefined}>
         {facts.map((fact) => (
           <FactRow key={fact.label} fact={fact} />
         ))}
-      </dl>
+      </dl>}
+      {missing.length > 6 ? (
+        <details className="dui-missing">
+          <summary>{missing.length} fields are not filled in</summary>
+          {names}{link}
+        </details>
+      ) : missing.length > 0 && <p className="dui-missing">Not filled in: {names}{link}</p>}
     </div>
   )
 }
@@ -606,7 +641,14 @@ export function Table({
   select: string
   actions: Action[]
 }) {
-  const { listPlural } = useContext(PagesContext)
+  const { listPlural, snapshot } = useContext(PagesContext)
+  const layout = snapshot?.listLayout
+  const buttons = rows.some((row) => firstCell(row)?.button)
+  const total = snapshot?.listTotal ?? rows.length
+  const longColumns = columns.map((_, place) => layout === 'sheet' && rows.some((row) => {
+    const cell = row.cells[place]
+    return !Array.isArray(cell) && cell?.value === 'text' && cell.text.length > 40
+  }))
   const titleId = useId()
   const detailId = useId()
   const isSelectable = Boolean(select)
@@ -647,7 +689,7 @@ export function Table({
   const groups: { group: TableRow['group']; groupRows: TableRow[]; firstIndex: number }[] = []
   pageRows.forEach((row, index) => {
     const last = groups.at(-1)
-    if (last && JSON.stringify(last.group) === JSON.stringify(row.group)) last.groupRows.push(row)
+    if (last && groupKey(last.groupRows[0]) === groupKey(row)) last.groupRows.push(row)
     else groups.push({ group: row.group, groupRows: [row], firstIndex: start + index })
   })
   const keys = rows.map((row) => row.key)
@@ -731,7 +773,7 @@ export function Table({
   const table = (
     <div className="dui-table-block">
       {head}
-      <table className="dui-table" data-wide={valueColumns.length >= 6 || undefined} aria-labelledby={title ? titleId : undefined}>
+      <table className="dui-table" data-layout={layout} data-wide={layout === 'sheet' || valueColumns.length >= 6 || undefined} aria-labelledby={title ? titleId : undefined}>
         <thead>
           <tr>
             {isSelectable && (
@@ -753,20 +795,27 @@ export function Table({
               <th
                 key={index}
                 scope="col"
+                aria-sort={snapshot?.listSort?.[index]}
                 data-align={column.align}
                 data-title={index === headIndex || undefined}
               >
                 {column.label}
+                {snapshot?.listSort?.[index] && <span aria-hidden="true">{snapshot.listSort[index] === 'descending' ? ' ↓' : ' ↑'}</span>}
               </th>
             ))}
+            {buttons && <th scope="col" aria-label="Actions" />}
           </tr>
         </thead>
         {groups.map(({ group, groupRows, firstIndex }) => (
           <tbody key={firstIndex}>
             {group && (
               <tr>
-                <th scope="rowgroup" colSpan={columns.length + Number(isSelectable)}>
-                  {typeof group === 'string' ? group : <Datum value={group} />}
+                <th scope="rowgroup" colSpan={columns.length + Number(isSelectable) + Number(buttons)}>
+                  {firstCell(groupRows[0])?.groupState ? <Status status={firstCell(groupRows[0])!.groupState!} /> :
+                    typeof group === 'string' ? group : <Datum value={group} />}
+                  {firstCell(groupRows[0])?.groupNote && <> {firstCell(groupRows[0])?.groupNote}</>}
+                  {groupKey(rows[firstIndex - 1]) === groupKey(groupRows[0]) && ', continued'}
+                  {groupKey(rows[firstIndex + groupRows.length]) === groupKey(groupRows[0]) && ', continued on the next page'}
                 </th>
               </tr>
             )}
@@ -776,6 +825,8 @@ export function Table({
                 row={row}
                 columns={columns}
                 imageColumns={imageColumns}
+                longColumns={longColumns}
+                buttons={buttons}
                 decimals={decimals}
                 headIndex={headIndex}
                 actionIndex={actionIndex}
@@ -790,6 +841,7 @@ export function Table({
           </tbody>
         ))}
       </table>
+      {total > rows.length && <p className="dui-list-note">Only {pageNumber(rows.length)} of {pageNumber(total)} {listPlural} are listed.</p>}
       {pager}
     </div>
   )
@@ -821,6 +873,8 @@ function Row({
   row,
   columns,
   imageColumns,
+  longColumns,
+  buttons,
   decimals,
   headIndex,
   actionIndex,
@@ -834,6 +888,8 @@ function Row({
   row: TableRow
   columns: TableColumn[]
   imageColumns: boolean[]
+  longColumns: boolean[]
+  buttons: boolean
   decimals: boolean[]
   headIndex: number
   actionIndex: number
@@ -872,6 +928,8 @@ function Row({
         const Tag = isHead ? 'th' : 'td'
         let content
         if (Array.isArray(cell)) content = <Chips values={cell} />
+        else if (cell.value === 'text' && cell.isTitle) content = <RowName cell={cell} />
+        else if (cell.value === 'text' && cell.entries?.length) content = <PlainText text={cell.text} />
         else if (cell.value === 'subject_status') content = <SubjectStatus value={cell} cells={row.cells} />
         else if (place === actionIndex && cell.value === 'text' && cell.link && !cell.image && !cell.description) {
           content = (
@@ -880,7 +938,7 @@ function Row({
             </div>
           )
         } else content = <Datum value={cell} decimals={decimals[place]} />
-        if (imageColumns[place] && (Array.isArray(cell) || cell.value !== 'text' || !cell.image)) {
+        if (imageColumns[place] && !(isHead && firstCell(row)?.isTitle) && (Array.isArray(cell) || cell.value !== 'text' || !cell.image)) {
           content = (
             <span className="dui-illustrated">
               <span className="dui-thumbnail" aria-hidden="true" />
@@ -893,9 +951,10 @@ function Row({
             key={place}
             scope={isHead ? 'row' : undefined}
             data-align={column?.align}
-            data-long={(!isHead && !Array.isArray(cell) && cell.value === 'text' && cell.text.length > 40) || undefined}
+            data-long={(!isHead && (longColumns[place] || !Array.isArray(cell) && cell.value === 'text' && cell.text.length > 40)) || undefined}
+            data-clamp={(!isHead && firstCell(row)?.link && !Array.isArray(cell) && cell.value === 'text' && (cell.text.length > 120 || cell.text.includes('\n'))) ? true : undefined}
             data-linked={(isHead && !Array.isArray(cell) && cell.value === 'text' && !!cell.link?.subject) || undefined}
-            data-label={isHead || (!Array.isArray(cell) && cell.value === 'subject_status') ? undefined : column?.label || undefined}
+            data-label={isHead || (!Array.isArray(cell) && (cell.value === 'subject_status' || cell.value === 'status' && cell.label && firstCell(row)?.isTitle)) ? undefined : column?.label || undefined}
           >
             {content}
             {isHead && row.detail && (
@@ -912,12 +971,123 @@ function Row({
           </Tag>
         )
       })}
+      {buttons && <td>{firstCell(row)?.button && <div className="dui-links"><RowButton cell={firstCell(row)!} /></div>}</td>}
     </tr>
   )
 }
 
+function RowName({ cell }: { cell: TextValue }) {
+  const { timezone } = useFormatters()
+  const { work, groupState } = cell
+  const state = workState(work)
+  const failed = work?.state === 'failed'
+  const word = state === 'waiting' ? questionWord(work?.isApproval, work?.waitingFor)
+    : state === 'working' ? 'Working' : failed ? 'Failed' : 'Stopped'
+  const tone = state === 'waiting' ? 'warning' : state === 'working' ? 'active' : failed ? 'danger' : 'stopped'
+  const when = state === 'working' ? work?.triggeredAt : work?.finishedAt
+  const line = state === 'working' ? phaseLine(work?.phase ?? null, work?.phaseEndsAt ?? null, timezone) : work?.failure || work?.reason
+  const initials = cell.text.split(/\s+/u).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
+  return (
+    <span className="dui-illustrated">
+      {cell.image ? <Thumbnail file={cell.image} /> : cell.thumbnail && <span className="dui-thumbnail" aria-hidden="true">{initials}</span>}
+      <span className="dui-value">
+        <TextDatum {...cell} image={null} />
+        {work && (
+          <span className="dui-row-flow">
+            {groupState?.label !== word && <Status status={{ label: word, tone }} />}
+            {work.label}{when && <span>{state === 'working' ? ', since ' : ', '}{pageTime(when, timezone, true)}</span>}
+          </span>
+        )}
+        {line && line !== 'Stopped' && <span className={failed ? 'dui-row-bad' : 'dui-row-flow'}>{line}</span>}
+        {cell.related?.map((status, index) => <Status key={index} status={status} />)}
+      </span>
+    </span>
+  )
+}
+
+function RowButton({ cell }: { cell: TextValue }) {
+  const { snapshot } = useContext(PagesContext)
+  if (cell.work?.run && cell.button === 'Try again') {
+    return <RetryWorkflow run={cell.work.run} label="Try again" primary={false} />
+  }
+  if (!cell.button || !cell.link || cell.question) return null
+  const primary = cell.button !== 'Open' && (cell.primary || snapshot?.questionCount === 1)
+  return <LinkControl link={cell.link} label={cell.button} className={`druks-button druks-button--compact${primary ? ' druks-button--primary' : ''}`} />
+}
+
+function firstCell(row?: TableRow) {
+  const cell = row?.cells[0]
+  return !Array.isArray(cell) && cell?.value === 'text' ? cell : undefined
+}
+
+function groupKey(row?: TableRow) {
+  return JSON.stringify([row?.group, firstCell(row)?.groupNote])
+}
+
+function WorkLine({ item }: { item: TextValue }) {
+  const { timezone } = useFormatters()
+  const { refresh } = useContext(PagesContext)
+  const waiting = item.button === 'Answer' || item.button === 'Review'
+  const time = item.askedAt && pageTime(item.askedAt, timezone, true)
+  const meta = [item.meta, time && (waiting ? `asked ${time}` : time)].filter(Boolean).join(' · ')
+  const title = item.link ? <LinkControl link={item.link} label={item.text} /> : <span>{item.text}</span>
+  if (item.question) {
+    return (
+      <li className="dui-short">
+        <div className="dui-work-meta">
+          {item.state && <Status status={item.state} />} {item.meta && <>{item.meta} · </>}{title}{time && <> · asked {time}</>}
+        </div>
+        {item.detail && <h3 className="dui-section-title">{item.detail}</h3>}
+        {item.image && <Thumbnail file={item.image} />}
+        <div className="dui-inline-answer">
+          <GateControls run={item.question} expected={item.askedAt} short onAnswer={refresh} />
+        </div>
+      </li>
+    )
+  }
+  return (
+    <li>
+      {item.image && <Thumbnail file={item.image} />}
+      <div className="dui-work-copy">
+        {title}
+        {item.schedule && <span className="dui-value-desc">{timetable(item.schedule, item.zone)}{item.nextAt && <> · Next <ExactTime when={item.nextAt} /></>}</span>}
+        {item.description && <span className="dui-value-desc">{item.description}</span>}
+        {(item.state || meta) && <div className="dui-work-meta">
+          {item.state && <Status status={item.state} />} {meta}
+        </div>}
+      </div>
+      {(item.retry || item.button) && <div className="dui-links">
+        {item.retry && <RetryWorkflow run={item.retry} label="Try again" primary={false} />}
+        <RowButton cell={item} />
+      </div>}
+      {item.detail && <div className="dui-work-detail"><PlainText text={item.detail} /></div>}
+    </li>
+  )
+}
+
 export function List({ title, items }: { title: string; items: Value[] }) {
+  const [expanded, setExpanded] = useState(false)
+  const { snapshot } = useContext(PagesContext)
   if (!items.length) return null
+  const work = items.filter((item): item is TextValue => item.value === 'text' && item.meta !== undefined)
+  if (work.length) {
+    const related = snapshot?.tabCounts
+    const more = snapshot?.relatedMore
+    const fold = work.length > 3 && (related || work.some((item) => item.button))
+    return (
+      <div className="dui-work" data-related={related ? true : undefined}>
+        <ul className="dui-list" aria-label={related ? 'Rows that wait or failed' : undefined}>
+          {(fold && !expanded ? work.slice(0, 3) : work).map((item, index) =>
+            <WorkLine key={item.question || index} item={item} />)}
+        </ul>
+        {more?.url ? <a className="dui-link" href={more.url}>{more.label}</a>
+          : more ? <LinkControl link={more} />
+          : fold && <button className="druks-action-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Show less' : `Show ${work.length - 3} more`}
+        </button>}
+      </div>
+    )
+  }
   return (
     <div className="dui-list-block">
       {title && <h2 className="dui-block-title">{title}</h2>}

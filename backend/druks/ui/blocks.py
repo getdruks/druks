@@ -1199,7 +1199,7 @@ class Metrics(PageBlock):
 
 class Fact(Schema):
     label: str
-    value: Value
+    value: SerializeAsAny[Value]
 
     def __init__(self, label, value, **data):
         super().__init__(label=label, value=value, **data)
@@ -1211,6 +1211,8 @@ class Facts(PageBlock):
     block: Literal["facts"] = "facts"
     title: str = ""
     facts: list[Fact] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list, exclude_if=lambda labels: not labels)
+    fill: Link | None = Field(default=None, exclude_if=lambda link: not link)
 
     def __init__(self, facts=(), **data):
         super().__init__(facts=facts, **data)
@@ -1218,10 +1220,17 @@ class Facts(PageBlock):
     def check_placement(self, *, followed: bool, regions: set[str], region: str = "") -> None:
         for fact in self.facts:
             fact.value.check_placement(followed=followed, regions=regions, region=region)
+        if self.fill:
+            self.fill.check_placement(followed=followed, regions=regions, region=region)
 
     def to_markdown(self) -> str:
         facts = ((fact.label, fact.value.to_markdown()) for fact in self.facts)
-        return _titled(self.title, _bullets(f"**{label}**: {value}" for label, value in facts))
+        lines = _bullets(f"**{label}**: {value}" for label, value in facts)
+        if self.missing:
+            lines = _join([lines, f"Not filled in: {', '.join(self.missing)}"])
+            if self.fill:
+                lines = _join([lines, self.fill.to_markdown()])
+        return _titled(self.title, lines)
 
 
 class TableColumn(Schema):
@@ -1392,7 +1401,7 @@ class Table(PageBlock):
 class List(PageBlock):
     block: Literal["list"] = "list"
     title: str = ""
-    items: list[Value] = Field(default_factory=list)
+    items: list[SerializeAsAny[Value]] = Field(default_factory=list)
 
     def __init__(self, items=(), **data):
         super().__init__(items=items, **data)
@@ -1532,6 +1541,7 @@ class Section(BlockParent):
     replace on its own. ``follows`` makes the shell replace it."""
 
     block: Literal["section"] = "section"
+    count: int | None = Field(default=None, ge=0, exclude_if=lambda count: count is None)
     title: str = ""
     name: str = ""
     controls: list[Action | Link] = Field(default_factory=list)
@@ -1571,6 +1581,9 @@ class Section(BlockParent):
         heading = ""
         if self.title:
             heading = f"## {self.title}"
+            # ast-grep-ignore: rule-2 -- Zero is a count, None leaves it out.
+            if self.count is not None:
+                heading += f" ({self.count})"
         return _join(
             [
                 heading,

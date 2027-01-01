@@ -1256,3 +1256,38 @@ describe('layout', () => {
     expect(container.querySelectorAll('.dui-column')).toHaveLength(2)
   })
 })
+
+describe('generated sections', () => {
+  it('keeps a zero count and folds a long list of missing fields with its edit link', () => {
+    const { container } = renderBlocks([{
+      block: 'section', name: 'recent', title: 'Recent', count: 0, controls: [], follows: null,
+      blocks: [{
+        block: 'facts', title: '', facts: [],
+        missing: ['Name', 'Phone', 'Address', 'Region', 'Score', 'Owner', 'Photo'],
+        fill: { block: 'link', label: 'Fill them in', url: '/edit', page: '', subject: null, arguments: {} },
+      }],
+    }])
+    expect(screen.getByRole('heading', { name: 'Recent 0' })).toBeTruthy()
+    const disclosure = container.querySelector('details')!
+    expect(disclosure.open).toBe(false)
+    fireEvent.click(screen.getByText('7 fields are not filled in'))
+    expect(disclosure.open).toBe(true)
+    expect(disclosure.textContent).toContain('Score, Owner and Photo')
+    expect(screen.getByRole('link').getAttribute('href')).toBe('/edit')
+  })
+
+  it('keeps all four questions reachable and the only answer action beside each title', () => {
+    const items: TextValue[] = ['One', 'Two', 'Three', 'Four'].map((text) => ({
+      ...TEXT, text, meta: 'Review the note', detail: 'Who wrote this?', button: 'Answer',
+      link: { block: 'link', url: '/' + text, label: '', page: '', arguments: {}, subject: null },
+    }))
+    renderBlocks([{ block: 'list', title: '', items }])
+    expect(screen.getAllByRole('listitem')).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 more' }))
+    const fourth = within(screen.getAllByRole('listitem')[3]!)
+    expect(fourth.getByRole('link', { name: 'Answer' }).getAttribute('href')).toBe('/Four')
+    expect(fourth.getByText('Who wrote this?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
+    expect(screen.queryByText('Four')).toBeNull()
+  })
+})

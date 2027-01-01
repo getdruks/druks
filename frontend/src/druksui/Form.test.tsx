@@ -41,6 +41,7 @@ const PAGES: PageEntry[] = [
   },
 ]
 const OPERATIONS: Operation[] = [
+  { id: 'start_digest', method: 'POST', path: '/api/field_notes/actions/workflows/digest/start' },
   { id: 'write_note', method: 'POST', path: '/api/field_notes/notes' },
   { id: 'edit_note', method: 'PATCH', path: '/api/field_notes/actions/records/note/{row_id}/edit' },
   { id: 'clear_gist', method: 'POST', path: '/api/field_notes/notes/{note_id}/gist' },
@@ -2102,6 +2103,19 @@ describe('what an action does next', () => {
     renderPage(memory.history.at(-1))
     await screen.findByText('Save')
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('opens the run from the message after a start with no form', async () => {
+    callOperation.mockResolvedValueOnce({ id: 'new/run', message: '“Build a digest” started.' })
+    readPage.mockResolvedValue({
+      ...notePage([]), overview: true, blocks: [],
+      controls: [action({ label: 'Build a digest', operation: 'start_digest' })],
+    })
+    renderPage('/field_notes')
+    fireEvent.click(await screen.findByText('Build a digest'))
+    const bar = await screen.findByRole('status')
+    expect(bar.textContent).toContain('“Build a digest” started.')
+    expect(within(bar).getByRole('link', { name: 'Open' }).getAttribute('href')).toBe('/runs/new%2Frun')
   })
 
   it('replaces the message when a different control succeeds', async () => {

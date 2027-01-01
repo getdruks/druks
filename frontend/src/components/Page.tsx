@@ -24,6 +24,7 @@ interface PageProps {
   className?: string
   header?: ReactNode
   parents?: Link[]
+  pathMenu?: ReactNode
   scroll?: 'page' | 'internal'
   /** Apply shared content spacing. Omit for full-width lists and split panes. */
   inset?: boolean
@@ -36,6 +37,7 @@ export function Page({
   className,
   header,
   parents = [],
+  pathMenu,
   scroll = 'page',
   inset = false,
   kind,
@@ -56,6 +58,7 @@ export function Page({
             </Fragment>
           ))}
           {appPath?.controls}
+          {pathMenu}
         </nav>
       )}
       {header !== undefined && <div className="page-shell-header">{header}</div>}

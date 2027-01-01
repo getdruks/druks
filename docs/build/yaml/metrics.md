@@ -13,7 +13,7 @@ metrics:
   - {field: leads, description: "{{ app.recent }} added in the last 7 days"}
 ```
 
-Druks calculates the numbers from visible rows when you open the page. App metrics appear above Overview, record lists and app views.
+Druks calculates the numbers from visible rows when you open the page. Find app metrics under **At a glance** on Overview and above record lists and app views. An empty list shows only nonzero metrics below the empty state.
 
 ## Calculate a field
 
@@ -33,7 +33,7 @@ A dot follows another list or selects the final field. Starting with a record na
 
 ## Display a metric
 
-On a [row page](/build/yaml/rows), `metrics: [calls, minutes]` puts those values above the question or failure. Use any field that can appear in a column. Only editable metrics also appear in **Details**.
+On a [row page](/build/yaml/rows), `metrics: [calls, minutes]` highlights numbers, durations and times below the current work. While a question is open, look in **Details** for values outside the question. Other field types keep their usual place.
 
 Name each field once. Override its `label` or add a `description`. App descriptions read `app.<field>`. Row descriptions read `record.<field>` for one text, number, boolean or time. A failed template or an empty substitution leaves the description blank.
 

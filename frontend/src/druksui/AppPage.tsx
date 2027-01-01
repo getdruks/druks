@@ -1,10 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, Lock, Pencil, Search, TriangleAlert } from 'lucide-react'
+import { ChevronDown, Ellipsis, Lock, Pencil, Search, TriangleAlert } from 'lucide-react'
 import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -21,7 +20,7 @@ import { RelTime } from '../components/RelTime'
 import { CancelRun } from '../components/RunControls'
 import { inboxWaitingQuery, refreshInbox } from '../lib/inbox'
 import { useFormatters } from '../lib/preferences'
-import { type ActionMessage, ActionMessageContext } from '../lib/shell'
+import { type ActionMessage, ActionMessageContext, AppPathContext } from '../lib/shell'
 import { isActiveRun, workState } from '../lib/states'
 import { useRawLocation } from '../lib/useRawLocation'
 import { LOOKS, withoutGroup } from '../lib/workflows'
@@ -53,6 +52,8 @@ import {
   tabsFor,
   type Tab,
 } from './pages'
+import { Status } from './RunBlocks'
+import { questionWord } from '../lib/states'
 import { SubjectStream } from './SubjectStream'
 
 // The wait before each attempt at one refresh. Three tries, then the page
@@ -173,9 +174,8 @@ function usePageSnapshot(app: string, path: string, filters: string) {
   }, [isRefreshedWithDock, queryClient, refresh])
 
   // A form with cached values could overwrite a later change.
-  // A cached redirect could open a deleted row, or one that is no longer the only row.
   const hasCachedPage = snapshot.data && !snapshot.isPlaceholderData && !snapshot.isFetchedAfterMount
-  const needsFreshRead = hasCachedPage && (!!snapshot.data.redirect || formsNeedFreshValues(snapshot.data.blocks))
+  const needsFreshRead = hasCachedPage && (!!snapshot.data.editForm || formsNeedFreshValues(snapshot.data.blocks))
   const refreshError = failure?.key === key ? failure.error : undefined
   // The row of a cached page can be deleted, and then the page has nothing true to show.
   const isDeleted = isNotFound(refreshError)
@@ -250,7 +250,13 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   // A page shows its family's tabs only when it is one of them. A
   // parameterized child is a detail page, so it gets the parent link instead.
   const family = root ? tabsFor(pages, root) : []
-  const tabs = family.some((tab) => tab.name === page) ? family : []
+  let tabs = family.some((tab) => tab.name === page) ? family : []
+  const counts = snapshot.data?.tabCounts
+  if (counts && snapshot.data?.activityTab !== undefined) {
+    const activity = snapshot.data?.activityTab
+    tabs = !activity && !current?.parent && Object.keys(counts).length < 2 ? [] :
+      tabs.filter((tab) => tab === root || tab.name === activity || tab.name in counts)
+  }
   const parent = current && isDetail(pages, current) ? parentOf(pages, current) : undefined
   const openedTab = useContext(OpenedTabContext)
   let back: Tab | undefined
@@ -261,46 +267,41 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     back = parentTab && openedTab ? openedTab : { href, label: parent.label }
   }
   const chrome = { app, page, location, back, root, tabs }
-
-  const redirect = snapshot.data?.redirect
-  const destination = redirect ? hrefForLink(redirect, app, pages) : ''
   const [, navigate] = useLocation()
-  const { message, showMessage } = useContext(ActionMessageContext)
-  useLayoutEffect(() => {
-    if (destination) {
-      navigate(destination, { replace: true })
-      if (message) showMessage(message, destination)
-    }
-  }, [destination, navigate, message, showMessage])
+  const { showMessage } = useContext(ActionMessageContext)
+  const appPath = useContext(AppPathContext)
+  const solo = installed?.hasAppFile && appPath
 
-  if (redirect) return null
   if (snapshot.isLoading) {
     return (
       <Page inset className="dui-page">
         {!!pages.length && <PageChrome {...chrome} />}
         <div aria-busy="true">
-          <span className="dim">Loading {label}</span>
+          <span className="dim">Loading {current?.name.startsWith('list:') ? 'list' : label}</span>
           <div className="dui-skeleton-row" aria-hidden="true"><span /><span /><span /></div>
         </div>
       </Page>
     )
   }
   if (snapshot.isError || !snapshot.data) {
+    const list = root?.subjectType && pages.find((entry) => entry.name === `list:${root.subjectType}`)
+    const back = list && { href: list.path, label: `Go to ${list.label.toLowerCase()}` }
     if (isNotFound(snapshot.error)) {
       const detail = snapshot.error.detail
       const title = typeof detail === 'string' && detail.startsWith('This ') ? detail : 'This page is not here'
-      return appError(title, 'It may have been removed, or you may not have access to it.', () => snapshot.retry(), 'missing')
+      return appError(title, 'It may have been removed, or you may not have access to it.', () => snapshot.retry(), 'missing', back || undefined)
     }
     if (snapshot.error instanceof ApiError && snapshot.error.status === 403) {
-      return appError('You cannot see this', `Ask an admin to add you to a team that uses ${label}.`, () => snapshot.retry(), 'locked')
+      return appError('You cannot see this', `Ask an admin to add you to a team that uses ${label}.`, () => snapshot.retry(), 'locked',
+        installed?.hasAppFile ? { href: '/', label: 'Open Inbox' } : undefined, installed?.hasAppFile ? label : undefined)
     }
-    return appError('This page did not load', 'Druks could not read it. Try again.', () => snapshot.retry())
+    return appError('This page did not load', 'Druks could not read it. Try again.', () => snapshot.retry(), 'failed', back || undefined)
   }
 
   let editHref
   let cancelHref
   // A form whose Save opens another page adds a thing. It has no read state.
-  if (listForms(snapshot.data.blocks).some((form) => form.layout === 'inplace' && !form.action.link)) {
+  if (snapshot.data.editForm ? isEditing : listForms(snapshot.data.blocks).some((form) => form.layout === 'inplace' && !form.action.link)) {
     if (isEditing) {
       query.delete('edit')
       const address = query.size ? `${location}?${query}` : location
@@ -311,12 +312,17 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     }
   }
 
-  const { blocks, filters: pageFilters } = snapshot.data
+  const editing = isEditing && snapshot.data.editForm
+  const blocks = editing ? [editing] : snapshot.data.blocks
+  const pageFilters = editing ? [] : snapshot.data.filters
+  const splitAt = blocks.findIndex((block) => !['callout', 'gate_controls', 'metrics', 'list'].includes(block.block) &&
+    !(block.block === 'section' && block.name === 'short_questions'))
+  const beforeTabs = !editing && (counts || snapshot.data.listPlural || installed?.hasAppFile && pageFilters?.length) ? blocks.slice(0, splitAt < 0 ? blocks.length : splitAt) : []
   const isSplit = hasSplit(blocks)
-  const hasMetricsAboveFilters = blocks[0]?.block === 'metrics' && !!pageFilters?.length
+  const hasMetricsAboveFilters = !beforeTabs.length && blocks[0]?.block === 'metrics' && !!pageFilters?.length
   let kind: 'row' | 'overview' | undefined
-  if (current?.subjectType) kind = 'row'
-  else if (page === 'app:overview') kind = 'overview'
+  if (counts || current?.subjectType) kind = 'row'
+  else if (snapshot.data.overview || page === 'app:overview') kind = 'overview'
   const { questionLinks = [], status } = snapshot.data
   const statusRun = status?.status
   let selectedDetail: RunDetail | undefined
@@ -339,19 +345,35 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
   // An address with a run leaves Cancel to the selection.
   const cancellableRun = !run && statusRun && isActiveRun(statusRun) ? statusRun.run : null
-  const narrow = !kind && !tabs.length && !pageFilters?.length && !snapshot.data.previews?.length &&
+  const narrow = !installed?.hasAppFile && !kind && !tabs.length && !pageFilters?.length && !snapshot.data.previews?.length &&
     blocks.length > 0 && blocks.every(isReadingBlock)
+  const inPath = !!snapshot.data.parents?.length
+  const menu = solo && <details className="dui-app-menu" onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+  }} onKeyDown={(event) => {
+    if (event.key === 'Escape') {
+      event.currentTarget.open = false
+      event.currentTarget.querySelector('summary')?.focus()
+    }
+  }}>
+    <summary className="druks-button druks-button--quiet" aria-label={inPath ? label : 'App menu'}>{inPath && label}<Ellipsis aria-hidden="true" /></summary>
+    <div className="dui-menu">{!inPath && solo.home}{solo.controls}</div>
+  </details>
+  const filterBar = pageFilters?.length ? <PageFilters fields={pageFilters} /> : null
+  const inlineView = counts && tabs.length === 0
   const heading = (
     <>
       <PageChrome
         {...chrome}
         snapshot={snapshot.data}
+        beforeTabs={<Blocks blocks={beforeTabs} />}
+        menu={!inPath && menu}
         cancellableRun={cancellableRun}
         setFormActionsElement={setFormActionsElement}
         setExtraActionsElement={setExtraActionsElement}
       />
       {hasMetricsAboveFilters && <Blocks blocks={blocks.slice(0, 1)} />}
-      {pageFilters?.length ? <PageFilters fields={pageFilters} /> : null}
+      {!inlineView && filterBar}
     </>
   )
   const questionIndex = questionLinks.findIndex(({ subject }) =>
@@ -419,45 +441,54 @@ export function AppPage({ app, page }: { app: string; page: string }) {
         value={{
           app, pages, operations, target, formActionsElement, extraActionsElement, editHref, cancelHref, question,
           previews: snapshot.data.previews, icon: installed?.icon,
-          isOnPage: true, manifest: installed?.hasAppFile, readValues: snapshot.data.readValues,
-          listPlural: snapshot.data.listPlural,
+          isOnPage: true, manifest: installed?.hasAppFile, snapshot: snapshot.data, refresh,
+          listPlural: snapshot.data.listPlural, inlineFilters: inlineView && filterBar,
         }}
       >
-        <Page
-          inset
-          kind={kind}
-          parents={snapshot.data.parents}
-          scroll={isSplit ? 'internal' : 'page'}
-          className={isSplit ? 'dui-page dui-page-split' : narrow ? 'dui-page dui-page-narrow' : 'dui-page'}
-          header={isSplit ? heading : undefined}
-        >
-          {!isSplit && heading}
-          {target && !gateRuns(snapshot.data.blocks).includes(target.run) && (
-            <p role="alert">This input request is unavailable. Return to the Inbox to open the current request.</p>
-          )}
-          {/* A decision link reports its own missing request. */}
-          {isSelectionUnavailable && !target && <p role="alert">This run is unavailable.</p>}
-          {hasSelectionFailed && !target && (
-            <p role="alert">
-              Druks could not read this run.{' '}
-              <button type="button" className="druks-button druks-button--compact" onClick={() => void selection.refetch()}>
-                Try again
-              </button>
-            </p>
-          )}
-          {selectedDetail && (
-            <SelectedRun
-              key={selectedDetail.run.id}
-              detail={selectedDetail}
-              canRetry={statusRun?.run === run ? statusRun.canRetry : true}
-              hasFailureCard={gateStatuses(blocks).some(
-                (shown) => shown.run === run && workState(shown) === 'stopped',
-              )}
-            />
-          )}
-          <Blocks blocks={hasMetricsAboveFilters ? blocks.slice(1) : blocks} />
-          {snapshot.data.follows?.subjectId && <TimelineLink subject={snapshot.data.follows} />}
-        </Page>
+        <AppPathContext.Provider value={solo ? null : appPath}>
+          <Page
+            inset
+            kind={kind}
+            parents={snapshot.data.parents}
+            pathMenu={inPath && menu}
+            scroll={isSplit ? 'internal' : 'page'}
+            className={isSplit ? 'dui-page dui-page-split' : narrow ? 'dui-page dui-page-narrow' : installed?.hasAppFile ? 'dui-page dui-generated' : 'dui-page'}
+            header={isSplit ? heading : undefined}
+          >
+            {!isSplit && heading}
+            {target && !gateRuns(snapshot.data.blocks).includes(target.run) && (
+              <p role="alert">This input request is unavailable. Return to the Inbox to open the current request.</p>
+            )}
+            {/* A decision link reports its own missing request. */}
+            {isSelectionUnavailable && !target && <p role="alert">This run is unavailable.</p>}
+            {hasSelectionFailed && !target && (
+              <p role="alert">
+                Druks could not read this run.{' '}
+                <button type="button" className="druks-button druks-button--compact" onClick={() => void selection.refetch()}>
+                  Try again
+                </button>
+              </p>
+            )}
+            {selectedDetail && (
+              <SelectedRun
+                key={selectedDetail.run.id}
+                detail={selectedDetail}
+                canRetry={statusRun?.run === run ? statusRun.canRetry : true}
+                hasFailureCard={gateStatuses(blocks).some(
+                  (shown) => shown.run === run && workState(shown) === 'stopped',
+                )}
+              />
+            )}
+            <Blocks blocks={hasMetricsAboveFilters ? blocks.slice(1) : blocks.slice(beforeTabs.length)} />
+            {snapshot.data.overview && snapshot.data.description && (
+              <section className="dui-section dui-phone-about">
+                <h2 className="dui-section-title">About this app</h2>
+                <p className="dui-text">{snapshot.data.description}</p>
+              </section>
+            )}
+            {snapshot.data.follows?.subjectId && <TimelineLink subject={snapshot.data.follows} />}
+          </Page>
+        </AppPathContext.Provider>
       </PagesContext.Provider>
     </AppSurface>
   )
@@ -525,6 +556,8 @@ function PageChrome({
   root,
   tabs,
   snapshot,
+  menu,
+  beforeTabs,
   cancellableRun,
   setFormActionsElement,
   setExtraActionsElement,
@@ -536,6 +569,8 @@ function PageChrome({
   root?: PageEntry
   tabs: PageEntry[]
   snapshot?: PageSnapshot
+  menu?: ReactNode
+  beforeTabs?: ReactNode
   /** The active run of the row, when the header offers to cancel it. */
   cancellableRun?: string | null
   setFormActionsElement?: (element: HTMLDivElement | null) => void
@@ -543,7 +578,7 @@ function PageChrome({
 }) {
   // The title is the app's to compute, so it is held rather than
   // guessed: a page label would show the wrong words first.
-  const { title: original = '…', editTitle, description: line, descriptionLink, controls, status, parents, tabCounts } = snapshot ?? {}
+  const { title: original = '…', editTitle, description: line, controls, status, parents, tabCounts } = snapshot ?? {}
   const { editHref, cancelHref, manifest } = useContext(PagesContext)
   const editing = manifest && cancelHref
   const name = editing && editTitle || original
@@ -552,7 +587,7 @@ function PageChrome({
   const long = title.length > 80 || /\S{29}/u.test(title)
   function tabLabel(tab: PageEntry) {
     const count = tabCounts?.[tab.name]
-    return <>{tab.label}{count !== undefined && <small> {count}</small>}</>
+    return <>{tab.label}{count !== undefined && <> <small>{count}</small></>}</>
   }
   function tabLinks(root: PageEntry, picker = false) {
     return tabs.map((tab) => (
@@ -575,17 +610,23 @@ function PageChrome({
         </RouteLink>
       )}
       <div className="dui-page-head">
+        {snapshot?.image && <img className="dui-row-mark" alt="" src={snapshot.image.url} />}
         <div className="dui-page-head-copy">
           <div className="dui-title-row">
             <h1 className="dui-title" data-long={long || undefined} data-loading={!snapshot || undefined}>{editing && 'Edit '}{manifest ? <TitleText text={name} /> : name}</h1>
-            {status && <SubjectStatus value={status} isInHeader />}
+            {tabCounts ? <>
+              {status?.default && <Status status={{ label: status.default, tone: 'neutral' }} />}
+              {!editing && status?.status?.gate && !status.status.waitingFor &&
+                <Status status={{ label: questionWord(status.status.isApproval), tone: 'warning' }} />}
+            </> : status && <SubjectStatus value={status} isInHeader />}
           </div>
           {description && (
             <p className="dui-description">
-              {descriptionLink && !(editing && editTitle) ? <LinkControl link={descriptionLink} label={description} /> : manifest ? <PlainText text={description} /> : description}
+              {manifest ? <PlainText text={description} /> : description}
             </p>
           )}
-          <WorkflowLine status={status?.status} />
+          {snapshot?.external && <LinkControl link={snapshot.external} />}
+          {!tabCounts && <WorkflowLine status={status?.status} />}
           {cancellableRun && <CancelRun key={cancellableRun} runId={cancellableRun} />}
         </div>
         <div className="dui-page-actions">
@@ -594,9 +635,11 @@ function PageChrome({
           <div className="dui-form-actions" ref={setExtraActionsElement} />
           {cancelHref && <RouteLink href={cancelHref} className="dui-action druks-button druks-button--quiet">Cancel</RouteLink>}
           <div className="dui-form-actions" ref={setFormActionsElement} />
+          {menu}
         </div>
       </div>
-      {tabs.length > 0 && root && (
+      {beforeTabs}
+      {!editing && tabs.length > 0 && root && (
         <nav className="druks-tabs dui-tabs" aria-label={`${appLabel(app)} page tabs`}>
           {tabs.length >= 5 && (
             <details
@@ -676,17 +719,21 @@ function appError(
   detail: string,
   retry: () => void,
   kind: 'missing' | 'locked' | 'failed' = 'failed',
+  back?: { href: string; label: string },
+  appTitle?: string,
 ): ReactNode {
   const Icon = { missing: Search, locked: Lock, failed: TriangleAlert }[kind]
   return (
     <Page inset className="dui-page">
+      {appTitle && <h1 className="dui-title">{appTitle}</h1>}
       <EmptyPanel
         title={title}
         mark={<Icon size={28} />}
         failed={kind === 'failed'}
         description={detail}
       >
-        <Button variant="primary" onClick={retry}>Try again</Button>
+        {(!back || kind === 'failed') && <Button variant="primary" onClick={retry}>Try again</Button>}
+        {back && <RouteLink href={back.href} className={kind === 'failed' ? 'druks-button' : 'druks-button druks-button--primary'}>{back.label}</RouteLink>}
       </EmptyPanel>
     </Page>
   )

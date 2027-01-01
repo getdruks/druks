@@ -58,6 +58,7 @@ async def test_the_landing_page_answers_at_the_bare_pages_path(druks_client: htt
     assert (action["block"], link["block"]) == ("action", "link")
     assert action["fields"][0]["name"] == "body"
     (cards,) = section["blocks"]
+    assert section["count"] == 0
     assert cards["cards"] == []
     [write] = cards["empty"]["controls"]
     assert (write["page"], write["tone"]) == ("new_note", "primary")
@@ -69,6 +70,7 @@ async def test_a_page_projects_the_app_data(druks_client: httpx.AsyncClient, not
     (section,) = page["blocks"]
     assert section["block"] == "section"
     assert section["name"] == "recent"
+    assert section["count"] == 1
     (cards,) = section["blocks"]
     (card,) = cards["cards"]
     assert card["title"] == f"Note {note.id}"

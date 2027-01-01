@@ -959,7 +959,7 @@ async def list_empty_needs(
     module: ModuleType,
     workflow: spec.AppWorkflow | spec.Workflow,
     records: dict[str, spec.Record],
-    values: pydantic.BaseModel,
+    values: pydantic.BaseModel | None,
     row: models.StoredSubject | None,
     *,
     guest: str | None,
@@ -968,7 +968,7 @@ async def list_empty_needs(
     ``values``, as ``is_empty_need`` says. Druks reads each need in the row that a link of
     the body names, or else in the body, or else in ``row``. A link of the body whose key
     names no row is a 422. ``module`` holds the tables of the records."""
-    given = values.model_dump(exclude_none=True)
+    given = values.model_dump(exclude_none=True) if values else {}
     record = records[workflow.record] if workflow.record else None
     fields = record.fields if record else []
     declarations = {entry.name: spec.find_declaration(entry, fields) for entry in workflow.inputs}

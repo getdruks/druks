@@ -37,12 +37,15 @@ Use `Quote` for verbatim messages. It preserves line breaks and ignores markup. 
 ```python
 class Section:
     block: Literal["section"] = "section"
+    count: int | None = None
     title: str = ""
     name: str = ""
     controls: list[Action | Link] = []
     blocks: list[Block] = []
     follows: Follows | None = None
 ```
+
+Set `count` to a nonnegative integer to show it beside the title, including zero. Omit it for a heading without a count.
 
 Section controls appear beside the title. A link with the default tone shows as text. Use `tone="primary"` for a button. An action in `blocks` stays in the body.
 

@@ -23,25 +23,34 @@ export function Status({ status }: {
 /** What happened to a subject, newest first, as Druks ordered it. */
 export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
   const { dayAndTime, timezone } = useFormatters()
-  const { manifest } = useContext(PagesContext)
+  const { manifest, snapshot } = useContext(PagesContext)
+  const [requested, setPage] = useState(0)
   // A stored block has no lines. Druks reads them only for a page.
   if (!lines) return null
+  const page = Math.min(requested, Math.floor((lines.length - 1) / 20))
   if (!lines.length) return <p className="dui-activity dui-text dim">Nothing happened yet.</p>
   return (
-    <ul className="dui-activity">
-      {lines.map((line, index) => (
-        <li key={index} data-mark={line.mark}>
-          {/* Only a fact that a workflow announced has a workflow, and its text is Markdown. */}
-          {line.workflow ? <Markdown source={line.text} /> : line.text}
-          {line.note && <blockquote>{line.note}</blockquote>}
-          <div className="dui-activity-detail">
-            <time dateTime={line.when}>{manifest ? pageTime(line.when, timezone) : dayAndTime(line.when)}</time>
-            {line.workflow && ` · ${line.workflow}`}
-            {line.row && <> · <LinkControl link={line.row} /></>}
-          </div>
-        </li>
-      ))}
-    </ul>
+    <>
+      <ol className="dui-activity">
+        {(snapshot?.tabCounts ? lines.slice(page * 20, page * 20 + 20) : lines).map((line, index) => (
+          <li key={index} data-mark={line.mark}>
+            {/* Only a fact that a workflow announced has a workflow, and its text is Markdown. */}
+            {line.workflow ? <Markdown source={line.text} /> : line.text}
+            {line.note && <blockquote>{line.note}</blockquote>}
+            <div className="dui-activity-detail">
+              <time dateTime={line.when}>{manifest ? pageTime(line.when, timezone) : dayAndTime(line.when)}</time>
+              {line.workflow && ` · ${line.workflow}`}
+              {line.row && <> · <LinkControl link={line.row} /></>}
+            </div>
+          </li>
+        ))}
+      </ol>
+      {snapshot?.tabCounts && lines.length > 20 && <nav className="dui-table-pager" aria-label="Activity pages">
+        <span>{page * 20 + 1} to {Math.min(lines.length, page * 20 + 20)} of {lines.length}</span>
+        {page > 0 && <button className="druks-button" onClick={() => setPage(page - 1)}>Previous</button>}
+        {page * 20 + 20 < lines.length && <button className="druks-button" onClick={() => setPage(page + 1)}>Next</button>}
+      </nav>}
+    </>
   )
 }
 
@@ -169,10 +178,12 @@ export function Video({ url, title }: { url: string; title: string }) {
 }
 
 export function Files({ title, files }: { title: string; files: FileSummary[] }) {
+  const { snapshot } = useContext(PagesContext)
+  const row = snapshot?.tabCounts
   if (!files.length) return null
   return (
     <div className="dui-files">
-      {title && <h2 className="dui-block-title">{title}</h2>}
+      {title && (row ? <h3 className="dui-block-title">{title}</h3> : <h2 className="dui-block-title">{title}</h2>)}
       <ul className="dui-file-list">
         {files.map((file) => (
           <li key={file.id} className="dui-file">
@@ -182,9 +193,10 @@ export function Files({ title, files }: { title: string; files: FileSummary[] })
                 : <File size={16} aria-hidden="true" />}
             </span>
             <span>
-              <FileLink file={file} />
-              <small><span>{file.contentType}</span> <span>{fileSize(file.size)}</span></small>
+              {row ? file.name : <FileLink file={file} />}
+              <small>{!row && <span>{file.contentType}</span>} <span>{fileSize(file.size)}</span></small>
             </span>
+            {row && <a className="dui-link" href={file.url} target="_blank" rel="noreferrer">Open</a>}
           </li>
         ))}
       </ul>

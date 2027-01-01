@@ -30,9 +30,10 @@ async def notes():
         blocks=[
             ui.Section(
                 name="recent",
+                title="Recent",
+                count=len(recent),
                 blocks=[
                     ui.Cards(
-                        title="Recent",
                         cards=[
                             ui.Card(
                                 title=f"Note {note.id}",
@@ -96,6 +97,12 @@ async def recent_notes():
                                     ui.Fact("Captured", ui.TimeValue(note.created_at)),
                                 ],
                                 title="Latest",
+                                missing=[] if note.gist else ["Gist"],
+                                fill=ui.Link(
+                                    "Open note", page="note", arguments={"note_id": note.id}
+                                )
+                                if not note.gist
+                                else None,
                             )
                             for note in recent[:1]
                         ]

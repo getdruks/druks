@@ -48,7 +48,7 @@ const gate: Gate = {
   artifact: null,
 }
 
-function mount(blocks: Block[], target = true) {
+function mount(blocks: Block[], target = true, questionCount?: number) {
   const query = target ? `?${new URLSearchParams({ run, parkedAt })}` : ''
   window.history.replaceState(null, '', `/notes/items/a%2520b%2Fc%3F%23%C3%A9${query}`)
   vi.mocked(api.listApps).mockResolvedValue([
@@ -71,7 +71,7 @@ function mount(blocks: Block[], target = true) {
     },
   ])
   vi.mocked(api.readPage).mockResolvedValue({
-    title: 'Delivery confirmation', description: '', controls: [], follows: null, blocks,
+    title: 'Delivery confirmation', description: '', controls: [], follows: null, blocks, questionCount,
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
@@ -545,4 +545,20 @@ it('stays and shows the new question when Druks refuses the old round of a link 
   expect(screen.getByRole('alert').textContent).toBe('This input request has changed.')
   expect(window.location.pathname).toBe('/posts/post/1')
   expect(api.readPage).toHaveBeenCalledTimes(2)
+})
+
+it('keeps the only filled button on the short question beside a failed run', async () => {
+  vi.mocked(api.getGate).mockResolvedValue(gate)
+  const failed = gateControls('failed')
+  failed.status = { ...failed.status, gate: null, state: 'failed', canRetry: true }
+  mount([failed, {
+    block: 'list', title: '', items: [{
+      value: 'text', text: 'Parcel', meta: 'Delivery', question: run, askedAt: parkedAt,
+      detail: 'Send the parcel?', image: null, link: null, description: '',
+    }],
+  }], false, 1)
+  const approve = await screen.findByRole('button', { name: 'Approve' })
+  expect(screen.getByRole('heading', { name: 'Send the parcel?' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Summarize again' })).toBeTruthy()
+  expect(Array.from(document.querySelectorAll('.druks-button--primary'))).toEqual([approve])
 })

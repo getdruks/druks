@@ -113,6 +113,7 @@ export function InAppReview({
 }) {
   const formId = useId()
   const pages = useContext(PagesContext)
+  const primary = (pages.snapshot?.questionCount ?? 1) === 1
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [drafts, setDrafts] = useState(() => new Map<string, string>())
   const [note, setNote] = useState('')
@@ -309,7 +310,7 @@ export function InAppReview({
         />
         <div className="review-controls">
           <button
-            className="druks-button druks-button--primary"
+            className={primary ? 'druks-button druks-button--primary' : 'druks-button'}
             disabled={disabled || isPending || !note.trim()}
             onClick={() => choose('request_changes')}
           >
@@ -387,7 +388,7 @@ export function InAppReview({
           </button>
         )}
         {!isLastShown && (
-          <button className="druks-button druks-button--primary" onClick={() => setShownIndex(shownIndex + 1)}>
+          <button className={primary ? 'druks-button druks-button--primary' : 'druks-button'} onClick={() => setShownIndex(shownIndex + 1)}>
             Next
           </button>
         )}
@@ -396,7 +397,7 @@ export function InAppReview({
           const needsGuidance =
             !opensNoteBox && control.note_required && !note.trim() && Object.keys(written).length === 0
           let variant = ''
-          if (control.id === 'approve' || (control.id === 'continue' && ask.approves)) variant = 'druks-button--primary'
+          if (control.id === 'approve' || (control.id === 'continue' && ask.approves)) variant = primary ? 'druks-button--primary' : ''
           else if (control.id === 'cancel') variant = 'druks-button--danger'
           else if (control.id === 'stop' && isStopQuiet) variant = 'druks-button--quiet'
           return (

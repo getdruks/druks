@@ -1,4 +1,4 @@
-import { ArrowUpRight, Plus } from 'lucide-react'
+import { ArrowUpRight, Pencil, Plus } from 'lucide-react'
 import { useContext } from 'react'
 import { Link as RouteLink } from 'wouter'
 
@@ -50,6 +50,7 @@ export function LinkControl({
   if (href) {
     return (
       <RouteLink {...menuItem} href={href} className={className}>
+        {link.arguments?.edit && className.includes('druks-button') && <Pencil aria-hidden="true" />}
         {link.tone === 'primary' && link.page.startsWith('add:') && <Plus aria-hidden="true" />}
         {label}
       </RouteLink>

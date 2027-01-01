@@ -1,4 +1,4 @@
-import { createContext } from 'react'
+import { createContext, type ReactNode } from 'react'
 import { api } from '../api/client'
 import { getAppUI, type SubjectTarget } from '../apps/registry'
 
@@ -12,7 +12,9 @@ export const PagesContext = createContext<{
   icon?: string
   manifest?: boolean
   listPlural?: string
-  readValues?: PageSnapshot['readValues']
+  inlineFilters?: ReactNode
+  snapshot?: PageSnapshot
+  refresh?: () => void
   target?: SubjectTarget
   pages: PageEntry[]
   operations: Operation[]
@@ -229,7 +231,7 @@ export function mergeRegions(
   fresh: PageSnapshot,
   subject: Follows,
 ): PageSnapshot {
-  if (pageWatches(previous, subject)) return fresh
+  if (pageWatches(previous, subject) || fresh.listPlural || fresh.tabCounts) return fresh
   const standing = regionsIn(previous.blocks).filter((region) => watches(region.follows, subject))
   if (standing.length === 0) return previous
   const replacements = new Map(

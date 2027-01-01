@@ -17,6 +17,6 @@ A page can run again after a refresh or reconnect. Use [an action](/build/ui/act
 
 ## What pages are for
 
-Show your own records, decisions and results. Use the app’s [bot](/build/python/bot) to change a connected service through its API. Keep the service settings with that service.
+Show your own records, decisions and results. Use a [section count](/build/ui/layout#section) to show how many records a list holds. Use [Facts](/build/ui/data#facts) to name missing fields and link to the page that fills them in. Use the app’s [bot](/build/python/bot) to change a connected service through its API. Keep the service settings with that service.
 
 [Routing](/build/ui/routes) · [Component guide](/build/ui/choose) · [Live updates](/build/ui/live)

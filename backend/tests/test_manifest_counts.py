@@ -12,6 +12,7 @@ from druks.testing import asgi_client
 from test_manifest_apps import (
     RECORDS,
     add_row,
+    blocks_of,
     call_as,
     load_records,
     mount_app_files,
@@ -262,10 +263,11 @@ navigation: [Product, Item]
         for path in ("item", f"item/{item}", f"product/{product}/roadmap"):
             page = (await client.get(f"/api/vote_changes/pages/{path}")).json()
             assert page["isRefreshedWithDock"] is True
-        # A product shows no number, so its list and its Overview show no vote.
-        for path in ("product", f"product/{product}"):
-            page = (await client.get(f"/api/vote_changes/pages/{path}")).json()
-            assert "isRefreshedWithDock" not in page
+        # The inline list shows the counted votes too.
+        row = (await client.get(f"/api/vote_changes/pages/product/{product}")).json()
+        assert row["isRefreshedWithDock"]
+        page = (await client.get("/api/vote_changes/pages/product")).json()
+        assert "isRefreshedWithDock" not in page
 
 
 async def test_days_uses_the_save_time_of_the_last_record_even_without_a_page(
@@ -294,7 +296,7 @@ async def test_days_uses_the_save_time_of_the_last_record_even_without_a_page(
     _, listing = page["blocks"]
     [table] = listing["blocks"]
     [row] = read_cells(table)
-    assert row[-2] == 8
+    assert row[-1] == 8
 
 
 async def test_overview_and_each_list_start_with_the_app_numbers(
@@ -320,7 +322,7 @@ async def test_overview_and_each_list_start_with_the_app_numbers(
     async with asgi_client(mount_app_files()) as client:
         for path in ("", "/lead", "/contact"):
             page = (await client.get(f"/api/desk_numbers/pages{path}")).json()
-            metrics, *_ = page["blocks"]
+            metrics = next(blocks_of(page, "metrics"))
             assert metrics["block"] == "metrics"
             assert [
                 (metric["label"], metric["value"]["number"], metric["description"])
@@ -352,8 +354,12 @@ records:
                 )
         page = (await client.get("/api/call_totals/pages")).json()
 
-    assert [entry["value"]["text"] for entry in empty["blocks"][0]["metrics"]] == ["None yet"] * 3
-    assert [entry["value"]["number"] for entry in page["blocks"][0]["metrics"]] == [17, 16, 8.5]
+    assert not list(blocks_of(empty, "metrics"))
+    assert [entry["value"]["number"] for entry in next(blocks_of(page, "metrics"))["metrics"]] == [
+        17,
+        16,
+        8.5,
+    ]
 
 
 async def test_the_line_under_a_number_is_empty_while_its_template_has_no_number(
@@ -380,9 +386,8 @@ records:
             )
         page = (await client.get("/api/call_lines/pages")).json()
 
-    [number] = empty["blocks"][0]["metrics"]
-    assert (number["value"]["text"], number["description"]) == ("None yet", "")
-    [number] = page["blocks"][0]["metrics"]
+    assert not list(blocks_of(empty, "metrics"))
+    [number] = next(blocks_of(page, "metrics"))["metrics"]
     assert number["description"] == "1.7 times the longest call"
 
 
@@ -430,20 +435,16 @@ async def test_the_metrics_of_a_row_are_first_and_details_does_not_repeat_the_nu
         page = (await client.get(path)).json()
         listing = (await client.get("/api/lead_metrics/pages/lead")).json()
 
-    metrics = page["blocks"].pop(0)
-    assert metrics["block"] == "metrics"
-    [section] = page["blocks"]
-    stage, minutes = metrics["metrics"]
-    assert (stage["label"], stage["value"]["text"]) == ("Progress", "New")
+    [minutes] = next(blocks_of(page, "metrics"))["metrics"]
     assert (minutes["label"], minutes["value"]["number"], minutes["description"]) == (
         "Call time",
         12,
         "For One",
     )
-    assert [block["block"] for block in section["blocks"]] == ["gate_controls", "form"]
-    details, _ = read_row_form(plain)
-    details["fields"] = [entry for entry in details["fields"] if entry["label"] != "Minutes"]
-    assert page == plain
+    assert not any(
+        fact["label"] == "Minutes" for block in blocks_of(page, "facts") for fact in block["facts"]
+    )
+    assert read_row_form(page)[1] == read_row_form(plain)[1]
     assert listing["controls"] == plain_list["controls"]
 
 
@@ -467,7 +468,7 @@ async def test_the_row_description_reads_both_counts_of_each_product(
     async with asgi_client(mount_app_files()) as client:
         for product, count, line in expected:
             page = (await client.get(f"/api/product_lines/pages/product/{product}")).json()
-            [number] = page["blocks"][0]["metrics"]
+            [number] = next(blocks_of(page, "metrics"))["metrics"]
             assert (number["value"]["number"], number["description"]) == (count, line)
 
 
@@ -497,7 +498,7 @@ async def test_a_roadmap_metric_shows_the_list_size_and_reads_the_product_deadli
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(f"/api/roadmap_metric/pages/product/{product}")).json()
 
-    [roadmap] = page["blocks"][0]["metrics"]
+    [roadmap] = next(blocks_of(page, "metrics"))["metrics"]
     assert (roadmap["value"]["number"], roadmap["description"]) == (1, "5 points due")
 
 
@@ -575,7 +576,7 @@ metrics: [inboxes]
         page = (await client.get(f"/api/{name}/pages/peer")).json()
         row = (await client.get(f"/api/{name}/pages/peer/{peer}")).json()
 
-    [number] = page["blocks"][0]["metrics"]
+    [number] = next(blocks_of(page, "metrics"))["metrics"]
     assert (number["label"], number["value"]["number"]) == ("Inboxes", 1)
     [inboxes] = row["blocks"][0]["metrics"]
     assert inboxes["value"]["number"] == 1
