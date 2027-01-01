@@ -20,7 +20,7 @@ const workflow: WorkflowDetail = {
   file: 'daily-tip-note.yaml', state: 'loaded', manifest: { name: 'daily-tip-note', steps: [] } as unknown as WorkflowDetail['manifest'],
   schedule: null, isPaused: false, agent: null, reconnect: null, question: null,
   runs: Array.from({ length: 10 }, (_, index) => run(index)),
-  start: null, operations: [], signIns: {}, lastInputs: null, currentSteps: {}, stepFiles: [], results: {},
+  start: null, operations: [], signIns: {}, lastInputs: null, currentSteps: {}, stepFiles: [], otherChangedFiles: null, results: {},
   changedAt: null, nextRuns: [], timezone: 'UTC', inputs: {}, costs: {}, nextCursor: 'r9', weekRuns: 13, weekCost: 0, weekPeople: 1,
 }
 
@@ -89,6 +89,19 @@ describe('WorkflowPage', () => {
     expect(within(list()[12]!).getByText('started by a watcher')).toBeTruthy()
     expect(older).toHaveBeenCalledWith('daily-tip-note', 'r9')
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+  })
+
+  it('says in the delete dialog what goes live at once with an app server', async () => {
+    vi.spyOn(api, 'readWorkflow').mockResolvedValue({ ...workflow, otherChangedFiles: [{ file: 'mail.yaml', kind: 'Workflow' }] })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <Router><WorkflowPage name="daily-tip-note" account={{ ...account, role: 'admin' }} /></Router>
+      </QueryClientProvider>,
+    )
+
+    const dialog = await screen.findByRole('alertdialog', { hidden: true })
+    expect(within(dialog).getByText('Druks stops this workflow at once and cancels its live runs.')).toBeTruthy()
+    expect(within(dialog).getByText('Druks also uses the changed file mail.yaml at once.')).toBeTruthy()
   })
 
   it('names the timezone that its schedule runs in', async () => {

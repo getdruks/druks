@@ -18,10 +18,12 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from dbos._dbos import _get_or_create_dbos_registry
 from drukbox_sdk import SandboxAPI, Secret
-from sqlalchemy import select, text
+from sqlalchemy import Connection, make_url, select, text
 from sqlalchemy.orm import Session
 
 from .accounts.models import Account
+from .app_server.exceptions import AppServerDownError
+from .app_server.install.connection import declare_app_server_apps
 from .apps.loader import load_installed_apps
 from .browser.sessions import BrowserSession
 from .chat.bridge import Bridge
@@ -29,6 +31,7 @@ from .chat.channels.base import Channel
 from .database import (
     create_async_engine_from_url,
     create_engine_from_url,
+    get_app_server_history,
     list_migration_histories,
     session_scope,
 )
@@ -55,7 +58,8 @@ from .services import Service, ServiceNotConnectedError
 from .services.github import Github
 from .settings import Settings, configure_settings, load_settings
 from .skills.models import Skill
-from .user_settings.reads import list_live_choices
+from .user_settings.models import SettingsOverride
+from .user_settings.reads import list_app_setting_fields
 from .webhooks.base import Webhook
 from .webhooks.constants import PROBE_HEADER
 from .workflows import Workflow, _Task
@@ -325,20 +329,36 @@ def check_database(settings: Settings) -> CheckResult:
     return CheckResult(name="database", ok=True, detail="reachable")
 
 
+def _get_revisions(connection: Connection, histories: list) -> dict[str, tuple[str, ...]]:
+    return {
+        version_table: MigrationContext.configure(
+            connection, opts={"version_table": version_table}
+        ).get_current_heads()
+        for _, version_table, _ in histories
+    }
+
+
 async def check_migrations(settings: Settings) -> list[CheckResult]:
     """One result per migration history that ``druks init-db`` upgrades."""
     try:
         histories = list_migration_histories(settings.database_url.get_secret_value())
+        apps_database_url = settings.apps_database_url.get_secret_value()
         async with _check_engine(settings) as engine, session_scope(engine) as session:
-            revisions = await (await session.connection()).run_sync(
-                lambda sync_connection: {
-                    version_table: MigrationContext.configure(
-                        sync_connection, opts={"version_table": version_table}
-                    ).get_current_heads()
-                    for _, version_table, _ in histories
-                }
+            has_apps_database = await session.scalar(
+                text("SELECT 1 FROM pg_database WHERE datname = :database"),
+                {"database": make_url(apps_database_url).database},
             )
+            revisions = await (await session.connection()).run_sync(_get_revisions, histories)
         results = []
+        if has_apps_database:
+            apps_history = get_app_server_history(apps_database_url)
+            apps = create_engine_from_url(apps_database_url)
+            with apps.connect() as connection:
+                revisions |= _get_revisions(connection, [apps_history])
+            apps.dispose()
+            histories.append(apps_history)
+        else:
+            results.append(CheckResult("app_server:migrations", ok=True, detail="no apps database"))
         for app_name, version_table, config in histories:
             name = f"{app_name}:migrations" if app_name else "migrations"
             scripts = ScriptDirectory.from_config(config)
@@ -651,20 +671,25 @@ def check_capability_modules(settings: Settings) -> CheckResult:
 async def check_apps(settings: Settings) -> list[CheckResult]:
     """Each installed app's settings and own checks, namespaced under it. A
     raise is contained under the app's name."""
-    async with _check_engine(settings) as engine, session_scope(engine):
+    async with _check_engine(settings) as engine, session_scope(engine) as session:
         results: list[CheckResult] = []
         for app in iter_apps():
-            if settings_model := app.settings_model:
+            if app.settings_model or app._list_app_server_settings():
                 try:
-                    app_settings = await app.settings()
-                    problems = app_settings.clean()
-                    for name, listed in (await list_live_choices(settings_model)).items():
-                        value = getattr(app_settings, name)
+                    overrides = await SettingsOverride.list_by_key(session)
+                    fields = {
+                        field.name: field
+                        for field in await list_app_setting_fields(
+                            session, app, overrides=overrides
+                        )
+                    }
+                    problems = await app.list_settings_problems()
+                    for name, listed in (await app.list_setting_choices()).items():
+                        value = fields[name].value
                         if value not in {choice["value"] for choice in listed}:
                             problems[name] = f"{value!r} is not one of the listed choices"
                     detail = "; ".join(
-                        f"{settings_model.model_fields[field].title or field}: {message}"
-                        for field, message in problems.items()
+                        f"{fields[name].label}: {message}" for name, message in problems.items()
                     )
                 except Exception as error:  # noqa: BLE001 — settings fail, doctor continues
                     results.append(
@@ -796,10 +821,19 @@ def main(*, sandbox: bool = False) -> int:
         return 1
     configure_settings(settings)
     try:
-        load_installed_apps()
+        load_installed_apps(has_app_server=bool(settings.app_server_image))
     except Exception as error:  # noqa: BLE001 — an app's own import can raise anything
         print(f"✗  load_installed_apps     {error}")
         print()
         print("doctor: could not load the installed apps. Fix them and re-run.")
         return 1
-    return print_results(asyncio.run(run_checks(settings, sandbox=sandbox)))
+    app_server_results = []
+    if settings.app_server_image:
+        try:
+            declare_app_server_apps(settings)
+        except AppServerDownError as error:
+            app_server_results = [
+                CheckResult("app_server", ok=False, detail=f"does not answer: {error}")
+            ]
+    results = asyncio.run(run_checks(settings, sandbox=sandbox))
+    return print_results([*app_server_results, *results])

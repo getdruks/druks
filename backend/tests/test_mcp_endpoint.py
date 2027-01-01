@@ -14,6 +14,7 @@ import httpx
 import httpx2
 import pytest
 from conftest import (
+    change_app_file_tables,
     connect_provider,
     connect_service,
     finish_agent_run,
@@ -27,8 +28,9 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
+from druks.api.errors import agent_api_error_handler
 from druks.api.exceptions import AgentApiError, InvalidToolArguments
-from druks.api.server import _agent_api_error_handler, mcp_app
+from druks.api.server import mcp_app
 from druks.apps import App, loader
 from druks.browser.constants import BROWSER_TOOLS
 from druks.chat import service as chat
@@ -44,7 +46,6 @@ from druks.contrib.software_factory.workflows import Build
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.models import Artifact, Run
 from druks.harnesses.providers import OpenAiProvider
-from druks.manifests.tables import change_file_tables
 from druks.mcp import server
 from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import InvalidAgentToolError
@@ -1489,7 +1490,7 @@ async def _load_vendors(manifests, druks_db, name: str, vendors: str) -> tuple:
     (manifests / f"{name}.yaml").write_text(vendors.replace("vendor_review", name))
     shutil.copy(Path(__file__).parent / "mailgun.yaml", manifests)
     loader.load_installed_apps()
-    await (await druks_db.connection()).run_sync(change_file_tables)
+    await (await druks_db.connection()).run_sync(change_app_file_tables)
     api = FastAPI()
     loader.load(api)
     mcp = create_mcp_app(api)
@@ -1678,7 +1679,7 @@ async def test_a_workflow_file_waits_for_the_person_unless_they_name_it(
     )
     loader.load_installed_apps()
     api = FastAPI()
-    api.add_exception_handler(AgentApiError, _agent_api_error_handler)
+    api.add_exception_handler(AgentApiError, agent_api_error_handler)
     loader.load(api)
     mcp = create_mcp_app(api)
     api.router.routes.append(

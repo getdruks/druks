@@ -53,16 +53,14 @@ async def get_run(
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
     workflow = run.workflow
-    # Only the workflow of a manifest file names its steps and the types of their answers.
-    texts, steps = {}, []
-    if workflow and workflow.manifest:
-        texts = await list_texts(workflow, run.id)
+    steps = []
+    if workflow and workflow.list_file_steps():
         steps = await list_steps(session, workflow, run, account)
     return RunDetailResponse(
         subject=await run.get_subject(),
         run=await get_run_response(run),
         documents=await Artifact.list_for_run(session, run.id),
-        texts=texts,
+        texts=await list_texts(workflow, run.id) if workflow else {},
         steps=steps,
     )
 
@@ -201,9 +199,12 @@ async def retry_run(
     message = f"**{label}** started again."
     subject = await run.get_subject()
     if subject:
-        row = await run.workflow.subject.get_or_none(id=subject["id"])
-        if not row:
-            raise SubjectDeleted()
+        # The class of a row of the app server is only in the app server.
+        if run.workflow.subject:
+            row = await run.workflow.subject.get_or_none(id=subject["id"])
+            if not row:
+                raise SubjectDeleted()
+            message = f"**{label}** started again for {row.key}."
         latest = await Run.get_latest_for_subject(
             session, subject["type"], subject["id"], kind=run.kind
         )
@@ -211,7 +212,6 @@ async def retry_run(
             raise SubjectBusy(latest.id)
         if latest.id != run.id:
             raise RunNotLatest(run_id, latest.id)
-        message = f"**{label}** started again for {row.key}."
 
     if run.conversation_id:
         conversation = await Conversation.get_locked(session, run.conversation_id)

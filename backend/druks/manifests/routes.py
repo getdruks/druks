@@ -4,7 +4,7 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query, Request
 
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
@@ -66,6 +66,7 @@ async def check_workflow_file(
             "step_files": step_files,
             "timezone": get_settings().timezone,
             "replaced_watchers": await asyncio.to_thread(folder.list_replaced_watchers, manifest),
+            "other_changed_files": await asyncio.to_thread(folder.list_other_changed_files, file),
         }
     )
 
@@ -87,21 +88,26 @@ async def read_workflow_file(file_name: str, duplicate: bool = False) -> schemas
 
 
 @router.post("/files", status_code=201, dependencies=[Depends(current_admin_account)])
-async def create_workflow_file(text: str = Body(..., embed=True)) -> dict[str, str]:
-    return {"file": await folder.create_file(text)}
+async def create_workflow_file(
+    request: Request, text: str = Body(..., embed=True)
+) -> dict[str, str]:
+    return {"file": await folder.create_file(request.app, text)}
 
 
 @router.put("/files/{file_name}", dependencies=[Depends(current_admin_account)])
 async def update_workflow_file(
-    file_name: str, text: str = Body(...), changed_at: datetime = Body(..., alias="changedAt")
+    request: Request,
+    file_name: str,
+    text: str = Body(...),
+    changed_at: datetime = Body(..., alias="changedAt"),
 ) -> dict[str, str]:
-    await folder.update_file(file_name, text, changed_at)
+    await folder.update_file(request.app, file_name, text, changed_at)
     return {"file": file_name}
 
 
 @router.delete("/files/{file_name}", status_code=204, dependencies=[Depends(current_admin_account)])
-async def delete_workflow_file(file_name: str) -> None:
-    await folder.remove_file(file_name)
+async def delete_workflow_file(request: Request, file_name: str) -> None:
+    await folder.remove_file(request.app, file_name)
 
 
 @router.get("/watchers/{name}", dependencies=[Depends(current_admin_account)])

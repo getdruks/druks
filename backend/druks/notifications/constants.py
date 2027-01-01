@@ -1,6 +1,11 @@
 # What a notification's message says in place of its buttons once its question is over.
 CLOSED_MESSAGE = "This question is closed."
 
+# What a person reads on a question that the app asked before an install changed its code, and
+# what an answer from before that gets.
+APP_CHANGED_MESSAGE = "The app changed since this question."
+APP_CHANGED_ANSWER_MESSAGE = f"{APP_CHANGED_MESSAGE} Read it again, then answer."
+
 # The notice that tells a person of a result in the web chat of a workflow.
 RUN_FINISHED_REASON = "run.finished"
 
@@ -36,6 +41,10 @@ CLOSE_WORKFLOW = "notifications.close"
 
 # The workflow that closes the message of a chat agent's question, by the name a chat queues it.
 CLOSE_QUESTION_WORKFLOW = "notifications.close_question"
+
+# The workflow that tells the people of a run's question that the app changed, by the name an
+# install queues it.
+APP_CHANGED_WORKFLOW = "notifications.app_changed"
 
 # The workflow that sends one notification, by the name a producer queues it.
 SEND_WORKFLOW = "notifications.send"

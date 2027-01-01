@@ -15,8 +15,9 @@ class TableChangeError(DruksError):
 
 
 class TableMismatchError(DruksError):
-    """The table of a record does not match its App file, so Druks does not start. The
-    message names each app and each difference, and says to run ``druks init-db``."""
+    """The table of a record does not match its App file, so Druks does not start, or does
+    not move the tables. The message names each app and each difference, and says to run
+    ``druks init-db``."""
 
 
 class StartRefusedError(DruksError):

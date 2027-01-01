@@ -1,6 +1,7 @@
 import asyncio
 import os
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import psycopg
@@ -36,7 +37,12 @@ from druks.durable.enums import RunState
 from druks.models import StoredSubject
 from druks.notifications import constants, outbox
 from druks.notifications.clicks import take_choice
-from druks.notifications.constants import CLOSE_QUESTION_WORKFLOW, CLOSED_MESSAGE
+from druks.notifications.constants import (
+    APP_CHANGED_MESSAGE,
+    APP_CHANGED_WORKFLOW,
+    CLOSE_QUESTION_WORKFLOW,
+    CLOSED_MESSAGE,
+)
 from druks.notifications.exceptions import (
     AlreadyAcknowledgedError,
     AnswerNotAllowedError,
@@ -1045,6 +1051,87 @@ async def test_an_answer_from_elsewhere_closes_the_question_s_message(runtime, d
     assert edit["outcome"] == CLOSED_MESSAGE
     # The edit draws the blocks again, so the closed message keeps them.
     assert edit["blocks"] == posted.blocks
+
+
+async def _change_app(runtime, monkeypatch, run_id: str) -> str:
+    """Change the app after the question of the run, as an install does. Return the id of the
+    job that tells the people."""
+    changed_at = datetime.now(UTC)
+    monkeypatch.setattr(
+        NotificationsDurable,
+        "get_change_since",
+        lambda asked_at: changed_at if changed_at > asked_at else None,
+    )
+
+    async def queue():
+        run = await db_session().get(Run, run_id)
+        # Each start of web queues it again.
+        await run.queue_app_change()
+        await run.queue_app_change()
+        return f"{APP_CHANGED_WORKFLOW}:{run_id}:{run.input_requested_at.isoformat()}"
+
+    return await _seed(runtime, queue)
+
+
+async def test_the_message_of_an_open_question_says_that_the_app_changed(
+    runtime, deliver_spy, monkeypatch
+):
+    await _set_notification_channel(runtime, "C-inbox-changed")
+    run_id = await runtime.InAppFlow.start(subject=NotificationProbe(id=9031))
+    posted = await _wait_notification(runtime, run_id, "delivered")
+    # Slack refuses the first edit.
+    deliver_spy.failures_remaining = 1
+
+    assert await _wait_workflow(runtime, await _change_app(runtime, monkeypatch, run_id)) == (
+        "SUCCESS"
+    )
+
+    _, refused, edit = deliver_spy.calls
+    assert refused["body"] == edit["body"] == f"{APP_CHANGED_MESSAGE}\n\n{posted.body}"
+    assert f"{edit['channel']}:{edit['message_ts']}" == posted.message_id
+    assert (edit["actions"], edit["fields"], edit["outcome"]) == (
+        posted.actions,
+        posted.fields,
+        "",
+    )
+    [notification] = await _notifications_for_run(runtime, run_id)
+    assert (notification.body, notification.blocks) == (edit["body"], edit["blocks"])
+
+
+async def test_a_message_that_no_edit_reached_keeps_the_line_for_the_click(
+    runtime, deliver_spy, monkeypatch
+):
+    monkeypatch.setitem(outbox._SEND_RETRIES, "max_attempts", 2)
+    await _set_notification_channel(runtime, "C-inbox-unreached")
+    run_id = await runtime.InAppFlow.start(subject=NotificationProbe(id=9032))
+    posted = await _wait_notification(runtime, run_id, "delivered")
+    deliver_spy.always_fail = True
+
+    assert await _wait_workflow(runtime, await _change_app(runtime, monkeypatch, run_id)) == (
+        "SUCCESS"
+    )
+
+    # The row says that nothing told the person, so the first click does.
+    [notification] = await _notifications_for_run(runtime, run_id)
+    assert (notification.body, notification.state) == (posted.body, "delivered")
+
+
+async def test_a_question_that_posts_while_the_app_changes_gets_the_line_after_the_post(
+    runtime, deliver_spy, monkeypatch
+):
+    await _set_notification_channel(runtime, "C-inbox-posting")
+    deliver_spy.hold = asyncio.Event()
+    run_id = await runtime.InAppFlow.start(subject=NotificationProbe(id=9033))
+    await _wait_deliveries(deliver_spy, bool)
+
+    job = await _change_app(runtime, monkeypatch, run_id)
+    await asyncio.sleep(1.0)  # room for an edit that does not wait for the post to end
+    deliver_spy.hold.set()
+
+    assert await _wait_workflow(runtime, job) == "SUCCESS"
+    post, edit = deliver_spy.calls
+    assert not post["body"].startswith(APP_CHANGED_MESSAGE)
+    assert edit["body"] == f"{APP_CHANGED_MESSAGE}\n\n{post['body']}"
 
 
 async def test_a_cancelled_run_closes_the_question_s_message(runtime, deliver_spy):

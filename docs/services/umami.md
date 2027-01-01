@@ -78,9 +78,10 @@ The watcher takes the argument `website` in `with`: the ID of the only website
 that it reads. Without it, the watcher reads each website. A website that the
 key does not reach gives no count.
 
-To set it, put this Watcher file in `<DRUKS_DATA_DIR>/manifests/` and
-restart Druks. It has the name of the watcher of Umami, so it replaces that
-watcher and goes on from the saved position.
+To set it, put this Watcher file in `<DRUKS_DATA_DIR>/manifests/`. Then restart
+Druks, or run `druks apps install` with [the app
+server](/deployment#the-app-server). It has the name of the watcher of Umami, so
+it replaces that watcher and goes on from the saved position.
 
 ```yaml
 apiVersion: druks/v1

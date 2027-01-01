@@ -10,6 +10,7 @@ from sqlalchemy import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
+from druks.app_server.guards import check_runs_are_available
 from druks.database import session_scope
 from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.live import keepalive_comment, serialize_model_event
@@ -115,6 +116,7 @@ async def get_statuses_for_subjects(
     ``workflows``, keyed by it — one read of the status runs for subjects of any type.
     ``account`` is the caller. Their question comes first. A person who can see a
     failed run and use its workflow can retry it."""
+    check_runs_are_available()
     status_runs = await Run.get_status_runs_for_subjects(
         session, identities, workflows=[workflow.kind for workflow in workflows], account=account
     )

@@ -344,6 +344,19 @@ class Notification(Base, Uuid7Pk):
         return list(await session.scalars(statement))
 
     @classmethod
+    async def list_unanswered(
+        cls, session: AsyncSession, run_id: str, parked_at: datetime
+    ) -> list["Notification"]:
+        """The messages that ask the question that the run parked on at ``parked_at``, posted
+        or still in the queue, and that nobody answered."""
+        statement = select(cls).where(
+            cls.run_id == run_id,
+            cls.run_parked_at == parked_at,
+            cls.state != NotificationState.ACKNOWLEDGED.value,
+        )
+        return list(await session.scalars(statement))
+
+    @classmethod
     async def list_open_questions(
         cls, session: AsyncSession, conversation_id: str
     ) -> list["Notification"]:
@@ -506,6 +519,22 @@ class Notification(Base, Uuid7Pk):
                     step.status = step.status.model_copy(update={"label": label, "tone": step_tone})
             stack.blocks.append(ui.Callout(message, tone=tone))
         return stack
+
+    async def add_app_change(self) -> bool:
+        """Put the line that the app changed before the question, and say whether this call
+        did. A click and the edit of the message can both add it, so the row is locked."""
+        await self.session.refresh(self, with_for_update=True)
+        if self.body.startswith(constants.APP_CHANGED_MESSAGE):
+            return False
+        line = ui.Markdown(constants.APP_CHANGED_MESSAGE)
+        if self.blocks:
+            # The line joins the first block, so that each action keeps its position.
+            head = ui.Stack([line, self.blocks[0]]).model_dump(mode="json", by_alias=True)
+            self.blocks = [head, *self.blocks[1:]]
+        self.body = f"{line.text}\n\n{self.body}"
+        self.updated_at = Base.utc_now()
+        await self.session.flush()
+        return True
 
     async def mark_action_run(self, position: list[int], *, username: str) -> None:
         """Replace the action at ``position`` with the line that says ``username`` ran it.

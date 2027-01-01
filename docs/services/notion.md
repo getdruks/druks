@@ -244,7 +244,8 @@ adds an input of type `notion` for the sign-in.
 2. In **Start → How it starts**, select **When something happens in a service**.
 3. Select **Notion**, then **A new page is added to a Notion database**.
 4. Add a step. For example, ask an agent to sort a new lead by its title.
-5. Save the workflow and restart Druks.
+5. Save the workflow. Without [the app server](/deployment#the-app-server),
+   restart Druks.
 6. With personal sign-ins, [sign in to Notion](#sign-in-to-notion), select
    the databases and allow the workflow. With a shared token, give the
    [internal connection](#connect-an-internal-connection) **Read content**
@@ -335,9 +336,10 @@ it in that time can start no run.
 ### Watch one database
 
 To watch one database for the whole installation, put this Watcher file in
-`<DRUKS_DATA_DIR>/manifests/` and restart Druks. It emits the same event, so it
-replaces the watcher of Notion. It has the name of that watcher, so it goes on
-from the saved position.
+`<DRUKS_DATA_DIR>/manifests/`. Then restart Druks, or run
+`druks apps install` with [the app server](/deployment#the-app-server). It emits
+the same event, so it replaces the watcher of Notion. It has the name of that
+watcher, so it goes on from the saved position.
 
 ```yaml
 apiVersion: druks/v1
@@ -357,7 +359,8 @@ with:
 
 `database` is the ID of the database. In the URL of the database in Notion,
 the ID is the 32 characters before `?v=`. Druks takes the ID with or without
-dashes. Remove the file and restart Druks to watch each database again.
+dashes. To watch each database again, remove the file. Then restart Druks, or run
+`druks apps install` with the app server.
 
 ## Start a workflow when a page in a database is edited
 
@@ -454,10 +457,11 @@ with:
   include_existing: true
 ```
 
-Put the file in `<DRUKS_DATA_DIR>/manifests/` and restart Druks. It emits the
-same event, so it replaces the watcher of Notion. `include_existing` acts only
-while the watcher has no saved position. This file has a name of its own, so
-its first poll has no position and gives the existing pages. With the name
+Put the file in `<DRUKS_DATA_DIR>/manifests/`. Then restart Druks, or run
+`druks apps install` with [the app server](/deployment#the-app-server). It emits
+the same event, so it replaces the watcher of Notion. `include_existing` acts
+only while the watcher has no saved position. This file has a name of its own,
+so its first poll has no position and gives the existing pages. With the name
 `notion-edited-pages`, the file goes on from the saved position of the watcher
 of Notion. The first poll reads each page of the databases, so it is subject to
 the 60 seconds and the 10,000 pages above.

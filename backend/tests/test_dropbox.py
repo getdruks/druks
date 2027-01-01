@@ -188,3 +188,12 @@ async def test_a_refused_call_raises_the_message_of_dropbox(
         await files.get_metadata("/Test/report.csv")
 
     assert str(raised.value) == f"Dropbox answered POST {API}/files/get_metadata with {reason}"
+
+
+async def test_the_token_goes_only_to_dropbox(dropbox, dropbox_api):
+    client = dropbox.client.DropboxClient("at-dropbox")
+
+    with pytest.raises(dropbox.exceptions.DropboxError, match="does not lead to"):
+        await client.request("https://api.dropboxapi.com.example.com/2/files/list_folder")
+
+    assert not dropbox_api.requests

@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.app_server.routes import refuse_settings_without_app_server
 from druks.apps.exceptions import InvalidSettingsError
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Reminder
@@ -160,8 +161,8 @@ async def get_app_settings(
 async def get_app_setting_choices(app: str) -> dict[str, list[dict[str, str]]]:
     """The live choices of an app's settings. The settings page asks for them when it
     opens the app."""
-    settings_model = get_app(app).settings_model
-    return await reads.list_live_choices(settings_model) if settings_model else {}
+    with refuse_settings_without_app_server(app):
+        return await get_app(app).list_setting_choices()
 
 
 @router.patch(
@@ -210,7 +211,8 @@ async def update_app_settings(
                     "declares.",
                 )
             for field, value in changes.items():
-                await workflow.override_setting(field, value)
+                with refuse_settings_without_app_server(workflow.app):
+                    await workflow.override_setting(field, value)
         for app_name, changes in body.app_settings.items():
             try:
                 app = get_app(app_name)
@@ -220,12 +222,14 @@ async def update_app_settings(
                     detail=f"Druks has no app {app_name!r}. Select an installed app.",
                 ) from error
             for field, value in changes.items():
-                await app.override_setting(field, value)
+                with refuse_settings_without_app_server(app.name):
+                    await app.override_setting(field, value)
             changed_apps.append(app)
         settings_problems = {}
         for app in changed_apps:
-            if problems := (await app.settings()).clean():
-                settings_problems[app.name] = problems
+            with refuse_settings_without_app_server(app.name):
+                if problems := await app.list_settings_problems():
+                    settings_problems[app.name] = problems
     except InvalidSettingsError as error:
         raise HTTPException(status_code=422, detail={error.owner: error.problems}) from error
     except ValueError as error:

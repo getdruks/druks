@@ -2367,6 +2367,26 @@ async def test_connect_refuses_a_setting_that_no_app_takes(
     assert response.status_code == 422
 
 
+async def test_connect_shows_a_status_of_the_tracker_that_the_card_switches_to(
+    druks_db, onboarding_turn, tmp_path, monkeypatch
+):
+    onboarding, _ = onboarding_turn
+    tracker = MagicMock()
+    # The tracker that is saved now has no such status.
+    tracker.list_status_choices = AsyncMock(return_value=[{"value": "Todo", "label": "Todo"}])
+    tracker.known_exceptions = (OSError,)
+    monkeypatch.setattr(SoftwareFactory, "get_tracker", AsyncMock(return_value=tracker))
+    status = {"app": "software_factory", "field": "trigger_status", "value": "To Do"}
+
+    response = await put_services(
+        tmp_path, [GITHUB_SERVICE], onboarding.id, [TRACKER_SETTING, status]
+    )
+
+    assert response.status_code == 200, response.text
+    with pytest.raises(ValueError, match="not one of the listed choices"):
+        await SoftwareFactory.override_setting("trigger_status", "To Do")
+
+
 async def test_only_set_up_druks_shows_the_tools_card(
     druks_db, conversation, tmp_path, monkeypatch
 ):

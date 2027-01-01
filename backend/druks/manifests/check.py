@@ -7,7 +7,9 @@ import os
 import pkgutil
 import re
 import subprocess
+from collections.abc import Sequence
 from datetime import datetime
+from importlib.machinery import PathFinder
 from itertools import pairwise
 from pathlib import Path
 from types import NoneType
@@ -21,7 +23,7 @@ from jinja2 import meta, nodes
 from druks import registry, services
 from druks.apps.base import RESERVED_NAMES, RESERVED_SEGMENTS
 from druks.files import File
-from druks.models import Base, snake_name
+from druks.models import snake_name
 from druks.prompts.filters import add_regex_filters, compile_pattern
 from druks.secrets.enums import SecretKind
 from druks.services.github import Github
@@ -34,6 +36,7 @@ from druks.webhooks import WebhookEvent
 from . import constants, models, spec  # noqa: F401
 from .exceptions import ManifestError
 from .python_types import IS_UNCHANGED, value_type
+from .tables import list_python_tables
 
 
 def parse_agent(text: str) -> spec.Agent:
@@ -382,9 +385,12 @@ class Installation:
     to: a Step file, a Workflow file, a service with its secret fields and its client, and
     an event with its fields."""
 
-    def __init__(self, manifests: dict[Path, spec.Manifest], lint: bool) -> None:
+    def __init__(
+        self, manifests: dict[Path, spec.Manifest], lint: bool, package_folders: Sequence[Path] = ()
+    ) -> None:
         self.manifests = manifests
         self.lint = lint
+        self.package_folders = package_folders
         self.steps = {
             manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
         }
@@ -485,14 +491,7 @@ class Installation:
         for path, manifest in manifests.items():
             if manifest.kind == "App" and manifest.python:
                 self.package_holders.setdefault(manifest.python, path)
-        # The tables of Druks and of the Python apps. The loader keeps the classes of an
-        # App file in the module ``<package>.manifest``, and a check after a load does
-        # not count their tables.
-        self.python_tables = set(Base.metadata.tables) - {
-            mapper.local_table.name
-            for mapper in Base.registry.mappers
-            if mapper.class_.__module__.endswith(".manifest")
-        }
+        self.python_tables = list_python_tables()
         # The apps of Python. The loader files the app of an App file in the same
         # registry, and a check after a load does not count it.
         python_apps = [app for app in registry.app_registry.all() if not app.has_app_file]
@@ -1432,7 +1431,9 @@ class Installation:
         if app.python:
             # Python finds a top-level package and lists its modules without importing
             # it, so the check runs no code of the app.
-            found = importlib.util.find_spec(app.python)
+            found = PathFinder.find_spec(
+                app.python, [str(folder) for folder in self.package_folders]
+            ) or importlib.util.find_spec(app.python)
             if found and found.submodule_search_locations:
                 folders = found.submodule_search_locations
                 modules = {module.name for module in pkgutil.iter_modules(folders)}
@@ -3541,7 +3542,10 @@ def list_shape_refusals(
 
 
 def check_manifests(
-    paths: list[Path], installation: Path | None = None, lint: bool = False
+    paths: list[Path],
+    installation: Path | None = None,
+    lint: bool = False,
+    package_folders: Sequence[Path] = (),
 ) -> dict[Path, spec.Manifest]:
     """Check the given manifest files together with the files of ``installation``, as
     one installation, and return each file as the check read it. A given file
@@ -3549,7 +3553,8 @@ def check_manifests(
     before it raises, so one ``ManifestError`` holds every refusal of every file. It
     resolves the names and parses the scripts only when each file has the right
     shape. With ``lint``, a finding of ruff or shellcheck in a script is a refusal
-    too."""
+    too. ``package_folders`` holds the files of the packages that only the app server
+    installs."""
     refusals = []
     installed = []
     if installation:
@@ -3590,7 +3595,9 @@ def check_manifests(
         refusals = register_named_services(manifests)
     if not refusals:
         manifests.update(read_service_watchers(manifests))
-        refusals = Installation(manifests, lint=lint).list_refusals()
+        refusals = Installation(
+            manifests, lint=lint, package_folders=package_folders
+        ).list_refusals()
     if refusals:
         raise ManifestError("\n".join(refusals))
     return manifests | agents

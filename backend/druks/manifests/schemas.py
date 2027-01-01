@@ -121,12 +121,20 @@ class WorkflowList(Schema):
     workflows: list[WorkflowRow]
 
 
+class ChangedFile(Schema):
+    """A file of ``folder.list_other_changed_files``."""
+
+    file: str
+    kind: str | None
+
+
 class WorkflowDetail(WorkflowRow):
     """The page of one workflow. ``start`` holds the form that starts it, and is empty when
     it does not run on demand. ``inputs`` holds the value of the first input of each run
     that has one, and ``costs`` the cost of each run. ``step_files`` names the Step files
     that its steps use. ``timezone`` is the installation timezone, in which ``schedule``
-    runs. The ``week_`` fields count the runs of the last 7 days."""
+    runs. The ``week_`` fields count the runs of the last 7 days. ``other_changed_files`` is
+    what ``folder.list_other_changed_files`` gives for the file of the workflow."""
 
     start: ui.Page | None
     operations: list[Operation]
@@ -135,6 +143,7 @@ class WorkflowDetail(WorkflowRow):
     results: dict[str, str]
     current_steps: dict[str, str]
     step_files: list[str]
+    other_changed_files: list[ChangedFile] | None
     changed_at: datetime | None
     next_runs: list[datetime]
     timezone: str
@@ -201,7 +210,8 @@ class WorkflowCheck(Schema):
     """``step_files`` names the Step files that the steps of ``manifest`` use. ``timezone``
     is the installation timezone, in which a schedule of the file runs.
     ``replaced_watchers`` names each watcher of a service that the file replaces,
-    because the file has its name or its event. A file that is not valid has
+    because the file has its name or its event. ``other_changed_files`` is what
+    ``folder.list_other_changed_files`` gives for the file. A file that is not valid has
     none of them."""
 
     problems: list[WorkflowProblem]
@@ -209,6 +219,7 @@ class WorkflowCheck(Schema):
     step_files: list[str]
     timezone: str | None = None
     replaced_watchers: list[str] = []
+    other_changed_files: list[ChangedFile] | None = None
 
 
 class WorkflowFile(Schema):

@@ -422,6 +422,10 @@ the question of an `ask` step, it opens with Request changes.
 - The shell reads `GET /api/gates/{run}`.
 - The shell submits `POST /api/gates/{run}/answer`.
 - The answer echoes `parkedAt` unchanged. Druks rejects a stale `parkedAt`.
+- The answer echoes the `app_changed_at` of the ask as `appChangedAt`. Druks rejects
+  an answer to a question from
+  [before a new version of the app](deployment.md#runs-that-go-on-in-a-new-version)
+  that lacks it.
 - Both routes use the signed-in dashboard session through `current_account`.
 
 `GateControls` is not an `Action`. It never calls `/api/runs/{run}/resume`.

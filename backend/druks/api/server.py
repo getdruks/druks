@@ -1,11 +1,10 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import Depends, FastAPI, HTTPException
 from fastmcp.utilities.lifespan import combine_lifespans
 from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
@@ -13,7 +12,6 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from druks.accounts.dependencies import current_account, resolve_single_operator
-from druks.accounts.exceptions import AuthConfigurationError
 from druks.accounts.routes import router as auth_router
 from druks.agents.models import Agent
 from druks.agents.routes import media_router as agents_media_router
@@ -21,44 +19,57 @@ from druks.agents.routes import router as agents_router
 from druks.api.artifacts import router as artifacts_router
 from druks.api.dashboard import router as dashboard_router
 from druks.api.dependencies import commit_before_response
-from druks.api.exceptions import AgentApiError
+from druks.api.errors import add_error_handlers
 from druks.api.runs import router as runs_router
 from druks.api.subjects import router as subjects_router
 from druks.api.transcripts import router as transcripts_router
+from druks.app_server.actions import configure_apps_engine
+from druks.app_server.constants import RETRY_SOON, STARTING, UNKNOWN_API_PATH
+from druks.app_server.exceptions import AppServerDownError
+from druks.app_server.install import install as apps_install
+from druks.app_server.install.connection import (
+    connect_running_app_server,
+    declare_watchers,
+    is_waiting_for_app_server,
+    read_app_server,
+    read_app_server_manifest,
+    set_workflow_files,
+)
+from druks.app_server.install.database import set_app_server_password, set_tables_password
+from druks.app_server.install.secrets import router as app_server_secrets_router
+from druks.app_server.routes import add_openapi_documents
 from druks.apps.loader import load, load_installed_apps
 from druks.apps.routes import router as apps_router
-from druks.browser.exceptions import BrowserApiError
 from druks.browser.recording_routes import router as browser_recordings_router
 from druks.browser.routes import agent_browser_router
 from druks.browser.routes import router as browser_profiles_router
-from druks.chat.channels.calls.exceptions import CallsLinkError
-from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError
 from druks.chat.dependencies import current_conversation
 from druks.chat.sockets import router as chat_sockets_router
-from druks.core.templates import render_page
 from druks.database import (
     configure_session,
     create_async_engine_from_url,
     session_scope,
 )
 from druks.durable.constants import FILE_CHANGED_FAILURE
-from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
-from druks.durable.exceptions import AgentCallNotFound
+from druks.durable.engine import (
+    configure_engine,
+    get_dbos_client,
+    init_dbos,
+    launch,
+    remove_task_schedule,
+    shutdown,
+)
 from druks.durable.models import Run
 from druks.events.routes import router as events_router
-from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files.routes import external_router as files_external_router
 from druks.files.routes import router as files_router
 from druks.harnesses import connections
-from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
 from druks.inbox.routes import router as inbox_router
 from druks.lessons.routes import router as lessons_router
-from druks.manifests.exceptions import ManifestError
 from druks.manifests.routes import router as workflows_router
 from druks.manifests.tables import check_file_tables
 from druks.mcp.catalog import load_mcp_catalog
-from druks.mcp.gateway import exceptions as gate_errors
 from druks.mcp.gateway.routes import router as gateway_router
 from druks.mcp.routes import router as mcp_router
 from druks.notifications.routes import external_router as notifications_external_router
@@ -69,10 +80,8 @@ from druks.sandbox.routes import agent_rig_router
 from druks.sandbox.routes import router as secrets_router
 from druks.schedules.routes import router as schedules_router
 from druks.services.base import Service
-from druks.services.exceptions import OauthPageError, ServiceManagedError, ServiceNotConnectedError
 from druks.services.routes import oauth_router
 from druks.services.routes import router as service_identities_router
-from druks.services.twilio.exceptions import TwilioError
 from druks.settings import (
     Settings,
     configure_settings,
@@ -83,9 +92,9 @@ from druks.settings import (
 )
 from druks.teams.routes import router as teams_router
 from druks.tracing import init_tracing, instrument_app
-from druks.ui.exceptions import PageReadError
 from druks.user_settings.routes import router as settings_router
 from druks.webhooks import router as webhooks_router
+from druks.workflows import register_live_kinds, register_live_ticks
 
 from .routes import router as health_router
 
@@ -130,6 +139,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await connection.run_sync(check_file_tables)
         async with session_scope(app.state.engine) as session:
             await Agent.load_files(session)
+        if settings.app_server_image:
+            async with app.state.engine.begin() as connection:
+                await connection.run_sync(set_app_server_password, settings)
+                await connection.run_sync(set_tables_password, settings)
+            apps_engine = create_async_engine_from_url(
+                settings.apps_database_url.get_secret_value()
+            )
+            configure_apps_engine(apps_engine)
         # DBOS runs embedded here. This process serves HTTP and also executes
         # durable workflows. Tests pre-populate app.state.engine and never reach
         # here. They drive DBOS through their own fixtures.
@@ -140,11 +157,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # can change those tables.
         async with session_scope(app.state.engine) as session:
             changed = []
-            if await session.scalar(text("SELECT to_regclass('dbos.workflow_status')")):
+            # Web learns the workflows of the files from the app server. Until it is connected,
+            # each run of a file looks changed, and this would cancel all of them.
+            # ensure_app_server() cancels the changed runs after it connects.
+            if not is_waiting_for_app_server() and await session.scalar(
+                text("SELECT to_regclass('dbos.workflow_status')")
+            ):
                 changed = [run.id for run in await Run.list_changed(session)]
         for run_id in changed:
             await get_dbos_client().cancel_workflow_async(run_id)
         init_dbos()
+        if is_waiting_for_app_server():
+            # DBOS leaves a run where it is when it finds no workflow of its name. With
+            # this, such a run waits for the app server that declares its workflow.
+            async with session_scope(app.state.engine) as session:
+                if await session.scalar(text("SELECT to_regclass('dbos.workflow_status')")):
+                    register_live_kinds(await Run.list_live_kinds(session))
+                    register_live_ticks(await Run.list_live_ticks(session))
         await launch()
         # Run.cancel() needs the launched DBOS. Its DBOS cancel finds the run cancelled
         # already, and the rest records the failure and tells the person.
@@ -162,6 +191,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 logging.getLogger(__name__).exception(
                     "app %r on_startup failed", registered_app.name
                 )
+        if settings.app_server_image:
+            # A new app server asks web for its secrets, and web answers no request before this
+            # ends. So the check of the app server runs beside the first requests. The state
+            # keeps the task, which has no other reference.
+            app.state.app_server_check = asyncio.create_task(apps_install.ensure_app_server(app))
 
     try:
         yield
@@ -169,6 +203,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         shutdown()
         if created_engine:
             await created_engine.dispose()
+            if settings.app_server_image:
+                await apps_engine.dispose()
         await close_client()
 
 
@@ -186,7 +222,7 @@ configure_settings(settings)
 setup_logging(settings)
 # This runs before DBOS launches. DBOS spans its workflows on the provider that this sets.
 init_tracing(settings)
-load_installed_apps()
+_manifests = load_installed_apps(has_app_server=bool(settings.app_server_image))
 
 app = FastAPI(
     title="Druks",
@@ -196,183 +232,7 @@ app = FastAPI(
 instrument_app(app)
 
 
-@app.exception_handler(HTTPException)
-async def _http_exception_handler(request: Request, error: HTTPException) -> JSONResponse:
-    return JSONResponse(
-        status_code=error.status_code,
-        content={"error": f"HTTP_{error.status_code}", "detail": error.detail},
-        headers=error.headers,
-    )
-
-
-# The one error shape of the agent surface. The messages are for the caller. The
-# handler never serializes tracebacks or internals.
-@app.exception_handler(AgentApiError)
-async def _agent_api_error_handler(request: Request, error: AgentApiError) -> JSONResponse:
-    return JSONResponse(
-        status_code=error.status_code,
-        content={"code": error.code, "message": str(error), "retryable": error.retryable},
-    )
-
-
-# The engine reports a missing agent call in its own words. Here it becomes the
-# wire error of the agent surface, serialized like every other one.
-@app.exception_handler(AgentCallNotFound)
-async def _agent_call_not_found_handler(request: Request, error: AgentCallNotFound) -> JSONResponse:
-    return await _agent_api_error_handler(
-        request, gate_errors.AgentCallNotFound(error.agent_call_id)
-    )
-
-
-# A missing subject is a 404 here, as it is on the platform's own subject reads.
-@app.exception_handler(ObjectNotFound)
-async def _object_not_found_handler(request: Request, error: ObjectNotFound) -> JSONResponse:
-    return await _http_exception_handler(request, HTTPException(404, str(error)))
-
-
-@app.exception_handler(ValidationError)
-async def _validation_error_handler(request: Request, error: ValidationError) -> JSONResponse:
-    return await _http_exception_handler(request, HTTPException(422, str(error)))
-
-
-# The refusals of a Workflow file that an admin saves or removes, one on each line. A
-# file of the manifests folder goes by its name, so no answer shows a path of the server.
-@app.exception_handler(ManifestError)
-async def _manifest_error_handler(request: Request, error: ManifestError) -> JSONResponse:
-    refusals = str(error).replace(f"{get_settings().manifests_dir}/", "")
-    return await _http_exception_handler(request, HTTPException(422, refusals))
-
-
-@app.exception_handler(PermissionDenied)
-async def _permission_denied_handler(request: Request, error: PermissionDenied) -> JSONResponse:
-    return await _http_exception_handler(request, HTTPException(403, str(error)))
-
-
-@app.exception_handler(PageReadError)
-async def _page_read_error_handler(request: Request, error: PageReadError) -> JSONResponse:
-    logging.getLogger(__name__).exception("page read failed: %s", error)
-    return JSONResponse(status_code=500, content={"error": "PAGE_FAILED", "detail": str(error)})
-
-
-# Auth-mode drift (e.g. none mode grew a second operator account) is an
-# operator problem, not a caller problem. The handler logs it loudly and answers 503.
-@app.exception_handler(AuthConfigurationError)
-async def _auth_configuration_handler(
-    request: Request, error: AuthConfigurationError
-) -> JSONResponse:
-    logging.getLogger(__name__).error("auth configuration failure: %s", error)
-    return JSONResponse(status_code=503, content={"error": "HTTP_503", "detail": str(error)})
-
-
-# A route that resolves a service identity that is not connected raises this,
-# directly or through a workflow dispatch. One map here turns it into a 409. No entry
-# point carries its own catch.
-@app.exception_handler(ServiceNotConnectedError)
-async def _service_not_connected_handler(
-    request: Request, error: ServiceNotConnectedError
-) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
-
-
-@app.exception_handler(ServiceManagedError)
-async def _service_managed_handler(request: Request, error: ServiceManagedError) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
-
-
-# A full-page browser navigation reaches the connect and callback doors. A failure
-# there renders an operator page, not the JSON envelope that every fetch gets.
-@app.exception_handler(OauthPageError)
-async def _oauth_page_error_handler(request: Request, error: OauthPageError) -> HTMLResponse:
-    # The page reaches only the browser that opened it. The query of a callback holds the
-    # code and the state, so the line names the path, not the URL.
-    logging.getLogger(__name__).warning(
-        "oauth page failure: %s %s: %s", error.status_code, request.url.path, error
-    )
-    return render_page(
-        "service_oauth_error.html", message=str(error), status_code=error.status_code
-    )
-
-
-@app.exception_handler(WhatsAppLinkError)
-async def _whatsapp_link_handler(request: Request, error: WhatsAppLinkError) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
-
-
-@app.exception_handler(WahaError)
-async def _waha_error_handler(request: Request, error: WahaError) -> JSONResponse:
-    return JSONResponse(status_code=502, content={"error": "HTTP_502", "detail": str(error)})
-
-
-@app.exception_handler(CallsLinkError)
-async def _calls_link_handler(request: Request, error: CallsLinkError) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"error": "HTTP_409", "detail": str(error)})
-
-
-@app.exception_handler(TwilioError)
-async def _twilio_error_handler(request: Request, error: TwilioError) -> JSONResponse:
-    return JSONResponse(status_code=502, content={"error": "HTTP_502", "detail": str(error)})
-
-
-@app.exception_handler(CatalogError)
-async def _catalog_error_handler(request: Request, error: CatalogError) -> JSONResponse:
-    detail = f"The provider directory is unreachable: {error.tag}."
-    return JSONResponse(status_code=503, content={"error": "HTTP_503", "detail": detail})
-
-
-@app.exception_handler(AgentConfigError)
-async def _profile_settings_handler(request: Request, error: AgentConfigError) -> JSONResponse:
-    return JSONResponse(status_code=422, content={"error": "HTTP_422", "detail": str(error)})
-
-
-# Browser routes raise their typed error and let this name the status. No route
-# maps a status by hand.
-@app.exception_handler(BrowserApiError)
-async def _browser_api_error_handler(request: Request, error: BrowserApiError) -> JSONResponse:
-    return JSONResponse(
-        status_code=error.status_code,
-        content={"error": f"HTTP_{error.status_code}", "detail": str(error)},
-    )
-
-
-@app.exception_handler(RequestValidationError)
-async def _validation_exception_handler(
-    request: Request,
-    error: RequestValidationError,
-) -> JSONResponse:
-    return JSONResponse(
-        status_code=422,
-        content={
-            "error": "VALIDATION_ERROR",
-            "detail": [
-                {
-                    "loc": list(problem.get("loc", [])),
-                    "msg": problem.get("msg", ""),
-                    "type": problem.get("type", ""),
-                }
-                for problem in error.errors()
-            ],
-        },
-    )
-
-
-@app.exception_handler(Exception)
-async def _unhandled_exception_handler(
-    request: Request,
-    error: Exception,
-) -> JSONResponse:
-    # Never leak internal error text in the body. Log it and return a generic
-    # envelope. Operators read the traceback from the process log. Clients get a
-    # stable, scannable code.
-    logging.getLogger(__name__).exception(
-        "Unhandled exception in %s %s",
-        request.method,
-        request.url.path,
-    )
-    return JSONResponse(
-        status_code=500,
-        content={"error": "INTERNAL_ERROR", "detail": "Internal server error"},
-    )
-
+add_error_handlers(app)
 
 # Platform-core routers, mounted by hand at their own prefixes. load() finds the app
 # routers (core, software_factory, usage, …) and mounts them under /api/<app>. /api
@@ -397,6 +257,8 @@ app.include_router(lessons_router)
 app.include_router(agents_media_router)
 app.include_router(providers_router)
 app.include_router(secrets_router)
+app.include_router(app_server_secrets_router)
+app.include_router(apps_install.router)
 app.include_router(browser_profiles_router)
 app.include_router(browser_recordings_router)
 app.include_router(agent_browser_router, dependencies=_identity_gate)
@@ -419,6 +281,31 @@ app.include_router(transcripts_router, dependencies=_identity_gate)
 app.include_router(files_router, dependencies=_identity_gate)
 app.include_router(chat_sockets_router)
 load(app)
+if settings.app_server_image:
+    # The documents of the app server join the one of web below the names that the tools get, so
+    # the join is in place before ``create_mcp_app``, also when no app server is connected yet.
+    add_openapi_documents(app, {})
+    if _app_server := read_app_server(settings):
+        try:
+            _app_server_manifest = read_app_server_manifest(settings, _app_server)
+        except AppServerDownError as error:
+            # The check after the start connects an app server, and each run waits for it.
+            logging.getLogger(__name__).warning(
+                "The app server does not answer at the start of Druks: %s", error
+            )
+        else:
+            # The apps of the app server that runs, before web builds its tools and DBOS recovers
+            # the runs.
+            connect_running_app_server(app, settings, _app_server, _app_server_manifest)
+            set_workflow_files(_manifests)
+            declare_watchers(_manifests)
+else:
+    # These tasks do the work of an app server, and each tick saves a row. The import is here
+    # because load() declares the App class that the tasks need.
+    from druks.core import tasks as core_tasks
+
+    for _task in (core_tasks.do_remaining_actions, core_tasks.reap_webhook_receipts):
+        remove_task_schedule(_task.name)
 
 # Tools derive from every route tagged "agent". The endpoint composes after load().
 # The tagged routes of an app then join tools/list too.
@@ -435,11 +322,14 @@ app.router.routes.append(
 
 # Unknown API paths must return JSON, never the SPA's index.html.
 @app.api_route(
-    "/api/{path:path}",
+    UNKNOWN_API_PATH,
     methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
     include_in_schema=False,
 )
 async def api_not_found(path: str) -> None:
+    if is_waiting_for_app_server():
+        # The path can be the route of an app that the app server declares in a moment.
+        raise HTTPException(status_code=503, detail=STARTING, headers=RETRY_SOON)
     raise HTTPException(status_code=404, detail=f"Unknown API path: /api/{path}")
 
 

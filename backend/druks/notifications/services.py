@@ -14,6 +14,7 @@ from druks.durable.schemas import get_display_label
 from druks.exceptions import ObjectNotFound
 from druks.notifications.constants import (
     ACCOUNT_ONLY_MESSAGE,
+    APP_CHANGED_ANSWER_MESSAGE,
     APPROVER_ONLY_MESSAGE,
     EDIT_FIELD_PREFIX,
     NO_ANSWER_MESSAGE,
@@ -285,7 +286,11 @@ async def check_answerer(session: AsyncSession, run: Run, account_id: str | None
         raise ObjectNotFound("run", {"id": run.id})
     # The admin of a number answers the questions of its chats.
     is_asked_of_its_account = not (
-        workflow.subject or approver or conversation and conversation.admin_account_id
+        workflow.subject
+        or workflow._has_rows_in_app_server()
+        or approver
+        or conversation
+        and conversation.admin_account_id
     )
     is_its_account_or_an_admin = bool(
         account and (account.is_admin or account.id == run.account_id)
@@ -394,7 +399,10 @@ async def validate_in_app_answer(
     if control == "continue" and (covered := ask.get("covered_values")):
         edited = reply.get("edits", {})
         shown = {name: value for name, value in covered.items() if name not in edited}
-        if changed_fields := await run.workflow.list_changed_fields(session, run, shown):
+        subject = await run.get_subject()
+        if changed_fields := await run.workflow.list_changed_fields(
+            session, row_id=int(subject["id"]), approves=ask["approves"], shown=shown
+        ):
             reply["changed_fields"] = changed_fields
     return reply
 
@@ -405,7 +413,8 @@ async def get_open_notification(
     """The notification of ``token``, with its conversation and its run, for a click by
     ``user_id`` or for a link, which names nobody. Raises when no notification has the
     token, when the agent of its chat was deleted, when the notification is closed, when
-    the round of its run ended, or when the click is not from the person of its chat."""
+    the round of its run ended, when the click is not from the person of its chat, or when
+    the app changed after the question and nothing told the person yet."""
     notification = await Notification.get_for_token(session, token)
     if not notification:
         raise UnknownTokenError()
@@ -434,6 +443,11 @@ async def get_open_notification(
         raise AnswerNotAllowedError(
             "Only the person of this conversation can answer it. Ask that person to answer it."
         )
+    # The message shows the question as it was before the app changed. The refusal tells the
+    # person, so the next click goes through, also when the edit of the message failed.
+    if run and "app_changed_at" in await run.get_ask() and await notification.add_app_change():
+        await session.commit()
+        raise AnswerNotAllowedError(APP_CHANGED_ANSWER_MESSAGE)
     return notification, conversation, run
 
 

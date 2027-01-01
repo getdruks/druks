@@ -46,8 +46,409 @@ The Druks services use the **host network** so they can connect to Postgres, Red
 Drukbox, and provider-specific sandbox addresses from the host network
 namespace. The exe.dev shape reaches VMs over the host tailnet. Other providers
 can return SSH addresses that are directly reachable.
-Postgres listens on `127.0.0.1:5432` and Redis on `127.0.0.1:6379`, so neither
-answers from the network.
+Redis listens on `127.0.0.1:6379`, so it does not answer from the network. For
+Postgres, see [Databases and access to Postgres](#databases-and-access-to-postgres).
+
+## Databases and access to Postgres
+
+One Postgres holds three databases:
+
+| Database | Holds |
+| --- | --- |
+| `druks` | The state of Druks and DBOS |
+| `drukbox` | The state of Drukbox |
+| `druks_apps` | The tables of the apps that run in [the app server](#the-app-server) |
+
+`druks init-db` makes `druks_apps`, its tables, and the login `druks_apps_server`.
+The login can read, add, change, and delete rows of `druks_apps`. It cannot
+make a table or connect to another database of Druks. `web` sets its password at
+each start. Druks derives the password from the first `secrets_key`.
+
+`druks init-db` also makes the login `druks_apps_tables`, which owns the tables
+of the apps. An app server writes the SQL that changes those tables, and Druks
+runs that SQL with a connection of this login. The login is no superuser. It
+cannot connect to another database of Druks. In `druks_apps` it can make tables,
+and it can read and write the copies of accounts, sign-ins and files, as the app
+server can. `web` sets its password at each start, as it does for
+`druks_apps_server`.
+
+The schema `druks_backup` of `druks_apps` holds
+[the backups of the tables that an install changed](#restore-the-rows-of-a-table).
+`druks init-db` makes it. Only `druks_apps_tables` makes and drops tables there,
+and `druks_apps_server` cannot read them.
+
+Postgres listens on port 5432 of `127.0.0.1`. With [an app
+server](#the-app-server), it also listens on the address of the host on the
+Docker network `bridge`, by default `172.17.0.1`. The file
+`~/druks/postgres/pg_hba.conf` says who can connect. The installer writes it
+again on each run:
+
+- Each login can connect from the host itself, without a password.
+- From the `bridge` network, only `druks_apps_server` can connect, only to
+  `druks_apps`, and only with its password.
+- Postgres refuses all other connections.
+
+With an app server, a container on the `bridge` network, such as a sandbox of the
+`docker` provider, can open a TCP connection to the port. It cannot log in.
+
+`druks init-db` also removes the right of all logins to connect to `druks` and
+`drukbox`. The owner of a database keeps its access. If you made a login of your
+own, such as one for reports, permit it again:
+
+```sql
+GRANT CONNECT ON DATABASE druks TO <login>;
+```
+
+### A Postgres that Compose does not run
+
+`druks init-db` needs a login that can make databases and logins. Without these
+rights it makes no apps database, continues, and logs what is missing. Druks
+operates without this database. To add it, run this SQL one time as an
+administrator, then run the installer again:
+
+```sql
+ALTER ROLE <login of DRUKS_DATABASE_URL> CREATEDB CREATEROLE;
+```
+
+If a `druks_apps` database exists already, make the same login its owner.
+
+When two installations share one server, give each its own
+[`DRUKS_APPS_DATABASE_URL`](configuration.md#core-process-settings).
+
+## The app server
+
+Without an app server, `web` runs each app, and a new or changed manifest file
+needs `druks init-db` and a restart. With an app server, Druks changes its apps
+with no restart.
+
+The app server is one container that Drukbox runs from the Druks image, with the
+command `druks apps serve`. It runs the App files, the Workflow files, the Step
+files and the Python apps that do not ship with Druks. `web` keeps the apps that
+ship with Druks, the Service files, the Watcher files, each run, and each call
+of a service. The app server holds no credential: it gets a placeholder for each
+one, and the [secrets proxy](#the-secrets-exchange-and-the-secrets-proxy) puts
+in the value.
+
+An installation has an app server when
+[`DRUKS_APP_SERVER_IMAGE`](configuration.md#core-process-settings) names the Druks
+image. To turn it on, run the installer one time with `DRUKS_APP_SERVER=1`. Each
+later run keeps it and moves the variable to the new image. The variable holds the
+digest of the image, because a tag such as `latest` can name another image later.
+When it changes, the next start of `web` starts a new app server. The app server
+needs the secrets proxy, so the `docker-sbx` provider has none.
+
+The installer does not turn the app server on by itself, because the app server
+does not run [everything that `web` runs](#what-the-app-server-does-not-run).
+
+Turn it on when no run of the apps that move is live. A Python run that `web`
+started, and that is not finished, fails in the app server, because the app
+server saves the steps of a run in another way. A retry of such a run starts
+from the beginning, so it does each step again, also one that sent a message.
+
+### Turn the app server off
+
+1. Read what stays behind. The rows that the apps wrote since the first install are
+   only in `druks_apps`, and nothing moves them back. `web` then reads the tables in
+   `druks`, which are as they were at that install. A new row there can get an id
+   that a row in `druks_apps` has. `web` also does not have the
+   [Python packages](#install-a-python-package) of the app server, and does not
+   start with an App file whose package is missing.
+2. Wait until no run of the apps is live. A run that the app server started
+   fails in `web`.
+3. In `.env`, make `DRUKS_APP_SERVER_IMAGE` and `DRUKS_APPS_DATABASE_HOST`
+   empty. Then make the tables of the App files fit in `druks`, and start `web`:
+
+   ```bash
+   docker compose run --rm web druks init-db
+   docker compose up -d
+   ```
+
+4. The app server still runs. Delete it with the `host_id` in
+   `<DRUKS_DATA_DIR>/app-server.json` and the `DRUKS_SANDBOX_SERVICE_TOKEN` in
+   `.env`:
+
+   ```bash
+   curl -X DELETE http://127.0.0.1:8780/hosts/<host_id> \
+     -H "Authorization: Bearer <token>"
+   ```
+
+### What the app server does not run
+
+These features work only in `web`. An app that needs one of them needs an
+installation with no app server.
+
+A file that uses one of these installs, and only the feature is missing:
+
+| Feature | What happens in the app server |
+| --- | --- |
+| A workflow whose `agent` reads an input or a field | The run fails with the reason. Give `agent` the slug of an agent. |
+| `forEach` on a step that uses a Workflow file | The run fails with the reason. |
+| A field or an input typed with a service that lists accounts, such as Facebook Pages | A page, a save and a step that read the accounts fail. Druks tries an event that fills it for a day, and then drops the event and tells the person. |
+| The steps of a run as a status in its chat | The chat shows no status. The page of the run shows the steps. |
+| The guests of a channel | A guest can use no action of the app. |
+| `SubjectActivity` in the question of a run of a Python app | The block shows no lines. It shows them on a page. |
+
+The `poll` of a Watcher file in the app server can call only the methods that
+Druks defines on the client of a service. A method that the client has from a
+library, such as `conversations_history` of Slack, fails the poll. So does
+`follow_redirects`.
+
+An app with Python code does not load with one of these, and the install says so:
+
+- A `@task`.
+- A workflow with `every` and a `dispatch()`.
+- A secret setting of the app or of a workflow.
+- A `@step`, or a `run()`, whose return type is missing or is not one that
+  Pydantic reads.
+- A route that is not an HTTP route, such as a WebSocket.
+
+A run fails at an instruction with one of these, because only `web` has them: a
+workspace class of its own, an `after_agent` hook, `allow_rig`, a browser session
+that the app declares, or a `SandboxSecret`.
+
+Python code in the app server reads no status of a run, no list of the accounts
+or the sign-ins, and no content of a file. The error says what to use in place
+of it.
+
+### Install the folder
+
+```bash
+docker compose exec web druks apps install
+```
+
+The command installs `<DRUKS_DATA_DIR>/manifests/` as it is:
+
+1. `web` checks every file of the folder. A refusal changes nothing.
+2. `web` starts a new app server and sends it the files. The app server of
+   before serves in that time. A refusal of the app server changes nothing.
+3. `web` changes the tables in `druks_apps`, in one transaction. First
+   [Squawk](https://squawkhq.com/docs/rules) examines each change of a table that
+   exists, and [a finding refuses the install](#confirm-a-change-of-a-table).
+   The app server of before serves while `web` adds a table or a column that
+   takes an empty value. For each other change, the requests to the app server
+   wait until step 4 ends. A refusal of the database changes nothing.
+4. `web` moves to the new app server: its routes, its tools for agents, its
+   schedules and its watchers follow the files. It cancels each live run of a
+   workflow whose file changed. Each other run goes on in the new app server.
+   When this step fails, `web` stays on the app server of before, and the change
+   of step 3 is undone.
+5. `web` deletes the app server of before, at most 30 seconds after the move. A
+   step that still runs there starts again from its beginning in the new app
+   server, as after a restart.
+
+The command prints what it did, or the reason of the refusal. An install takes
+about as long as the start of an app server. Installs run one at a time.
+
+The first install of an app moves its tables and their rows from `druks` to
+`druks_apps`. The tables in `druks` stay as they are, so they use the disk a
+second time. With an app server, `druks init-db` changes only the tables of Druks
+itself.
+
+#### Confirm a change of a table
+
+A new record, and a new field that can be empty and links nothing, need no
+confirmation. These changes of a record that exists do:
+
+- `key: true` comes or goes.
+- A new field links a record, a person, a file or a sign-in.
+- A field with `many: true` comes or goes.
+- A column that Druks fills, such as `created_at`, comes back or is no longer
+  needed.
+
+The refusal has one line for each finding: the SQL, the name of the rule, and the
+reason. To run the changes with their findings:
+
+```bash
+docker compose exec web druks apps install --confirm
+```
+
+#### Restore the rows of a table
+
+Before each change other than a new table, or a new column that can be empty and
+links nothing, `web` backs up the table to the schema `druks_backup`. The result
+of the install names each backup in `table_backups`. The name is that of the table,
+cut to 40 characters, and the UTC time. The comment of the backup has the whole
+name of the table. `web` keeps the three newest backups of each table.
+
+A migration of a Python app can change each table of the app, so `web` backs up all
+of them before it.
+
+A backup holds the rows of the table, and not its rules and links. Druks restores
+nothing by itself. Read a backup, and write back what you need:
+
+```bash
+docker compose exec postgres psql -U druks -d druks_apps
+```
+
+```sql
+\dt+ druks_backup.*
+SELECT * FROM druks_backup.jotter_jot_20261229_104223_791780;
+UPDATE jotter_jot SET title = backup.title
+  FROM druks_backup.jotter_jot_20261229_104223_791780 AS backup
+  WHERE backup.id = jotter_jot.id;
+```
+
+### Install a Python package
+
+The `python` package of an
+[App file](manifest-files.md#python-code-of-an-app-file) comes from a commit of a
+Git repository. So does [a Python app](writing-an-app.md), which has an entry point
+and no App file:
+
+```bash
+docker compose exec web druks apps install \
+  --repository https://github.com/acme/acme-reports \
+  --commit 5b1775a0c3f2d4e6a8b0c2d4e6f8a0b2c4d6e8f0
+```
+
+The commit is its full id. The root of the repository has the `pyproject.toml` of
+the package. The same command with another commit installs another version. Put an
+App file in the folder after the install of its package, then run `druks apps install`:
+`web` does not start with an App file whose package is missing. `web` checks the files
+of the folder after the app server built the package.
+
+`web` fetches the source and runs none of its code. The new app server builds
+the wheel and installs it together with the packages of the earlier installs.
+`web` keeps each wheel in `<DRUKS_DATA_DIR>/apps-packages/`. A later app server
+with the same packages and the same image of Druks installs the same wheels,
+with no Git server and no package index.
+
+For a private repository, give a token that can read it. Druks does not save it, so
+give it again with the next commit:
+
+```bash
+docker compose exec -T web druks apps install \
+  --repository https://github.com/acme/acme-reports \
+  --commit 5b1775a0c3f2d4e6a8b0c2d4e6f8a0b2c4d6e8f0 \
+  --token-stdin < token.txt
+```
+
+When a workflow of the app has a sandbox with its own setup, build it after the
+install with `docker compose exec web druks sandboxes build`.
+
+To remove a package, first remove the App file that names it, if it has one, and the
+`[apps.<name>]` table of its app in `druks.toml`. Then:
+
+```bash
+docker compose exec web druks apps install --remove acme-reports
+```
+
+The rules for a package:
+
+- All packages share one Python with Druks. A package that needs another version
+  of a dependency of Druks, or of another package, is refused.
+- Each dependency comes from PyPI as a wheel. The app server has no compiler,
+  and it does not read `tool.uv.sources`.
+- The wheels of all packages with their dependencies have at most 100 MB.
+
+After an upgrade of Druks, and after an install or a removal of a package, the
+new app server finds the dependencies of every package again, so a dependency
+can get another version. This needs PyPI. When a package no longer fits, `web`
+keeps the app server that runs. After an upgrade, its log has the reason.
+
+#### Runs that go on in a new version
+
+A run of Python code goes on in the new app server, with the new code. The steps
+that it finished keep their results. The result of the install lists in
+`waiting_runs` each run that waits for an answer, of each app whose commit
+changed or that is gone, with one of these notes:
+
+- "The run goes on with the new code after the answer."
+- "The new version has no such workflow, so the run cannot go on. Cancel it."
+
+A person who answers a question from before the install reads "The app changed since
+this question." The line is in the Inbox, on the page of the question, in the message
+in Slack or Teams, and in what `get_gate` returns. An agent that asked the person in
+its own words tells them. Druks refuses an answer on the dashboard, in a message or
+from an agent when the person or the agent did not get the line yet, and says to read
+the question again. The next answer goes in. A new build
+of the same commit, as after an upgrade of Druks, adds no line.
+
+When the new code does not fit what a run recorded, the run fails. See
+[A run fails because the code of its workflow changed](troubleshooting.md#a-run-fails-because-the-code-of-its-workflow-changed).
+
+#### The tables of a Python app
+
+A Python app brings its tables as
+[migrations](writing-an-app.md#models-and-migrations). The new app server writes
+the migrations that did not run yet as SQL, and `web` runs that SQL in the
+transaction of the other changes. Squawk examines each migration of tables that
+`druks_apps` has, and [a finding refuses the
+install](#confirm-a-change-of-a-table).
+
+**Druks trusts this SQL.** It runs with the login `druks_apps_tables`, which owns the
+tables of every app of the app server. Squawk looks for changes that block or
+break a table, and not for harmful SQL. A migration can thus read, change and
+delete the rows of another app. It cannot open the core database `druks`. The
+first install of an app copies from there only the tables whose names start with
+the name of the app, and refuses a migration that makes another table. Read the
+migrations of a commit before you install it.
+
+- A migration cannot read rows with Python, for example with `op.get_bind()`.
+  The app server has no rights to change a table, so it only writes SQL. Use the
+  operations of Alembic, or SQL in `op.execute()`. For the same reason, no
+  migration can rename a table or a column with encrypted values.
+- A colon before a word in `op.execute()` names a value. Write `\\:` for a colon of
+  the text, as in `'{"is_open"\\:true}'`. The install refuses a name with no value.
+- Alembic writes a tab in the values of a migration as four spaces.
+- `COMMIT` in a migration does nothing. The install is one transaction.
+- The first install cannot move two tables that link each other, unless the links are
+  `DEFERRABLE INITIALLY DEFERRED`.
+- A commit needs the revision that the tables are at. An older commit without that
+  revision is refused.
+- A table can link the accounts, the sign-ins and the files of Druks, and the tables of
+  the app. The apps database has no other table of Druks.
+- `--remove` keeps the tables of the app and their rows. A later install of the app
+  uses them again.
+
+### A change on the Workflows page
+
+With an app server, **Save** and **Delete** in
+[Studio](manifest-files.md#install-an-app-file) run the same install for an
+admin. `web` writes the change to the folder and installs the folder as it is. So
+the install also takes each other file that someone changed on the server, and
+the page names those files first. When the install refuses, `web` puts the file
+back as it was, and the page shows the reason.
+
+Two things differ from the command:
+
+- The page confirms no [change of a table](#confirm-a-change-of-a-table). The
+  page changes no App file, so a finding comes from an App file that someone
+  changed on the server. Run `druks apps install --confirm` then.
+- An app that did not load in the app server of before does not refuse the
+  install, because no change on the page repairs it. An app that loaded before
+  and does not load now refuses it.
+
+When no install can pass, because another file of the folder is not valid, a
+delete of a file that is not valid only removes the file. The next install
+takes the folder without it.
+
+### At a start of `web`
+
+`web` asks the app server what it runs, and uses it when the app server serves
+the files of the folder in the version of `web`. Else `web` starts a new app
+server right after its own start: when no app server exists yet, when the app
+server is gone, when a file of the folder or [the apps that `druks.toml` turns
+off](configuration.md#disabled-apps-and-services) changed while `web` was down,
+when Druks has a new version, and when the first `secrets_key` changed.
+
+A start confirms no [change of a table](#confirm-a-change-of-a-table). When Squawk
+finds a risk, `web` keeps the app server that runs, with the files of before.
+With no app server that runs, the apps of the app server do not run until
+`druks apps install --confirm`.
+
+Until the app server is connected, `web` does not know the apps of the app
+server. A request to one of them, and to a run of one of them, gets a `503` with
+"Druks is starting its apps. Try again in a moment." A run that wakes in that
+time waits for the app server, for up to ten minutes. So does the tick of a
+schedule. A timer, and a start or an answer that an app saved, wait until the
+app server is connected.
+
+### What the app server runs as
+
+Drukbox starts the app server as `root`, because the image installs the
+certificate of the secrets proxy at its start. The code of the apps runs as that
+user, in the container. `web` runs as the deploy user.
 
 ## First-time setup on a fresh box
 
@@ -275,7 +676,8 @@ The proxy writes its CA into the `secrets_proxy_ca` volume at its first start.
 The Drukbox API mounts the volume read-only and reads the public certificate
 at `SECRETS_PROXY_CA_FILE`. Only the proxy user can read the key file. A
 sandbox with secrets installs the certificate at boot and trusts the proxy for
-the hosts with a registered secret. No service in the deployment uses that CA.
+the hosts with a registered secret. [The app server](#the-app-server) installs it
+too. No other service in the deployment uses that CA.
 The exchange fetches an issuer value from the Druks web process at
 `[sandbox].issuer_url`, `http://127.0.0.1:8001` on every shape, over plain
 HTTP on the host loopback. The API and the exchange trust no extra CA. A
@@ -298,6 +700,17 @@ The `release_orphan_boxes` task runs every hour and releases such a sandbox
 sooner. Drukbox reaps a sandbox at the end of its lease in any case. The
 Drukbox doctor checks the exchange, and `druks doctor` shows that result in
 its `drukbox` check.
+
+The proxy also serves two paths of Druks itself, at names that no DNS answers.
+`SECRETS_PROXY_ROUTES` in `deploy/compose.yaml` names them:
+
+- `https://druks.internal/mcp` is the MCP server, for a sandbox.
+- `https://apps.druks.internal/api/app-server/secrets` is for the app server,
+  which asks one time, at its start. It authenticates the bearer of the app
+  server and nothing else. It answers the secret that signs the messages between
+  Druks and that app server, the URL of the apps database with the login of the
+  app server, and the key of the encrypted columns of apps. Druks derives each
+  secret from `secrets_key` and stores none.
 
 Drukbox encrypts the secret entries of each sandbox with `SECRETS_KEY`. The
 installer generates `SECRETS_KEY` in `.env` for the API and the exchange.
@@ -332,7 +745,8 @@ local Drukbox: the exchange reaches web on loopback.
 ## Update and redeploy
 
 Edit `druks.toml`. Then run the installer from the version that you will deploy.
-The installer creates `.env` and refreshes `compose.yaml` and the Caddyfile. It
+The installer creates `.env` and refreshes `compose.yaml`, the Caddyfile, and
+`postgres/pg_hba.conf`. It
 applies new migrations with `docker compose run --rm web druks init-db`. A remote
 installation also migrates Drukbox.
 
@@ -343,7 +757,8 @@ migrate without the installer, run `docker compose run --rm web druks init-db`.
 A new or changed App file in `<DRUKS_DATA_DIR>/manifests/` needs
 `docker compose run --rm web druks init-db`, then `docker compose restart web`.
 Until `druks init-db` has run for the new or changed file, `web` does not start.
-See [Install an App file](manifest-files.md#install-an-app-file).
+See [Install an App file](manifest-files.md#install-an-app-file). An installation
+with [the app server](#the-app-server) runs `druks apps install` in place of both.
 
 After a deploy without the installer, such as a rollback, build the sandbox
 images:
@@ -446,6 +861,12 @@ Pin a specific build by setting `DRUKS_TAG` in `.env`:
 DRUKS_TAG=sha-0123456789abcdef0123456789abcdef01234567 docker compose up -d
 docker compose exec web druks sandboxes build
 ```
+
+With [the app server](#the-app-server), first set `DRUKS_APP_SERVER_IMAGE` in
+`.env` to the same image, here
+`ghcr.io/getdruks/druks:sha-0123456789abcdef0123456789abcdef01234567`. If you do
+not, the app server keeps the newer image. The next run of the installer sets
+the variable again.
 
 If you roll back to a release, also set `DRUKS_SANDBOX_TAG` to its tag. It selects
 the Druks sandbox image.

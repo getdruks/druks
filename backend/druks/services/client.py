@@ -11,7 +11,7 @@ from druks.exceptions import DruksError
 from druks.redis import get_client
 
 from .constants import RESULTS_PER_POLL, SENT_MESSAGE_PREFIX, SENT_MESSAGE_TTL_SECONDS
-from .exceptions import ServiceConnectError, ServiceStoppedError
+from .exceptions import ServiceAddressError, ServiceConnectError, ServiceStoppedError
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,13 @@ class ServiceClient:
     @asynccontextmanager
     async def stream(self, method: str, path: str, **values) -> AsyncIterator[httpx.Response]:
         """Keep a successful response open for the caller. Read a refusal before raising it."""
+        # A path such as ".example.com/" or "@example.com/" makes the URL one of another host,
+        # and the code of an app can give the path.
+        if httpx.URL(f"{self.url}{path}").netloc != httpx.URL(self.url).netloc:
+            raise ServiceAddressError(
+                f"The path {path} does not lead to {self.url}, and the credential goes only there. "
+                "Start the path with /."
+            )
         async with (
             httpx.AsyncClient(headers=self.headers, timeout=self.timeout) as http,
             http.stream(method, f"{self.url}{path}", **values) as response,

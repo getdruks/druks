@@ -143,7 +143,11 @@ class Event(Base):
         recorded key literally; from is inclusive and until is exclusive. Only the
         Activity of ``apps`` matches. The Activity of a row of a class with an
         ``owner_id`` matches only if ``account`` owns the row. When the row is deleted,
-        nobody sees its Activity."""
+        nobody sees its Activity. The rows of the app server are not in this database, so the
+        Activity of such a row matches for the account of its run."""
+        # The durable package imports this module.
+        from druks.durable.models import Run
+
         owners = [owner for owner in apps if not owner.builtin]
         statement = sa.select(cls).where(cls.app.in_([owner.name for owner in owners]))
         for owner in owners:
@@ -156,6 +160,20 @@ class Event(Base):
                             cls.app != owner.name,
                             cls.subject_type.is_distinct_from(subject.subject_type),
                             subject.is_owned_by(cls.subject_id, account),
+                        )
+                    )
+            for workflow in owner.workflows.all():
+                if workflow._has_rows_in_app_server() and workflow._has_owned_rows():
+                    statement = statement.where(
+                        sa.or_(
+                            cls.app != owner.name,
+                            cls.subject_type.is_distinct_from(workflow._get_row_type()),
+                            cls.payload["run"]
+                            .as_string()
+                            .in_(
+                                sa.select(Run.id).where(Run.account_id == (account and account.id))
+                            ),
+                            cls.payload["row_owner"].as_string() == (account and account.id),
                         )
                     )
         if app:
@@ -201,15 +219,20 @@ class Event(Base):
         facts: dict[str, Any] | None = None,
         app: str | None = None,
         is_feed_only: bool = False,
+        row_owner: str | None = None,
     ) -> None:
         """Record the work identity, the run, and the announced facts in this transaction.
-        ``is_feed_only`` marks a fact that is no line of ``SubjectActivity``."""
+        ``is_feed_only`` marks a fact that is no line of ``SubjectActivity``. ``row_owner``
+        is the only account that sees a row of the app server, for a line that no run wrote.
+        Core cannot read the row to find it."""
         # The durable package imports this module.
         from druks.durable.exceptions import WorkflowError
 
         subject = subject or {}
         facts = facts or {}
         recorded = {"run": run, "kind": kind, "is_feed_only": is_feed_only}
+        if row_owner:
+            recorded["row_owner"] = row_owner
         if taken := recorded.keys() & facts.keys():
             raise WorkflowError(f"{type} facts {sorted(taken)} belong to Druks. Rename them.")
         session.add(
@@ -235,6 +258,7 @@ class Event(Base):
         """Record a subject's domain fact and notify subscribers, in the session's
         transaction. A failing subscriber rolls the domain change back with it."""
         # The durable package imports this module.
+        from druks.app_server.runs.replay import get_app_server_call
         from druks.durable.exceptions import WorkflowError
 
         try:
@@ -245,6 +269,18 @@ class Event(Base):
                 "every app package. Declare it in a module of the app's package, and "
                 "import that module after the App class."
             ) from None
+        if call := get_app_server_call():
+            await call.save_action(
+                session,
+                "announce",
+                topic,
+                subject=subject.identity,
+                key=subject.key,
+                app=app,
+                owner=subject.owner_id,
+                facts=facts,
+            )
+            return
         await cls.emit(
             session,
             type=topic,

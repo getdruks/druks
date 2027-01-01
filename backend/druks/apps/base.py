@@ -25,6 +25,7 @@ from .exceptions import (
     AppRouteConflict,
     AppSubjectContractError,
     InvalidSettingsError,
+    SettingRefusedError,
     SettingsDeclarationError,
 )
 from .schemas import Operation
@@ -41,11 +42,13 @@ if TYPE_CHECKING:
     from fastapi import APIRouter
 
     from druks.accounts.models import Account
+    from druks.app_server.client import AppServerClient
     from druks.chat.bots.base import Bot
     from druks.doctor import CheckResult
     from druks.durable.datastructures import Subject
     from druks.durable.models import Run
     from druks.durable.schemas import SubjectStatus, SubjectSummary
+    from druks.manifests import spec
     from druks.models import StoredSubject
     from druks.ui import Page, Stack
     from druks.ui.page import PageRoute
@@ -155,6 +158,11 @@ class App:
     # Druks sets this on the app that it makes from an App file. ``druks init-db`` then
     # makes the tables of its records, because such an app has no migrations.
     has_app_file: ClassVar[bool] = False
+    # The App file, when this process loaded it. The file of an app of the app server is only
+    # in the app server.
+    manifest: "ClassVar[spec.App | None]" = None
+    # The app server that runs the code of the app. None for an app that runs in web.
+    app_server: "ClassVar[AppServerClient | None]" = None
     # The app's declared ``Settings`` inner class, if it has one. It holds the values
     # that the operator sets for the app itself, not for one of its workflows. It
     # has the same role as the ``Settings`` of a workflow.
@@ -219,9 +227,11 @@ class App:
     @classmethod
     async def settings(cls) -> AppSettings:
         """The app's settings. A field takes its secret file's value, else the operator's
-        override, else its default. Raises ``TypeError`` when the app declares no
+        override, else its default. In the app server, core sent the overrides, and only those of
+        the app that it called. Raises ``TypeError`` when the app declares no
         ``Settings``. Raises ``ValueError`` without the refused value when the settings
         refuse a value."""
+        from druks.app_server.runs.replay import get_app_server_call
         from druks.db import db_session
         from druks.user_settings.models import SettingsOverride
 
@@ -230,16 +240,23 @@ class App:
             raise TypeError(
                 f"app {cls.name!r} declares no Settings. Declare a Settings class on the app."
             )
-        values = {
-            name: await SettingsOverride.app_setting(
-                db_session(),
-                cls.name,
-                name,
-                field.default,
-                is_secret=field_kind(field) == "secret",
-            )
-            for name, field in model.model_fields.items()
-        }
+        if call := get_app_server_call():
+            overrides = call.get_overrides(cls.name)
+            values = {
+                name: overrides.get(name, field.default)
+                for name, field in model.model_fields.items()
+            }
+        else:
+            values = {
+                name: await SettingsOverride.app_setting(
+                    db_session(),
+                    cls.name,
+                    name,
+                    field.default,
+                    is_secret=field_kind(field) == "secret",
+                )
+                for name, field in model.model_fields.items()
+            }
         values.update(cls.configured_settings())
         try:
             return model.model_validate(values)
@@ -247,7 +264,7 @@ class App:
             # A validator can quote the value that it refuses. A value can be a secret.
             problems = get_redacted_problems(model, error)
             reasons = "; ".join(f"{field}: {reason}" for field, reason in problems.items())
-            raise ValueError(
+            raise SettingRefusedError(
                 f"The settings of {cls.name} are invalid: {reasons}. Fix the settings that this "
                 "message names."
             ) from None
@@ -268,8 +285,7 @@ class App:
         from druks.db import db_session
         from druks.user_settings.models import SettingsOverride
 
-        model = cls.settings_model
-        if not model or field not in model.model_fields:
+        if field not in cls._list_setting_names():
             raise ValueError(
                 f"{cls.name} has no setting {field!r}. Set a field that its Settings declares."
             )
@@ -281,20 +297,56 @@ class App:
             raise InvalidSettingsError(cls.name, {field: reason})
         # ast-grep-ignore: rule-2 -- False, 0 and "" are values. None removes the override.
         if value is not None:
-            value = coerce_setting_value(model, field, value)
-            current = (await cls.settings()).model_dump()
-            validate_setting_override(cls.name, model, current, field, value)
-            live = field_live_choices(model.model_fields[field])
-            if live and not await live.accepts(value):
-                reason = f"{value!r} is not one of the listed choices. Select a listed choice."
-                raise InvalidSettingsError(cls.name, {field: reason})
+            value = await cls.check_setting(field, value)
         await SettingsOverride.set_app_setting(
             db_session(),
             cls.name,
             field,
             value,
-            is_secret=field_kind(model.model_fields[field]) == "secret",
+            is_secret=cls._is_secret_setting(field),
         )
+
+    @classmethod
+    def _list_setting_names(cls) -> list[str]:
+        return list(cls.settings_model.model_fields) if cls.settings_model else []
+
+    @classmethod
+    def _is_secret_setting(cls, field: str) -> bool:
+        return field_kind(cls.settings_model.model_fields[field]) == "secret"
+
+    @classmethod
+    def _list_app_server_settings(cls) -> Sequence[dict]:
+        """The fields of the settings whose class is only in the app server, as
+        ``SettingsFieldResponse`` has them. Empty for an app that runs in web."""
+        return ()
+
+    @classmethod
+    async def check_setting(cls, field: str, value, *, is_saving: bool = True):
+        """``value`` in the type of the setting ``field``. Raises ``ValueError`` when the
+        settings do not take it beside the saved values. At a save, also when a live
+        ``Choices`` does not list it: the choices can depend on another setting, which a
+        person saves first."""
+        model = cls.settings_model
+        value = coerce_setting_value(model, field, value)
+        current = (await cls.settings()).model_dump()
+        validate_setting_override(cls.name, model, current, field, value)
+        live = is_saving and field_live_choices(model.model_fields[field])
+        if live and not await live.accepts(value):
+            reason = f"{value!r} is not one of the listed choices. Select a listed choice."
+            raise InvalidSettingsError(cls.name, {field: reason})
+        return value
+
+    @classmethod
+    async def list_settings_problems(cls) -> dict[str, str]:
+        """What ``clean()`` says about the saved settings, by field."""
+        return (await cls.settings()).clean()
+
+    @classmethod
+    async def list_setting_choices(cls) -> dict[str, list[dict[str, str]]]:
+        """The choices that each live ``Choices`` of the settings lists, by field."""
+        from druks.user_settings.reads import list_live_choices
+
+        return await list_live_choices(cls.settings_model) if cls.settings_model else {}
 
     @classmethod
     async def get_cached(cls, key: str):
@@ -351,6 +403,13 @@ class App:
         }
 
     @classmethod
+    def get_change_since(cls, asked_at: datetime) -> datetime | None:
+        """When the code of the app changed, if that was after ``asked_at``, the time of a
+        question. The answer then goes to other code than the code that asked. None for an app
+        that runs in web, because no install changes it."""
+        return
+
+    @classmethod
     async def read_ask(cls, session: AsyncSession, run: "Run") -> dict:
         """The ask that ``run`` waits on, as Druks shows it. Each status in the blocks of
         its context holds where the work on its subject stands at this read, from the runs
@@ -394,6 +453,35 @@ class App:
                     f"list_summaries() on {subject_class.__name__}."
                 )
         return sorted(declared, key=lambda subject_class: subject_class.subject_type)
+
+    @classmethod
+    def subject_types(cls) -> list[str]:
+        """The type of each subject of ``subjects()``."""
+        return [subject.subject_type for subject in cls.subjects()]
+
+    @classmethod
+    async def has_subject(cls, session: AsyncSession, subject_type: str, subject_id: str) -> bool:
+        """Whether the subject of an Activity line still exists."""
+        for subject_class in cls.subjects():
+            if subject_class.subject_type == subject_type:
+                return bool(await subject_class.get_or_none(id=subject_id))
+        return False
+
+    @classmethod
+    def list_sign_in_events(cls) -> set[str]:
+        """The events for which a watcher polls a sign-in that lists the app: those that a
+        record of its App file saves, and those that start a workflow on a sign-in."""
+        from druks.services import Connection
+
+        if not cls.manifest:
+            return set()
+        taken = [
+            workflow.manifest.runs.on_event
+            for workflow in cls.workflows.all()
+            if workflow.manifest and workflow.subject is Connection
+        ]
+        taken += [record.saves.on_event for record in cls.manifest.records if record.saves]
+        return set().union(*taken)
 
     @classmethod
     def pages(cls) -> "list[PageRoute]":
@@ -704,6 +792,8 @@ class App:
         from fastapi.responses import JSONResponse
 
         from druks.accounts.models import Account
+        from druks.app_server.calls import current_route_call
+        from druks.app_server.exceptions import NotInAppServerError
         from druks.db import db_session
         from druks.ui import Action, EmptyState, Link, Page
 
@@ -717,6 +807,9 @@ class App:
                 page = await declaration.function(**parameters)
             except ObjectNotFound as error:
                 return Page(str(error), blocks=[EmptyState(str(error), controls=controls)])
+            except NotInAppServerError as error:
+                reason = str(error).removesuffix(".")
+                raise PageReadError(cls.name, declaration.name, reason) from error
             except Exception as error:
                 raise PageReadError(
                     cls.name, declaration.name, f"its own code raised {type(error).__name__}"
@@ -734,7 +827,12 @@ class App:
                 raise PageContractError(cls.name, declaration.name, str(error)) from error
             session = db_session()
             account = await Account.get_current(session)
-            context = await cls._get_serialization_context(session, page, account)
+            if current_route_call.get():
+                from druks.app_server.reads import get_page_context
+
+                context = await get_page_context(cls, page, account)
+            else:
+                context = await cls._get_serialization_context(session, page, account)
             return JSONResponse(page.model_dump(mode="json", by_alias=True, context=context))
 
         return read_page
@@ -798,15 +896,49 @@ class App:
         return [subject.get_summary() for subject in subjects]
 
     @classmethod
+    async def _get_summary(
+        cls,
+        subject_class: "type[Subject] | type[StoredSubject]",
+        subject_id: str,
+        account: "Account | None",
+    ) -> "SubjectSummary | None":
+        """The header of one subject for the account. A row of another account answers as a
+        row that does not exist."""
+        subject = await subject_class.get_or_none(id=subject_id)
+        if subject and subject.is_visible_to(account):
+            return subject.get_summary()
+
+    @classmethod
     def _get_subject_routes(
         cls, subject_class: "type[Subject] | type[StoredSubject]"
+    ) -> "APIRouter":
+        """The board and the detail of ``subject_class``, as ``_make_subject_routes`` says."""
+
+        async def list_summaries(
+            session: AsyncSession, account: "Account | None"
+        ) -> "Sequence[SubjectSummary]":
+            return await cls._list_summaries(subject_class, account)
+
+        async def get_summary(
+            session: AsyncSession, subject_id: str, account: "Account"
+        ) -> "SubjectSummary | None":
+            return await cls._get_summary(subject_class, subject_id, account)
+
+        return cls._make_subject_routes(
+            subject_class.subject_type, list_summaries=list_summaries, get_summary=get_summary
+        )
+
+    @classmethod
+    def _make_subject_routes(
+        cls, subject_type: str, *, list_summaries: "Callable", get_summary: "Callable"
     ) -> "APIRouter":
         """The board and one subject (header, status, timeline and phase). Each has a
         point-in-time read and a ``/stream`` that pushes the whole snapshot on a change.
         Druks mounts them at ``/api/<name>/<subject_type>`` for every subject that the
         app's workflows declare. Identity keys every read here. An app that keeps no row
-        for its subject thus gets the same surface as one that does. The board reads pass
-        the caller to ``list_summaries``."""
+        for its subject thus gets the same surface as one that does.
+        ``list_summaries`` gives the board of the account that it takes, and ``get_summary``
+        one subject for the account, or None."""
         from fastapi import APIRouter, Depends, HTTPException, status
         from fastapi.responses import StreamingResponse
 
@@ -818,11 +950,10 @@ class App:
         from druks.durable.live import EventStream, stream
         from druks.durable.schemas import SubjectList, SubjectResponse, SubjectRow
 
-        subject_type = subject_class.subject_type
         router = APIRouter(prefix=f"/{subject_type}", tags=[f"{cls.name}:{subject_type}"])
 
         async def board(session: AsyncSession, account: Account | None) -> SubjectList:
-            summaries = await cls._list_summaries(subject_class, account)
+            summaries = await list_summaries(session, account)
             statuses = await reads.get_subject_statuses(
                 session,
                 subject_type,
@@ -840,13 +971,12 @@ class App:
         async def subject_response(
             session: AsyncSession, subject_id: str, account: Account, workflows: list[str]
         ) -> SubjectResponse | None:
-            subject = await subject_class.get_or_none(id=subject_id)
-            if subject and subject.is_visible_to(account):
+            if summary := await get_summary(session, subject_id, account):
                 return await reads.get_subject_response(
                     session,
                     subject_type,
                     subject_id,
-                    summary=subject.get_summary(),
+                    summary=summary,
                     workflows=workflows,
                     account=account,
                 )

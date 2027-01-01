@@ -302,6 +302,7 @@ async def get_workflow(
         **await get_run_details(session, manifest, row.runs),
         next_cursor=next_cursor,
         step_files=await asyncio.to_thread(folder.list_step_files, manifest),
+        other_changed_files=await asyncio.to_thread(folder.list_other_changed_files, file["file"]),
         changed_at=changed_at,
         next_runs=next_runs,
         timezone=get_settings().timezone,
@@ -519,11 +520,11 @@ async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
     if names:
         writes = {
             f"{workflow.kind}.step.{step.name}.{part}"
-            for step in workflow.manifest.steps
+            for step in workflow.list_file_steps()
             for part in ("write", "left_out")
         }
         # DBOS lists the checkpoints in the order of the run.
-        for checkpoint in await DBOS.list_workflow_steps_async(run_id):
+        for checkpoint in await list_checkpoints(workflow.kind, run_id):
             if checkpoint["function_name"] in writes and checkpoint["output"]:
                 # A write of a ``remove`` step or of an older run holds no ``left_out``.
                 left_out = checkpoint["output"].get("left_out", [])
@@ -531,18 +532,53 @@ async def list_texts(workflow: type[Workflow], run_id: str) -> dict[str, str]:
     return {name: answers[name] for name in names if answers.get(name)}
 
 
+async def list_checkpoints(kind: str, run_id: str) -> list[StepInfo]:
+    """The checkpoints of a run of the workflow ``kind``, in its order, with the names and the
+    outputs that a run in web gives them.
+
+    A run in the app server has one checkpoint for each operation, ``<kind>.<position>``, whose
+    output holds the operation. For a step, that is the name of the checkpoint in web, with
+    its ``result`` or its ``error``. Core refused an action of the step when it saved
+    ``<kind>.<position>.error``. The other checkpoints of core with the name of a step hold
+    its work for the app server, and do not say what the step gave."""
+    checkpoints = await DBOS.list_workflow_steps_async(run_id)
+    saved_names = {checkpoint["function_name"] for checkpoint in checkpoints}
+    if f"{kind}.0" not in saved_names:
+        return checkpoints
+    listed = []
+    for checkpoint in checkpoints:
+        function_name = checkpoint["function_name"]
+        match checkpoint["output"]:
+            case {"op": "step" | "error" as op, "name": str(name)} as answer if (
+                name.startswith("step.") and function_name.removeprefix(f"{kind}.").isdigit()
+            ):
+                has_failed = op == "error" or f"{function_name}.error" in saved_names
+                listed.append(
+                    checkpoint
+                    | {
+                        "function_name": f"{kind}.{name}",
+                        "output": None if has_failed else answer["result"],
+                        "error": has_failed,
+                    }
+                )
+            case _ if not function_name.startswith(f"{kind}.step."):
+                listed.append(checkpoint)
+    return listed
+
+
 def read_steps(
     prefix: str, steps: list[spec.WorkflowStep], checkpoints: list[StepInfo]
-) -> dict[str, dict]:
+) -> tuple[dict[str, dict], str | None]:
     """What ``checkpoints``, the checkpoints of a run in its order, say of each of ``steps``
-    that the run began, by the name of the step. ``prefix`` starts the name of each
-    checkpoint of a step. ``started_at`` is the time of the first checkpoint of the step, in
-    milliseconds. ``end`` is "finished" or "skipped" for a step that ended, and None
-    for a step that the run did not end. ``gave`` holds each value that the step wrote,
-    and ``tries`` what each try of a ``repeat`` step gave. ``runs`` holds the id of each run
-    that a ``uses`` step started, and ``refused`` each start of ``forEach`` that Druks
-    refused. A retry copies the checkpoints with the runs that it uses now, so the ids are
-    those of the run itself.
+    that the run began, by the name of the step, and the name of the step that the run came
+    to last. The file can change after the start of the run, so ``steps`` can have no step of
+    that name. ``prefix`` starts the name of each checkpoint of a step. ``started_at`` is the
+    time of the first checkpoint of the step, in milliseconds. ``end`` is "finished" or
+    "skipped" for a step that ended, and None for a step that the run did not end. ``gave``
+    holds each value that the step wrote, and ``tries`` what each try of a ``repeat`` step
+    gave. ``runs`` holds the id of each run that a ``uses`` step started, and ``refused`` each
+    start of ``forEach`` that Druks refused. A retry copies the checkpoints with the runs that
+    it uses now, so the ids are those of the run itself.
 
     After a request for changes, the run does the steps from the named step again. What
     these steps did before is none of it. A step that ``steps`` does not name has no entry."""
@@ -554,17 +590,18 @@ def read_steps(
         function_name = checkpoint["function_name"]
         output = checkpoint["output"]
         step = by_name.get(current)
+        facts = began.get(current)
         if function_name == "changes.requested" and step and step.request_changes in names:
             for name in names[names.index(step.request_changes) :]:
                 began.pop(name, None)
-            current = None
-        elif function_name == "run.running" and step and step.ask:
+            current = step.request_changes
+        elif function_name == "run.running" and facts and step.ask:
             # The run goes on after the answer of the person.
-            began[current]["end"] = "finished"
+            facts["end"] = "finished"
         elif function_name.startswith(prefix):
             name, _, part = function_name.removeprefix(prefix).partition(".")
+            current = name
             if name in by_name:
-                current = name
                 facts = began.setdefault(
                     name,
                     {
@@ -593,38 +630,45 @@ def read_steps(
                     # The last pass holds the starts that Druks still refuses.
                     facts["refused"] = [start for start in output["starts"] if "reason" in start]
         elif (
-            step
+            facts
             and function_name == step.uses
             and checkpoint["child_workflow_id"]
-            and not began[current]["end"]
+            and not facts["end"]
         ):
             # DBOS names the checkpoint of a start after the workflow that it starts.
-            began[current]["runs"].append(checkpoint["child_workflow_id"])
-    return began
+            facts["runs"].append(checkpoint["child_workflow_id"])
+    return began, current
 
 
-def find_step_at(steps: list[spec.WorkflowStep], began: dict[str, dict]) -> str | None:
-    """The name of the step that a run is at, from ``began``, which ``read_steps`` gave: the
-    step that the run began and did not end, or else the first step that it did not begin.
-    None when the run ended each step."""
-    open_names = [step.name for step in steps if not began.get(step.name, {}).get("end")]
-    return next((name for name in open_names if name in began), next(iter(open_names), None))
+def find_step_at(
+    steps: list[spec.WorkflowStep], began: dict[str, dict], latest: str | None
+) -> str | None:
+    """The name of the step that a run is at, from ``began`` and the ``latest`` step, which
+    ``read_steps`` gave: the latest step, or else the step after it when the run ended it.
+    None when no step comes after it, and when ``steps`` no longer has it."""
+    names = [step.name for step in steps]
+    if not latest:
+        return next(iter(names), None)
+    if latest in names:
+        if latest in began and began[latest]["end"]:
+            return next(iter(names[names.index(latest) + 1 :]), None)
+        return latest
 
 
 async def list_current_steps(
     manifest: spec.Workflow, runs: list[schemas.WorkflowRun]
 ) -> dict[str, str]:
-    """The step that each running run is at, by the id of the run. A run that ended each
-    step has no entry."""
+    """The step that each running run is at, by the id of the run. A run that is at no step of
+    the file has no entry."""
     current_steps = {}
     for run in runs:
         if run.state == RunState.RUNNING:
-            began = read_steps(
+            began, latest = read_steps(
                 f"{manifest.name}.step.",
                 manifest.steps,
-                await DBOS.list_workflow_steps_async(run.id),
+                await list_checkpoints(manifest.name, run.id),
             )
-            if name := find_step_at(manifest.steps, began):
+            if name := find_step_at(manifest.steps, began, latest):
                 current_steps[run.id] = name
     return current_steps
 
@@ -645,8 +689,9 @@ async def list_steps(
     step started gives its id and its state only when ``account`` can see it. The item of
     ``forEach`` is a value of ``run``, so it stays."""
     prefix = f"{workflow.kind}.step."
-    checkpoints = await DBOS.list_workflow_steps_async(run.id)
-    began = read_steps(prefix, workflow.manifest.steps, checkpoints)
+    steps = workflow.list_file_steps()
+    checkpoints = await list_checkpoints(workflow.kind, run.id)
+    began, latest = read_steps(prefix, steps, checkpoints)
     own = [
         checkpoint for checkpoint in checkpoints if checkpoint["function_name"].startswith(prefix)
     ]
@@ -667,9 +712,9 @@ async def list_steps(
         states = dict(visible.all())
     # A run whose DBOS row is deleted has no input.
     given = await Run.list_inputs(started)
-    step_at = find_step_at(workflow.manifest.steps, began)
+    step_at = find_step_at(steps, began, latest)
     listed = []
-    for step in workflow.manifest.steps:
+    for step in steps:
         facts = began.get(step.name)
         state = "not_reached"
         if facts and facts["end"]:

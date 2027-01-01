@@ -22,6 +22,9 @@ class DropboxClient:
         self.headers = {"Authorization": f"Bearer {access_token}"}
 
     async def request(self, url: str, **values) -> httpx.Response:
+        # The code of an app can give the URL, and the token goes only to Dropbox.
+        if not url.startswith((f"{API}/", f"{CONTENT}/")):
+            raise DropboxError(f"The URL {url} does not lead to {API} or {CONTENT}")
         async with httpx.AsyncClient(
             headers=self.headers, timeout=httpx.Timeout(30.0, connect=5.0)
         ) as http:

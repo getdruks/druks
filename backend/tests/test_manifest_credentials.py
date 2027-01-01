@@ -1,7 +1,7 @@
 from unittest.mock import call, patch
 
 import pytest
-from conftest import bind_ambient_session
+from conftest import bind_ambient_session, change_app_file_tables
 from druks import signals
 from druks.accounts.models import Account
 from druks.apps.loader import load_installed_apps
@@ -12,7 +12,6 @@ from druks.manifests.datastructures import WatchedCard
 from druks.manifests.exceptions import ManifestError, WatcherNotConnectedError
 from druks.manifests.models import WatcherPosition
 from druks.manifests.steps import take_event
-from druks.manifests.tables import change_file_tables
 from druks.registry import get_workflow
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -322,7 +321,7 @@ workflows:
     steps: [{name: read, call: ledger.read}]
 """)
     load_installed_apps()
-    await (await druks_db.connection()).run_sync(change_file_tables)
+    await (await druks_db.connection()).run_sync(change_app_file_tables)
     [start] = await take_event(druks_db, "ledger.entry_added", {"entry_id": "one"})
 
     assert start["workflow"] == "bookkeeping.review"
@@ -382,7 +381,7 @@ async def saved_entry(manifests, sign_in, druks_db, direct_steps):
     bind_ambient_session(druks_db)
     (manifests / "app.yaml").write_text(APP)
     load_installed_apps()
-    await (await druks_db.connection()).run_sync(change_file_tables)
+    await (await druks_db.connection()).run_sync(change_app_file_tables)
     event = {"entry_id": "one", "sign_in": sign_in.id}
     [start] = await take_event(druks_db, "ledger.entry_added", event)
     assert start["workflow"] == "bookkeeping.process"
@@ -415,7 +414,7 @@ async def test_a_save_with_two_user_fields_leaves_both_empty(manifests, sign_in,
         APP.replace("    saves:", "      - {name: editor, type: user}\n    saves:")
     )
     load_installed_apps()
-    await (await druks_db.connection()).run_sync(change_file_tables)
+    await (await druks_db.connection()).run_sync(change_app_file_tables)
     event = {"entry_id": "one", "sign_in": sign_in.id}
     [start] = await take_event(druks_db, "ledger.entry_added", event)
     table = get_workflow(start["workflow"]).subject.__table__

@@ -51,6 +51,10 @@ RUN mkdir -p /app/data
 # passed per connection.
 ENV USER=druks LOGNAME=druks
 
+# With SECRETS_PROXY_CA the entrypoint installs the certificate of the secrets proxy, which
+# needs root: Drukbox starts the app server that way. web never has the variable.
+COPY --chmod=755 backend/entrypoint.sh /usr/local/bin/druks-entrypoint
+
 EXPOSE 8001
-ENTRYPOINT ["tini", "--"]
+ENTRYPOINT ["tini", "--", "druks-entrypoint"]
 CMD ["uvicorn", "druks.api.server:app", "--host", "127.0.0.1", "--port", "8001"]

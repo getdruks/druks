@@ -3,7 +3,7 @@ import { Circle, CircleCheck, CircleDot, CircleHelp, CircleMinus, CircleSlash, C
 import { appHome } from '../apps/registry'
 import { api } from '../api/client'
 import { cronWords } from './cron'
-import type { AgentListEntry, MappedWorkflow, RunState, RunStep, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRow, WorkflowRun } from '../api/types'
+import type { AgentListEntry, ChangedFile, MappedWorkflow, RunState, RunStep, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRow, WorkflowRun } from '../api/types'
 
 const capitalize = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 export const uncapitalize = (words: string) => words.charAt(0).toLowerCase() + words.slice(1)
@@ -88,11 +88,30 @@ export const connectPath = (slug: string, name: string) =>
 
 export const isFailed = (run: WorkflowRun) => run.state === 'failed' || run.state === 'orphaned'
 
-// Druks loads a file only when it starts, so a saved change waits for that start.
+// With no app server, Druks loads a file only when it starts, so a saved change waits for that
+// start. With an app server, only a file that someone changed on the server waits.
 export const STATE_NOTES: Partial<Record<WorkflowRow['state'], string>> = {
   new: 'Druks runs this workflow after its next start.',
   changed: 'Druks runs the change after its next start. That start cancels the live runs of this workflow.',
   removed: 'Druks stops this workflow at its next start. That start cancels its live runs.',
+}
+
+// With an app server, a save or a delete here installs the folder at once.
+export const LIVE_NOTES = {
+  new: 'Druks runs this workflow at once.',
+  changed: 'Druks runs the change at once and cancels the live runs of this workflow.',
+  removed: 'Druks stops this workflow at once and cancels its live runs.',
+}
+
+/** What a save or a delete puts in use too, with an app server: the install takes the whole folder. */
+export function otherFilesNote(files: ChangedFile[]) {
+  if (!files.length) return ''
+  const names = new Intl.ListFormat('en-GB').format(files.map(({ file }) => file))
+  const note = files.length === 1
+    ? `Druks also uses the changed file ${names} at once.`
+    : `Druks also uses these changed files at once: ${names}.`
+  // Only an App file has tables.
+  return files.some(({ kind }) => kind === 'App') ? `${note} A changed App file can change its tables.` : note
 }
 
 export const LOOKS: Record<RunState, [string, typeof CircleCheck, string]> = {

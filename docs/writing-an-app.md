@@ -42,16 +42,21 @@ class Summarize(Workflow):
     subject = Note
 
     async def run_multistep(self) -> None:
-        note = await self.subject
+        body = await self.read_body()
         operator_note = ""
         while True:
-            result = await FieldNotes.summarize(note_body=note.body, operator_note=operator_note)
+            result = await FieldNotes.summarize(note_body=body, operator_note=operator_note)
             reply = await self.review()
             if reply.action == "approve":
                 break
             operator_note = reply.note
         await self.save_gist(result.gist)
         await self.announce("note.gist_approved")
+
+    @step
+    async def read_body(self) -> str:
+        note = await self.subject
+        return note.body
 
     @step
     async def save_gist(self, gist: str) -> None:
@@ -274,6 +279,8 @@ Use provider idempotency keys for writes. An interrupted operation can run again
 DBOS reuses completed checkpoints on recovery. Keep decisions in replayable
 control flow. Keep I/O inside steps. See
 [durability and recovery](concepts.md#durability-and-recovery).
+A live run goes on with the code of a new version. See
+[runs that go on in a new version](deployment.md#runs-that-go-on-in-a-new-version).
 
 Start a workflow with an explicit subject, an instance of the class that it
 declares:
@@ -2334,6 +2341,9 @@ the revisions `night_watch_0001`, `night_watch_0002`, and so on. It writes the v
 that Alembic does not detect is a new member of an enum. That change needs one
 `drop_constraint` and one `create_check_constraint`.
 
+With an app server, a migration must work as plain SQL. See
+[the tables of a Python app](deployment.md#the-tables-of-a-python-app).
+
 Druks supports Postgres 16 and newer. A model or revision uses only what 16
 has. For example, do not use the SQL function `uuidv7()`, virtual generated
 columns, or `RETURNING OLD/NEW`. Make a UUIDv7 in Python, as Druks does.
@@ -2342,7 +2352,8 @@ Query through `druks.db.db_session()` inside an HTTP request, a durable step, or
 a workspace's `prepare()`. Outside those, `db_session()` raises. A workflow
 body holds no session. Read inside a `@step`.
 
-`await self.subject`, `start()`,
+Read the subject in a `@step` too, and return the values that the body needs. The body
+runs again on a replay, and the row can be different then. `await self.subject`, `start()`,
 `dispatch()`, `cancel()`, and `answer()` open their own session. A row that a step
 returns is detached. Load what the body reads from it inside that step.
 
@@ -3062,6 +3073,8 @@ named `apps.<app>.<field>`. The file's value replaces the stored one. The form
 shows the field as **Managed by configuration**. Your app needs no change to
 support it. `await NightWatch.settings()` returns the file's value. See
 [Secret files](configuration.md#secret-files).
+
+In a workflow, read a setting inside a step to get its newest value.
 
 A `Literal` field can give each value a label and description through
 `json_schema_extra`. `choice_details` maps each value to its `label` and `help`.

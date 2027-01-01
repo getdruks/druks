@@ -24,7 +24,12 @@ from druks.manifests.exceptions import WatcherNotConnectedError
 from druks.manifests.routes import router
 from druks.manifests.steps import get_input_lines
 from druks.manifests.workflow_map import get_workflow_map
-from druks.manifests.workflow_pages import list_texts
+from druks.manifests.workflow_pages import (
+    find_step_at,
+    list_checkpoints,
+    list_texts,
+    read_steps,
+)
 from druks.registry import app_registry, event_registry, get_workflow, service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -34,6 +39,7 @@ from druks.settings import ensure_data_dirs, get_settings
 from druks.signals import subscribe
 from druks.testing import asgi_client, seed_run
 from druks.webhooks import WebhookEvent
+from druks.workflows import register_workflows
 from fastapi import FastAPI
 from sqlalchemy import update
 
@@ -471,6 +477,7 @@ async def test_only_admins_pause_and_resume_a_watcher_and_see_who_paused_it(
     monkeypatch.setattr(engine, "_workflow_schedules", [])
     monkeypatch.setattr(engine, "_task_schedules", [])
     loader.load_installed_apps()
+    register_workflows()
     kind = "mailgun-watch-bounces"
     await seed_tick(
         druks_db,
@@ -1110,6 +1117,84 @@ async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeyp
         at_first_again.id: "first",
         at_approve.id: "approve",
     }
+
+
+def finish(name: str) -> list[tuple]:
+    return [(f"k.step.{name}.read", {"x": 1}), (f"k.step.{name}.write", {"answer": {}})]
+
+
+ASKED = [("k.step.ask.read", {"x": 1}), ("run.parked", None)]
+ANSWERED = [*ASKED, ("run.running", None)]
+SENT_BACK = [*finish("a"), *finish("b"), *ANSWERED, ("changes.requested", None)]
+
+
+@pytest.mark.parametrize(
+    ("names", "checkpoints", "step_at"),
+    [
+        ([], [], None),
+        (["a", "d"], [], "a"),
+        (["a", "ask", "d"], finish("a"), "ask"),
+        (["a", "ask", "d"], finish("a") + ASKED, "ask"),
+        (["a", "b", "d"], [*finish("a"), ("k.step.b.read", None)], "d"),
+        (["a", "d"], finish("a") + finish("d"), None),
+        (["a", "b", "ask", "d"], SENT_BACK, "a"),
+        (["a", "b", "ask", "d"], SENT_BACK + finish("a"), "b"),
+        # The file got the step ``new``, after the run went past its place.
+        (["a", "new", "ask", "d"], finish("a") + ASKED, "ask"),
+        (["a", "new", "ask", "d"], finish("a") + ANSWERED, "d"),
+        (["new", "a", "b", "ask", "d"], SENT_BACK, "a"),
+        (["a", "d", "new"], finish("a") + finish("d"), "new"),
+        # The step ``a`` has another name now.
+        (["new", "ask", "d"], finish("a") + ANSWERED, "d"),
+        (["ask", "a", "d"], finish("a") + ASKED, "ask"),
+        # The file has no step ``ask`` now.
+        (["a", "new", "d"], finish("a") + ASKED, None),
+        (["a", "d"], finish("a") + ANSWERED, None),
+        (["a", "d"], finish("a") + ANSWERED + finish("d"), None),
+    ],
+)
+def test_a_run_is_at_its_latest_step_also_after_a_change_of_the_file(names, checkpoints, step_at):
+    steps = [
+        spec.WorkflowStep.model_validate(
+            {"name": name, "ask": ["x"], "requestChanges": "a"}
+            if name == "ask"
+            else {"name": name, "fail": "No."}
+        )
+        for name in names
+    ]
+    listed = [
+        {
+            "function_name": name,
+            "output": output,
+            "error": None,
+            "child_workflow_id": None,
+            "started_at_epoch_ms": 0,
+        }
+        for name, output in checkpoints
+    ]
+
+    assert find_step_at(steps, *read_steps("k.step.", steps, listed)) == step_at
+
+
+async def test_a_step_of_the_app_server_whose_action_core_refused_did_not_end(monkeypatch):
+    answer = {"op": "step", "position": 0, "name": "step.a.write", "result": {"answer": {"x": 1}}}
+    checkpoints = [
+        {
+            "function_name": name,
+            "output": output,
+            "error": None,
+            "child_workflow_id": None,
+            "started_at_epoch_ms": 0,
+        }
+        for name, output in [("k.0", answer), ("k.0.error", {"message": "No."})]
+    ]
+    monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
+    steps = [spec.WorkflowStep.model_validate({"name": "a", "fail": "No."})]
+
+    began, latest = read_steps("k.step.", steps, await list_checkpoints("k", "run-1"))
+
+    assert latest == "a"
+    assert (began["a"]["end"], began["a"]["gave"]) == (None, {})
 
 
 def test_the_first_message_of_a_chat_shows_the_inputs_that_fit_on_one_line_word_for_word():

@@ -32,6 +32,24 @@ jobs:
           load: true
           tags: ghcr.io/getdruks/druks:e2e
           cache-from: type=gha,scope=backend
+      # Drukbox gives the app server the certificate of the secrets proxy in SECRETS_PROXY_CA,
+      # and the entrypoint of the image installs it. web never has the variable.
+      - name: Check the entrypoint of the image
+        run: |
+          image=ghcr.io/getdruks/druks:e2e
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=druks entrypoint check" \
+            -keyout ca.key -out ca.crt
+          trusted='import ssl; print([ca["subject"] for ca in ssl.create_default_context().get_ca_certs()])'
+          docker run --rm --user 0 -e SECRETS_PROXY_CA="$(base64 -w0 ca.crt)" \
+            -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt "$image" python -c "$trusted" \
+            | grep "druks entrypoint check"
+          # Without the variable the command runs as any user, and the image trusts nothing new.
+          ! docker run --rm --user 1000:1000 "$image" python -c "$trusted" \
+            | grep "druks entrypoint check"
+          # A user that cannot install the certificate, and a value that is no certificate,
+          # each stop the container before its command.
+          ! docker run --rm --user 1000:1000 -e SECRETS_PROXY_CA="$(base64 -w0 ca.crt)" "$image" true
+          ! docker run --rm --user 0 -e SECRETS_PROXY_CA="not base64 !" "$image" true
       - name: Install the stack
         env:
           DRUKS_REPO: ${{ github.event.pull_request.head.repo.full_name }}
