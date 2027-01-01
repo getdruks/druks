@@ -52,22 +52,31 @@ export function RunPage({ id }: { id: string }) {
         callBelow={data!.steps.some((step) => step.agentCalls.includes(data!.run.agentCalls.at(-1)?.id ?? ''))}
         onRetried={(runId) => navigate(`/runs/${runId}`)}
       />
-      {data!.steps.length > 0 && (
+      <RunResults detail={data!} />
+    </Page>
+  )
+}
+
+/** What a run gave: its steps, the text answers of the steps, and its documents. */
+export function RunResults({ detail }: { detail: RunDetail }) {
+  return (
+    <>
+      {detail.steps.length > 0 && (
         <section className="review-artifact" aria-label="Steps">
           <div className="review-artifact-title">Steps</div>
           <ol className="run-steps">
-            {data!.steps.map((step) => <Step key={step.name} step={step} detail={data!} />)}
+            {detail.steps.map((step) => <Step key={step.name} step={step} detail={detail} />)}
           </ol>
         </section>
       )}
-      {Object.entries(data!.texts).map(([name, text]) => (
+      {Object.entries(detail.texts).map(([name, text]) => (
         <section className="review-artifact" aria-label={workflowLabel(name)} key={name}>
           <div className="review-artifact-title">{workflowLabel(name)}</div>
           <Markdown source={text} />
         </section>
       ))}
-      {data!.documents.map((document) => <Document key={document.id} document={document} />)}
-    </Page>
+      {detail.documents.map((document) => <Document key={document.id} document={document} />)}
+    </>
   )
 }
 

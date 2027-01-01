@@ -12,7 +12,7 @@ import { InAppReview } from '../components/RunControls'
 import { refreshInbox, updatesQuery } from '../lib/inbox'
 import { calendarDaysSince, httpUrl } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
-import { ActionMessageContext } from '../lib/shell'
+import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
 import { PagesContext } from './pages'
 import './GateControls.css'
@@ -29,18 +29,32 @@ function isGateClosedError(error: unknown) {
 }
 
 export function RetryWorkflow({ run, label, primary }: { run: string; label: string; primary: boolean }) {
-  const { app } = useContext(PagesContext)
+  const { app, isOnPage } = useContext(PagesContext)
   const { showMessage } = useContext(ActionMessageContext)
   const queryClient = useQueryClient()
+  const { path, base } = useRawLocation()
+  const [, navigate] = useLocation()
   const refresh = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: ['page', app], type: 'active' }),
     queryClient.invalidateQueries({ queryKey: updatesQuery.queryKey }),
   ])
   const retry = useMutation({
     mutationFn: () => api.retryRun(run),
-    async onSuccess({ message }) {
+    async onSuccess({ run: startedRun, message }) {
       await refresh()
-      showMessage({ role: 'status', text: message })
+      const sent: ActionMessage = { role: 'status', text: message }
+      // The person can have opened Edit or another page since the click.
+      const query = new URLSearchParams(window.location.search)
+      if (isOnPage && window.location.pathname === path && query.get('run') === run) {
+        // The address named the failed run, so it names the run that takes its place.
+        query.set('run', startedRun)
+        query.delete('parkedAt')
+        const address = `${path.slice(base.length)}?${query}`
+        navigate(address + window.location.hash, { replace: true })
+        showMessage(sent, address)
+      } else {
+        showMessage(sent)
+      }
     },
     async onError(error) {
       if (error instanceof ApiError && STARTED_AGAIN_CODES.includes(error.code)) {
@@ -58,10 +72,23 @@ export function RetryWorkflow({ run, label, primary }: { run: string; label: str
   )
 }
 
+/** Why a workflow stopped, and the button that starts a failed one again. */
+export function StopReason({ status }: {
+  status: Pick<SubjectStatus, 'run' | 'label' | 'state' | 'failure' | 'canRetry'>
+}) {
+  const { run, label, state, failure, canRetry } = status
+  const fallback = state === 'cancelled' ? 'Someone cancelled this workflow.' : 'Druks did not record a reason.'
+  return (
+    <>
+      <p>{failure || fallback}</p>
+      {state === 'failed' && canRetry && <RetryWorkflow run={run!} label={`${label} again`} primary />}
+    </>
+  )
+}
+
 export function WorkflowFailure({ status }: { status: SubjectStatus }) {
   const { absTime } = useFormatters()
-  const { label, state, failure, finishedAt, canRetry } = status
-  const fallback = state === 'cancelled' ? 'Someone cancelled this workflow.' : 'Druks did not record a reason.'
+  const { label, finishedAt } = status
   return (
     <section className="dui-workflow-failure">
       <header>
@@ -72,8 +99,7 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
           </time>
         )}
       </header>
-      <p>{failure || fallback}</p>
-      {canRetry && <RetryWorkflow run={status.run!} label={`${label} again`} primary />}
+      <StopReason status={status} />
     </section>
   )
 }
