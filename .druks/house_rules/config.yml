@@ -1,9 +1,9 @@
 exclude: [uv.lock, frontend/package-lock.json, backend/druks/migrations/versions/**]
 
-R21:
+bulk-imports:
   modules: [fastapi, sqlalchemy, sqlalchemy.orm, pydantic, dbos]
 
-R16:
+import-direction:
   root: backend
   package: druks
   author_surface: [druks.accounts, druks.workflows, druks.workspaces, druks.events, druks.signals, druks.db, druks.schemas, druks.prompts, druks.durable, druks.apps, druks.ui, druks.webhooks]
@@ -26,9 +26,9 @@ R16:
 # Every path with a finding at main on 2026-10-25, for review: fix the file or keep the exception.
 exceptions:
   # Tests hold fake Linear ticket links for the ticketing providers.
-  R14: [backend/tests/**]
+  private-links: [backend/tests/**]
   # isinstance dispatch outside webhooks/, apis/, and harnesses/ that predates the rule.
-  rule-3:
+  isinstance-guards:
     - backend/druks/accounts/jwt.py
     - backend/druks/alembic_support.py
     - backend/druks/apps/base.py
@@ -56,8 +56,8 @@ exceptions:
     - backend/druks/workflows.py
     - backend/tests/**
     - druks-calls/tests/**
-  # `is None` tests that predate the rule; each is a fix or a `# ast-grep-ignore: rule-2` mark.
-  rule-2:
+  # `is None` tests that predate the rule; each is a fix or a `# ast-grep-ignore: truthiness` mark.
+  truthiness:
     - backend/druks/accounts/dependencies.py
     - backend/druks/alembic_support.py
     - backend/druks/api/dashboard.py
@@ -90,9 +90,9 @@ exceptions:
     - backend/druks/workflows.py
     - backend/tests/**
   # One test fake returns None explicitly.
-  rule-1: [backend/tests/**]
+  bare-return: [backend/tests/**]
   # Files that import four or more names from one module; the import style predates the rule.
-  R21:
+  bulk-imports:
     - backend/druks/accounts/dependencies.py
     - backend/druks/accounts/models.py
     - backend/druks/accounts/routes.py
@@ -176,7 +176,7 @@ exceptions:
     - backend/tests/**
     - druks-calls/calls/call.py
   # Function-level imports that predate the rule.
-  R23:
+  function-level-imports:
     - backend/druks/apps/base.py
     - backend/druks/apps/loader.py
     - backend/druks/browser/sessions.py
@@ -194,17 +194,17 @@ exceptions:
     - backend/druks/usage/models.py
     - backend/tests/**
   # Catches of Exception that predate the rule.
-  R5:
+  broad-exceptions:
     - backend/druks/browser/routes.py
     - backend/druks/chat/service.py
     - backend/druks/notifications/outbox.py
     - backend/druks/sandbox/host.py
   # Sync helpers in workflows.py and tasks.py that predate the rule.
-  R13:
+  async-functions:
     - backend/druks/contrib/software_factory/workflows.py
     - backend/druks/core/tasks.py
     - backend/druks/workflows.py
   # One test step calls only plumbing, to drive the engine.
-  R11: [backend/tests/**]
+  replay-checkpoints: [backend/tests/**]
   # helpers.py predates the rule; the rename is its own change.
-  R25: [backend/druks/mcp/helpers.py]
+  module-names: [backend/druks/mcp/helpers.py]

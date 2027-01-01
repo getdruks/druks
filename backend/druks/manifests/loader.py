@@ -33,7 +33,7 @@ from .check import is_cron
 from .contracts import ManifestOutput
 from .datastructures import WatchedCard
 from .exceptions import ServiceFileError
-from .models import Many, Number, RecordRow, Times  # ast-grep-ignore: R21 -- models is druks.models
+from .models import Many, Number, RecordRow, Times  # ast-grep-ignore: bulk-imports -- druks.models
 
 logger = logging.getLogger(__name__)
 

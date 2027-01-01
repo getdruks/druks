@@ -222,7 +222,7 @@ class Workspace:
         accesses = [access for access in accesses if access.is_enabled]
         if skip_unauthenticated:
             accesses = [access for access in accesses if access.has_token]
-        # ast-grep-ignore: rule-2 -- An empty list keeps no registry server; None keeps all.
+        # ast-grep-ignore: truthiness -- An empty list keeps no registry server; None keeps all.
         if services is not None:
             accesses = [
                 access for access in accesses if (access.service or access.name) in services

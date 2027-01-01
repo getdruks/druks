@@ -153,7 +153,7 @@ class Event(Base):
         for owner in owners:
             for subject in owner.subjects():
                 # A SQL expression has no truth value.
-                # ast-grep-ignore: rule-2
+                # ast-grep-ignore: truthiness
                 if subject.owner_id is not None:
                     statement = statement.where(
                         sa.or_(

@@ -102,7 +102,7 @@ def get_app_metadata(app: "type[App]") -> MetaData:
             for table in [mapper.local_table, *(link.secondary for link in mapper.relationships)]:
                 # A relationship without a secondary gives None, and a table has no
                 # truth value.
-                # ast-grep-ignore: rule-2
+                # ast-grep-ignore: truthiness
                 if table is not None and table not in owned:
                     owned.append(table)
     # FileField points at the platform files table, a table of the app can point at

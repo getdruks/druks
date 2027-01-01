@@ -20,7 +20,7 @@ echo "deb [signed-by=/etc/apt/keyrings/nodesource.asc] https://deb.nodesource.co
     | $as_root tee /etc/apt/sources.list.d/nodesource.list > /dev/null
 $as_root apt-get update
 $as_root apt-get install -y --no-install-recommends \
-    postgresql-16 'redis-server=6:8.2.*' 'redis-tools=6:8.2.*' nodejs
+    postgresql-16 'redis-server=6:8.2.*' 'redis-tools=6:8.2.*' nodejs shellcheck
 # start.sh runs Postgres as the user of the rig. On a rig that starts its services at boot,
 # the cluster of the package would hold the same port.
 $as_root pg_dropcluster --stop 16 main

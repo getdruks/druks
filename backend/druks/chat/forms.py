@@ -88,13 +88,14 @@ def check_field(field: dict) -> None:
                     raise FormError(
                         f"Field {name!r} has the {limit} {field[limit]}. Give a finite number."
                     )
-            if step is not None and step <= 0:  # ast-grep-ignore: rule-2
+            if step is not None and step <= 0:  # ast-grep-ignore: truthiness
                 raise FormError(f"Field {name!r} has the step {step}. Give a step above 0.")
             # A field takes its minimum, unless the minimum is above the maximum.
-            # ast-grep-ignore: rule-2
+            # ast-grep-ignore: truthiness
             if minimum is not None and not is_number_taken(field, minimum):
                 raise FormError(f"Field {name!r} has a minimum above its maximum.")
-            if value is not None and not is_number_taken(field, value):  # ast-grep-ignore: rule-2
+            # ast-grep-ignore: truthiness
+            if value is not None and not is_number_taken(field, value):
                 raise FormError(
                     f"Field {name!r} has the value {value}, which its minimum, maximum, or "
                     "step refuses."
@@ -108,9 +109,9 @@ def is_number_taken(field: dict, number: float) -> bool:
     minimum, maximum, step = field["minimum"], field["maximum"], field["step"]
     if not math.isfinite(number):
         return False
-    if minimum is not None and number < minimum:  # ast-grep-ignore: rule-2
+    if minimum is not None and number < minimum:  # ast-grep-ignore: truthiness
         return False
-    if maximum is not None and number > maximum:  # ast-grep-ignore: rule-2
+    if maximum is not None and number > maximum:  # ast-grep-ignore: truthiness
         return False
     if step:
         # Exact on the decimals as written, where a float's quotient drifts off a whole number.
@@ -155,7 +156,7 @@ def get_answer(fields: list[dict], values: dict) -> str:
                     limits = [
                         f"The {limit} is {str(field[limit]).removesuffix('.0')}."
                         for limit in ("minimum", "maximum", "step")
-                        if field[limit] is not None  # ast-grep-ignore: rule-2
+                        if field[limit] is not None  # ast-grep-ignore: truthiness
                     ]
                     raise InvalidChoiceError(" ".join([f'Write a number in "{label}".', *limits]))
             case _:

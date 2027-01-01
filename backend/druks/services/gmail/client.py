@@ -137,7 +137,7 @@ class GmailClient(GoogleClient):
         if not position:
             return await self._get_history_id(), []
         query = {"startHistoryId": position, "historyTypes": kind}
-        # ast-grep-ignore: rule-2 -- An empty name names no label; None reads every label.
+        # ast-grep-ignore: truthiness -- An empty name names no label; None reads every label.
         if label is not None:
             label_id = await self.get_label_id(label)
             if not label_id:

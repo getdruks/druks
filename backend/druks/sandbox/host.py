@@ -278,7 +278,7 @@ class Host:
     ) -> None:
         conn = await self._ensure_conn()
         await self.exec(["mkdir", "-p", remote], timeout=30.0)
-        # ast-grep-ignore: rule-2 -- An empty list uploads no file; None uploads the whole folder.
+        # ast-grep-ignore: truthiness -- None uploads the folder. An empty list uploads nothing.
         if members is not None and not members:
             return
 
@@ -784,7 +784,7 @@ class Host:
         # channel closed with neither. Each one must read as a failure, or a caller works
         # on a half-cloned workspace.
         returncode = completed.returncode
-        # ast-grep-ignore: rule-2 -- Zero is a success; None means that no status came.
+        # ast-grep-ignore: truthiness -- Zero is a success; None means that no status came.
         if returncode is None:
             returncode = -1
         return subprocess.CompletedProcess(
@@ -962,7 +962,7 @@ async def _stream_local_tar_into(
         writer.write_eof()
     except BaseException:
         # Nothing reads stdout now, so a running tar would block on the full pipe and never exit.
-        # ast-grep-ignore: rule-2 -- Zero is an exit; None means that tar still runs.
+        # ast-grep-ignore: truthiness -- Zero is an exit; None means that tar still runs.
         if proc.returncode is None:
             proc.kill()
         raise

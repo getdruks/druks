@@ -25,7 +25,7 @@ def check_arguments(tool: str, parameters: dict, arguments: dict) -> None:
     problems += [
         f"argument {name!r} cannot be null"
         for name in sorted(arguments.keys() & properties.keys())
-        # ast-grep-ignore: rule-2 -- Zero, false and an empty text are values.
+        # ast-grep-ignore: truthiness -- Zero, false and an empty text are values.
         if arguments[name] is None and not validator.evolve(schema=properties[name]).is_valid(None)
     ]
     if problems:

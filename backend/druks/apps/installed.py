@@ -46,7 +46,7 @@ def resolve_app(name: str) -> type[App]:
             raise exceptions.MalformedApp(
                 f"entry point {entry.value!r} names {attribute!r}, which its module doesn't define"
             ) from error
-    # ast-grep-ignore: rule-3 -- An entry point can name any object.
+    # ast-grep-ignore: isinstance-guards -- An entry point can name any object.
     if not (isinstance(app, type) and issubclass(app, App)):
         raise exceptions.MalformedApp(f"entry point {entry.value!r} is not an App")
     # The entry-point key must equal the class's ``name`` — the key scopes the /api,

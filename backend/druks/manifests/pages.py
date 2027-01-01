@@ -1198,7 +1198,7 @@ async def get_chart(
         if service:
             value = get_account_names(accounts, category, value)
         # Zero is a category.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         if value is None:
             value = ""
         categories.append(str(value))
@@ -1663,7 +1663,7 @@ def get_value_cell(
     opens that address. ``get_time_text`` writes each time, from ``zone`` and ``day``. With
     ``now``, the small line under one time says how far away it is."""
     # False and 0 are values.
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     if value is None:
         return ui.TextValue("")
     if field.type == "time":
@@ -1677,7 +1677,7 @@ def get_value_cell(
     if field.many:
         # A step with ``forEach`` saves a null for an item with no value. False and 0 are
         # values.
-        # ast-grep-ignore: rule-2
+        # ast-grep-ignore: truthiness
         texts = ["" if each is None else str(each) for each in value]
         return ui.TextValue(", ".join(texts))
     match field.type:

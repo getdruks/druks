@@ -1802,12 +1802,12 @@ async def report_result(session: AsyncSession, run: Run, *, result) -> str | Non
 
 async def get_result_message(run: Run, *, result) -> str:
     """The result text that Druks reports to the conversation of the run."""
-    # ast-grep-ignore: rule-2 -- Zero and empty text are results; None means no result.
+    # ast-grep-ignore: truthiness -- Zero and empty text are results; None means no result.
     if result is None and (key := run.subject_key):
         # The query can flush the run, and a flush expires subject_key's SQL expression.
         subject = await run.get_subject()
         body = constants.NO_RESULT_ON_SUBJECT_MESSAGE.format(run=run.id, key=key, **subject)
-    elif result is None:  # ast-grep-ignore: rule-2
+    elif result is None:  # ast-grep-ignore: truthiness
         body = constants.NO_RESULT_MESSAGE.format(run=run.id)
     else:
         body = constants.RESULT_MESSAGE.format(

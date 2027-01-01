@@ -102,7 +102,7 @@ class GitHubAppClient:
         response = await self._app.rest.apps.async_create_installation_access_token(
             installation_id,
             repositories=list(repositories) or UNSET,
-            # ast-grep-ignore: rule-2 -- None grants all permissions. An empty map does not.
+            # ast-grep-ignore: truthiness -- None grants all permissions. An empty map does not.
             permissions=permissions if permissions is not None else UNSET,
         )
         installation_token = response.parsed_data

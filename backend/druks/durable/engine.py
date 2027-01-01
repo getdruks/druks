@@ -81,7 +81,7 @@ def init_dbos() -> None:
         lambda record: (
             not (
                 record.exc_info
-                # ast-grep-ignore: rule-3
+                # ast-grep-ignore: isinstance-guards
                 and isinstance(record.exc_info[1], (FatalError, HarnessError))
             )
         )

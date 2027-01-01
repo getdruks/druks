@@ -676,7 +676,7 @@ async def test_claims_resolve_the_calling_account(app, druks_db):
     async with live(app), _client(app, their_token) as client:
         usage = (await client.call_tool("get_usage", {})).structured_content
     codex = next(provider for provider in usage["providers"] if provider["id"] == "openai")
-    # ast-grep-ignore: rule-2 — zero means an exhausted quota, not an absent scrape.
+    # ast-grep-ignore: truthiness — zero means an exhausted quota, not an absent scrape.
     assert codex["fiveHourPercentLeft"] is None
 
 

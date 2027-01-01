@@ -174,28 +174,18 @@ Do not add a second commit to squash later.
 
 ## Documentation discipline
 
-1. Name the reader and the question that changed. If no reader action or
-   contract changed, leave the public guides alone.
-2. Read the owning page in full. Search the site for the same fact and its
-   previous name. Rewrite the answer in place. Remove other explanations.
-3. Give each page one job. A chooser links to answers. A procedure ends at
-   an observable result. A reference describes one object. A diagnosis starts
-   with a symptom. Move a second task to its owner. Never append a change log.
-4. Keep one working example. Put a warning before a risky step. Delete any
-   sentence that repeats a heading, example, table or adjacent sentence.
-5. Give a service one row in `docs/services.md`. List its slug and sandbox
-   host in `docs/connect/hosts.md`. Keep setup and grants on the provider
-   page. Link related recipes, events and client methods there. Keep provider
-   details out of shared guides. Link upstream for vendor API payloads.
-6. Verify claims against current code and tests. Distinguish platform behavior,
-   included apps and examples a reader can build. Keep manual test reports
-   in the pull request.
-7. Read each phrase in context, from sidebar to result. Group choices that
-   answer the same question. Name who can act and what they already need.
-   Check link text against the destination. Follow the next link as that
-   reader and remove any implied step that belongs to a different path.
-8. Update navigation, product links and this read map when their targets move.
-   Run the checks in `contributing/documentation.md`.
+1. What must the reader do or know differently? If nothing changed for
+   them, leave the public guides alone.
+2. Give each page one job. Search for current and previous terms. Read
+   the whole page. Replace a sentence or row before adding a section.
+   Link other pages to that answer. Add a page only for a distinct task or reference.
+3. Use overviews and directories to point to answers. Configuration links
+   to settings. Put provider setup and grants on the provider page.
+4. Describe what ships. Keep one working example. Warn before a risky step.
+   Cut history, repetition and anything the reader can skip without loss.
+5. Follow the sidebar to the result as a new reader. Check permissions,
+   prerequisites, labels and examples against the code and tests. Run
+   [the documentation checks](contributing/documentation.md).
 
 ## Style
 

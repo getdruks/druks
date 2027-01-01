@@ -279,7 +279,7 @@ class App:
                 "DRUKS_SECRETS_DIR."
             )
             raise InvalidSettingsError(cls.name, {field: reason})
-        # ast-grep-ignore: rule-2 -- False, 0 and "" are values. None removes the override.
+        # ast-grep-ignore: truthiness -- False, 0 and "" are values. None removes the override.
         if value is not None:
             value = coerce_setting_value(model, field, value)
             current = (await cls.settings()).model_dump()

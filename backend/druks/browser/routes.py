@@ -318,7 +318,7 @@ async def current_turn(
     if not pat:
         raise exceptions.AgentBrowserGoneError
     # No list is the person's toolkit, and an empty list allows no tool.
-    if pat.allowed_tools is not None:  # ast-grep-ignore: rule-2
+    if pat.allowed_tools is not None:  # ast-grep-ignore: truthiness
         # A harness can call two tools at once. The second one reads the record after
         # the first one wrote the box and the logins to it.
         async with lock(f"lock:{AGENT_BROWSER_KEY_PREFIX}{pat.token_prefix}"):

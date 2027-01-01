@@ -20,7 +20,7 @@ same event. A watcher cannot emit the event of a webhook.
 
 This template uses a Python poll. Replace `<service>` with the service slug, `<call>` with a client method and `<folder>` with its folder argument.
 
-```yaml
+```yaml template
 apiVersion: druks/v1
 kind: Watcher
 name: <service>-open-items

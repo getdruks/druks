@@ -1,12 +1,14 @@
 on_approval: merge
 verification:
   lint_commands:
-    - uv run ruff check backend druks-calls
-    - uv run ruff format --check backend druks-calls
+    - uv run ruff check backend druks-calls scripts
+    - uv run ruff format --check backend druks-calls scripts
+    - uv run python scripts/check_docs.py
     - npm --prefix frontend run lint
   typecheck_commands:
     - npm --prefix frontend run build
   test_commands:
+    - uv run pytest scripts/
     - uv run pytest backend/ -n auto --maxprocesses=8 --dist worksteal
     - npm --prefix frontend test
     - cd druks-calls && uv run --locked pytest

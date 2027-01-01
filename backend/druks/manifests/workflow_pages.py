@@ -551,7 +551,7 @@ def read_steps(
                 # A step with a script has no checkpoint before its end. Each other step
                 # starts with a read, which gives nothing for a step that 'needs', 'when'
                 # or 'actor' skip. An empty list of 'forEach' is a read that ran.
-                # ast-grep-ignore: rule-2
+                # ast-grep-ignore: truthiness
                 if part in ("", "read", "actor") and output is None and not checkpoint["error"]:
                     facts["end"] = "skipped"
                 elif part == "write" and output:

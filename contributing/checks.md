@@ -8,8 +8,9 @@ Redis pair. A second run can drop the first run’s tables.
 
 ```bash
 uv pip install -e backend/tests/druks-field_notes   # once per environment
-uv run ruff check backend druks-calls
-uv run ruff format --check backend druks-calls
+uv run ruff check backend druks-calls scripts
+uv run ruff format --check backend druks-calls scripts
+uv run pytest scripts/
 uv run pytest backend/ -n auto --maxprocesses=8 --dist worksteal
 ```
 
@@ -37,7 +38,11 @@ For the calls server, run `uv run --locked pytest` from `druks-calls/`.
 
 ## Before pushing
 
-Install the rules with
-`uv tool install git+https://github.com/getdruks/druks-house-rules@v0.2.0`.
+Install [House Rules](https://github.com/getdruks/druks-house-rules) once.
+
+```bash
+uv tool install git+https://github.com/getdruks/druks-house-rules@09848170305f38b8aff018df24d3912969bed303
+```
+
 Run `git diff --check` and `druks-house-rules check --base origin/main`.
-For a public guide, follow the [documentation checks](documentation.md).
+For public guides or manifest changes, run the [documentation checks](documentation.md).

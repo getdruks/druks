@@ -67,7 +67,7 @@ class TemplateTime(datetime):
 
 def _read_null_as_empty(value):
     # 0 and False are values, and a text shows them.
-    # ast-grep-ignore: rule-2
+    # ast-grep-ignore: truthiness
     return "" if value is None else value
 
 
