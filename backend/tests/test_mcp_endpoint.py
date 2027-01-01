@@ -51,6 +51,7 @@ from druks.mcp.exceptions import InvalidAgentToolError
 from druks.mcp.inbound import check_arguments
 from druks.mcp.server import create_mcp_app
 from druks.redis import get_client
+from druks.registry import get_workflow
 from druks.schedules.exceptions import ScheduleSkipped
 from druks.schedules.models import Schedule
 from druks.schedules.service import call_tool, report_skip
@@ -1713,4 +1714,35 @@ async def test_a_workflow_file_waits_for_the_person_unless_they_name_it(
     assert run.id in note.body
     assert reply.body == (
         f"Release druks app started. [Open the run](https://druks.example.com/runs/{run.id})"
+    )
+
+
+async def test_a_command_starts_a_workflow_on_the_row_that_a_person_names(
+    manifests, druks_db, declared_services, account, monkeypatch
+):
+    vendors = (Path(__file__).parent / "vendor-review.yaml").read_text()
+    api, mcp, table = await _load_vendors(manifests, druks_db, "vendor_names", vendors)
+    row_id = await druks_db.scalar(
+        insert(table).values(repo="acme/billing", stage="new").returning(table.c.id)
+    )
+    start = AsyncMock(return_value="1")
+    monkeypatch.setattr("druks.api.server.app", api)
+    monkeypatch.setattr(get_workflow("vendor_names.research_vendor"), "start", start)
+    conversation = await Conversation.create(druks_db, account_id=account.id)
+
+    async with mcp.lifespan(api):
+        for name in ("acme/billing", "acme/search"):
+            command = await conversation.create_message(
+                druks_db, f"!vendor_names.research_vendor {name} plans"
+            )
+            await chat.deliver_command(druks_db, conversation, command)
+
+    [started] = start.await_args_list
+    assert started.kwargs["subject"].id == row_id
+    assert started.args[0]["subject"] == "plans"
+    refusal = await druks_db.scalar(select(Message).where(Message.reply_to == command.id))
+    assert refusal.body == (
+        "'acme/search' does not name exactly one vendor. Check the name, or give the number at "
+        "the end of the address of its page.\n\n"
+        "`!vendor_names.research_vendor <vendor> <subject>`"
     )

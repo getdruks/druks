@@ -35,7 +35,7 @@ from druks.durable.dbos_state import workflow_status
 from druks.durable.exceptions import FatalError
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
-from druks.exceptions import ObjectNotFound, PermissionDenied
+from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files import File
 from druks.files.models import FileRecord
 from druks.files.routes import router as files_router
@@ -2136,6 +2136,10 @@ async def test_only_the_person_who_signed_in_sees_and_changes_a_row_with_a_sign_
     assert [each.json()["detail"] for each in (edit, start, remove)] == [refused] * 3
     assert [row["summary"]["key"] for row in own_board.json()["rows"]] == ["Ana@Example.com"]
     assert own_edit.status_code == 200
+    mailbox = sys.modules["druks_manifest_mail_owners.manifest"].Mailbox
+    assert await mailbox.get_id_by_name(druks_db, ana, str(row_id)) == row_id
+    with pytest.raises(ValidationError, match="does not name exactly one mailbox"):
+        await mailbox.get_id_by_name(druks_db, bo, str(row_id))
 
 
 async def test_a_box_gets_the_token_of_the_app_that_a_service_installed(
@@ -3964,6 +3968,32 @@ async def test_an_edit_a_remove_and_a_start_refuse_an_id_that_names_no_row(
         == started.json()["detail"]
         == ("Druks has no book with the id 7. Give the id of a row.")
     )
+
+
+async def test_a_person_names_a_row_by_its_title_its_key_or_its_id(
+    manifests, declared_services, druks_db
+):
+    orders = """
+records:
+  - name: Order
+    fields:
+      - {name: number, type: text, key: true}
+      - {name: customer, title: true, editable: true}
+"""
+    order = (await load_records(manifests, druks_db, "named_orders", orders)).Order
+    ana = await Account.get_or_create(druks_db, "ana@example.com")
+    acme = await add_row(druks_db, order, {"number": "A-1", "customer": "Acme Inc"})
+    # The number of this order is the id of the first one.
+    untitled = await add_row(druks_db, order, {"number": str(acme), "customer": ""})
+    await add_row(druks_db, order, {"number": "B-1", "customer": "Globex"})
+    await add_row(druks_db, order, {"number": "B-2", "customer": "Globex"})
+
+    names = ["acme inc", "a-1", str(acme), str(untitled)]
+    found = [await order.get_id_by_name(druks_db, ana, name) for name in names]
+
+    assert found == [acme, acme, untitled, untitled]
+    with pytest.raises(ValidationError, match="'globex' does not name exactly one order"):
+        await order.get_id_by_name(druks_db, ana, "globex")
 
 
 async def test_a_start_reads_each_need_through_a_link_or_a_list(

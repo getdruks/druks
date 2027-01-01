@@ -79,7 +79,7 @@ from druks.notifications.outbox import (
 )
 from druks.prompts import render_prompt
 from druks.redis import get_client
-from druks.registry import get_app, iter_apps, service_registry
+from druks.registry import get_app, get_workflow, iter_apps, service_registry
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.datastructures import McpServer
@@ -659,9 +659,13 @@ def get_command_arguments(text: str, parameters: dict) -> dict:
         _, *values = shlex.split(text)
         arguments = dict(zip(parameters["required"], values, strict=True))
     except ValueError as error:
-        raise ToolCallRefused("Give one value for each input.") from error
+        raise ToolCallRefused(
+            "Give one value for each input. Put a value with a space or an apostrophe in "
+            "double quotes."
+        ) from error
     for name, value in arguments.items():
-        if parameters["properties"][name].get("type", "string") != "string":
+        # A tool reads an integer from its text, and the name of a row can be 1.10.
+        if parameters["properties"][name].get("type", "string") not in ("string", "integer"):
             # The tool refuses a value of the wrong type and says why.
             with suppress(ValueError):
                 arguments[name] = json.loads(value)
@@ -692,19 +696,33 @@ async def deliver_command(
         return
     await close_questions(session, conversation.id)
     tool, parameters = command
+    workflow = get_workflow(word[1:])
+    is_operator = conversation.account.kind == AccountKind.OPERATOR
+    row_model = None
+    # A guest gives the id of a row: the account does not say which rows the guest sees.
+    if is_operator and workflow and workflow.manifest:
+        row_model = workflow.subject
     answer = constants.UNKNOWN_START_MESSAGE
     if await claim_start(message):
         try:
+            arguments = get_command_arguments(text, parameters)
+            if row_model:
+                arguments["row_id"] = await row_model.get_id_by_name(
+                    session, conversation.account, arguments["row_id"]
+                )
             result = await run_tool(
                 session,
                 conversation,
                 tool,
-                get_command_arguments(text, parameters),
+                arguments,
                 allowed_tools=allowed_tools,
                 key_name=constants.CHAT_KEY_NAME,
             )
-        except ToolCallRefused as error:
-            usage = " ".join([word, *(f"<{name}>" for name in parameters["required"])])
+        except (ToolCallRefused, ValidationError) as error:
+            names = parameters["required"]
+            if row_model:
+                names = [row_model.record.get_label().lower(), *names[1:]]
+            usage = " ".join([word, *(f"<{name}>" for name in names)])
             answer = f"{error}\n\n`{usage}`"
         else:
             await save_start_results(

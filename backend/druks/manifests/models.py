@@ -19,12 +19,14 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import MultipleResultsFound, NoResultFound
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, aliased, mapped_column
 from sqlalchemy.types import TypeDecorator
 
 from druks.accounts.models import Account
 from druks.core.utils.time import ensure_utc
+from druks.exceptions import ValidationError
 from druks.files import File
 from druks.files.models import FileRecord
 from druks.models import Base, StoredSubject, snake_name
@@ -336,6 +338,26 @@ class RecordRow:
             key = cls.__table__.c[cls.record.key_field.name]
             rows = rows.where(Connection.is_owned_by(key, account))
         return rows.subquery()
+
+    @classmethod
+    async def get_id_by_name(cls, session: AsyncSession, account: Account, name: str) -> int:
+        """The id of the one row that ``account`` sees with ``name`` as its title or its key,
+        in upper or lower case, or else as its id."""
+        fields = [field for field in (cls.record.title_field, cls.record.key_field) if field]
+        names = [func.lower(cast(cls.__table__.c[field.name], Text)) for field in fields]
+        # A second id is enough to show that the name is not unique.
+        ids = select(cls.id).where(cls.is_visible_to(account)).limit(2)
+        try:
+            # The order with the number 1 can have the id 2, so the name comes first.
+            named = await session.scalars(ids.where(func.lower(name).in_(names)))
+            if row_id := named.one_or_none():
+                return row_id
+            return (await session.scalars(ids.where(cast(cls.id, Text) == name))).one()
+        except (MultipleResultsFound, NoResultFound) as error:
+            raise ValidationError(
+                f"'{name}' does not name exactly one {cls.record.get_label().lower()}. Check the "
+                "name, or give the number at the end of the address of its page."
+            ) from error
 
     @classmethod
     def get_field_value(
