@@ -14,6 +14,7 @@ from conftest import capture_spans, confirmed_start, make_agent_result, reset_tr
 from dbos import DBOS, DBOSClient
 from dbos import error as dbos_error
 from dbos._error import DBOSQueueDeduplicatedError
+from dbos._serialization import DefaultSerializer
 from druks import exceptions, registry
 from druks.accounts.context import (
     Delivery,
@@ -900,6 +901,32 @@ async def _replay_on(workflow_id: str, flow: type[Workflow], body, monkeypatch) 
     monkeypatch.setattr(flow, "run_multistep", body)
     await DBOS.cancel_workflow_async(workflow_id)
     await DBOS.resume_workflow_async(workflow_id)
+
+
+async def test_a_waiting_run_from_before_subjects_named_their_app_replays_and_finishes(runtime):
+    workflow_id = await runtime.SampleFlow.start(subject=Widget(id=242424), repo="owner/app")
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.PARKED)
+    await DBOS.cancel_workflow_async(workflow_id)
+    serializer = DefaultSerializer()
+    async with runtime.engine.begin() as connection:
+        saved = await connection.scalar(
+            text("SELECT inputs FROM dbos.workflow_input WHERE workflow_uuid = :id"),
+            {"id": workflow_id},
+        )
+        inputs = serializer.deserialize(saved)
+        del inputs["args"][0]["app"]
+        await connection.execute(
+            text("UPDATE dbos.workflow_input SET inputs = :inputs WHERE workflow_uuid = :id"),
+            {"id": workflow_id, "inputs": serializer.serialize(inputs)},
+        )
+
+    await DBOS.resume_workflow_async(workflow_id)
+    parked = await _wait_for_run(
+        runtime.engine, workflow_id, lambda run: run.state == RunState.PARKED
+    )
+    await parked.resume(action="merge")
+
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
 
 
 async def _record_step_changes(engine) -> None:

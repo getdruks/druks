@@ -2812,6 +2812,10 @@ def _register_entry(cls: type[Workflow]) -> None:
     # a caller that waits for the run reads with DBOS.get_result_async.
     @DBOS.workflow(name=cls.kind)
     async def _entry(subject: dict | None, input_: dict):
+        # DBOS saves the arguments when a run starts. A run from before subjects named
+        # their app replays with a subject that has none.
+        if subject and "app" not in subject:
+            subject = {"app": cls.subject.subject_app, **subject}
         return await _run_instance(cls, subject=subject, input_=input_)
 
     cls._entry = staticmethod(_entry)  # type: ignore[assignment]
