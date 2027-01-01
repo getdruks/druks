@@ -6,8 +6,11 @@ license = "FSL-1.1-ALv2"
 requires-python = ">=3.11"
 dependencies = [
     # Pinned: the realtime services and the MCP client change between releases.
-    "pipecat-ai[google,mcp,openai,websocket]==1.19.0",
+    "pipecat-ai[google,mcp,openai,tracing,websocket]==1.19.0",
     "httpx>=0.28.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.2",
+    # The MCP client sends on httpx2. This release traces it too.
+    "opentelemetry-instrumentation-httpx>=0.67b2",
     "uvicorn>=0.38.0",
 ]
 

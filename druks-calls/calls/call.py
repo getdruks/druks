@@ -6,6 +6,7 @@ import logging
 import httpx
 from fastapi import WebSocket
 from mcp.client.session_group import StreamableHttpParameters
+from opentelemetry import trace
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -161,6 +162,7 @@ class Call:
             ),
         )
         mcp = pickup["mcp"]
+        trace.get_current_span().set_attribute("conversation.id", mcp["conversation"])
         headers = {
             "Authorization": f"Bearer {mcp['bearer']}",
             CONVERSATION_HEADER: mcp["conversation"],
@@ -196,9 +198,14 @@ class Call:
                 params=PipelineParams(
                     audio_in_sample_rate=input_sample_rate,
                     audio_out_sample_rate=OUTPUT_SAMPLE_RATE,
+                    # Pipecat would take the empty first metrics for the time of the
+                    # greeting, and trace a first reply that took no time.
+                    send_initial_empty_metrics=False,
                 ),
                 # A model that cannot connect ends the call instead of leaving silence.
                 processor_unusable_policy=ProcessorUnusablePolicy.END,
+                conversation_id=mcp["conversation"],
+                enable_tracing=True,
             )
             runner = WorkerRunner(handle_sigint=False)
             await runner.add_workers(worker)

@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import json
 from functools import partial
 from types import SimpleNamespace
@@ -6,8 +7,10 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+import websockets
 from calls.call import Call, get_model
 from fastapi import WebSocket
+from opentelemetry import trace
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.frames import frames
@@ -172,7 +175,9 @@ class Phone(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
-def test_the_greeting_is_not_cut_off_and_the_call_ends_after_the_goodbye(monkeypatch):
+def call_with_a_greeting(monkeypatch):
+    """Run a call in which the model greets, a sound comes on the line during the greeting,
+    and the caller then speaks. Return what the model heard and what Druks got."""
     pickup = {
         "prompt": "Help with tickets.",
         "facts": {},
@@ -232,8 +237,110 @@ def test_the_greeting_is_not_cut_off_and_the_call_ends_after_the_goodbye(monkeyp
             await asyncio.wait_for(running, timeout=5)
             return model.heard
 
-    heard = asyncio.run(run_call())
+    return asyncio.run(run_call()), events
+
+
+def test_the_greeting_is_not_cut_off_and_the_call_ends_after_the_goodbye(monkeypatch):
+    heard, events = call_with_a_greeting(monkeypatch)
 
     assert heard == [b"bye."]
     lines = [event["text"] for event in events if event["action"] == "line"]
     assert lines == ["Hello.", "Goodbye."]
+
+
+def test_the_spans_of_a_conversation_are_in_the_trace_of_its_call(monkeypatch, collector):
+    with trace.get_tracer("calls").start_as_current_span("call") as call:
+        call_with_a_greeting(monkeypatch)
+
+    trace.get_tracer_provider().force_flush()
+    spans = {span.name: span for span in collector.get_finished_spans()}
+    assert spans["conversation"].attributes["conversation.id"] == "a-call"
+    assert call.attributes["conversation.id"] == "a-call"
+    assert spans["turn"].parent.span_id == spans["conversation"].context.span_id
+    assert spans["conversation"].parent.span_id == call.get_span_context().span_id
+
+
+def test_the_greeting_of_an_openai_call_has_the_time_to_its_first_sound(monkeypatch, collector):
+    pickup = {
+        "prompt": "Help with tickets.",
+        "facts": {},
+        "mcp": {"url": "http://druks.test/mcp", "bearer": "a-bearer", "conversation": "a-call"},
+        "voice": {
+            "model": "openai/gpt-realtime-mini",
+            "api_key": "a-key",
+            "transcription_model": "gpt-4o-mini-transcribe",
+        },
+        "limits": {"max_call_seconds": 60, "no_speech_seconds": 60},
+    }
+    mcp = AsyncMock()
+    mcp.tools.return_value = ToolsSchema(standard_tools=[])
+    monkeypatch.setattr(MCPClient, "__aenter__", AsyncMock(return_value=mcp))
+    monkeypatch.setattr(MCPClient, "__aexit__", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        "calls.call.parse_telephony_websocket",
+        AsyncMock(return_value=("twilio", {"stream_id": "a-stream"})),
+    )
+
+    async def run_call():
+        greeted = asyncio.Event()
+
+        async def answer_as_openai(stream):
+            event_ids = itertools.count()
+
+            async def send(**event):
+                await stream.send(json.dumps({"event_id": str(next(event_ids)), **event}))
+
+            await send(type="session.created", session={})
+            async for message in stream:
+                sent = json.loads(message)["type"]
+                if sent == "session.update":
+                    await send(type="session.updated", session={})
+                elif sent == "response.create":
+                    await asyncio.sleep(0.2)
+                    await send(
+                        type="response.output_audio.delta",
+                        response_id="a-reply",
+                        item_id="an-item",
+                        output_index=0,
+                        content_index=0,
+                        delta="AAAA",
+                    )
+                    await send(type="response.done", response={"id": "a-reply"})
+                    greeted.set()
+
+        def get_model_at(url, **arguments):
+            model, *caller_settings = get_model(**arguments)
+            model.base_url = url
+            return model, *caller_settings
+
+        async with (
+            websockets.serve(answer_as_openai, "127.0.0.1", 0) as openai,
+            httpx.AsyncClient(
+                base_url="http://druks.test",
+                transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+            ) as druks,
+        ):
+            url = f"ws://127.0.0.1:{openai.sockets[0].getsockname()[1]}"
+            handlers = {}
+            transport = SimpleNamespace(
+                input=Phone,
+                output=Phone,
+                event_handler=lambda name: partial(handlers.__setitem__, name),
+            )
+            monkeypatch.setattr("calls.call.FastAPIWebsocketTransport", lambda **_: transport)
+            monkeypatch.setattr("calls.call.get_model", partial(get_model_at, url))
+            running = asyncio.create_task(
+                Call(druks=druks, token="a-token").run(websocket=None, pickup=pickup)
+            )
+            await asyncio.sleep(0.2)
+            await handlers["on_client_connected"](transport, None)
+            await asyncio.wait_for(greeted.wait(), timeout=5)
+            await asyncio.sleep(0.05)
+            await handlers["on_client_disconnected"](transport, None)
+            await asyncio.wait_for(running, timeout=5)
+
+    asyncio.run(run_call())
+
+    trace.get_tracer_provider().force_flush()
+    (greeting,) = [span for span in collector.get_finished_spans() if span.name == "llm_response"]
+    assert greeting.attributes["gen_ai.response.time_to_first_chunk"] > 0.1
