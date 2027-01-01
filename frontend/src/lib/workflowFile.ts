@@ -7,8 +7,6 @@ export type StartKind = 'onEvent' | 'onSchedule' | 'onWorkflowFinished' | 'onDem
 type Instruction = { name: string, prompt?: string, outputs?: WorkflowValue[], skills?: string[] }
 export type FileStep = WorkflowManifest['steps'][number] & {
   with?: Record<string, unknown>
-  forEach?: Record<string, string>
-  outputs?: WorkflowValue[]
   needs?: string[]
   access?: string[]
 }

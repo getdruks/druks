@@ -274,14 +274,14 @@ describe('a row header', () => {
     expect(link.getAttribute('target')).toBe('_blank')
   })
 
-  it('shows the reason and the time since the workflow failed', async () => {
-    const finishedAt = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString()
+  it('shows the reason and the time the workflow failed', async () => {
+    const finishedAt = '2024-01-03T05:30:00Z'
     renderPage(overview({ state: 'failed', failure: 'The file is missing.', finishedAt, canRetry: true }))
 
     const title = await screen.findByRole('heading', { name: 'Make roadmap failed' })
     const card = title.closest('section')!
     expect(within(card).getByText('The file is missing.')).toBeTruthy()
-    expect(within(card).getByText('5 days ago').getAttribute('datetime')).toBe(finishedAt)
+    expect(within(card).getByText('Wed 3 Jan 2024, 05:30').getAttribute('datetime')).toBe(finishedAt)
     expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual(['Make roadmap again'])
     expect(card.textContent).not.toMatch(/\brun\b/i)
     expect(api.getGate).not.toHaveBeenCalled()
@@ -289,15 +289,16 @@ describe('a row header', () => {
 
   it.each([
     ['failed', 'The file is missing.', 'The file is missing.'],
-    ['failed', null, 'Druks did not record a reason.'],
+    ['failed', null, 'Something went wrong.'],
     ['cancelled', 'Wrong file.', 'Wrong file.'],
-    ['cancelled', null, 'Someone cancelled this workflow.'],
+    ['cancelled', null, null],
   ] as const)('explains %s with reason %s when the person cannot retry', async (state, failure, reason) => {
     renderPage(overview({ state, failure }))
 
-    const title = await screen.findByRole('heading', { name: 'Make roadmap failed' })
+    const title = await screen.findByRole('heading', { name: state === 'failed' ? 'Make roadmap failed' : '“Make roadmap” was stopped' })
     const card = within(title.closest('section')!)
-    expect(card.getByText(reason)).toBeTruthy()
+    if (reason) expect(card.getByText(reason)).toBeTruthy()
+    else expect(title.closest('section')!.querySelector('p')).toBeNull()
     expect(card.queryByRole('button')).toBeNull()
   })
 

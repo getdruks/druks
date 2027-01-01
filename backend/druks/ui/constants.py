@@ -7,3 +7,5 @@ ABSOLUTE_URL = re.compile(r"https?://", re.IGNORECASE)
 NEEDS_YOU = "Needs you"
 FAILED = "Failed"
 WORKING = "Working"
+STOPPED = "Stopped"
+NEEDS_APPROVAL = "Needs your approval"

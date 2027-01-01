@@ -1227,7 +1227,7 @@ def test_the_first_message_of_a_chat_shows_the_inputs_that_fit_on_one_line_word_
         "Title": r"Fix \[it\](http://x)",
         "Number": "7",
         # An escape in a bare web address is a part of the address to Markdown.
-        "Url": r"[https://github.com/acme/my\_repo/pull/7](https://github.com/acme/my_repo/pull/7)",
+        "URL": r"[https://github.com/acme/my\_repo/pull/7](https://github.com/acme/my_repo/pull/7)",
         "Draft": "No",
     }
 

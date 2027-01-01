@@ -141,7 +141,7 @@ describe('a return to a cached page', () => {
     renderPage(fresh, cached)
     expect(screen.getByText('Old note')).toBeTruthy()
 
-    await screen.findByText('No note 7.', {}, { timeout: 3000 })
+    await screen.findByText('This page is not here', {}, { timeout: 3000 })
     expect(screen.queryByText('Old note')).toBeNull()
   })
 
@@ -153,7 +153,7 @@ describe('a return to a cached page', () => {
       sse.mock.calls[0]?.[1].handlers.gone?.({})
     })
 
-    await screen.findByText('No note 7.', {}, { timeout: 3000 })
+    await screen.findByText('This page is not here', {}, { timeout: 3000 })
     expect(screen.queryByText('Working')).toBeNull()
   })
 
@@ -161,9 +161,9 @@ describe('a return to a cached page', () => {
     const gone = new ApiError('No note 7.', 404, 'No note 7.')
     readPage.mockRejectedValueOnce(gone).mockRejectedValueOnce(gone).mockRejectedValueOnce(gone)
     renderPage(fresh, cached)
-    await screen.findByText('No note 7.', {}, { timeout: 3000 })
+    await screen.findByText('This page is not here', {}, { timeout: 3000 })
     const finish = holdNextRead()
-    fireEvent.click(screen.getByRole('button', { name: 'try again' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
 
     await waitFor(() => expect(readPage).toHaveBeenCalledTimes(4))
     expect(screen.queryByText('Old note')).toBeNull()
@@ -187,7 +187,7 @@ describe('a cached home with a redirect', () => {
   function openCachedHome() {
     const finish = holdNextRead()
     const { destinations } = renderPage(snapshot([]), homeForNote('9'), '')
-    expect(screen.getByText('loading Field Notes')).toBeTruthy()
+    expect(screen.getByText('Loading Field Notes')).toBeTruthy()
     expect(readPage).toHaveBeenCalledExactlyOnceWith('field_notes', '')
     expect(destinations).toEqual([])
     return { finish, destinations }

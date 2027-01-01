@@ -18,9 +18,9 @@ Use the same options on a [separate table page](/build/yaml/navigation). A list 
 | Field with `choices` | Order of the choices |
 | Time | One day per group in the reader’s timezone, oldest first. Start `sort` with that field prefixed by `-` to reverse the days. |
 | Single record link | Linked title or key. The heading opens the linked row if it has a page. |
-| `status` | **Needs you**, **Failed**, **Working**, then [idle states](/build/yaml/rows#show-the-state) in choice order or alphabetical order |
+| `status` | Questions for you, questions for others, **Failed**, **Working**, **Stopped**, then [idle states](/build/yaml/rows#show-the-state) in choice order or alphabetical order |
 
-Empty values and hidden links come last. Grouping by `status` requires a workflow. It uses the row’s own state. Your questions come first under **Needs you**, longest wait first.
+Empty values and hidden links come last. Grouping by `status` requires a workflow. It uses the row’s own state. Your questions come first under **Needs you** or **Needs your approval**, longest wait first within each group.
 
 ## Order within a group
 

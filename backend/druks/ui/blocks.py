@@ -625,6 +625,10 @@ class EmptyState(PageBlock):
 class PageValue(Schema):
     """What every value shares."""
 
+    def to_text(self, *, format_number=_number, format_time=_time) -> str:
+        """The words of a value, with the caller's formatting for numbers and times."""
+        return self.to_markdown()
+
     def check_placement(self, *, followed: bool, regions: set[str], region: str = "") -> None:
         """Raise when this value cannot be where the page put it."""
 
@@ -668,6 +672,9 @@ class TextValue(PageValue):
     link: Link | None = None
     image: FileSummary | None = None
 
+    def to_text(self, *, format_number=_number, format_time=_time) -> str:
+        return self.text
+
     def to_markdown(self) -> str:
         return _linked(self.text, self.link)
 
@@ -680,6 +687,9 @@ class NumberValue(PageValue):
 
     def __init__(self, number, **data):
         super().__init__(number=number, **data)
+
+    def to_text(self, *, format_number=_number, format_time=_time) -> str:
+        return format_number(self.number)
 
     def to_markdown(self) -> str:
         if self.unit:
@@ -733,19 +743,40 @@ class SubjectStatus(PageValue):
         if not self.status:
             return self.default
         return get_status_word(
-            self.status["gate"], self.status["state"], working=self.working, default=self.default
+            self.status["gate"],
+            self.status["state"],
+            working=self.working,
+            default=self.default,
+            is_approval=self.status.get("isApproval", False),
+            waiting_for=self.status.get("waitingFor"),
+            approved=self.status.get("approved"),
         )
 
 
 def get_status_word(
-    gate: str | None, state: str | None, *, working: str = constants.WORKING, default: str = ""
+    gate: str | None,
+    state: str | None,
+    *,
+    working: str = constants.WORKING,
+    default: str = "",
+    is_approval: bool = False,
+    waiting_for: str | None = None,
+    approved: bool | None = None,
 ) -> str:
     """The word that the dashboard writes for the work on a subject, from the ``gate``
     and the ``state`` of its status."""
     if gate:
-        return constants.NEEDS_YOU
-    if state in ("failed", "cancelled", "orphaned"):
+        if waiting_for:
+            return f"Waiting for {waiting_for.partition('@')[0]}"
+        return constants.NEEDS_APPROVAL if is_approval else constants.NEEDS_YOU
+    if state in ("cancelled", "orphaned"):
+        return constants.STOPPED
+    if state == "failed":
         return constants.FAILED
+    if state == "finished" and (approved is not None or not default):
+        if approved is None:
+            return "Finished"
+        return "Approved" if approved else "Rejected"
     if state in ("scheduled", "running"):
         return working
     return default
@@ -792,7 +823,7 @@ class SubjectActivity(PageBlock):
             line["row"] = link.model_dump(mode="json", by_alias=True)
         if topic == "workflow.failed":
             # Druks records the text of a failure only when the failure has one.
-            text = facts.get("failure", f"{workflow} failed.")
+            text = facts.get("failure", f"“{workflow}” failed.")
             return line | {"text": text, "mark": "failure"}
         if topic == "workflow.parked":
             if facts["input_request"].get("approves"):
@@ -825,9 +856,9 @@ class SubjectActivity(PageBlock):
                 text = f"{person} answered."
             return line | {"text": text, "mark": "person", "note": answer.get("note", "")}
         if topic == "workflow.scheduled":
-            return line | {"text": f"{facts['person']} started {workflow}.", "mark": "person"}
+            return line | {"text": f"{facts['person']} started “{workflow}”.", "mark": "person"}
         if topic == "workflow.retried":
-            text = f"{facts['person']} started {workflow} again."
+            text = f"{facts['person']} started “{workflow}” again."
             return line | {"text": text, "mark": "person"}
         return line | {"text": facts["summary"], "workflow": workflow}
 
@@ -882,6 +913,9 @@ class TimeValue(PageValue):
 
     def __init__(self, when, **data):
         super().__init__(when=when, **data)
+
+    def to_text(self, *, format_number=_number, format_time=_time) -> str:
+        return format_time(self.when) if self.when else self.empty
 
     def to_markdown(self) -> str:
         if self.when:

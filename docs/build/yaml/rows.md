@@ -15,7 +15,9 @@ records:
       - {name: name, title: true, editable: true}
 ```
 
-`label` supplies the singular name. Here the app labels the record **Post**. [Add a workflow](/build/yaml/changes#add) to enable **Add post**. Mark one text, slug or repository field as `title`. Lists and links fall back to the key, then the record name and ID.
+`label` supplies the singular name. Here the app labels the record **Post**. [Add a workflow](/build/yaml/changes#add) to enable **Add post**. Mark one text, slug or repository field as `title`. If the title field is empty, the row reads **Post without a name**. The key appears below it when there’s no description.
+
+Without a title field, Druks uses the key, then the first single-line text, then the first time, as in **Post of today, 15:26**. With none of these, the row reads **Untitled post**.
 
 With a title, use a separate text or slug key without choices. Druks derives it on creation. For example, **Pricing page** gives `pricing-page`. A duplicate, empty or overlong key blocks creation.
 
@@ -25,7 +27,7 @@ To link to the original item, put `url` on the record. For example, use `url: "h
 
 A record with a workflow can show one text field when idle. For example, add `{name: stage, choices: [Draft, Published], status: true}`. Use a single value separate from the key and title.
 
-A question, failure or running workflow takes priority. A failure replaces the subtitle with its reason. While idle, the row can link to a child that needs attention. Druks checks direct, visible children in tab order, first for your questions, then for failures. The parent keeps its own state.
+A question, failure or running workflow takes priority. Cancelled or orphaned work reads **Stopped**. A completed approval reads **Approved** or **Rejected**. A failure replaces the subtitle with its reason. While idle, the row can link to a child that needs attention. Druks checks direct, visible children in tab order, first for your questions, then for failures. The parent keeps its own state.
 
 ## Choose what readers see
 
@@ -44,8 +46,8 @@ The path above the title opens the list or, without a list, the owner row. A chi
 
 ## Available actions
 
-- **Start** lists `onDemand` workflows. A workflow without inputs starts immediately. Field inputs left empty use the row value. Nested row inputs have no form.
-- **Edit** adds `?edit=1`. **Save** sends only changes. **Cancel** discards them. See [Work with records](/use/apps).
+- **Start a task** lists `onDemand` workflows. A workflow without inputs starts immediately. Field inputs left empty use the row value. Nested row inputs have no form.
+- **Edit** adds `?edit=1`. **Save changes** sends only changes. **Cancel** discards them. See [Work with records](/use/apps).
 - **Remove** is available for records with workflows. Confirmation cancels active work and removes the row. Look in the header during editing, or on Overview for a read-only row.
 - **cancel run** shows under the title while a workflow works on the row or waits for an answer. It asks for a reason, which can stay empty. **confirm cancel** stops the workflow. The state becomes **Failed** and the failure card gives the reason.
 

@@ -19,7 +19,7 @@ vi.mock('../api/client', async (original) => ({
 }))
 vi.mock('../api/sse', () => ({ useSSE: vi.fn() }))
 
-const parkedAt = '2026-09-06T00:00:00.123456Z'
+const parkedAt = '2020-09-06T00:00:00.123456Z'
 const run = 'run%?#é'
 const gateControls = (id: string): Extract<Block, { block: 'gate_controls' }> => ({
   block: 'gate_controls',
@@ -96,7 +96,7 @@ it('opens the exact decision and decodes request identifiers only once', async (
 })
 
 it('does not expose a new round through an old decision link', async () => {
-  vi.mocked(api.getGate).mockResolvedValue({ ...gate, parkedAt: '2026-09-07T00:00:00Z' })
+  vi.mocked(api.getGate).mockResolvedValue({ ...gate, parkedAt: '2020-09-07T00:00:00Z' })
   mount([gateControls(run)])
   expect((await screen.findByRole('alert')).textContent).toContain('has changed')
   expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
@@ -297,7 +297,7 @@ it('shows the question, context, controls and time above the facts', async () =>
   expect(within(card).getByText('The draft')).toBeTruthy()
   expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual(['Continue', 'Stop'])
   expect(card.querySelector('time')?.getAttribute('datetime')).toBe(parkedAt)
-  expect(card.querySelector('time')?.textContent).toContain(' at 00:00')
+  expect(card.querySelector('time')?.textContent).toBe('Asked Sun 6 Sep 2020')
   expect(card.nextElementSibling?.textContent).toBe('Details')
 })
 
@@ -306,7 +306,7 @@ it('keeps the usual controls when a question passes to another person', async ()
   await screen.findByText('1 of 2')
   vi.mocked(api.readPage).mockResolvedValue(rowPage('post', []))
   vi.mocked(api.getGate).mockResolvedValue({
-    ...gate, run: 'post', parkedAt: '2026-09-07T00:00:00Z',
+    ...gate, run: 'post', parkedAt: '2020-09-07T00:00:00Z',
     ask: { ...gate.ask, label: 'Review for Bo', approver: 'bo' },
   })
   await act(async () => vi.mocked(useSSE).mock.calls.at(-1)?.[1].handlers.snapshot?.({}))
@@ -535,7 +535,7 @@ it('stays and shows the new question when Druks refuses the old round of a link 
   expect(screen.getByRole('heading', { name: 'Review' }).nextElementSibling?.textContent).toBe('Waits for an answer')
   vi.mocked(api.answerGate).mockRejectedValue(new ApiError('Stale question', 409, null))
   vi.mocked(api.getGate).mockResolvedValue({
-    ...gate, run: 'post', parkedAt: '2026-09-07T00:00:00Z',
+    ...gate, run: 'post', parkedAt: '2020-09-07T00:00:00Z',
     ask: { ...gate.ask, label: 'Approve the new draft?' },
   })
   fireEvent.click(button)

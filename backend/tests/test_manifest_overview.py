@@ -25,7 +25,10 @@ NOW = datetime(2026, 12, 31, 14, tzinfo=UTC)
 async def read_overview(client, name):
     """The blocks of the rows that wait or failed, and the sections of what comes
     next, at a fixed time."""
-    with patch("druks.manifests.pages.datetime", wraps=datetime) as clock:
+    with (
+        patch("druks.manifests.pages.datetime", wraps=datetime) as clock,
+        patch("druks.manifests.models.datetime", datetime=clock, UTC=UTC),
+    ):
         clock.now.side_effect = NOW.astimezone
         page = (await client.get(f"/api/{name}/pages")).json()
     sections = [block for block in page["blocks"] if block["block"] == "section"]
@@ -61,7 +64,7 @@ async def test_needs_you_shows_the_picture_title_link_and_small_line(
         "subjectType": "lead",
         "subjectId": str(lead),
     }
-    assert title["description"] == "new · Calls 1"
+    assert title["description"] == "New · Calls 1"
     assert review["link"] == title["link"]
 
 
@@ -85,7 +88,7 @@ async def test_a_failure_replaces_the_small_line_in_both_tables(
         [failed], [upcoming] = await read_overview(client, "desk_failure")
 
     assert failed["title"] == "Failed"
-    assert [column["label"] for column in failed["columns"]] == ["", "State", "Since", ""]
+    assert [column["label"] for column in failed["columns"]] == ["", "Status", "Since", ""]
     title, status, _, _ = failed["rows"][0]["cells"]
     assert title["image"]["id"] == logo.id
     assert title["text"] == "Desk"
@@ -132,7 +135,7 @@ async def test_overview_asks_about_the_contact_and_not_about_its_lead(
         "subjectId": str(contact),
     }
     _, title, state = upcoming["blocks"][0]["rows"][0]["cells"]
-    assert title["description"] == "Bo needs you"
+    assert title["description"] == "“Bo” needs you"
     assert not state["status"]["state"]
 
 
@@ -147,29 +150,34 @@ async def test_the_next_five_follow_ups_start_now_and_link_to_the_calendar(
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     ana.timezone = "Asia/Tokyo"
     for hour in (5, 1, 4, 2, 0, 3):
-        values = {"code": str(hour), "stage": "new", "follow_up_at": NOW + timedelta(hours=hour)}
+        values = {
+            "code": str(hour),
+            "company": str(hour),
+            "stage": "new",
+            "follow_up_at": NOW + timedelta(hours=hour),
+        }
         await add_row(druks_db, records.Lead, values)
 
     async with call_as(ana) as client:
         _, [section] = await read_overview(client, "desk_next")
 
-    assert section["title"] == "Follow up next"
+    assert section["title"] == "Leads coming up"
     [table] = section["blocks"]
     [link] = section["controls"]
-    assert [column["label"] for column in table["columns"]] == ["Time", "Lead", "State"]
+    assert [column["label"] for column in table["columns"]] == ["Follow up", "Lead", "Status"]
     assert [(row["cells"][0]["text"], row["cells"][1]["text"]) for row in table["rows"]] == [
         ("23:00", "0"),
-        ("00:00", "1"),
+        ("Tomorrow", "1"),
         ("01:00", "2"),
         ("02:00", "3"),
         ("03:00", "4"),
     ]
     first, second, *_ = table["rows"]
-    assert (first["group"], second["group"]) == ("Today · Thu 31 Dec", "Tomorrow · Fri 1 Jan")
-    assert first["cells"][1]["description"] == "new · Calls 0"
-    assert first["cells"][2]["default"] == "new"
+    assert (first["group"], second["group"]) == ("Today · Thu 31 Dec", "Tomorrow · Fri 1 Jan 2027")
+    assert first["cells"][1]["description"] == "New · Calls 0"
+    assert first["cells"][2]["default"] == "New"
     assert (link["label"], link["page"], link["arguments"]) == (
-        "Calendar",
+        "Open calendar",
         "list:lead",
         {"view": "calendar"},
     )
@@ -195,7 +203,7 @@ async def test_a_path_gives_a_lead_each_visible_time_from_now(
     async with call_as(ana) as client:
         _, [section] = await read_overview(client, "desk_path")
 
-    assert section["title"] == "Call time next"
+    assert section["title"] == "Leads coming up"
     [table] = section["blocks"]
     assert [row["cells"][0]["text"] for row in table["rows"]] == ["15:00", "16:00", "17:00"]
     assert {row["cells"][1]["link"]["subject"]["subjectId"] for row in table["rows"]} == {str(lead)}
@@ -221,10 +229,10 @@ async def test_overview_skips_past_rows_and_keeps_calendars_in_navigation_order(
         await add_row(druks_db, records.Contact, {"name": "Bo", "called_at": NOW, "_lead_id": lead})
         _, [contacts, leads] = await read_overview(client, "desk_past")
 
-    assert section["title"] == "Follow up next"
-    assert [contacts["title"], leads["title"]] == ["Call time next", "Follow up next"]
+    assert section["title"] == "Leads coming up"
+    assert [contacts["title"], leads["title"]] == ["Contacts coming up", "Leads coming up"]
     [table] = contacts["blocks"]
-    assert [column["label"] for column in table["columns"]] == ["Time", "Contact"]
+    assert [column["label"] for column in table["columns"]] == ["Call time", "Contact"]
     assert [row["cells"][1]["text"] for row in table["rows"]] == ["Bo"]
 
 
@@ -263,7 +271,9 @@ async def test_a_hidden_lead_is_in_no_overview_table(
             await seed_question(druks_db, "desk_private.follow_up", row, ana)
         else:
             await seed_run(druks_db, kind="desk_private.follow_up", subject=row, state="failed")
-    visible = await add_row(druks_db, records.Lead, {"code": "visible", "follow_up_at": NOW})
+    visible = await add_row(
+        druks_db, records.Lead, {"code": "visible", "company": "visible", "follow_up_at": NOW}
+    )
     monkeypatch.setattr(
         records.Lead, "is_visible_to", hybrid_method(lambda row, account: row.id == visible)
     )
@@ -272,7 +282,7 @@ async def test_a_hidden_lead_is_in_no_overview_table(
         attention, [section] = await read_overview(client, "desk_private")
 
     assert [block["block"] for block in attention] == ["text"]
-    assert section["title"] == "Follow up next"
+    assert section["title"] == "Leads coming up"
     assert [row["cells"][1]["text"] for row in section["blocks"][0]["rows"]] == ["visible"]
 
 

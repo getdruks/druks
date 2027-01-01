@@ -39,7 +39,7 @@ function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
-      <Router hook={location.hook}><RunPage id="run-1" /></Router>
+      <Router hook={location.hook}><RunPage id="run-1" username="op@example.com" /></Router>
     </QueryClientProvider>,
   )
   return location
@@ -58,8 +58,19 @@ it('shows a run about no work item with why it failed', async () => {
   getRun.mockResolvedValue(failed)
   mount()
   expect(await screen.findByText('the disk is full')).toBeTruthy()
-  expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
-  expect(screen.getByText('Digest').nextElementSibling?.textContent).toBe('failed')
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+  expect(screen.getByText('Digest').nextElementSibling?.textContent).toBe('Failed')
+})
+
+it('names the person whose approval is needed', async () => {
+  getRun.mockResolvedValue({
+    ...failed,
+    run: { ...failed.run, state: 'parked', failure: null, gate: 'ask',
+      inputRequest: { presentation: 'external', approver: 'ana@example.com', approves: 'approval' } },
+  })
+  mount()
+  expect((await screen.findByText('Digest')).nextElementSibling?.textContent).toBe('Waiting for ana')
+  expect(screen.getByRole('button', { name: 'Stop the work' })).toBeTruthy()
 })
 
 it('names the item and the task of a failed task under its label', async () => {
@@ -100,7 +111,7 @@ it('shows each step of the run with its state and what it gave', async () => {
     ],
   })
   mount()
-  const steps = Array.from((await screen.findByRole('region', { name: 'Steps' })).querySelectorAll('ol > li'))
+  const steps = Array.from((await screen.findByRole('region', { name: 'Progress' })).querySelectorAll('ol > li'))
   expect(steps.map((one) => one.textContent)).toEqual([
     'Count words FinishedWords12', 'Check build FinishedTry 1: BuildQUEUE', 'Send digest Skipped', 'Close issue Not reached',
   ])
@@ -112,7 +123,7 @@ it('keeps the long texts of a list apart under the name of the value', async () 
     steps: [{ ...step, name: 'review', gave: { teams: ['design', 'security'], findings: ['# One\n\nAll good.', '# Two\n\nA bug.'] } }],
   })
   mount()
-  const steps = await screen.findByRole('region', { name: 'Steps' })
+  const steps = await screen.findByRole('region', { name: 'Progress' })
   expect(steps.querySelector('dd')?.textContent).toBe('design, security')
   const findings = steps.querySelector('details')!
   expect(findings.querySelector('summary')?.textContent).toBe('Findings')
@@ -124,7 +135,7 @@ it('shows why the run failed one time, at the step that failed', async () => {
     ...failed, steps: [{ ...step, name: 'send_digest', state: 'failed', error: 'the disk is full' }],
   })
   mount()
-  const steps = await screen.findByRole('region', { name: 'Steps' })
+  const steps = await screen.findByRole('region', { name: 'Progress' })
   expect(steps.textContent).toContain('the disk is full')
   expect(screen.getAllByText('the disk is full')).toHaveLength(1)
 })
@@ -149,7 +160,7 @@ it('opens the new run after a retry', async () => {
   getRun.mockResolvedValue(failed)
   vi.mocked(api.retryRun).mockResolvedValue({ run: 'run-2', message: '**Digest** started again.' })
   const location = mount()
-  fireEvent.click(await screen.findByRole('button', { name: /retry/i }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
   await waitFor(() => expect(location.history.at(-1)).toBe('/runs/run-2'))
 })
 
@@ -164,5 +175,5 @@ it('reads the run again from Try again after a failed read', async () => {
 it('says so when the run does not exist', async () => {
   getRun.mockRejectedValue(new ApiError('run not found', 404, null))
   mount()
-  expect((await screen.findByRole('alert')).textContent).toContain('does not exist')
+  expect((await screen.findByRole('alert')).textContent).toContain('This work is not here')
 })

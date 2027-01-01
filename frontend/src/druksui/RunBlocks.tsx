@@ -1,8 +1,10 @@
 import { File } from 'lucide-react'
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 
 import type { ActivityLine, FileSummary, ProgressStep, StatusValue, TimelineItem } from '../api/types'
 import { Markdown } from '../components/Markdown'
+import { pageTime } from '../lib/format'
+import { PagesContext } from './pages'
 import { useFormatters } from '../lib/preferences'
 import { LinkControl } from './LinkControl'
 import './SubjectActivity.css'
@@ -20,7 +22,8 @@ export function Status({ status }: {
 
 /** What happened to a subject, newest first, as Druks ordered it. */
 export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
-  const { dayAndTime } = useFormatters()
+  const { dayAndTime, timezone } = useFormatters()
+  const { manifest } = useContext(PagesContext)
   // A stored block has no lines. Druks reads them only for a page.
   if (!lines) return null
   if (!lines.length) return <p className="dui-activity dui-text dim">Nothing happened yet.</p>
@@ -32,7 +35,7 @@ export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
           {line.workflow ? <Markdown source={line.text} /> : line.text}
           {line.note && <blockquote>{line.note}</blockquote>}
           <div className="dui-activity-detail">
-            <time dateTime={line.when}>{dayAndTime(line.when)}</time>
+            <time dateTime={line.when}>{manifest ? pageTime(line.when, timezone) : dayAndTime(line.when)}</time>
             {line.workflow && ` · ${line.workflow}`}
             {line.row && <> · <LinkControl link={line.row} /></>}
           </div>
@@ -44,7 +47,8 @@ export function SubjectActivity({ lines }: { lines?: ActivityLine[] }) {
 
 /** The items, oldest first, as Druks ordered them. */
 export function Timeline({ title, items }: { title: string; items: TimelineItem[] }) {
-  const { absTime, dayAndTime } = useFormatters()
+  const { absTime, dayAndTime, timezone } = useFormatters()
+  const { manifest } = useContext(PagesContext)
   if (!items.length) return null
   return (
     <div className="dui-timeline">
@@ -53,7 +57,7 @@ export function Timeline({ title, items }: { title: string; items: TimelineItem[
         {items.map((item, index) => (
           <li key={index} className="dui-timeline-item">
             <time className="dui-timeline-at dim" dateTime={item.when} title={absTime(item.when)}>
-              {dayAndTime(item.when)}
+              {manifest ? pageTime(item.when, timezone) : dayAndTime(item.when)}
             </time>
             <span className="dui-timeline-title">
               {item.link ? <LinkControl link={item.link} label={item.title} /> : item.title}
@@ -194,12 +198,12 @@ export function FileLink({ file }: { file: FileSummary }) {
 
 // eslint-disable-next-line react-refresh/only-export-components -- Uploads and file lists show the same units.
 export function fileSize(bytes: number): string {
-  const units = ['B', 'kB', 'MB', 'GB']
+  const units = ['B', 'KB', 'MB']
   let size = bytes
   let unit = 0
   while (size >= 1024 && unit < units.length - 1) {
     size /= 1024
     unit += 1
   }
-  return `${unit === 0 ? size : size.toFixed(1)} ${units[unit]}`
+  return `${Math.round(size)} ${units[unit]}`
 }

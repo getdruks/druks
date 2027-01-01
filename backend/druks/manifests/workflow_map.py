@@ -167,7 +167,7 @@ def list_file_parts(
                 part["outputs"] = manifest.list_typed_outputs(step_files, workflow_files)
             case "App":
                 workflows = {f"{manifest.name}.{one.name}": one for one in manifest.workflows}
-                part["title"] = manifest.name.replace("_", " ").title()
+                part["title"] = spec.make_label(manifest.name, app=True)
                 part["records"] = {
                     record.name: [field.name for field in record.fields]
                     for record in manifest.records
@@ -184,7 +184,7 @@ def list_file_parts(
                     parts[f"Agent:{kind}:{source}"] = {
                         "kind": "Agent",
                         "name": source,
-                        "title": f"From {source}",
+                        "title": f"From {workflow.agent_source_label}",
                         "description": None,
                         "uses": set(),
                     }
@@ -261,7 +261,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
             parts[f"Agent:{agent.slug}"] = {
                 "kind": "Agent",
                 "name": agent.slug,
-                "title": agent.name,
+                "title": spec.without_group(agent.name),
                 "description": agent.description or None,
                 "agent_id": agent.id,
                 "uses": set(),

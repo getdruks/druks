@@ -69,7 +69,7 @@ describe('MapPage', () => {
       },
     })
 
-    expect(await screen.findByText('Every day at 09:00, or from Start')).toBeTruthy()
+    expect(await screen.findByText('Every day at 09:00 (UTC), or from Start')).toBeTruthy()
   })
 
   it('shows each user of a picked step, also through another workflow, until Escape', async () => {

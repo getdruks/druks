@@ -352,7 +352,7 @@ records:
                 )
         page = (await client.get("/api/call_totals/pages")).json()
 
-    assert [entry["value"]["text"] for entry in empty["blocks"][0]["metrics"]] == ["", "", ""]
+    assert [entry["value"]["text"] for entry in empty["blocks"][0]["metrics"]] == ["None yet"] * 3
     assert [entry["value"]["number"] for entry in page["blocks"][0]["metrics"]] == [17, 16, 8.5]
 
 
@@ -381,7 +381,7 @@ records:
         page = (await client.get("/api/call_lines/pages")).json()
 
     [number] = empty["blocks"][0]["metrics"]
-    assert (number["value"]["text"], number["description"]) == ("", "")
+    assert (number["value"]["text"], number["description"]) == ("None yet", "")
     [number] = page["blocks"][0]["metrics"]
     assert number["description"] == "1.7 times the longest call"
 
@@ -434,7 +434,7 @@ async def test_the_metrics_of_a_row_are_first_and_details_does_not_repeat_the_nu
     assert metrics["block"] == "metrics"
     [section] = page["blocks"]
     stage, minutes = metrics["metrics"]
-    assert (stage["label"], stage["value"]["text"]) == ("Progress", "new")
+    assert (stage["label"], stage["value"]["text"]) == ("Progress", "New")
     assert (minutes["label"], minutes["value"]["number"], minutes["description"]) == (
         "Call time",
         12,

@@ -4,7 +4,8 @@ import { subjectApi } from '../api/client'
 import type { RunSummary } from '../api/types'
 import { AppPagesProvider } from '../druksui/AppPage'
 import { GateControls } from '../druksui/GateControls'
-import { httpUrl, relTimeFromIso, taskWords } from '../lib/format'
+import { useFormatters } from '../lib/preferences'
+import { httpUrl, pageTime, relTimeFromIso, taskWords } from '../lib/format'
 import { isActiveRun } from '../lib/states'
 import { CancelRun, RetryRun } from './RunControls'
 import { RunTranscript } from './RunTranscript'
@@ -18,6 +19,7 @@ export function RunBlock({
   expected,
   failureBelow,
   callBelow,
+  pageStatus,
   onRetried,
 }: {
   run: RunSummary
@@ -28,8 +30,10 @@ export function RunBlock({
   failureBelow?: boolean
   /** The page shows the last agent call below the block, at the step that made it. */
   callBelow?: boolean
+  pageStatus?: string
   onRetried?: (runId: string) => void
 }) {
+  const { timezone } = useFormatters()
   const ask = run.state === 'parked' ? run.inputRequest : null
   const call = run.agentCalls.at(-1)
   const task = taskWords(run)
@@ -46,18 +50,18 @@ export function RunBlock({
       className="subject-run mono"
       ref={block}
       tabIndex={-1}
-      aria-label={`${run.label} run ${run.id}`}
+      aria-label={pageStatus ? run.label : `${run.label} run ${run.id}`}
     >
       <div className="subject-run-head">
         <StatusGlyph state={run.state} />
         <span>{run.label}</span>
-        <span className="dim">{run.state}</span>
-        <span className="dim">{relTimeFromIso(run.updatedAt)}</span>
+        <span className="dim">{pageStatus || run.state}</span>
+        <span className="dim">{pageStatus ? pageTime(run.updatedAt, timezone) : relTimeFromIso(run.updatedAt)}</span>
         {run.agentCalls.map(agentCall => agentCall.status === 'running' && (
           <WatchBrowser key={agentCall.id} agentCallId={agentCall.id} />
         ))}
-        {isActiveRun(run) && <CancelRun runId={run.id} />}
-        {run.state === 'failed' && newest && <RetryRun runId={run.id} onRetried={onRetried} />}
+        {isActiveRun(run) && <CancelRun onPage={Boolean(pageStatus)} runId={run.id} />}
+        {run.state === 'failed' && newest && <RetryRun onPage={Boolean(pageStatus)} runId={run.id} onRetried={onRetried} />}
       </div>
       {task && <p className="run-task" title={task}>{task}</p>}
       {ask?.presentation !== 'external' && (expected || ask?.presentation === 'in_app') && (
@@ -68,15 +72,15 @@ export function RunBlock({
       {ask?.presentation === 'external' && (
         <div className="ins-needs">
           <div className="ins-needs-k">
-            <span>◆</span> needs you
+            <span>◆</span> {pageStatus ? 'Question' : 'needs you'}
           </div>
           <div className="ins-needs-body">
-            {ask.label ?? 'This run needs your input.'}
+            {ask.label ?? (pageStatus ? 'Open the question to see what it asks.' : 'This run needs your input.')}
             {httpUrl(ask.url) && (
               <>
                 {' '}
                 <a className="ins-link" href={httpUrl(ask.url)} target="_blank" rel="noreferrer">
-                  Open request ↗
+                  {pageStatus ? 'Open' : 'Open request ↗'}
                 </a>
               </>
             )}
@@ -86,7 +90,7 @@ export function RunBlock({
       {run.state === 'failed' && run.failure && !failureBelow && (
         <div className="ins-fail">
           <div className="ins-fail-k">
-            <span>✕</span> failed
+            <span>✕</span> {pageStatus ? 'It did not finish' : 'failed'}
           </div>
           <div className="ins-fail-body">{run.failure}</div>
         </div>

@@ -591,8 +591,8 @@ class Run(Base):
         *,
         workflows: Sequence[str],
         account: Account | None,
-    ) -> dict[tuple[str, str, str], "Run"]:
-        """The status run of each subject among ``workflows``, keyed by its
+    ) -> dict[tuple[str, str, str], tuple["Run", bool]]:
+        """Each status run and whether it needs this reader, keyed by
         ``(subject_app, subject_type, subject_id)``. Agent calls come with it. The status
         read needs the latest agent of every running row.
 
@@ -604,14 +604,47 @@ class Run(Base):
             status_runs.c.subject_id,
         )
         statement = (
-            select(*identity, cls)
+            select(*identity, cls, status_runs.c.needs_answer)
             .join_from(cls, status_runs, status_runs.c.run_id == cls.id)
             .options(selectinload(cls.agent_calls))
         )
         rows = await session.execute(statement)
         return {
-            (subject_app, subject_type, subject_id): run
-            for subject_app, subject_type, subject_id, run in rows
+            (subject_app, subject_type, subject_id): (run, needs_answer)
+            for subject_app, subject_type, subject_id, run, needs_answer in rows
+        }
+
+    @staticmethod
+    async def approval_answers(session: AsyncSession, runs: Iterable["Run"]) -> dict[str, bool]:
+        """Last recorded approval decision on each finished run, if it has one."""
+        ids = [run.id for run in runs if run.state == RunState.FINISHED and run.answer_parked_at]
+        if not ids:
+            return {}
+        # The events have an index on the subject and none on the run.
+        subjects = await session.execute(
+            select(Run.subject_app, Run.subject_type, Run.subject_id)
+            .where(Run.id.in_(ids))
+            .distinct()
+        )
+        run_id = Event.payload["run"].astext
+        result = Event.payload["result"]
+        statement = (
+            select(run_id, result["action"].astext, result["changed_fields"])
+            .where(
+                sqlalchemy.tuple_(Event.subject_app, Event.subject_type, Event.subject_id).in_(
+                    subjects.tuples().all()
+                ),
+                Event.type == WorkflowEvent.RUNNING,
+                run_id.in_(ids),
+                Event.payload.has_key("approves"),
+            )
+            .distinct(run_id)
+            .order_by(run_id, Event.id.desc())
+        )
+        return {
+            key: action == "continue"
+            for key, action, changes in await session.execute(statement)
+            if action in ("continue", "stop") and not changes
         }
 
     @classmethod

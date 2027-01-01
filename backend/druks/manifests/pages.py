@@ -1,9 +1,10 @@
 """The pages that Druks makes for an App file."""
 
 import dataclasses
+import re
 import sys
 from calendar import monthrange
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 from types import ModuleType
@@ -46,7 +47,7 @@ from druks.ui.page import PageFunction, PageRoute
 
 from . import actions, constants, python_types, schemas, spec
 from .datastructures import BodyEntry
-from .models import get_rendered_text
+from .models import get_rendered_text, get_time_text
 
 
 async def get_overview_page(app: type[App]) -> ui.Page:
@@ -57,11 +58,11 @@ async def get_overview_page(app: type[App]) -> ui.Page:
     numbers of the app stand above it all."""
     manifest = app.manifest
     account = await Account.get_current(db_session())
-    questions, failures = await get_overview_rows(app, account)
+    questions, failures, has_stops = await get_overview_rows(app, account)
     blocks = []
     for title, detail, rows in (
         (ui_constants.NEEDS_YOU, "Question", questions),
-        (ui_constants.FAILED, "State", failures),
+        ("Failed or stopped" if has_stops else ui_constants.FAILED, "Status", failures),
     ):
         if rows:
             blocks.append(
@@ -76,7 +77,7 @@ async def get_overview_page(app: type[App]) -> ui.Page:
                     rows=rows,
                 )
             )
-    sections = [ui.Section(name="attention", blocks=blocks or [ui.Text("Nothing waits for you.")])]
+    sections = [ui.Section(name="attention", blocks=blocks or [ui.Text("Nothing needs you.")])]
     sections.extend(await list_calendar_sections(app, account))
 
     controls = []
@@ -87,13 +88,27 @@ async def get_overview_page(app: type[App]) -> ui.Page:
         form_starts = list_form_starts(workflows, records)
         controls = await list_start_actions(module, form_starts, records, services)
         if len(controls) > 2:
-            controls = [ui.Menu("Start", controls)]
+            controls = [ui.Menu("Start a task", controls)]
 
         # Activity lists only the work on a row, so these runs show here.
         kinds = [f"{app.name}.{workflow.name}" for workflow in workflows]
         rows = []
-        for run in await Run.list_recent(db_session(), kinds, account, constants.RECENT_RUNS):
+        recent = await Run.list_recent(db_session(), kinds, account, constants.RECENT_RUNS)
+        approvals = await Run.approval_answers(db_session(), recent)
+        for run in recent:
             word, tone = constants.RECENT_STATES[run.state]
+            if run.state == RunState.PARKED and run.input_request:
+                approver = run.input_request.get("approver") or run.account.username
+                word = get_status_word(
+                    run.input_gate,
+                    run.state,
+                    is_approval=bool(run.input_request.get("approves")),
+                    waiting_for=approver if account and approver != account.username else None,
+                )
+            if run.id in approvals:
+                word = get_status_word(None, run.state, approved=approvals[run.id])
+                if not approvals[run.id]:
+                    tone = "neutral"
             link = ui.Link(url=f"/runs/{run.id}")
             rows.append(
                 ui.TableRow(
@@ -108,23 +123,29 @@ async def get_overview_page(app: type[App]) -> ui.Page:
         if rows:
             columns = [
                 ui.TableColumn(""),
-                ui.TableColumn("State"),
+                ui.TableColumn("Status"),
                 ui.TableColumn("Started"),
                 ui.TableColumn("", align="end"),
             ]
             table = ui.Table(columns=columns, rows=rows)
-            sections.append(ui.Section(name="recent", title="Recent", blocks=[table]))
+            sections.append(ui.Section(name="recent", title="Recent activity", blocks=[table]))
 
         for workflow in workflows:
             if holds_rows_in_a_row(actions.list_start_entries(workflow, records)):
                 label = workflow.get_label()
-                sections.append(ui.Text(f"Start {label} from Chat: a form cannot hold its inputs."))
+                sections.append(
+                    ui.Text(f"“{label}” is started from Chat: a form cannot hold its inputs.")
+                )
         start_entries = [entry for _, entries in form_starts for entry in entries]
         sections.extend(list_sign_in_links(app, start_entries, services))
     if metrics := await get_app_metrics(app, account):
         sections.insert(0, metrics)
-    return schemas.RefreshedPage(
-        "Overview", description=app.description, controls=controls, blocks=sections
+    return schemas.ListPage(
+        app.title,
+        description=app.description,
+        controls=controls,
+        blocks=sections,
+        is_refreshed_with_dock=True,
     )
 
 
@@ -161,8 +182,15 @@ async def get_metrics(
     for entry in holder.metrics:
         field = fields[entry.field]
         description = await get_rendered_text(entry.description, **context)
+        cell = cells[field.name]
+        if not cell.to_text():
+            cell = ui.TextValue("None yet")
         metrics.append(
-            ui.Metric(entry.label or field.get_label(), cells[field.name], description=description)
+            ui.Metric(
+                entry.label or field.get_label(holder.name),
+                cell,
+                description=description,
+            )
         )
     return ui.Metrics(metrics)
 
@@ -245,7 +273,7 @@ def has_row_page(
 
 async def list_rows_needing_attention(
     app: type[App], account: Account | None
-) -> list[tuple[models.StoredSubject, bool, datetime, str, str]]:
+) -> list[tuple[models.StoredSubject, bool, datetime, str, str, str]]:
     """The rows that need the caller, longest wait first, and the rows that failed. Each
     has whether it needs the caller, since when, and the id and the kind of its run.
     Only the work that gives a row its status counts. Skip a row whose
@@ -261,6 +289,7 @@ async def list_rows_needing_attention(
         since,
         work.c.run_id,
         work.c.kind,
+        work.c.state,
     ).order_by(since, work.c.run_id)
     runs = (await db_session().execute(statement)).all()
     identities = [(app.name, subject_type, subject_id) for subject_type, subject_id, *_ in runs]
@@ -274,7 +303,7 @@ async def list_rows_needing_attention(
 
 async def get_overview_rows(
     app: type[App], account: Account | None
-) -> tuple[list[ui.TableRow], list[ui.TableRow]]:
+) -> tuple[list[ui.TableRow], list[ui.TableRow], bool]:
     """The "Needs you" table lists questions for the caller, longest wait first.
     Review opens the row. Each question without a row page links to its run.
     A question with no row has the label of its workflow as its title, so its
@@ -293,13 +322,15 @@ async def get_overview_rows(
     for model, rows in rows_by_model.items():
         cells[model] = await get_list_title_cells(app, model, rows, account)
 
-    for row, needs_answer, since, run_id, kind in attention:
+    has_stops = False
+    for row, needs_answer, since, run_id, kind, state in attention:
         link = ui.Link(subject=row)
         cell = cells[type(row)][row.id]
         if needs_answer:
             label = app.workflows.get(kind).get_label()
             questions.append((since, run_id, cell, label, link))
         else:
+            has_stops |= state in (RunState.CANCELLED, RunState.ORPHANED)
             failures.append(
                 ui.TableRow(
                     [
@@ -335,7 +366,7 @@ async def get_overview_rows(
         if key:
             questions.append((moment, run_id, ui.TextValue(key), label, link))
         else:
-            questions.append((moment, run_id, ui.TextValue(label), "", link))
+            questions.append((moment, run_id, ui.TextValue(label), ui_constants.NEEDS_YOU, link))
 
     question_rows = [
         ui.TableRow(
@@ -348,7 +379,7 @@ async def get_overview_rows(
         )
         for moment, _, title, question, link in sorted(questions)
     ]
-    return question_rows, failures
+    return question_rows, failures, has_stops
 
 
 async def list_calendar_sections(app: type[App], account: Account | None) -> list[ui.Section]:
@@ -379,10 +410,10 @@ async def list_calendar_sections(app: type[App], account: Account | None) -> lis
         field = record.fields_by_name[first]
         if dot:
             field = model.records[field.type].fields_by_name[last]
-        labels = {"time": "Time", "title": record.get_label()}
+        labels = {"time": field.get_label(record.name), "title": record.get_label()}
         has_state = record.name in manifest.subjects
         if has_state:
-            labels["status"] = "State"
+            labels["status"] = "Status"
         table_rows = []
         for row, moment in entries:
             day = moment.astimezone(now.tzinfo).date()
@@ -394,8 +425,8 @@ async def list_calendar_sections(app: type[App], account: Account | None) -> lis
         sections.append(
             ui.Section(
                 name=f"next_{models.snake_name(record.name)}",
-                title=f"{field.get_label()} next",
-                controls=[ui.Link("Calendar", page=link.page, arguments={"view": "calendar"})],
+                title=f"{record.get_list_label()} coming up",
+                controls=[ui.Link("Open calendar", page=link.page, arguments={"view": "calendar"})],
                 blocks=[ui.Table(columns=list_table_columns(labels, "title"), rows=table_rows)],
             )
         )
@@ -524,7 +555,7 @@ async def get_list_page(
         description = view.description or ""
         shown = spec.RecordView(table=view.table)
         if group_field := record.fields_by_name.get(view.table.group):
-            heading = f"By {group_field.get_label().lower()}"
+            heading = f"By {spec.in_sentence(group_field.get_label(record.name))}"
     else:
         title = record.get_list_label()
         description = record.description or ""
@@ -542,7 +573,7 @@ async def get_list_page(
             ]
             controls.append(
                 ui.Action(
-                    label=f"Add {record.get_label().lower()}",
+                    label=record.action_label("Add"),
                     operation=actions.get_record_operation("add", record),
                     fields=fields,
                     tone="primary",
@@ -550,17 +581,21 @@ async def get_list_page(
                 )
             )
     section, is_refreshed_with_dock = await get_list_section(
-        app, model, shown, account, month=month, heading=heading
+        app, model, shown, account, month=month, heading=heading, can_add=bool(controls)
     )
     blocks = [section]
     if metrics := await get_app_metrics(app, account):
         blocks.insert(0, metrics)
     # The table follows its rows, and the numbers of the app count other rows too.
-    if is_refreshed_with_dock or metrics:
-        page = schemas.RefreshedPage
-    else:
-        page = ui.Page
-    return page(title, description=description, controls=controls, filters=filters, blocks=blocks)
+    return schemas.ListPage(
+        title,
+        description=description,
+        controls=controls,
+        filters=filters,
+        blocks=blocks,
+        list_plural=record.get_plural() if shown.table else "",
+        is_refreshed_with_dock=bool(is_refreshed_with_dock or metrics),
+    )
 
 
 def get_view_switch(record: spec.Record, shown: spec.RecordView) -> ui.RadioField | None:
@@ -587,6 +622,7 @@ async def get_list_section(
     *,
     month: date | None,
     heading: str = "",
+    can_add: bool = False,
     owner: models.StoredSubject | None = None,
 ) -> tuple[ui.Section, bool]:
     """The rows of ``model`` in ``view`` under ``heading``, and whether the shell reads
@@ -601,13 +637,18 @@ async def get_list_section(
         follows = model
     # The stream of the rows tells the shell only that a table changed.
     is_refreshed_with_dock = True
+    empty = None
     if view.calendar:
         month = month or datetime.now(ZoneInfo(Account.get_local_timezone(account))).date()
         block = await get_calendar(app, model, view.calendar, month, account, owner)
     elif view.chart:
         block = await get_chart(model, view.chart, account, owner)
+        if not block.categories:
+            block = empty = get_empty_state(model, owner)
     elif view.timeline:
         block = await get_timeline(app, model, view.timeline, account, owner)
+        if not block.items:
+            block = empty = get_empty_state(model, owner)
     else:
         work = get_runs_needing_attention(app, [name], account)
         statement = model.select_list_rows(account, work, view.table, owner)
@@ -625,7 +666,51 @@ async def get_list_section(
             is_refreshed_with_dock = True
             rows = rows[: models.BOARD_LIMIT]
         block = await get_table(app, model, rows, view.table, account, owner)
+        empty = block.empty
 
+    if empty and not owner:
+        place = "here"
+        if view.chart or view.timeline:
+            place = "on the chart" if view.chart else "on the timeline"
+        parent = next(
+            (other for other in model.records.values() if other.find_list_of(record)), None
+        )
+        creator = None
+        if parent:
+            field = parent.find_list_of(record)
+            creator = next(
+                (
+                    workflow
+                    for workflow in manifest.workflows
+                    if workflow.record == parent.name
+                    and any(
+                        output.name == field.name
+                        for step in workflow.steps
+                        for output in step.outputs
+                    )
+                ),
+                None,
+            )
+        if can_add:
+            empty.description = f"Add the first {record.get_singular()} to see it {place}."
+        elif creator:
+            empty.description = (
+                f"{record.get_list_label()} appear {place} when “{creator.get_label()}” is done."
+            )
+        elif parent:
+            empty.description = (
+                f"{record.get_list_label()} are added from the page of their "
+                f"{parent.get_singular()}."
+            )
+        else:
+            empty.description = "You cannot add one on this page."
+        if view.table:
+            for other in record.views:
+                if timed := other.calendar or other.timeline:
+                    field = record.fields_by_name[timed.time.partition(".")[0]]
+                    kind = "calendar" if other.calendar else "timeline"
+                    label = field.get_label(record.name)
+                    empty.description += f" Once “{label}” is set, it also shows on the {kind}."
     blocks = [block]
     if owner:
         name = f"list_{owner.record.find_list_of(record).name}"
@@ -682,13 +767,16 @@ async def get_add_blocks(
     if holds_rows_in_a_row(entries):
         return []
     services = registry.service_registry.list_sign_in_services()
-    title = f"Add {record.get_label().lower()}"
+    title = f"Add {record.get_singular()}"
     fields = [await get_form_field(module, entry, records, services) for entry in entries]
     operation = actions.get_record_operation("add", record)
 
     if is_add_page:
         action = ui.Action(
-            label=title, operation=operation, tone="primary", link=get_list_link(app, record)
+            label=record.action_label("Add"),
+            operation=operation,
+            tone="primary",
+            link=get_list_link(app, record),
         )
         form = ui.Form(layout="inplace", fields=fields, action=action)
     else:
@@ -705,7 +793,7 @@ def list_sign_in_links(app: type[App], entries: list[BodyEntry], services: dict)
         if entry.declaration.type in services
     }
     return [
-        ui.Link(f"Connect a {service.title} sign-in", url=getattr(app, service.slug).connect_url)
+        ui.Link(f"Connect {service.title}", url=getattr(app, service.slug).connect_url)
         for service in signs_in.values()
     ]
 
@@ -715,7 +803,7 @@ async def get_form_field(
 ) -> ui.Field:
     """The field of a form for ``entry``, a value of the body of an add, an edit or a
     start, which starts with the ``default`` of the entry. A link to a row is a select.
-    It shows the title of each row, or its key if the title is absent or empty, and
+    It shows each title, with the key when two titles are the same, and
     ``link`` opens the page of the row that it starts with.
     A user is a select of the usernames of
     ``actions.list_users``, a sign-in is a select of the sign-ins of the
@@ -731,6 +819,26 @@ async def get_form_field(
         "help_text": entry.help or "",
         "is_required": entry.is_required,
     }
+    help_lines = [entry.help or ""]
+    low, high = declaration.minimum, declaration.maximum
+    # ast-grep-ignore: rule-2 -- Either end of a range can be zero.
+    if low is not None and high is not None:
+        help_lines.append(f"From {low:g} to {high:g}.")
+    elif low:
+        help_lines.append(f"At least {low:g}.")
+    # ast-grep-ignore: rule-2 -- A maximum of zero rules out positive numbers.
+    elif high is not None:
+        help_lines.append(f"At most {high:g}.")
+    if declaration.max_length:
+        help_lines.append(f"Up to {declaration.max_length:,} characters.")
+    # ast-grep-ignore: rule-2 -- A limit of zero allows only an empty list.
+    if declaration.max_items is not None:
+        help_lines.append(f"At most {declaration.max_items}.")
+    shared["help_text"] = " ".join(
+        text
+        for index, text in enumerate(help_lines)
+        if text and (not index or not all(n in help_lines[0] for n in re.findall(r"[-\d,]+", text)))
+    )
     if declaration.fields:
         return await get_rows_field(module, entry, records, services, shared)
     if declaration.type in services:
@@ -738,6 +846,13 @@ async def get_form_field(
     if service := registry.service_registry.list_granted_account_services().get(declaration.type):
         accounts = await service.list_granted_accounts()
         options = [ui.Option(name, value=account_id) for account_id, name in accounts.items()]
+        options.sort(key=lambda option: option.label.casefold())
+        totals = Counter(option.label for option in options)
+        seen = Counter()
+        for option in options:
+            if totals[option.label] > 1:
+                seen[option.label] += 1
+                option.label += f" · {seen[option.label]}"
         if not options:
             shared["help_text"] = f"Install {service.title} in Settings → Connections."
         if declaration.many:
@@ -747,7 +862,8 @@ async def get_form_field(
         agents = await Agent.list_public(db_session())
         if declaration.choices:
             agents = [agent for agent in agents if agent.slug in declaration.choices]
-        options = [ui.Option(agent.name, value=agent.slug) for agent in agents]
+        options = [ui.Option(spec.without_group(agent.name), value=agent.slug) for agent in agents]
+        options.sort(key=lambda option: option.label.casefold())
         if declaration.many:
             return ui.MultiSelectField(**shared, options=options, value=default or [])
         return ui.SelectField(**shared, options=options, value=default or "")
@@ -758,15 +874,23 @@ async def get_form_field(
             app = registry.get_app_by_module(module.__name__)
         users = await actions.list_users(db_session(), app)
         options = [ui.Option(user.username, value=user.username) for user in users]
+        options.sort(key=lambda option: option.label.casefold())
         return ui.SelectField(**shared, options=options, value=default or "")
     if declaration.type == "file":
         return ui.UploadField(**shared, value=default)
-    if declaration.many:
-        values = "\n".join(str(each) for each in default or [])
-        return ui.TextAreaField(**shared, is_list=True, value=values)
     if declaration.choices:
-        options = [ui.Option(choice, value=choice) for choice in declaration.choices]
+        options = [
+            ui.Option(spec.choice_label(choice), value=choice) for choice in declaration.choices
+        ]
+        if declaration.many:
+            return ui.MultiSelectField(**shared, options=options, value=default or [])
         return ui.SelectField(**shared, options=options, value=default or "")
+    if declaration.many:
+        if "line" not in shared["help_text"].lower():
+            shared["help_text"] = (shared["help_text"] + " One on each line.").strip()
+        # ast-grep-ignore: rule-2 -- Zero, False and empty text each occupy a line.
+        values = "\n".join(str(each) for each in default or [] if each is not None)
+        return ui.TextAreaField(**shared, is_list=True, value=values)
     if declaration.type in records:
         # The check refuses a link to a row that holds a sign-in, so each row is for all.
         linked = getattr(module, declaration.type).__table__
@@ -777,11 +901,18 @@ async def get_form_field(
         rows = await db_session().execute(
             select(linked.c[key], title_column).order_by(linked.c[key])
         )
-        links = {default: link}
-        options = [
-            ui.Option(title or str(key), value=str(key), link=links.get(str(key)))
-            for key, title in rows
-        ]
+        record = records[declaration.type]
+        options = []
+        for key, title in rows:
+            text = title or (record.missing_title() if record.title_field else str(key))
+            options.append(
+                ui.Option(text, value=str(key), link=link if str(key) == default else None)
+            )
+        totals = Counter(option.label for option in options)
+        for option in options:
+            if totals[option.label] > 1:
+                option.label += f" · {option.value}"
+        options.sort(key=lambda option: option.label.casefold())
         return ui.SelectField(**shared, options=options, value=default or "")
     match declaration.type:
         case "markdown":
@@ -867,10 +998,11 @@ async def get_sign_in_field(service, shared: dict, value: str) -> ui.SelectField
         for connection in connections
         if connection.login
     ]
+    options.sort(key=lambda option: option.label.casefold())
     if not options:
         shared = {
             **shared,
-            "help_text": f"You have no sign-in to {service.title} yet. Connect one on this page.",
+            "help_text": f"{service.title} is not connected.",
         }
     return ui.SelectField(**shared, options=options, value=value)
 
@@ -884,7 +1016,7 @@ def list_columns(record: spec.Record, subjects: set) -> list[str]:
     ``status: true`` has none either, because ``status`` shows it, and the field with
     ``image: true`` has none, because the picture before the title shows it. A hidden field
     has one only when ``columns`` names it. A record with no key or title field starts with
-    ``key``, a name that no field takes. The row shows itself by its record and its id, and
+    ``key``, a name that no field takes. The row uses its fallback title, and
     that cell links the row to its page. A record outside ``subjects`` has no runs, so it
     has no ``status``."""
     key = record.key_field
@@ -954,8 +1086,8 @@ async def get_table(
     record = model.record
     fields = record.fields_by_name
     columns = list_columns(record, app.manifest.subjects)
-    titles = {"status": "State", "key": record.get_label()}
-    titles.update({name: field.get_label() for name, field in fields.items()})
+    titles = {"status": "Status", "key": record.get_label()}
+    titles.update({name: field.get_label(record.name) for name, field in fields.items()})
     descriptions = {}
     paths = {}
     for entry in record.columns:
@@ -963,7 +1095,8 @@ async def get_table(
         if dot:
             listed = model.records[fields[name].type]
             paths[entry.field] = listed.fields_by_name[last]
-            titles[entry.field] = paths[entry.field].get_label()
+            label = paths[entry.field].get_label(listed.name)
+            titles[entry.field] = f"{listed.get_label()} {spec.in_sentence(label)}"
         if entry.label:
             titles[entry.field] = entry.label
         if entry.description and entry.field in columns:
@@ -976,7 +1109,7 @@ async def get_table(
     statuses = await get_statuses_for_rows(app, model, rows, account)
     values = await model.get_row_values(db_session(), rows, account, counted)
     lines = await get_title_lines(app, model, rows, statuses, values, account)
-    title_cells = await get_title_cells(model, rows, statuses, lines)
+    title_cells = await get_title_cells(model, rows, statuses, lines, account)
     title = ""
     details = {}
     if owner:
@@ -1001,6 +1134,17 @@ async def get_table(
         for name, field in paths.items()
         if field.type in granted_account_services
     }
+    decimals = {
+        name
+        for name in descriptions
+        if name in fields
+        and fields[name].type == "number"
+        and not fields[name].many
+        and any(
+            row_values.get(name) and not float(row_values[name]).is_integer()
+            for row_values in values.values()
+        )
+    }
     table_rows = []
     for row in rows:
         group = ""
@@ -1011,23 +1155,25 @@ async def get_table(
             group = get_day_group(day, today)
         cells = get_cells(row, names, lookups, values[row.id], zone, day)
         if table.group == "status":
-            group = words[row.id] or "No value for State"
+            group = words[row.id] or f"Other {record.get_plural()}"
         elif group_field and group_field.type in model.records:
             # A linked row that the caller does not see gives an empty cell, and only a
             # row with a page gives a link.
             cell = cells[group_field.name]
             group = cell if cell.link else cell.text
         elif group_value and group_field.choices:
-            group = group_value
+            group = spec.choice_label(group_value)
         if group_field and not group:
-            group = f"No value for {group_field.get_label()}"
+            group = f"No {spec.in_sentence(group_field.get_label(record.name))}"
 
         for name, field in paths.items():
             held = lookups[name].get(row.id, [])
             if name in path_accounts:
                 texts = [get_account_names(path_accounts[name], field, value) for value in held]
             else:
-                texts = [get_cell_text(get_value_cell(field, value, zone, day)) for value in held]
+                texts = [
+                    get_cell_text(get_value_cell(field, value, zone, day), zone) for value in held
+                ]
             if len(texts) > 1:
                 text = f"{', '.join(texts[:-1])} and {texts[-1]}"
             else:
@@ -1036,14 +1182,18 @@ async def get_table(
         for name in names:
             if name not in descriptions:
                 continue
-            description = await get_rendered_text(descriptions[name], record=values[row.id])
+            description = await get_description(descriptions[name], record, values[row.id], account)
             if description:
                 # Only a text has a line under it.
                 cell = cells[name]
                 link = None
                 if type(cell) is ui.TextValue:
                     link = cell.link
-                cells[name] = ui.TextValue(get_cell_text(cell), description=description, link=link)
+                cells[name] = ui.TextValue(
+                    get_cell_text(cell, zone, decimals=name in decimals),
+                    description=description,
+                    link=link,
+                )
         cells[naming_column] = title_cells[row.id]
         key = ""
         if owner:
@@ -1089,7 +1239,7 @@ async def get_row_details(
     details = {}
     for row in rows:
         cells = get_cells(row, names, lookups, values[row.id], zone)
-        parts = [f"## {escape_markdown(str(row))}"]
+        parts = [f"## {escape_markdown(row.get_title(zone))}"]
         for field in fields:
             cell = cells[field.name]
             if field.type == "markdown":
@@ -1100,24 +1250,19 @@ async def get_row_details(
                 if address := cell.link.get_address(app.name, pages):
                     value = f"[{value}]({address})"
             else:
-                text = cell.to_markdown()
+                text = get_cell_text(cell, zone)
                 value = escape_markdown(text)
                 # An escape inside a bare address becomes a part of the address.
                 if get_web_address(text):
                     value = f"[{value}]({text})"
             if value:
-                parts.extend([f"### {escape_markdown(field.get_label())}", value])
+                parts.extend([f"### {escape_markdown(field.get_label(record.name))}", value])
         details[row.id] = "\n\n".join(parts)
     return details
 
 
 def get_empty_state(model, owner: models.StoredSubject | None) -> ui.EmptyState:
-    """What a table, a timeline and a chart of the rows of ``model`` show for no rows: the
-    label of the record, or in a tab the label of the list of ``owner``."""
-    named = model.record
-    if owner:
-        named = owner.record.find_list_of(model.record)
-    return ui.EmptyState(f"No {named.get_label()} yet.")
+    return ui.EmptyState(f"No {model.record.get_plural()} yet" + ("." if owner else ""))
 
 
 async def get_timeline(
@@ -1126,12 +1271,11 @@ async def get_timeline(
     timeline: spec.Timeline,
     account: Account | None,
     owner: models.StoredSubject | None = None,
-) -> ui.Timeline | ui.EmptyState:
+) -> ui.Timeline:
     """The rows of ``model`` that ``account`` sees and that have the time of
     ``timeline``, oldest first. Each entry is the title of its row in full, its small
     line and its time, and the title opens the page of the row when it has one. A tab
-    shows each row that ``owner`` lists, and a list its last 100 rows. With no such row,
-    it is the empty state that ``get_empty_state`` gives."""
+    shows each row that ``owner`` lists, and a list its last 100 rows."""
     visible = model.get_visible_rows(account, owner)
     moment = visible.c[timeline.time]
     statement = select(aliased(model, visible), moment).where(moment.is_not(None))
@@ -1140,7 +1284,7 @@ async def get_timeline(
         statement = statement.order_by(*newest).limit(models.BOARD_LIMIT)
     entries = (await db_session().execute(statement)).all()
     if not entries:
-        return get_empty_state(model, owner)
+        return ui.Timeline()
     cells = await get_list_title_cells(app, model, [row for row, _ in entries], account)
     items = []
     # Two rows with the same time keep the order of their ids.
@@ -1160,15 +1304,13 @@ async def get_timeline(
 
 async def get_chart(
     model, chart: spec.Chart, account: Account | None, owner: models.StoredSubject | None = None
-) -> ui.Chart | ui.EmptyState:
+) -> ui.Chart:
     """The chart of the rows of ``model`` that ``account`` sees, or of the ones that
     ``owner`` lists: one point for each row, in the order of the category. With more than
     100 rows it shows the last 100, so a chart over time keeps the newest. A time is a
     category as its day and hour for ``account``, and an account of a service as its
-    name. A row with no number for a series
-    gives no point, and a pie takes only a row with a number above zero. With no point,
-    it is the empty state that ``get_empty_state`` gives. The title names the one series.
-    The legend names more than one."""
+    name. A row with no number for a series gives no point, and a pie takes only a row
+    with a number above zero. The title names the one series. The legend names more than one."""
     fields = model.record.fields_by_name
     visible = model.get_visible_rows(account, owner)
     category = fields[chart.categories]
@@ -1186,21 +1328,21 @@ async def get_chart(
     else:
         statement = statement.where(*(number.is_not(None) for number in numbers))
     rows = (await db_session().execute(statement)).all()[::-1]
-    if not rows:
-        return get_empty_state(model, owner)
     zone = ZoneInfo(Account.get_local_timezone(account))
     service = registry.service_registry.list_granted_account_services().get(category.type)
-    accounts = await service.list_granted_accounts() if service else {}
+    accounts = await service.list_granted_accounts() if service and rows else {}
     categories = []
     for value, *_ in rows:
         if value and category.type == "time":
             value = get_time_text(value, zone)
-        if service:
+        elif service:
             value = get_account_names(accounts, category, value)
+        elif category.choices and value:
+            value = spec.choice_label(value)
         # Zero is a category.
         # ast-grep-ignore: rule-2
-        if value is None:
-            value = ""
+        if value is None or value == "":
+            value = f"No {spec.in_sentence(category.get_label(model.record.name))}"
         categories.append(str(value))
     series = []
     for index, field in enumerate(series_fields, start=1):
@@ -1213,7 +1355,7 @@ async def get_chart(
         kind=chart.kind,
         title=title,
         categories=categories,
-        category_label=category.get_label(),
+        category_label=category.get_label(model.record.name),
         series=series,
     )
 
@@ -1240,23 +1382,40 @@ async def get_calendar(
     start, end = (datetime(day.year, day.month, day.day, tzinfo=zone) for day in days)
     statement = model.select_calendar_rows(account, calendar, start, end, owner)
     entries = (await session.execute(statement)).all()
-    work = get_runs_needing_attention(app, [models.snake_name(model.record.name)], account)
-    statement = select(work.c.subject_id, work.c.needs_answer).where(
-        work.c.subject_id.in_({str(row.id) for row, _ in entries})
-    )
+    statuses = await get_statuses_for_rows(app, model, [row for row, _ in entries], account)
     words = {}
-    for row_id, needs_answer in await session.execute(statement):
-        if needs_answer:
-            words[row_id] = ui.StatusValue(ui_constants.NEEDS_YOU, tone="warning")
-        else:
-            words[row_id] = ui.StatusValue(ui_constants.FAILED, tone="danger")
+    for row, _ in entries:
+        status = statuses.get(row.id)
+        word = row_status_word(row, status)
+        if word:
+            tone = "neutral"
+            if status and status.state and status.state != RunState.FINISHED:
+                _, tone = constants.RECENT_STATES[status.state]
+            words[row.id] = ui.StatusValue(word, tone=tone)
     items = [
         ui.TimelineItem(
-            when=when, title=str(row), link=get_title_link(row), status=words.get(str(row.id))
+            when=when,
+            title=row.get_title(zone),
+            link=get_title_link(row),
+            status=words.get(row.id),
         )
         for row, when in entries
     ]
     return ui.Calendar(month, items)
+
+
+def row_status_word(row, status: SubjectStatus | None) -> str:
+    if not status:
+        return ""
+    default = get_row_status(row).default
+    return get_status_word(
+        status.gate,
+        status.state,
+        default=default,
+        is_approval=status.is_approval,
+        waiting_for=status.waiting_for,
+        approved=status.approved,
+    )
 
 
 def get_status_words(model, rows: list, statuses: dict[int, SubjectStatus]) -> dict[int, str]:
@@ -1265,15 +1424,19 @@ def get_status_words(model, rows: list, statuses: dict[int, SubjectStatus]) -> d
     work in progress, then the words of the ``status`` field in the order of its
     choices, then its other words in their order, and the rows with no word last. The
     rows of one group keep the order of ``rows``."""
-    words = {}
-    for row in rows:
-        status = statuses[row.id]
-        default = get_row_status(row).default
-        words[row.id] = get_status_word(status.gate, status.state, default=default)
-    heads = [ui_constants.NEEDS_YOU, ui_constants.FAILED, ui_constants.WORKING]
+    words = {row.id: row_status_word(row, statuses[row.id]) for row in rows}
+    waiting = sorted({word for word in words.values() if word.startswith("Waiting for ")})
+    heads = [
+        ui_constants.NEEDS_YOU,
+        ui_constants.NEEDS_APPROVAL,
+        *waiting,
+        ui_constants.FAILED,
+        ui_constants.WORKING,
+        ui_constants.STOPPED,
+    ]
     field = model.record.status_field
     if field:
-        heads.extend(field.choices)
+        heads.extend(spec.choice_label(choice) for choice in field.choices)
     order = {}
     for row_id, word in words.items():
         if word in heads:
@@ -1286,50 +1449,29 @@ def get_status_words(model, rows: list, statuses: dict[int, SubjectStatus]) -> d
 def get_day_group(day: date, today: date) -> str:
     """The local day above a group of rows on a list or on Overview."""
     prefixes = {-1: "Yesterday · ", 0: "Today · ", 1: "Tomorrow · "}
-    return prefixes.get((day - today).days, "") + day.strftime("%a %-d %b")
-
-
-def get_time_text(when: datetime, zone: ZoneInfo, day: date | None = None) -> str:
-    """``when`` as a list, Details and a chart show it: its day and its hour in ``zone``,
-    such as "Thu 17 Dec, 09:00", or the hour alone under the line of ``day``."""
-    local = when.astimezone(zone)
-    if local.date() == day:
-        return local.strftime("%H:%M")
-    return local.strftime("%a %-d %b, %H:%M")
-
-
-def get_time_away(when: datetime, now: datetime) -> str:
-    """How far ``when`` is from ``now``, in the words of the shell: "in 14h", "in 25m" or
-    "6h ago". It is empty for a time that is 24 hours away or more."""
-    seconds = (when - now).total_seconds()
-    minutes = int(abs(seconds) // 60)
-    if minutes >= 24 * 60:
-        return ""
-    if minutes < 60:
-        # The line has no seconds, so the last minute counts as one.
-        span = f"{max(1, minutes)}m"
-    else:
-        span = f"{minutes // 60}h"
-    if seconds > 0:
-        return f"in {span}"
-    return f"{span} ago"
+    written = day.strftime("%a %-d %b" if day.year == today.year else "%a %-d %b %Y")
+    return prefixes.get((day - today).days, "") + written
 
 
 def get_account_names(accounts: dict[str, str], field: spec.Entry, value) -> str:
     """The names in ``accounts`` of the accounts that ``value`` of ``field`` holds: one ID,
-    or with ``many`` a list of IDs. An account that the install no longer has shows the
-    ID."""
+    or with ``many`` a list of IDs. Never show an ID for a missing account."""
     ids = (value or []) if field.many else [value]
-    return ", ".join(accounts.get(each) or each for each in ids if each)
+    return ", ".join(accounts.get(each) or "Account removed" for each in ids if each)
 
 
-def get_cell_text(cell: ui.Value) -> str:
+def get_cell_text(cell: ui.Value, zone: ZoneInfo, *, decimals: bool = False) -> str:
     """The words of ``cell``, for a place that shows a text: a value of a path through a
     list, and a value with a small line under it. A text with a link is its words
     alone."""
-    if type(cell) is ui.TextValue:
-        return cell.text
-    return cell.to_markdown()
+
+    def format_number(number: float) -> str:
+        places = 0 if not decimals and number.is_integer() else 2
+        return f"{number:,.{places}f}".replace("-", "−")
+
+    return cell.to_text(
+        format_number=format_number, format_time=lambda when: get_time_text(when, zone)
+    )
 
 
 def escape_markdown(text: str) -> str:
@@ -1366,6 +1508,12 @@ async def get_lookups(
         if field.type == "file":
             file_ids = [file.id for row in rows if (file := row.read_value(name))]
             lookups[name] = await FileRecord.list_deleted_ids(session, file_ids)
+            continue
+        if field.type == "agent":
+            lookups[name] = {
+                agent.slug: spec.without_group(agent.name)
+                for agent in await Agent.list_public(session)
+            }
             continue
         if field.type == "user":
             users = [row.read_value(name) for row in rows]
@@ -1410,7 +1558,9 @@ async def get_lookups(
             lookups[name] = {row_id: [] for row_id in ids}
             for row_id, each in entries:
                 chip = ui.TextValue(
-                    str(each), link=get_title_link(each), image=pictures.get(each.id)
+                    each.get_title(ZoneInfo(Account.get_local_timezone(account))),
+                    link=get_title_link(each),
+                    image=pictures.get(each.id),
                 )
                 lookups[name][row_id].append(chip)
         else:
@@ -1424,7 +1574,7 @@ def get_row_status(row: models.StoredSubject) -> ui.SubjectStatus:
     """The state of ``row``. While no workflow gives it one, it shows the value of the
     ``status`` field of the record."""
     if field := row.record.status_field:
-        return ui.SubjectStatus(row, default=row.read_value(field.name) or "")
+        return ui.SubjectStatus(row, default=spec.choice_label(row.read_value(field.name) or ""))
     return ui.SubjectStatus(row)
 
 
@@ -1480,7 +1630,13 @@ async def get_listed_row_facts(
     listed_id = cast(listed_rows.c.id, Text)
     work = get_runs_needing_attention(app, subject_types, account)
     statement = (
-        select(listed_rows.c.owner_id, listed_rows.c.subject_type, listed_id, work.c.needs_answer)
+        select(
+            listed_rows.c.owner_id,
+            listed_rows.c.subject_type,
+            listed_id,
+            work.c.needs_answer,
+            work.c.state,
+        )
         .join_from(
             listed_rows,
             work,
@@ -1495,14 +1651,37 @@ async def get_listed_row_facts(
         )
     )
     first_rows = (await db_session().execute(statement)).all()
-    identities = [(app.name, subject_type, row_id) for _, subject_type, row_id, _ in first_rows]
+    identities = [(app.name, subject_type, row_id) for _, subject_type, row_id, _, _ in first_rows]
     named_rows = await get_rows_by_identity(app, identities, account)
     facts = {}
-    for owner_id, subject_type, row_id, needs_answer in first_rows:
+    for owner_id, subject_type, row_id, needs_answer, state in first_rows:
         named = named_rows[app.name, subject_type, row_id]
-        words = f"{named} needs you" if needs_answer else f"{named} failed"
+        title = named.get_title(ZoneInfo(Account.get_local_timezone(account)))
+        reason = "failed" if state == RunState.FAILED else "was stopped"
+        words = f"“{title}” needs you" if needs_answer else f"“{title}” {reason}"
         facts[owner_id] = (words, ui.Link(subject=named))
     return facts
+
+
+async def get_description(
+    template: str, record: spec.Record, values: dict, account: Account | None
+) -> str:
+    """Format direct substitutions. Expressions and filters still read stored values."""
+    if not template:
+        return ""
+    zone = ZoneInfo(Account.get_local_timezone(account))
+    shown = {}
+
+    def substitute(match: re.Match) -> str:
+        name = match[1]
+        if name not in values:
+            return match[0]
+        cell = get_value_cell(record.fields_by_name[name], values[name], zone)
+        shown[name] = get_cell_text(cell, zone)
+        return "{{ shown." + name + " }}"
+
+    template = re.sub(r"{{\s*record\.(\w+)\s*}}", substitute, template)
+    return await get_rendered_text(template, record=values, shown=shown)
 
 
 async def get_title_lines(
@@ -1519,7 +1698,18 @@ async def get_title_lines(
     facts = await get_listed_row_facts(app, model, rows, statuses, account)
     lines = {}
     for row in rows:
-        lines[row.id] = facts.get(row.id) or (await row.get_small_line(values[row.id]), None)
+        line = await get_description(
+            row.record.title_description, row.record, values[row.id], account
+        )
+        record = row.record
+        if (
+            not line
+            and record.title_field
+            and record.key_field
+            and not row.read_value(record.title_field.name)
+        ):
+            line = f"{record.key_field.get_label()} {row.key_text()}"
+        lines[row.id] = facts.get(row.id) or (line, None)
     return lines
 
 
@@ -1534,7 +1724,7 @@ async def get_list_title_cells(
     statuses = await get_statuses_for_rows(app, model, rows, account)
     values = await model.get_row_values(db_session(), rows, account, counted)
     lines = await get_title_lines(app, model, rows, statuses, values, account)
-    return await get_title_cells(model, rows, statuses, lines)
+    return await get_title_cells(model, rows, statuses, lines, account)
 
 
 async def get_title_cells(
@@ -1542,6 +1732,7 @@ async def get_title_cells(
     rows: list,
     statuses: dict[int, SubjectStatus],
     lines: dict[int, tuple[str, ui.Link | None]],
+    account: Account | None,
 ) -> dict[int, schemas.RowTitle]:
     """The cell that names each of ``rows``, by the id of the row: its title, which opens
     its page, its picture, and its line in ``lines``, which ``get_title_lines`` gives.
@@ -1555,7 +1746,7 @@ async def get_title_cells(
         if status and status.state in STOPPED_STATES and status.failure:
             line = status.failure
         cells[row.id] = schemas.RowTitle(
-            str(row),
+            row.get_title(ZoneInfo(Account.get_local_timezone(account))),
             link=get_title_link(row),
             image=pictures.get(row.id),
             description=line,
@@ -1580,12 +1771,11 @@ def get_cells(
     values: dict,
     zone: ZoneInfo,
     day: date | None = None,
-    now: datetime | None = None,
 ) -> dict:
     """The cells of ``row`` for ``names``, by name. ``lookups`` is what ``get_lookups``
     gives for them, and ``values`` holds the number of each counted field. A title or key
     opens the page of its row when it has one. This also applies to the title or key of
-    a linked row. ``get_value_cell`` writes a time from ``zone``, ``day`` and ``now``.
+    a linked row. ``get_value_cell`` writes a time in the reader’s timezone.
     A path through a list has no cell here: the table writes it."""
     record = row.record
     fields = record.fields_by_name
@@ -1598,17 +1788,25 @@ def get_cells(
             continue
         field = fields[name]
         if field.key or field.title:
-            cells[name] = ui.TextValue(str(row), link=get_title_link(row))
+            cells[name] = ui.TextValue(row.get_title(zone), link=get_title_link(row))
         elif field.many and field.type in row.records:
             cells[name] = lookups[name][row.id]
         elif field.type in row.records:
             linked = lookups[name].get(row.read_value(name))
             if linked:
-                cells[name] = ui.TextValue(str(linked), link=get_title_link(linked))
+                cells[name] = ui.TextValue(linked.get_title(zone), link=get_title_link(linked))
             else:
                 cells[name] = ui.TextValue("")
         elif field.type == "user":
-            cells[name] = ui.TextValue(lookups[name].get(row.read_value(name), ""))
+            person = row.read_value(name)
+            label = lookups[name].get(person, "Account removed") if person else ""
+            cells[name] = ui.TextValue(label.partition("@")[0])
+        elif field.type == "agent":
+            held = row.read_value(name)
+            agents = (held or []) if field.many else [held]
+            cells[name] = ui.TextValue(
+                ", ".join(lookups[name].get(slug, "Agent removed") for slug in agents if slug)
+            )
         elif field.type == "approval":
             covered = {column: row.read_value(column) for column in [name, *field.covers]}
             cells[name] = get_value_cell(field, record.get_approval(field, covered), zone, day)
@@ -1627,7 +1825,7 @@ def get_cells(
             text = get_account_names(lookups[name], field, row.read_value(name))
             cells[name] = ui.TextValue(text)
         else:
-            cells[name] = get_value_cell(field, row.read_value(name), zone, day, now)
+            cells[name] = get_value_cell(field, row.read_value(name), zone, day)
     return cells
 
 
@@ -1653,44 +1851,48 @@ def get_web_address(text: str) -> pydantic.AnyHttpUrl | None:
 
 
 def get_value_cell(
-    field: spec.Field,
+    field: spec.Entry,
     value,
     zone: ZoneInfo,
     day: date | None = None,
-    now: datetime | None = None,
-):
-    """The cell of a field that holds its own value. A text that is one web address
-    opens that address. ``get_time_text`` writes each time, from ``zone`` and ``day``. With
-    ``now``, the small line under one time says how far away it is."""
-    # False and 0 are values.
-    # ast-grep-ignore: rule-2
-    if value is None:
+) -> ui.Value:
+    """A single field, or the words of each value of a list in the same order."""
+    # ast-grep-ignore: rule-2 -- A stored zero and False both have words of their own.
+    if value is None or value == "":
+        if field.type == "approval":
+            return ui.TextValue("Not yet")
         return ui.TextValue("")
-    if field.type == "time":
-        if field.many:
-            times = [get_time_text(time, zone, day) if time else "" for time in value]
-            return ui.TextValue(", ".join(times))
-        description = ""
-        if now:
-            description = get_time_away(value, now)
-        return ui.TextValue(get_time_text(value, zone, day), description=description)
     if field.many:
-        # A step with ``forEach`` saves a null for an item with no value. False and 0 are
-        # values.
-        # ast-grep-ignore: rule-2
-        texts = ["" if each is None else str(each) for each in value]
+        single = field.model_copy(update={"many": False})
+        decimals = field.type == "number" and any(n and not float(n).is_integer() for n in value)
+        texts = [
+            get_cell_text(get_value_cell(single, each, zone, day), zone, decimals=decimals)
+            or "Not set"
+            for each in value
+        ]
         return ui.TextValue(", ".join(texts))
+    if field.uses_choice_label:
+        return ui.TextValue(spec.choice_label(value))
     match field.type:
         case "approval":
-            approved_at = get_time_text(datetime.fromisoformat(value["at"]), zone, day)
-            return ui.TextValue(value["by"], description=approved_at)
+            approved_at = get_time_text(datetime.fromisoformat(value["at"]), zone, day, inline=True)
+            return ui.TextValue(f"{value['by'].partition('@')[0]}, {approved_at}")
         case "boolean":
             return ui.TextValue("Yes" if value else "No")
         case "number":
+            if re.search(r"(?:^|_)(year|number|no|id|code|zip|postcode)$", field.name):
+                return ui.TextValue(
+                    format(value, ".0f" if float(value).is_integer() else ".2f").replace("-", "−")
+                )
             return ui.NumberValue(value)
+        case "time":
+            time = ui.TimeValue(value)
+            if day:
+                return ui.TextValue(get_time_text(time.when, zone, day))
+            return time
         case "text" | None if get_web_address(value):
             return ui.TextValue(value, link=ui.Link(url=value))
-    return ui.TextValue(value)
+    return ui.TextValue(str(value))
 
 
 def discover(app: type[App]) -> list[ModuleType]:
@@ -1758,7 +1960,7 @@ def discover(app: type[App]) -> list[ModuleType]:
 
     def declare_list(record: spec.Record) -> PageRoute:
         name = models.snake_name(record.name)
-        title = f"Add {record.get_label().lower()}"
+        title = f"Add {record.get_singular()}"
         entries = actions.list_add_entries(record, manifest, records)
         form_fields = {entry.name for entry in entries}
         previews = [
@@ -1785,7 +1987,7 @@ def discover(app: type[App]) -> list[ModuleType]:
             if entries and not previews and all(entry.has_short_input for entry in entries):
                 add_dialogs[record.name] = entries
             elif not holds_rows_in_a_row(entries):
-                declare_page(f"/{name}/add", f"add:{name}", title, read_add)
+                declare_page(f"/{name}/add", f"add:{name}", record.action_label("Add"), read_add)
         return listing
 
     def name_row_page(name: str, read: PageFunction) -> PageFunction:
@@ -1913,6 +2115,21 @@ async def list_subject_fields(runs: Sequence[Row], account: Account) -> list[dic
     return fields
 
 
+def get_missing_row_page(app: type[App], record: spec.Record) -> ui.Page:
+    controls = []
+    if record.name in app.manifest.navigation_record_names:
+        link = get_list_link(app, record)
+        controls.append(ui.Link(f"Go to {record.get_plural()}", page=link.page))
+    return ui.Page(
+        f"This {record.get_singular()} is not here",
+        blocks=[
+            ui.EmptyState(
+                "It may have been removed, or you may not have access to it.", controls=controls
+            )
+        ],
+    )
+
+
 async def get_row_and_head(
     app: type[App], record: spec.Record, row_id: int, account: Account | None
 ) -> tuple[models.StoredSubject, SubjectStatus | None, dict, dict]:
@@ -1947,7 +2164,7 @@ async def get_row_and_head(
     lines = await get_title_lines(app, model, [row], statuses, values, account)
     description, description_link = lines[row.id]
     head = {
-        "title": str(row),
+        "title": row.get_title(ZoneInfo(Account.get_local_timezone(account))),
         "description": description,
         "description_link": description_link,
         "parents": await list_parent_links(app, row),
@@ -1965,7 +2182,10 @@ async def get_row_and_head(
 async def get_activity_tab(app: type[App], record: spec.Record, row_id: int) -> ui.Page:
     """The activity of the row ``row_id`` of ``record``."""
     account = await Account.get_current(db_session())
-    row, _, _, head = await get_row_and_head(app, record, row_id, account)
+    try:
+        row, _, _, head = await get_row_and_head(app, record, row_id, account)
+    except ObjectNotFound:
+        return get_missing_row_page(app, record)
     return schemas.RecordPage(**head, blocks=[ui.Card(blocks=[ui.SubjectActivity(row)])])
 
 
@@ -1982,7 +2202,10 @@ async def get_list_tab(
     views of the listed record. The address of the tab selects the ``view_kind`` and the
     calendar ``month``."""
     account = await Account.get_current(db_session())
-    row, _, _, head = await get_row_and_head(app, record, row_id, account)
+    try:
+        row, _, _, head = await get_row_and_head(app, record, row_id, account)
+    except ObjectNotFound:
+        return get_missing_row_page(app, record)
     listed = row.get_model(list_field.type)
     shown = listed.record.get_view(view_kind)
     filters = []
@@ -1993,7 +2216,12 @@ async def get_list_tab(
     )
     if is_refreshed_with_dock:
         head["is_refreshed_with_dock"] = True
-    return schemas.RecordPage(**head, filters=filters, blocks=[section])
+    return schemas.RecordPage(
+        **head,
+        filters=filters,
+        blocks=[section],
+        list_plural=listed.record.get_plural() if shown.table else "",
+    )
 
 
 async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> ui.Page:
@@ -2017,7 +2245,10 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
     manifest = app.manifest
     module = sys.modules[f"{app.package}.manifest"]
     account = await Account.get_current(db_session())
-    row, work, values, head = await get_row_and_head(app, record, row_id, account)
+    try:
+        row, work, values, head = await get_row_and_head(app, record, row_id, account)
+    except ObjectNotFound:
+        return get_missing_row_page(app, record)
     records = row.records
     entries = actions.list_edit_entries(record, records)
     arguments = {"row_id": str(row.id)}
@@ -2028,28 +2259,62 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
     links = list_sign_in_links(app, [*start_entries, *entries], services)
     controls = []
     if len(starts) > 1:
-        controls.append(ui.Menu("Start", starts))
+        controls.append(ui.Menu("Start a task", starts))
     else:
         controls.extend(starts)
     removes = []
     if work:
+        warnings = [f"Remove {head['title']}?"]
+        lists = [
+            (records[field.type], count)
+            for field in record.fields
+            if field.many and field.type in records
+            if (count := head["tab_counts"][f"{row.subject_type}.{field.name}"])
+        ]
+        if lists:
+            counts = " and ".join(listed.get_count(count) for listed, count in lists)
+            verb = "is" if sum(count for _, count in lists) == 1 else "are"
+            warnings.append(f"Its {counts} {verb} removed too.")
+        if work.label and work.state in (RunState.PARKED, RunState.SCHEDULED, RunState.RUNNING):
+            warnings.append(f"“{work.label}” stops.")
+        warnings.append("You cannot undo this.")
         if manifest.has_overview and record.name in manifest.navigation_record_names:
             destination = get_list_link(app, record)
         else:
             destination = ui.Link(url=f"/{app.name}")
         removes.append(
             ui.Action(
-                label=f"Remove {record.get_label().lower()}",
+                label=record.action_label("Remove"),
                 operation=actions.get_record_operation("remove", record),
                 arguments=arguments,
                 tone="danger",
-                confirm=f"Remove {row}? Druks stops the work on it.",
+                confirm=" ".join(warnings),
                 link=destination,
             )
         )
     if not entries:
         controls.extend(removes)
-    title_field = record.title_field
+    zone = ZoneInfo(Account.get_local_timezone(account))
+    source = row.title_source()
+    header = {source.name} if source else set()
+    if record.key_field and record.title_field:
+        header.add(record.key_field.name)
+    if (
+        head["description"]
+        and not head["description_link"]
+        and (match := re.fullmatch(r"\s*{{\s*record\.(\w+)\s*}}\s*", record.title_description))
+        and head["description"] == str(values.get(match[1], ""))
+    ):
+        header.add(match[1])
+    if record.url:
+        text = await get_rendered_text(record.url, record=values)
+        if address := get_web_address(text):
+            site = address.host.removeprefix("www.")
+            label = f"Open on {site}"
+            if match := re.fullmatch(r"\s*{{\s*record\.(\w+)\s*}}\s*", record.url):
+                header.add(match[1])
+                label = text.removeprefix("https://").removeprefix("www.")
+            controls.append(ui.Link(label, url=text))
     edited = [entry.name for entry in entries]
     metric_names = [entry.field for entry in record.metrics]
     shown = [
@@ -2057,7 +2322,7 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
         for field in record.fields
         if field.type not in ("markdown", "file")
         and not (field.many and field.type in records)
-        and not (field.key and title_field)
+        and field.name not in header
         and not field.is_status
         and not field.is_hidden
         and field.name not in [*metric_names, *edited]
@@ -2071,20 +2336,31 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
     )
     link_names = [name for name in shown if record.fields_by_name[name].type in records]
     names = [name for name in shown if name not in link_names]
-    zone = ZoneInfo(Account.get_local_timezone(account))
-    cells = get_cells(row, names, lookups, values, zone, now=datetime.now(zone))
+    cells = get_cells(row, names, lookups, values, zone)
     for name in link_names:
         linked = lookups[name].get(row.read_value(name))
         cells[name] = await get_linked_row_cell(linked, account)
     fields = await list_edit_fields(module, entries, records, services, lookups, row)
     inputs = dict(zip(edited, fields, strict=True))
+    read_values = {name: None for name in edited if name in header}
+    for name in edited:
+        field = record.fields_by_name[name]
+        if name in header or field.type in ("file", "markdown"):
+            continue
+        if (
+            field.many
+            or field.type in ("boolean", "user", "agent", "number")
+            or name in lookups
+            and field.type not in records
+        ):
+            read_values.update(get_cells(row, [name], lookups, values, zone))
     details = []
     cards = []
     for field in record.fields:
         if field.name in inputs:
             details.append(inputs[field.name])
         elif field.name in shown:
-            details.append(ui.Fact(field.get_label(), cells[field.name]))
+            details.append(ui.Fact(field.get_label(record.name), cells[field.name]))
         if field.is_hidden or field.type not in ("markdown", "file"):
             continue
         value = row.read_value(field.name)
@@ -2096,7 +2372,7 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
             # The form shows this text or file in a card of its own.
             continue
         elif field.type == "markdown":
-            content = ui.Markdown(value)
+            content = ui.Markdown("\n\n".join(filter(None, value)) if field.many else value)
         else:
             content = get_file_block(ui.FileSummary.model_validate(value))
         cards.append(ui.Card(title=field.get_label(), blocks=[content]))
@@ -2108,7 +2384,7 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
                 title="Details",
                 fields=details,
                 action=ui.Action(
-                    label="Save",
+                    label="Save changes",
                     operation=actions.get_record_operation("edit", record),
                     arguments=arguments,
                     tone="primary",
@@ -2147,13 +2423,18 @@ async def get_record_page(app: type[App], record: spec.Record, row_id: int) -> u
     if record.metrics:
         numbers = get_cells(row, metric_names, lookups, values, zone)
         blocks.insert(0, await get_metrics(record, numbers, record=values))
-    if record.url:
-        text = await get_rendered_text(record.url, record=values)
-        if address := get_web_address(text):
-            site = address.host.removeprefix("www.")
-            controls.append(ui.Link(f"Open on {site}", url=text))
+    fallback = (
+        not record.naming_field
+        or record.title_field
+        and not row.read_value(record.title_field.name)
+    )
     return schemas.RecordPage(
-        **head, question_links=question_links, blocks=blocks, controls=controls
+        **head,
+        question_links=question_links,
+        blocks=blocks,
+        controls=controls,
+        read_values=read_values,
+        edit_title=record.get_singular() if fallback else "",
     )
 
 
@@ -2166,8 +2447,14 @@ async def get_linked_row_cell(row, account: Account | None) -> ui.TextValue:
     if row.has_page() and row.record.title_description:
         counted = row.record.counted_fields
         values = await row.get_row_values(db_session(), [row], account, counted)
-        description = await row.get_small_line(values[row.id])
-    return ui.TextValue(str(row), link=get_title_link(row), description=description)
+        description = await get_description(
+            row.record.title_description, row.record, values[row.id], account
+        )
+    return ui.TextValue(
+        row.get_title(ZoneInfo(Account.get_local_timezone(account))),
+        link=get_title_link(row),
+        description=description,
+    )
 
 
 async def list_edit_fields(

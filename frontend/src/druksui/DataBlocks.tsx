@@ -1,5 +1,5 @@
 import { File, ImageIcon, PanelRightOpen, Play } from 'lucide-react'
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 import type {
   Action,
@@ -19,14 +19,14 @@ import type {
 import { Markdown } from '../components/Markdown'
 import { Button } from '../components/Control'
 import { RelTime } from '../components/RelTime'
-import { secondsUntil, timeAway } from '../lib/format'
+import { pageNumber, pageTime } from '../lib/format'
 import { phaseLine } from '../lib/phase'
 import { useFormatters } from '../lib/preferences'
-import { workState } from '../lib/states'
+import { finishedWord, questionWord, workState } from '../lib/states'
 import { useRawLocation } from '../lib/useRawLocation'
 import { ActionButton, ActionMenu } from './Form'
 import { LinkControl } from './LinkControl'
-import { HasExactTimesContext, HasTextFormContext, pageFilterSearch, subjectIdentity } from './pages'
+import { HasExactTimesContext, HasTextFormContext, pageFilterSearch, PagesContext, subjectIdentity } from './pages'
 import { Image, Status } from './RunBlocks'
 import './DataBlocks.css'
 
@@ -37,7 +37,8 @@ const BAR_GAP = 1
 const MARK_RADIUS = 2.5
 
 /** One value: of a fact, a metric, a list item, or a table cell. */
-export function Datum({ value }: { value: Value }) {
+export function Datum({ value, decimals }: { value: Value; decimals?: boolean }) {
+  const { manifest } = useContext(PagesContext)
   const hasTextForm = useContext(HasTextFormContext)
   const { absTime } = useFormatters()
   const hasExactTimes = useContext(HasExactTimesContext)
@@ -48,9 +49,7 @@ export function Datum({ value }: { value: Value }) {
     case 'number':
       return (
         <span className={`dui-number dui-number-${value.tone}`}>
-          {/* Grouped for reading, but never rounded. The operator sees the
-              app's exact number. */}
-          {value.number.toLocaleString(undefined, { maximumFractionDigits: 20 })}
+          {manifest ? pageNumber(value.number, decimals) : value.number.toLocaleString(undefined, { maximumFractionDigits: 20 })}
           {value.unit && <span className="dui-unit dim"> {value.unit}</span>}
         </span>
       )
@@ -60,7 +59,7 @@ export function Datum({ value }: { value: Value }) {
       return <SubjectStatus value={value} />
     case 'time':
       if (!value.when) return <span className="dim">{value.empty}</span>
-      if (hasExactTimes) return <ExactTime when={value.when} />
+      if (manifest || hasExactTimes) return <ExactTime when={value.when} />
       return (
         <span title={absTime(value.when)}>
           <RelTime iso={value.when} />
@@ -80,18 +79,11 @@ export function Datum({ value }: { value: Value }) {
   }
 }
 
-/** The day and the hour of a time. A line under it says how far away a near time is. */
 export function ExactTime({ when }: { when: string }) {
-  const { dayAndTime } = useFormatters()
-  const isWithinDay = Math.abs(secondsUntil(when)) < 24 * 60 * 60
-  const description = isWithinDay ? timeAway(when) : ''
-  return <Datum value={{ value: 'text', text: dayAndTime(when), description, link: null, image: null }} />
+  const { timezone } = useFormatters()
+  return <time dateTime={when}>{pageTime(when, timezone)}</time>
 }
 
-/** The state of the work on one subject. It shows "Needs you" for an open question.
- * The phase or the app's working word appears above the workflow name and start time.
- * It shows "Failed" when work stops. It gives the reason unless the title of the
- * same row already shows it. Otherwise it shows the default. */
 export function SubjectStatus({
   value: { subject, status, working, default: fallback },
   isInHeader = false,
@@ -103,15 +95,24 @@ export function SubjectStatus({
 }) {
   const { timezone } = useFormatters()
   const state = workState(status)
+  const { manifest } = useContext(PagesContext)
+  if (manifest && state === 'finished' && (status?.approved != null || !fallback)) {
+    const label = finishedWord(status?.approved)
+    return <Status status={{ label, tone: status?.approved === false ? 'stopped' : 'success' }} />
+  }
   if (!status || !state || state === 'finished') {
+    if (manifest && cells && !fallback) return <span className="dim">Not set</span>
     return fallback ? <Status status={{ label: fallback, tone: 'neutral' }} /> : null
   }
 
   const { failure, phase, phaseEndsAt } = status
-  if (state === 'waiting') return <Status status={{ label: 'Needs you', tone: 'warning' }} />
+  if (state === 'waiting') {
+    const label = questionWord(status.isApproval, status.waitingFor)
+    return <Status status={{ label, tone: 'warning' }} />
+  }
   if (state === 'stopped') {
     const tone = status.state === 'failed' ? 'danger' : 'stopped'
-    const mark = <Status status={{ label: 'Failed', tone }} />
+    const mark = <Status status={{ label: tone === 'danger' ? 'Failed' : 'Stopped', tone }} />
     if (isInHeader) return mark
     const hasFailureLine = cells?.some((cell) =>
       !Array.isArray(cell) && cell.value === 'text' && cell.description === failure &&
@@ -127,7 +128,7 @@ export function SubjectStatus({
   if (isInHeader) return <Status status={{ label: working, tone: 'active' }} />
   return (
     <span className="dui-value">
-      <Status status={{ label: phaseLine(phase, phaseEndsAt, timezone) ?? working, tone: 'active' }} />
+      <Status status={{ label: manifest ? working : phaseLine(phase, phaseEndsAt, timezone) ?? working, tone: 'active' }} />
       <WorkflowLine status={status} isInCell />
     </span>
   )
@@ -137,9 +138,17 @@ export function WorkflowLine({ status, isInCell = false }: {
   status?: SubjectStatusValue['status']
   isInCell?: boolean
 }) {
-  const { absDay, absTime, clockTime } = useFormatters()
+  const { absDay, absTime, clockTime, timezone } = useFormatters()
+  const { manifest } = useContext(PagesContext)
   const state = workState(status)
   const { label, triggeredAt, finishedAt } = status ?? {}
+  if (manifest && label) {
+    if (state === 'working' && !isInCell) return <p className="dui-busy">“{label}” is working. This page updates by itself.</p>
+    const when = state === 'working' ? triggeredAt : state === 'finished' ? finishedAt : null
+    if (!when) return null
+    const words = <>“{label}” {state === 'working' ? 'started' : 'finished'} <time dateTime={when}>{pageTime(when, timezone, true)}</time>.</>
+    return isInCell ? <span className="dui-value-desc">{words}</span> : <p className="dui-description">{words}</p>
+  }
   let line: ReactNode = null
   if (label && state === 'working' && triggeredAt) {
     line = (
@@ -183,15 +192,47 @@ function Thumbnail({ file }: { file: FileSummary }) {
   )
 }
 
+const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u
+const address = /^(?:https?:\/\/|www\.)\S+$/iu
+
+export function TitleText({ text }: { text: string }) {
+  if (!email.test(text) && !address.test(text)) return text
+  const label = text.replace(/^https:\/\/(www\.)?|^www\./iu, '')
+  return label.split(/(?=[@.])|(?<=\/)/u).map((part, index) => <span key={index}>{index > 0 && <wbr />}{part}</span>)
+}
+
+export function PlainText({ text }: { text: string }) {
+  if (!text.trim()) return <span className="dim">Not set</span>
+  if (text.includes(', ')) {
+    const parts = text.split(', ')
+    if (parts.some((part) => email.test(part) || address.test(part) || /^\+?[\d(). -]{7,}$/u.test(part))) {
+      return parts.map((part, index) => <Fragment key={index}>{index > 0 && ', '}<PlainText text={part} /></Fragment>)
+    }
+  }
+  if (address.test(text)) {
+    const url = /^www\./iu.test(text) ? `https://${text}` : text
+    if (URL.canParse(url)) {
+      return <LinkControl link={{ block: 'link', url, label: text.replace(/^https:\/\/(www\.)?|^www\./iu, ''), arguments: {}, page: '', subject: null }} />
+    }
+  }
+  if (email.test(text)) return <a className="dui-link" href={`mailto:${text}`}>{text}</a>
+  const digits = text.replace(/[(). -]/gu, '')
+  if (/^(?:\+\d+|\d{7,})$/u.test(digits)) return <a className="dui-link" href={`tel:${digits}`}>{text}</a>
+  return <span>{text}</span>
+}
+
 function TextDatum({ text, description, descriptionLink, link, image }: TextValue) {
-  const name = link ? <LinkControl link={link} label={text} /> : <span>{text}</span>
+  const { manifest } = useContext(PagesContext)
+  const label = manifest && address.test(text) ? text.replace(/^https:\/\/(www\.)?|^www\./iu, '') : text
+  const name = link ? <LinkControl link={link} label={label} /> : manifest ? <PlainText text={text} /> : <span>{text}</span>
   if (!description && !image) return name
   const words = (
     <span className="dui-value">
       {name}
       {description && (
         <span className="dui-value-desc dim">
-          {descriptionLink ? <LinkControl link={descriptionLink} label={description} /> : description}
+          {descriptionLink ? <LinkControl link={descriptionLink} label={description} /> :
+            manifest ? <PlainText text={description} /> : description}
         </span>
       )}
     </span>
@@ -208,7 +249,8 @@ function TextDatum({ text, description, descriptionLink, link, image }: TextValu
 function Chips({ values }: { values: TextValue[] }) {
   const [isOpen, setIsOpen] = useState(false)
   const rest = values.slice(3)
-  if (!values.length) return null
+  const { manifest } = useContext(PagesContext)
+  if (!values.length) return manifest ? <span className="dim">None</span> : null
   const chips = (isOpen ? values : values.slice(0, 3)).map(({ text, link, image }, index) => (
     <span className="dui-chip" key={index}>
       {image && <Thumbnail key={image.id} file={image} />}
@@ -281,6 +323,11 @@ export function Chart({
   categoryLabel: string
   valueLabel: string
 }) {
+  const { manifest } = useContext(PagesContext)
+  function point(value: number, values: number[]) {
+    return manifest ? pageNumber(value, values.some((n) => !Number.isInteger(n))) :
+      value.toLocaleString(undefined, { maximumFractionDigits: 20 })
+  }
   const caption = title && <figcaption className="dui-block-title">{title}</figcaption>
   // The same numbers, for a reader who gets no picture.
   const data = (
@@ -301,7 +348,7 @@ export function Chart({
           <tr key={index}>
             <th scope="row">{category}</th>
             {series.map((one) => (
-              <td key={one.label}>{one.points[index] ?? ''}</td>
+              <td key={one.label}>{one.points[index] == null ? 'Not set' : point(one.points[index], one.points)}</td>
             ))}
           </tr>
         ))}
@@ -342,7 +389,7 @@ export function Chart({
               <span className={`dui-chart-swatch dui-chart-bar-${index % 4}`} />
               {category}
               <span className="dui-chart-value">
-                {shares[index]?.toLocaleString(undefined, { maximumFractionDigits: 20 })}
+                {point(shares[index]!, shares)}
               </span>
             </span>
           ))}
@@ -364,7 +411,7 @@ export function Chart({
   const markRoom = kind === 'bar' ? 0 : MARK_RADIUS
   // The bars of more than one series are too narrow for a number each.
   const barValues = kind === 'bar' && series.length === 1 ? series[0]!.points : []
-  const barTexts = barValues.map((value) => value.toLocaleString(undefined, { maximumFractionDigits: 20 }))
+  const barTexts = barValues.map((value) => point(value, barValues))
   const longestText = Math.max(0, ...barTexts.map((text) => text.length))
   return (
     <figure className="dui-chart" data-kind={kind}>
@@ -559,6 +606,7 @@ export function Table({
   select: string
   actions: Action[]
 }) {
+  const { listPlural } = useContext(PagesContext)
   const titleId = useId()
   const detailId = useId()
   const isSelectable = Boolean(select)
@@ -572,6 +620,10 @@ export function Table({
   const page = Math.min(askedPage, lastPage)
   const start = (page - 1) * TABLE_PAGE_SIZE
   const pageRows = rows.slice(start, start + TABLE_PAGE_SIZE)
+  const decimals = columns.map((_, index) => rows.some((row) => {
+    const cell = row.cells[index]
+    return !Array.isArray(cell) && cell?.value === 'number' && !Number.isInteger(cell.number)
+  }))
   const imageColumns = columns.map((_, index) => rows.some((row) => {
     const cell = row.cells[index]
     return !Array.isArray(cell) && cell?.value === 'text' && cell.image
@@ -623,7 +675,7 @@ export function Table({
   const pager = lastPage > 1 && (
     <nav className="dui-table-pager" aria-label={title ? `Pages of ${title}` : 'Pages of the table'}>
       <span aria-live="polite">
-        {start + 1} to {start + pageRows.length} of {rows.length}
+        {pageNumber(start + 1)} to {pageNumber(start + pageRows.length)} of {pageNumber(rows.length)}{listPlural && ` ${listPlural}`}
       </span>
       {page > 1 && (
         <Button size="compact" onClick={() => setAsked({ page: page - 1, filters })}>
@@ -724,6 +776,7 @@ export function Table({
                 row={row}
                 columns={columns}
                 imageColumns={imageColumns}
+                decimals={decimals}
                 headIndex={headIndex}
                 actionIndex={actionIndex}
                 isSelectable={isSelectable}
@@ -768,6 +821,7 @@ function Row({
   row,
   columns,
   imageColumns,
+  decimals,
   headIndex,
   actionIndex,
   isSelectable,
@@ -780,6 +834,7 @@ function Row({
   row: TableRow
   columns: TableColumn[]
   imageColumns: boolean[]
+  decimals: boolean[]
   headIndex: number
   actionIndex: number
   isSelectable: boolean
@@ -824,7 +879,7 @@ function Row({
               <LinkControl link={cell.link} label={cell.text} className="druks-button druks-button--compact" />
             </div>
           )
-        } else content = <Datum value={cell} />
+        } else content = <Datum value={cell} decimals={decimals[place]} />
         if (imageColumns[place] && (Array.isArray(cell) || cell.value !== 'text' || !cell.image)) {
           content = (
             <span className="dui-illustrated">

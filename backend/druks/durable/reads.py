@@ -122,13 +122,33 @@ async def get_statuses_for_subjects(
     ``workflows``, keyed by it — one read of the status runs for subjects of any type.
     ``account`` is the caller. Their question comes first. A person who can see a
     failed run and use its workflow can retry it."""
-    status_runs = await Run.get_status_runs_for_subjects(
-        session, identities, workflows=[workflow.kind for workflow in workflows], account=account
+    return await _statuses(session, identities, [workflow.kind for workflow in workflows], account)
+
+
+async def _statuses(
+    session: AsyncSession,
+    identities: list[tuple[str, str, str]],
+    workflows: Sequence[str],
+    account: Account | None,
+) -> dict[tuple[str, str, str], SubjectStatus]:
+    found = await Run.get_status_runs_for_subjects(
+        session, identities, workflows=workflows, account=account
     )
-    retryable_run_ids = await Run.list_retryable_ids(session, status_runs.values(), account)
-    return {
-        identity: _status(status_runs.get(identity), retryable_run_ids) for identity in identities
-    }
+    runs = [run for run, _ in found.values()]
+    retryable = await Run.list_retryable_ids(session, runs, account)
+    decisions = await Run.approval_answers(session, runs)
+    statuses = {}
+    for identity in identities:
+        run, needs_answer = found.get(identity, (None, False))
+        status = _status(run, retryable)
+        if run and run.input_request and status.gate:
+            status.is_approval = bool(run.input_request.get("approves"))
+            if account and not needs_answer:
+                status.waiting_for = run.input_request.get("approver") or run.account.username
+        if run:
+            status.approved = decisions.get(run.id)
+        statuses[identity] = status
+    return statuses
 
 
 async def get_subject_response(
@@ -143,13 +163,10 @@ async def get_subject_response(
 ) -> SubjectResponse:
     identity = (subject_app, subject_type, subject_id)
     runs = await Run.list_for_subject(session, *identity, workflows=workflows, include_calls=True)
-    status_runs = await Run.get_status_runs_for_subjects(
-        session, [identity], workflows=workflows, account=account
-    )
-    retryable_run_ids = await Run.list_retryable_ids(session, status_runs.values(), account)
+    statuses = await _statuses(session, [identity], workflows, account)
     return SubjectResponse(
         summary=summary,
-        status=_status(status_runs.get(identity), retryable_run_ids),
+        status=statuses[identity],
         timeline=await _timeline(runs),
     )
 

@@ -3,6 +3,7 @@ import yaml
 from conftest import hide_row, record_queries
 from druks import ui
 from druks.accounts.models import Account
+from druks.events.models import Event
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
 from druks.testing import asgi_client, seed_run
@@ -97,7 +98,7 @@ async def test_the_status_column_replaces_the_stage_column(manifests, declared_s
         page = (await client.get("/api/lead_columns/pages/lead")).json()
 
     columns, _ = read_table(page, "lead")
-    assert columns == ["Company", "Replies", "State"]
+    assert columns == ["Company", "Replies", "Status"]
     assert read_only_row(page)[-1]["default"] == "Won"
 
 
@@ -109,8 +110,7 @@ async def test_the_header_shows_the_stage_in_place_of_details(
         page = (await client.get(f"/api/lead_stage/pages/lead/{lead.id}")).json()
 
     assert read_state(page["status"]) == "Won"
-    details = page["blocks"][0]["blocks"][-1]
-    assert [fact["label"] for fact in details["blocks"][0]["facts"]] == ["Company"]
+    assert [block["block"] for block in page["blocks"][0]["blocks"]] == ["gate_controls"]
 
 
 async def test_details_keeps_a_stage_that_a_person_can_edit(manifests, declared_services, druks_db):
@@ -171,7 +171,7 @@ async def test_the_line_under_the_title_names_the_reply_that_waits(
 
     title, *_, state = read_only_row(listing)
     for named in (title, page):
-        assert named["description"] == "Quote needs you"
+        assert named["description"] == "“Quote” needs you"
         assert named["descriptionLink"]["subject"] == {
             "subjectApp": "lead_wait",
             "subjectType": "reply",
@@ -215,7 +215,7 @@ async def test_the_lead_names_the_failed_reply_that_shows_the_failure(
         reply = (await client.get(f"/api/reply_failure/pages/reply/{failed_reply.id}")).json()
 
     title, *_, state = read_only_row(listing)
-    assert title["description"] == page["description"] == "Quote failed"
+    assert title["description"] == page["description"] == "“Quote” failed"
     assert read_state(state) == read_state(page["status"]) == "Won"
     assert read_question_card(reply)["status"]["run"] == failure.id
 
@@ -250,7 +250,7 @@ async def test_the_first_question_for_the_caller_precedes_a_failure(
     async with call_as(caller) as client:
         page = (await client.get("/api/reply_order/pages/lead")).json()
 
-    assert read_only_row(page)[0]["description"] == "Quote needs you"
+    assert read_only_row(page)[0]["description"] == "“Quote” needs you"
 
 
 async def test_a_lead_with_two_lists_names_a_row_in_the_order_of_the_tabs(
@@ -267,7 +267,7 @@ async def test_a_lead_with_two_lists_names_a_row_in_the_order_of_the_tabs(
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(f"/api/lead_bids/pages/lead/{lead.id}")).json()
 
-    assert page["description"] == "Quote failed"
+    assert page["description"] == "“Quote” failed"
 
 
 async def test_the_lead_does_not_name_a_question_for_another_person(
@@ -284,7 +284,7 @@ async def test_the_lead_does_not_name_a_question_for_another_person(
         own = (await client.get("/api/reply_caller/pages/lead")).json()
 
     assert not read_only_row(others)[0]["description"]
-    assert read_only_row(own)[0]["description"] == "Quote needs you"
+    assert read_only_row(own)[0]["description"] == "“Quote” needs you"
 
 
 async def test_the_lead_names_only_a_reply_that_the_caller_sees(
@@ -301,7 +301,7 @@ async def test_the_lead_names_only_a_reply_that_the_caller_sees(
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/reply_visibility/pages/lead")).json()
 
-    assert read_only_row(page)[0]["description"] == "Shared failed"
+    assert read_only_row(page)[0]["description"] == "“Shared” failed"
 
 
 async def test_a_lead_at_work_does_not_name_the_reply_that_waits(
@@ -336,7 +336,7 @@ async def test_the_reply_names_its_bid_and_the_lead_does_not(
 
     assert not page["description"]
     title, *_, state = read_only_row(page)
-    assert title["description"] == "Desk failed"
+    assert title["description"] == "“Desk” failed"
     assert read_state(state) == "Draft"
 
 
@@ -392,7 +392,7 @@ async def test_a_list_sends_the_same_number_of_queries_for_one_lead_and_many(
     titles = [row["cells"][0] for row in page["blocks"][0]["blocks"][0]["rows"]]
     assert len(titles) == 5
     for title in titles:
-        assert title["description"] == f"{title['text']} failed"
+        assert title["description"] == f"“{title['text']}” failed"
     assert 0 < counts[0] == counts[1]
 
 
@@ -612,3 +612,32 @@ def test_the_check_refuses_views_on_a_record_that_no_page_lists(tmp_path):
         f"{path}: records.0.views: No page reads the 'views' of 'Product'. Remove 'views', or "
         "give the record a workflow or an editable field."
     )
+
+
+@pytest.mark.parametrize(("action", "word"), [("continue", "Approved"), ("stop", "Rejected")])
+async def test_the_answer_to_an_approval_survives_the_end_of_work(
+    manifests, declared_services, druks_db, action, word
+):
+    records, lead = await add_lead(manifests, druks_db, "reply_decision")
+    reply = await add_reply(druks_db, records, lead)
+    run = await seed_run(
+        druks_db, kind="reply_decision.review_reply", subject=reply, state="finished"
+    )
+    run.answer_parked_at = run.created_at
+    druks_db.add(
+        Event(
+            type="workflow.running",
+            subject_type=reply.subject_type,
+            subject_id=str(reply.id),
+            payload={
+                "run": run.id,
+                "approves": "approval",
+                "result": {"action": action},
+            },
+        )
+    )
+    await druks_db.flush()
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get(f"/api/reply_decision/pages/reply/{reply.id}")).json()
+    assert read_state(page["status"]) == word
+    assert page["status"]["status"]["approved"] is (action == "continue")

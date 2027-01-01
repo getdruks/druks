@@ -72,3 +72,33 @@ export function cronWords(cron: string, timezone?: string): string {
   // Every few minutes is the same in each timezone.
   return timezone && !(parts && 'minutes' in parts) ? `${words} (${timezone})` : words
 }
+
+/** A timetable on a generated page always names its zone and never exposes the cron. */
+export function timetable(cron: string, timezone = 'UTC'): string {
+  const zone = ` (${timezone})`
+  const parts = readCron(cron)
+  if (parts && 'time' in parts && (!cron.includes('-') || cron.endsWith(' 1-5'))) {
+    return `${repeatWords(cron).replace(/, ([^,]+)$/u, ' and $1')} at ${parts.time}${zone}`
+  }
+  const interval = /^(\*|0|\*\/\d+) (\*|\d+-\d+) \* \* (\*|1-5)$/u.exec(cron)
+  if (interval) {
+    const [, minute, hours, weekdays] = interval
+    const n = Number(minute!.slice(2)) || 1
+    let words = minute === '0' ? 'Every hour' : n === 1 ? 'Every minute' : `Every ${n} minutes`
+    if (hours !== '*') {
+      const [from, to] = hours!.split('-').map((part) => part.padStart(2, '0'))
+      words += ` from ${from}:00 to ${to}:59`
+    }
+    if (weekdays === '1-5') words += ', Monday to Friday'
+    return words + zone
+  }
+  const monthly = /^(\d+) (\d+) (\d+) (\*|\d+) \*$/u.exec(cron)
+  if (monthly) {
+    const [, minute, hour, day, month] = monthly
+    const time = `${hour!.padStart(2, '0')}:${minute!.padStart(2, '0')}`
+    if (month === '*') return `Monthly on day ${day} at ${time}${zone}`
+    const name = new Date(2000, Number(month) - 1).toLocaleString('en-GB', { month: 'long' })
+    return `Every year on ${day} ${name} at ${time}${zone}`
+  }
+  return `On a custom timetable${zone}`
+}

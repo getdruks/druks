@@ -34,6 +34,8 @@ class RetryRunResponse(Schema):
 
 
 class RunDetailResponse(Schema):
+    # ast-grep-ignore: rule-2 -- False reports a rejection. None means no answer.
+    approved: bool | None = Field(None, exclude_if=lambda value: value is None)
     # The run's work item; None for a run about no work item. Its ``app`` is None when
     # no app defines the work item.
     subject: dict[str, str | None] | None

@@ -27,7 +27,7 @@ Start an app field’s path with a record name. On a record, start with a `many`
 A dot follows another list or selects the final field. Starting with a record name always includes all visible rows of that type.
 
 - `count` counts rows or distinct values of a single field. An empty set gives zero.
-- `sum`, `max` and `median` need a number. An empty set gives no value. Calculated fields can use one another without cycles.
+- `sum`, `max` and `median` need a number. An empty set displays as **None yet** in a metric. Calculated fields can use one another without cycles.
 - `days` uses row creation time. Nested rows and their parents need keys so updates preserve that time.
 - `where` matches fields on the final record by text, number, boolean or linked key. Use `"{{ record.region }}"` to match a field on the current row. A link can match a link to the same record or membership in a list of those rows.
 
@@ -35,6 +35,6 @@ A dot follows another list or selects the final field. Starting with a record na
 
 On a [row page](/build/yaml/rows), `metrics: [calls, minutes]` puts those values above the question or failure. Use any field that can appear in a column. Only editable metrics also appear in **Details**.
 
-Name each field once. Override its `label` or add a `description`. App descriptions read `app.<field>`. Row descriptions read `record.<field>` for one text, number, boolean or time. A failed template leaves the description blank.
+Name each field once. Override its `label` or add a `description`. App descriptions read `app.<field>`. Row descriptions read `record.<field>` for one text, number, boolean or time. A failed template or an empty substitution leaves the description blank.
 
 Calculated numbers have no database column. Keep them out of actions, events, triggers, workflow inputs, outputs, conditions, questions and step templates.

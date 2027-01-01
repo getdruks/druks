@@ -191,7 +191,9 @@ def list_add_entries(
     fields = record.fields_by_name
     entries = []
     if field := record.naming_field:
-        entries.append(BodyEntry(field.name, field, field.get_label(), field.help, True, None))
+        entries.append(
+            BodyEntry(field.name, field, field.get_label(record.name), field.help, True, None)
+        )
     for entry in inputs:
         declaration = fields.get(entry.name, entry)
         is_listed = any(each.name == entry.name for each in entries)
@@ -205,7 +207,7 @@ def list_add_entries(
             BodyEntry(
                 name=entry.name,
                 declaration=declaration,
-                label=entry.label or declaration.get_label(),
+                label=entry.label or declaration.get_label(record.name),
                 help=entry.help or declaration.help,
                 is_required=not all(other.optional for other in same_name),
                 default=default,
@@ -219,7 +221,7 @@ def list_edit_entries(record: spec.Record, records: dict[str, spec.Record]) -> l
     order of the file. Only a key is required. The rows that a ``many`` field lists are
     rows of their own, so the edit of the row that lists them does not write them."""
     return [
-        BodyEntry(field.name, field, field.get_label(), field.help, field.key, None)
+        BodyEntry(field.name, field, field.get_label(record.name), field.help, field.key, None)
         for field in record.fields
         if field.editable and not (field.many and field.type in records)
     ]
@@ -245,7 +247,7 @@ def list_start_entries(
             BodyEntry(
                 name=entry.name,
                 declaration=declaration,
-                label=entry.label or declaration.get_label(),
+                label=entry.label or declaration.get_label(workflow.record or ""),
                 help=entry.help or declaration.help,
                 is_required=not is_optional,
                 default=default,
@@ -312,7 +314,7 @@ def make_key(title: str, key_field: spec.Field, title_name: str) -> str:
         )
     limit = key_field.max_length or constants.MAX_LENGTHS.get(key_field.type)
     if limit and len(key) > limit:
-        message = f"The key can have at most {limit} characters. Give a shorter name."
+        message = f"Use a shorter name, at most {limit} characters."
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             [{"loc": ["body", title_name], "msg": message}],
@@ -384,7 +386,7 @@ def declare_add(
             # Only a row with the key of another row is for the person to correct.
             if error.orig.sqlstate != UniqueViolation.sqlstate:
                 raise
-            label = record.get_label().lower()
+            label = record.get_singular()
             if title:
                 message = f"A {label} with this name exists. Give another name."
                 raise HTTPException(
@@ -502,7 +504,7 @@ def declare_edit(
             # Only a row with the key of another row is for the person to correct.
             if error.orig.sqlstate != UniqueViolation.sqlstate:
                 raise
-            label = record.get_label().lower()
+            label = record.get_singular()
             key = record.key_field.name
             if key in given:
                 conflict = f"A {label} with the key '{checked[key]}' exists. Give another key."
@@ -617,7 +619,7 @@ async def remove_rows(
         for workflow in app.workflows.all():
             if workflow.subject is getattr(module, removed_record.name):
                 for row in removed_rows:
-                    failure = f"The {record.get_label().lower()} was removed."
+                    failure = f"The {record.get_singular()} was removed."
                     await workflow.cancel(row, failure=failure)
     result = await session.execute(delete(table).where(table.c.id.in_([row.id for row in rows])))
     return result.rowcount
@@ -829,12 +831,17 @@ def declare_start(
         except StartRefusedError as error:
             reason = str(error)
             if error.needs:
-                names = ", ".join(f"'{need}'" for need in error.needs)
-                source = "the call or in the row" if record else "the call"
-                reason = (
-                    f"The workflow '{workflow.name}' cannot start, because these needs are "
-                    f"empty: {names}. Give each a value in {source}, then start the workflow again."
-                )
+                names = []
+                for path in error.needs:
+                    owner = record
+                    for part in path.split("."):
+                        field = (owner and owner.fields_by_name.get(part)) or declarations[part]
+                        name = spec.in_sentence(field.get_label(owner.name if owner else ""))
+                        if owner and part in owner.fields_by_name:
+                            name += f" of the {owner.get_singular()}"
+                        owner = records.get(field.type)
+                    names.append(f"the {name}")
+                reason = f"“{label}” needs {' and '.join(names)}."
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason) from error
         # A start whose inputs are all empty gives no input, so it joins the run that waits.
         # A value of 0 or false is an input.
@@ -845,9 +852,9 @@ def declare_start(
         run_id = await started.start(given, subject=row)
 
         if row:
-            message = f"**{label}** started for {row.key}."
+            message = f"“{label}” started for “{row.key}”."
         else:
-            message = f"**{label}** started."
+            message = f"“{label}” started."
         return WorkflowStart(id=run_id, message=message)
 
     if record:
@@ -1351,8 +1358,7 @@ async def get_row(
     if not row:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
-            f"Druks has no {record.get_label().lower()} with the id {row_id}. "
-            "Give the id of a row.",
+            f"Druks has no {record.get_singular()} with the id {row_id}. Give the id of a row.",
         )
     return row
 
@@ -1493,7 +1499,7 @@ async def get_linked_row_id(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"'{name}' gives the {kind} '{key}', and it names {found} of "
-            f"'{record.get_label().lower()}'. Give the {kind} of one row.",
+            f"'{record.get_singular()}'. Give the {kind} of one row.",
         )
     return row_ids[0]
 

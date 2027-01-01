@@ -437,7 +437,7 @@ dialog.nv-watch { width: min(460px, calc(100vw - 48px)); }
   .wf-runs .wf-at { grid-column: 2; grid-row: 2; }
   .wf-at .wf-sub { display: inline; margin-left: 6px; }
   .wf-runs .wf-sub { overflow: visible; white-space: normal; }
-  .wf-runs .wf-took { display: none; }
+  .wf-runs .wf-took { grid-column: 3; grid-row: 2; }
   .wf-ask { padding: 18px 16px; }
   .wf-save-bar { flex-wrap: wrap; }
 }

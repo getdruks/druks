@@ -144,7 +144,9 @@ async def test_the_calendar_ends_at_the_next_local_monday(manifests, declared_se
     ana.timezone = "Asia/Tokyo"
     monday = datetime(2027, 1, 3, 15, tzinfo=UTC)
     for code, follow_up_at in [("sunday", monday - timedelta(minutes=1)), ("monday", monday)]:
-        await add_row(druks_db, records.Lead, {"code": code, "follow_up_at": follow_up_at})
+        await add_row(
+            druks_db, records.Lead, {"code": code, "company": code, "follow_up_at": follow_up_at}
+        )
 
     async with call_as(ana) as client:
         calendar = await get_december_calendar(client, "lead_weeks")
@@ -189,7 +191,9 @@ async def test_only_a_question_for_the_caller_says_needs_you(
     ana = await Account.get_or_create(druks_db, "ana@example.com")
     bo = await Account.get_or_create(druks_db, "bo@example.com")
     for code, approver in [("one", ana), ("two", bo)]:
-        lead = await add_row(druks_db, records.Lead, {"code": code, "follow_up_at": FOLLOW_UP})
+        lead = await add_row(
+            druks_db, records.Lead, {"code": code, "company": code, "follow_up_at": FOLLOW_UP}
+        )
         row = await druks_db.get(records.Lead, lead)
         await seed_question(druks_db, "lead_questions.follow_up", row, approver)
 
@@ -198,7 +202,7 @@ async def test_only_a_question_for_the_caller_says_needs_you(
 
     statuses = {item["title"]: item["status"] for item in calendar["items"]}
     assert (statuses["one"]["label"], statuses["one"]["tone"]) == ("Needs you", "warning")
-    assert not statuses["two"]
+    assert statuses["two"]["label"] == "Waiting for bo"
 
 
 async def test_a_failed_lead_says_failed(manifests, declared_services, druks_db):

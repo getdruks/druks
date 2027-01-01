@@ -538,7 +538,7 @@ export function useAction(fields: Field[] = [], {
   // The action that is asking and the payload it holds; null when none asks.
   const [asked, setAsked] = useState<{ action: Action; values: Payload } | null>(null)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
-  const { app, pages, operations, path: ownPath } = useContext(PagesContext)
+  const { app, pages, operations, path: ownPath, manifest } = useContext(PagesContext)
   const { showMessage } = useContext(ActionMessageContext)
   const region = useContext(RegionContext)
   const queryClient = useQueryClient()
@@ -603,7 +603,7 @@ export function useAction(fields: Field[] = [], {
     } catch (error) {
       // A validation error names its source. Errors for fields on this form
       // belong to those fields. The bar shows the rest.
-      const { fields: fieldProblems, rest } = problems(error, fields)
+      const { fields: fieldProblems, rest } = problems(error, fields, manifest)
       setFieldErrors(fieldProblems)
       refuse(rest)
       return
@@ -762,9 +762,43 @@ const SECRET_MESSAGE = 'This value is not valid.'
 const SECRET_FORM_MESSAGE = 'Some of what you entered is not valid.'
 const FIELD_MESSAGE = 'Correct the field that is marked.'
 
+interface ValidationIssue {
+  loc?: unknown[]
+  msg?: string
+  type?: string
+  ctx?: { max_length?: number }
+}
+
+function correction(field: Field, issue: ValidationIssue, missing: boolean) {
+  if (missing) {
+    switch (field.field) {
+      case 'date_time': return 'Choose a date and time.'
+      case 'select': case 'radio': return 'Choose one.'
+      case 'multi_select': return 'Choose at least one.'
+      case 'upload': case 'multi_upload': return 'Choose a file.'
+      default: return 'Fill this in.'
+    }
+  }
+  if (issue.type === 'string_too_long' && issue.ctx?.max_length != null) {
+    return `Use ${issue.ctx.max_length} characters or fewer.`
+  }
+  if (field.field === 'number') {
+    const { minimum, maximum } = field
+    if (issue.type === 'greater_than_equal' || issue.type === 'less_than_equal') {
+      if (minimum != null && maximum != null) return `Give a number from ${minimum} to ${maximum}.`
+      if (minimum != null) return `Give ${minimum} or more.`
+      if (maximum != null) return `Give ${maximum} or less.`
+    }
+    return 'Give a number.'
+  }
+  if (field.field === 'date_time') return 'Choose a date and time.'
+  return issue.msg && !issue.type ? issue.msg : 'This value is not valid.'
+}
+
 function problems(
   error: unknown,
   shown: Field[],
+  manifest = false,
 ): { fields: Record<string, string>; rest: string } {
   const hasSecret = shown.some((one) => one.field === 'secret')
   // A failure that never reached the server carries no server words, so there
@@ -777,7 +811,9 @@ function problems(
   const fields: Record<string, string> = {}
   const loose: string[] = []
   let isFormRedacted = false
-  for (const one of error.detail as { loc?: unknown[]; msg?: string }[]) {
+  let allMissing = true
+  const refused = new Set<string>()
+  for (const one of error.detail as ValidationIssue[]) {
     const loc = one.loc ?? []
     // The first part is where the request held the value, such as body, and a
     // field can have that name. A value inside the rows of a field names the
@@ -788,8 +824,12 @@ function problems(
     const row = typeof inside[0] === 'number' ? inside.shift() : null
     const column = owner?.field === 'rows' ? owner.fields.find((each) => each.name === inside[0]) : null
     const where = [typeof row === 'number' && `Row ${row + 1}`, column?.label].filter(Boolean).join(', ')
-    const said = (where && `${where}: `) + (one.msg ?? 'is not valid')
+    const missing = one.type === 'missing' || one.type === 'string_too_short' || one.msg === 'Field required'
+    const words = manifest && owner ? correction(column ?? owner, one, missing) : one.msg ?? 'is not valid'
+    const said = (where && `${where}: `) + words
     if (owner) {
+      refused.add(where || owner.label)
+      allMissing &&= missing
       fields[owner.name] = owner.field === 'secret' ? SECRET_MESSAGE : said
       continue
     }
@@ -800,7 +840,12 @@ function problems(
       isFormRedacted = true
       continue
     }
-    loose.push(typeof name === 'string' ? `${name}: ${said}` : said)
+    loose.push(!manifest && typeof name === 'string' ? `${name}: ${said}` : said)
+  }
+  if (manifest && refused.size && !isFormRedacted && !loose.length) {
+    const labels = new Intl.ListFormat('en-GB').format(refused)
+    const count = refused.size === 1 ? '1 field needs' : `${refused.size} fields need`
+    return { fields, rest: `${count} a ${allMissing ? 'value' : 'change'}: ${labels}` }
   }
   const rest = loose.join('; ')
   const fallback = isFormRedacted ? SECRET_FORM_MESSAGE : FIELD_MESSAGE

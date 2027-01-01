@@ -95,7 +95,7 @@ export function WorkflowMap({ parts, search }: { parts: Parts, search: string })
       case 'Watcher': return part.isIdle ? 'Starts nothing' : part.event
       case 'Service': return part.file ? 'Service file' : 'Service of Druks'
       case 'Step': return `Used by ${users}`
-      case 'Workflow': return whenItStarts(part.workflows[0]!, events.data)
+      case 'Workflow': return whenItStarts(part.workflows[0]!, events.data, true)
       case 'App': return part.file ? `App · ${part.workflows.length} workflow${part.workflows.length === 1 ? '' : 's'} inside` : 'App · Python package'
     }
   }

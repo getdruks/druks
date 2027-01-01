@@ -7,10 +7,9 @@ import { api, ApiError } from '../api/client'
 import type { SubjectStatus } from '../api/types'
 import { Button } from '../components/Control'
 import { EmptyState } from '../components/EmptyState'
-import { RelTime } from '../components/RelTime'
 import { InAppReview } from '../components/RunControls'
 import { refreshInbox, updatesQuery } from '../lib/inbox'
-import { calendarDaysSince, httpUrl } from '../lib/format'
+import { httpUrl, pageTime } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import { type ActionMessage, ActionMessageContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
@@ -78,26 +77,25 @@ export function StopReason({ status }: {
   status: Pick<SubjectStatus, 'run' | 'label' | 'state' | 'failure' | 'canRetry'>
 }) {
   const { run, label, state, failure, canRetry } = status
-  const fallback = state === 'cancelled' ? 'Someone cancelled this workflow.' : 'Druks did not record a reason.'
+  const stopped = state === 'cancelled' || state === 'orphaned'
   return (
     <>
-      <p>{failure || fallback}</p>
+      {(failure || !stopped) && <p>{failure || 'Something went wrong.'}</p>}
       {state === 'failed' && canRetry && <RetryWorkflow run={run!} label={`${label} again`} primary />}
     </>
   )
 }
 
 export function WorkflowFailure({ status }: { status: SubjectStatus }) {
-  const { absTime } = useFormatters()
+  const { timezone } = useFormatters()
   const { label, state, finishedAt } = status
+  const stopped = state === 'cancelled' || state === 'orphaned'
   return (
-    <section className="dui-workflow-failure" data-stopped={state === 'cancelled' || state === 'orphaned' || undefined}>
+    <section className="dui-workflow-failure" data-stopped={stopped || undefined}>
       <header>
-        <h2>{label} failed</h2>
+        <h2>{stopped ? label ? `“${label}” was stopped` : 'It was stopped' : label ? `${label} failed` : 'It did not finish'}</h2>
         {finishedAt && (
-          <time dateTime={finishedAt} title={absTime(finishedAt)}>
-            <RelTime iso={finishedAt} isInWords />
-          </time>
+          <time dateTime={finishedAt}>{stopped && 'Stopped '}{pageTime(finishedAt, timezone, stopped)}</time>
         )}
       </header>
       <StopReason status={status} />
@@ -112,7 +110,7 @@ export function WorkflowFailure({ status }: { status: SubjectStatus }) {
 export function GateControls({ run, expected, onAnswer }: { run: string; expected?: string; onAnswer?: () => void }) {
   const { app, question } = useContext(PagesContext)
   const { showMessage } = useContext(ActionMessageContext)
-  const { timezone, absDay, clockTime } = useFormatters()
+  const { timezone } = useFormatters()
   const queryClient = useQueryClient()
   const { path, search, base } = useRawLocation()
   const [, navigate] = useLocation()
@@ -230,8 +228,7 @@ export function GateControls({ run, expected, onAnswer }: { run: string; expecte
     </>
   )
   if (!question) return review
-  const day = calendarDaysSince(new Date(parkedAt), timezone) === 0 ? 'today' : absDay(parkedAt)
-  const asked = <time dateTime={parkedAt}>Asked {day} at {clockTime(parkedAt)}</time>
+  const asked = <time dateTime={parkedAt}>Asked {pageTime(parkedAt, timezone, true)}</time>
   return (
     <section className="dui-decision dui-question">
       <header>

@@ -148,6 +148,7 @@ def declare_app(
             "on_startup": classmethod(steps.set_held_timers),
         },
     )
+    app.title = spec.make_label(manifest.name, app=True)
     instructions = declare_instructions(
         manifest.instructions,
         workflows=manifest.workflows,
@@ -421,13 +422,10 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
             attributes[owner.link_column] = mapped_column(
                 ForeignKey(f"{owner_table}.id", ondelete="CASCADE")
             )
-        title_attribute = None
         for position, field in enumerate(record.stored_fields):
             if field.many and field.type in records:
                 continue
             attribute = f"value_{position}"
-            if field.title:
-                title_attribute = attribute
             if field.type == "file":
                 # The check refuses a file as a key, so a file column is never unique.
                 annotations[attribute] = Mapped[File | None]
@@ -474,23 +472,13 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                     .where(VaultSecret.id == attributes[attribute].column)
                     .scalar_subquery()
                 )
-                attributes["__str__"] = lambda self, service=sign_in_services[field.type]: (
-                    Connection(service, self.sign_in).login or self.sign_in.id
+                attributes["key_text"] = lambda self, service=sign_in_services[field.type]: (
+                    Connection(service, self.sign_in).login or "Account removed"
                 )
-            elif field.key:
-                attributes["__str__"] = lambda self, key=attribute: str(getattr(self, key))
-                if owner_links:
-                    constraints.append(
-                        UniqueConstraint(
-                            *owner_links, field.name, postgresql_nulls_not_distinct=True
-                        )
-                    )
-        if title_attribute:
-            # A workflow can give a row its title after the row already has a key.
-            fallback = attributes.get("__str__", RecordRow.__str__)
-            attributes["__str__"] = lambda self, title=title_attribute, fallback=fallback: (
-                getattr(self, title) or fallback(self)
-            )
+            elif field.key and owner_links:
+                constraints.append(
+                    UniqueConstraint(*owner_links, field.name, postgresql_nulls_not_distinct=True)
+                )
         if record.name in skipping:
             annotations["versions"] = Mapped[dict | None]
             attributes["versions"] = mapped_column("_versions", JSONB)

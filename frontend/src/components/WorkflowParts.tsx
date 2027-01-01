@@ -61,8 +61,31 @@ export function StartWhen({ manifest, schedule, isPaused, isAdmin }: { manifest:
   )
 }
 
+function stepDescription(step: WorkflowManifest['steps'][number], manifest: WorkflowManifest) {
+  const label = (name: string) => {
+    const words = workflowLabel(name.split('.').at(-1)!)
+    return /^[A-Z][A-Z]/u.test(words) ? words : uncapitalize(words)
+  }
+  const instruction = manifest.instructions?.find((one) => one.name === step.instruction)
+  const outputs = [...step.outputs ?? [], ...instruction?.outputs ?? []]
+  const names = step.ask?.map(label) ?? outputs.map((field) => field.label ? `“${field.label}”` : label(field.name))
+  const labels = new Intl.ListFormat('en-GB').format(names)
+  if (step.fail) return 'Can stop here with a message.'
+  if (step.uses) {
+    const item = Object.keys(step.forEach ?? {})[0]
+    const workflow = workflowLabel(step.uses)
+    return item ? `Starts “${workflow}” for each ${label(item)}.` : `Runs “${workflow}”.`
+  }
+  if (!labels) return 'Does its part.'
+  if (step.ask) return `Asks you ${step.approves ? 'to approve' : 'about'} the ${labels}.`
+  if (step.instruction) return `An agent writes the ${labels}.`
+  if (step.run) return `A script works out the ${labels}.`
+  if (step.call) return `Gets the ${labels} from ${workflowLabel(step.call.split('.')[0]!)}.`
+  return `Fills in the ${labels}.`
+}
+
 /** Each step of the workflow: a script, an agent with its prompt, a question, a call of a service, a shared step, or another workflow. */
-export function StepList({ manifest, stepFiles }: { manifest: WorkflowManifest; stepFiles: string[] }) {
+export function StepList({ manifest, stepFiles, onPage }: { onPage?: boolean; manifest: WorkflowManifest; stepFiles: string[] }) {
   const prompts = Object.fromEntries((manifest.instructions ?? []).map((one) => [one.name, one.prompt ?? '']))
   return (
     <ol className="wf-steps">
@@ -78,12 +101,16 @@ export function StepList({ manifest, stepFiles }: { manifest: WorkflowManifest; 
                 : !step.uses
                   ? [CircleSlash, 'Results', 'Gives the results in the file.']
                   : stepFiles.includes(step.uses)
-                    ? [Puzzle, 'Shared step', `Runs ${workflowLabel(step.uses)}.`]
+                    ? [Puzzle, onPage ? 'Shared' : 'Shared step', `Runs ${workflowLabel(step.uses)}.`]
                     : [Workflow, 'Workflow', `Runs ${workflowLabel(step.uses)}.`]
         return (
           <li key={step.name}>
             <span className="wf-mark" aria-hidden="true"><Icon size={16} /></span>
-            <div><strong>{workflowLabel(step.name)}</strong><p>{text}</p></div>
+            <div><strong>{workflowLabel(step.name)}</strong>
+              <p>{onPage ? stepDescription(step, manifest) : text}</p>
+              {onPage && (step.run || step.instruction || step.call) && text &&
+                <details><summary>Technical details</summary><p>{text}</p></details>}
+            </div>
             <span className="wf-who">{kind}</span>
           </li>
         )

@@ -61,6 +61,7 @@ async def get_run(
     return RunDetailResponse(
         subject=await run.get_subject(),
         run=await get_run_response(run),
+        approved=(await Run.approval_answers(session, [run])).get(run.id),
         documents=await Artifact.list_for_run(session, run.id),
         texts=texts,
         steps=steps,

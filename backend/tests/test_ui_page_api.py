@@ -415,7 +415,7 @@ async def test_note_activity_names_the_workflow_of_a_failure_with_no_text(
 
     page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
 
-    assert page["blocks"][0]["lines"][0]["text"] == "Summarize failed."
+    assert page["blocks"][0]["lines"][0]["text"] == "“Summarize” failed."
 
 
 async def test_note_activity_says_that_a_person_started_a_workflow_again(
@@ -432,4 +432,4 @@ async def test_note_activity_says_that_a_person_started_a_workflow_again(
 
     page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
 
-    assert page["blocks"][0]["lines"][0]["text"] == "sam@example.com started Summarize again."
+    assert page["blocks"][0]["lines"][0]["text"] == "sam@example.com started “Summarize” again."

@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 import pytest
 from conftest import hide_row
@@ -142,10 +143,12 @@ async def test_a_time_category_shows_the_callers_day_and_time(
     }
     await add_row(druks_db, records.Reading, values)
 
-    async with call_as(ana) as client:
-        page = (await client.get("/api/reading_times/pages/reading")).json()
+    with patch("druks.manifests.models.datetime") as clock:
+        clock.datetime.now.return_value = datetime(2027, 1, 1, tzinfo=UTC)
+        async with call_as(ana) as client:
+            page = (await client.get("/api/reading_times/pages/reading")).json()
 
-    assert page["blocks"][0]["blocks"][0]["categories"] == ["Fri 1 Jan, 01:05"]
+    assert page["blocks"][0]["blocks"][0]["categories"] == ["Today, 01:05"]
 
 
 async def test_a_hidden_reading_gives_no_point(manifests, declared_services, druks_db, monkeypatch):
@@ -196,7 +199,7 @@ async def test_a_tab_with_no_point_shows_the_empty_state_of_its_table(
         empty = (await client.get(path)).json()["blocks"][0]["blocks"][0]
         table = (await client.get(f"{path}?view=table")).json()["blocks"][0]["blocks"][0]
 
-    assert (empty["block"], empty["title"]) == ("empty_state", "No Readings yet.")
+    assert (empty["block"], empty["title"]) == ("empty_state", "No readings yet.")
     assert table["empty"]["title"] == empty["title"]
 
 
@@ -228,7 +231,7 @@ async def test_the_tab_switch_opens_the_grouped_and_sorted_table(
     ]
     [table] = page["blocks"][0]["blocks"]
     assert read_cells(table) == [["C", 5], ["B", 2], ["A", 9]]
-    assert [row["group"] for row in table["rows"]] == ["morning", "morning", "evening"]
+    assert [row["group"] for row in table["rows"]] == ["Morning", "Morning", "Evening"]
     assert "### Forks\n\n1" in table["rows"][0]["detail"]
 
 

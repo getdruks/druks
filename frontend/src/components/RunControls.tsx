@@ -9,7 +9,7 @@ import { PREVIEWS, useOpenPreview } from '../druksui/previews'
 import { Markdown } from './Markdown'
 import './RunControls.css'
 
-export function CancelRun({ runId }: { runId: string }) {
+export function CancelRun({ runId, onPage }: { runId: string; onPage?: boolean }) {
   const [isConfirming, setIsConfirming] = useState(false)
   const [reason, setReason] = useState('')
   const [isPending, setIsPending] = useState(false)
@@ -29,7 +29,7 @@ export function CancelRun({ runId }: { runId: string }) {
   if (!isConfirming) {
     return (
       <button type="button" className="ins-run-link ins-cancel druks-button druks-button--danger druks-button--quiet druks-button--compact" onClick={() => setIsConfirming(true)}>
-        cancel run
+        {onPage ? 'Stop the work' : 'cancel run'}
       </button>
     )
   }
@@ -39,13 +39,13 @@ export function CancelRun({ runId }: { runId: string }) {
         aria-label="Reason for cancellation"
         type="text"
         className="ins-cancel-reason mono"
-        placeholder="reason (optional)"
+        placeholder={onPage ? 'Reason (optional)' : 'reason (optional)'}
         maxLength={500}
         value={reason}
         onChange={(event) => setReason(event.target.value)}
       />
       <button type="button" className="ins-run-link ins-cancel druks-button druks-button--danger druks-button--quiet druks-button--compact" disabled={isPending} onClick={cancel}>
-        confirm cancel
+        {onPage ? 'Stop the work' : 'confirm cancel'}
       </button>
       <button
         type="button"
@@ -53,7 +53,7 @@ export function CancelRun({ runId }: { runId: string }) {
         disabled={isPending}
         onClick={() => setIsConfirming(false)}
       >
-        back
+        {onPage ? 'Cancel' : 'back'}
       </button>
       {error && <span className="review-error">{error}</span>}
     </span>
@@ -61,9 +61,11 @@ export function CancelRun({ runId }: { runId: string }) {
 }
 
 export function RetryRun({
+  onPage,
   runId,
   onRetried,
 }: {
+  onPage?: boolean
   runId: string
   onRetried?: (runId: string) => void
 }) {
@@ -85,7 +87,7 @@ export function RetryRun({
   return (
     <>
       <button type="button" className="ins-run-link druks-button druks-button--quiet druks-button--compact" disabled={isPending} onClick={retry}>
-        {isPending ? 'retrying…' : 'retry run'}
+        {onPage ? 'Try again' : isPending ? 'retrying…' : 'retry run'}
       </button>
       {error && <span className="review-error">{error}</span>}
     </>
