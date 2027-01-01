@@ -27,7 +27,7 @@ from sqlalchemy.types import TypeDecorator
 
 from druks.core.utils.time import ensure_utc
 from druks.exceptions import DetachedRowError, ObjectNotFound
-from druks.registry import get_app_by_module, get_app_name
+from druks.registry import _SubjectApp, get_app_by_module, get_app_name
 
 if TYPE_CHECKING:
     from druks.accounts.models import Account
@@ -192,11 +192,14 @@ class Model(Base):
 class StoredSubject(Model):
     """A row an app's runs are about — a work item, a repo, a document.
     Subclass it instead of ``Model``: the class name is the subject type, so
-    ``WorkItem`` is ``work_item``, unless the class body sets ``subject_type``."""
+    ``WorkItem`` is ``work_item``, unless the class body sets ``subject_type``. The app
+    that defines the class is part of what identifies a row, so two apps can each
+    define a ``WorkItem``."""
 
     __abstract__ = True
 
     subject_type: ClassVar[str]
+    subject_app = _SubjectApp()
     # The account that a row belongs to, as a mapped attribute, when each row belongs to
     # one person. The board then lists only the rows of the caller.
     owner_id = None
@@ -215,7 +218,7 @@ class StoredSubject(Model):
         """What a run or an event records in place of the row, which can be gone by
         the time either is read."""
         if self.id:
-            return {"type": self.subject_type, "id": self.id}
+            return {"app": self.subject_app, "type": self.subject_type, "id": self.id}
         raise ValueError(f"unsaved {type(self).__name__} has no identity — flush it first")
 
     def __str__(self) -> str:
@@ -325,6 +328,7 @@ class StoredSubject(Model):
         session = db_session()
         return await get_subject_status(
             session,
+            self.subject_app,
             self.subject_type,
             str(self.id),
             workflows=workflows,
@@ -342,6 +346,7 @@ class StoredSubject(Model):
         session = db_session()
         return await get_subject_statuses(
             session,
+            cls.subject_app,
             cls.subject_type,
             [str(subject_id) for subject_id in subject_ids],
             workflows=cls._list_app_workflows(),
@@ -365,7 +370,9 @@ class StoredSubject(Model):
         # The durable layer keys subjects by string, so the open ids come back as
         # text and cast to this table's integer key.
         open_ids = Run.open_subject_ids(
-            cls.subject_type, workflows=[workflow.kind for workflow in workflows]
+            cls.subject_app,
+            cls.subject_type,
+            workflows=[workflow.kind for workflow in workflows],
         ).subquery()
         stmt = (
             select(cls)

@@ -746,7 +746,11 @@ async def test_in_app_park_notifies_with_actions(runtime, deliver_spy):
     ]
     assert [field["name"] for field in notification.fields] == ["question:q1", "note"]
     assert notification.deep_link == f"https://druks.example/runs/{workflow_id}"
-    assert notification.subject == {"type": "notification_probe", "id": 9001}
+    assert notification.subject == {
+        "app": "notifications_durable",
+        "type": "notification_probe",
+        "id": 9001,
+    }
     assert notification.run_id == workflow_id
     assert notification.run_parked_at == parked.input_requested_at
 

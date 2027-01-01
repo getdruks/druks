@@ -207,7 +207,11 @@ async def test_a_page_carries_the_region_that_follows_its_subject(
     region = page["blocks"][2]
     assert region["block"] == "section"
     assert region["name"] == "decision"
-    assert region["follows"] == {"subjectType": "note", "subjectId": str(note.id)}
+    assert region["follows"] == {
+        "subjectApp": "field_notes",
+        "subjectType": "note",
+        "subjectId": str(note.id),
+    }
     [controls] = region["blocks"]
     assert controls["block"] == "gate_controls"
     assert not controls["status"]["gate"]
@@ -317,7 +321,11 @@ async def test_the_history_page_shows_the_domain_and_points_at_the_platform(
         "page": "",
         "arguments": {},
         "url": "",
-        "subject": {"subjectType": "note", "subjectId": str(note.id)},
+        "subject": {
+            "subjectApp": "field_notes",
+            "subjectType": "note",
+            "subjectId": str(note.id),
+        },
         "tone": "default",
     }
 
@@ -344,6 +352,25 @@ async def test_note_activity_reads_the_review_and_the_workflows_summary(
     assert "lines" not in activity.model_dump()
 
 
+async def test_note_activity_leaves_out_a_note_of_another_app_with_the_same_id(
+    druks_db, druks_client: httpx.AsyncClient, note: Note
+):
+    # A workflow of Field Notes can run on the note of another app.
+    for subject_app, summary in [("field_notes", "Sent to the printer."), ("notebook", "Filed.")]:
+        await Event.emit(
+            druks_db,
+            type="note.printed",
+            app="field_notes",
+            subject={**note.identity, "app": subject_app},
+            kind=Summarize.kind,
+            facts={"summary": summary},
+        )
+
+    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
+
+    assert [line["text"] for line in page["blocks"][0]["lines"]] == ["Sent to the printer."]
+
+
 async def test_note_activity_shows_the_200_newest_announcements_and_no_field_writes(
     druks_db, druks_client: httpx.AsyncClient, note: Note
 ):
@@ -352,6 +379,7 @@ async def test_note_activity_shows_the_200_newest_announcements_and_no_field_wri
             Event(
                 type="note.printed",
                 app="field_notes",
+                subject_app="field_notes",
                 subject_type=note.subject_type,
                 subject_id=str(note.id),
                 payload={"kind": Summarize.kind, "summary": f"Copy {number}."},

@@ -160,7 +160,11 @@ async def test_the_ticket_page_saves_in_place_and_opens_its_build(druks_client):
             "page": "",
             "arguments": {},
             "url": "",
-            "subject": {"subjectType": "work_item", "subjectId": str(item.id)},
+            "subject": {
+                "subjectApp": "software_factory",
+                "subjectType": "work_item",
+                "subjectId": str(item.id),
+            },
             "tone": "default",
         }
     ]

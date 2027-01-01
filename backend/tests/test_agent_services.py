@@ -176,7 +176,11 @@ async def test_get_gate_serves_a_block_context_with_where_its_work_stands(druks_
 
     (facts,) = view.model_dump(mode="json", by_alias=True)["ask"]["context"]
     value = facts["facts"][0]["value"]
-    assert value["subject"] == {"subjectType": "note", "subjectId": str(item.id)}
+    assert value["subject"] == {
+        "subjectApp": "field_notes",
+        "subjectType": "note",
+        "subjectId": str(item.id),
+    }
     assert (value["status"]["run"], value["status"]["gate"]) == (run.id, "review")
 
 
@@ -446,7 +450,7 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
             # Subject ids ride the DBOS attributes as strings — the one shape
             # every reader compares.
             {
-                "subject": {"type": "note", "id": str(item.id)},
+                "subject": {"app": "field_notes", "type": "note", "id": str(item.id)},
                 "kind": run.kind,
                 "run": retried_run_id,
             },

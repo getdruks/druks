@@ -66,8 +66,8 @@ class Notification(Base, Uuid7Pk):
         ),
     )
 
-    # The subject ({type, id}) of the run that the notification is about. None when that
-    # run has no subject, or when the notification is about no run.
+    # The subject ({app, type, id}) of the run that the notification is about. None when
+    # that run has no subject, or when the notification is about no run.
     subject: Mapped[dict | None] = mapped_column(JSONB, default=None)
     # Why it fired: a machine category, such as "gate.parked".
     reason: Mapped[str]

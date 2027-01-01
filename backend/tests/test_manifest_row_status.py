@@ -173,6 +173,7 @@ async def test_the_line_under_the_title_names_the_reply_that_waits(
     for named in (title, page):
         assert named["description"] == "Quote needs you"
         assert named["descriptionLink"]["subject"] == {
+            "subjectApp": "lead_wait",
             "subjectType": "reply",
             "subjectId": str(reply.id),
         }

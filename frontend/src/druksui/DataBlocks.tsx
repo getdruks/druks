@@ -25,7 +25,7 @@ import { workState } from '../lib/states'
 import { useRawLocation } from '../lib/useRawLocation'
 import { ActionButton, ActionMenu } from './Form'
 import { LinkControl } from './LinkControl'
-import { HasExactTimesContext, HasTextFormContext, pageFilterSearch } from './pages'
+import { HasExactTimesContext, HasTextFormContext, pageFilterSearch, subjectIdentity } from './pages'
 import { Image, Status } from './RunBlocks'
 import './DataBlocks.css'
 
@@ -123,8 +123,7 @@ export function SubjectStatus({
   if (state === 'stopped') {
     const hasFailureLine = cells?.some((cell) =>
       !Array.isArray(cell) && cell.value === 'text' && cell.description === failure &&
-      cell.link?.subject?.subjectType === subject.subjectType &&
-      cell.link.subject.subjectId === subject.subjectId
+      !!cell.link?.subject && subjectIdentity(cell.link.subject) === subjectIdentity(subject)
     )
     return (
       <span className="dui-value">

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 
-import type { Link } from '../api/types'
-import { fillPath, hrefForLink } from './pages'
+import type { Follows, Link } from '../api/types'
+import { fillPath, hrefForLink, subjectIdentity } from './pages'
 
 it('encodes the path and puts the other arguments in the query', () => {
   expect(fillPath('/field_notes/notes/{note_id}', {
@@ -16,7 +16,7 @@ it('encodes the subject id of a link for an app without its own subject path', (
     page: '',
     arguments: {},
     url: '',
-    subject: { subjectType: 'pull_request', subjectId: 'acme/web#8105' },
+    subject: { subjectApp: 'reviews', subjectType: 'pull_request', subjectId: 'acme/web#8105' },
   }
   expect(hrefForLink(link, 'reviews', [])).toBe('/reviews/pull_request/acme%2Fweb%238105')
 })
@@ -28,8 +28,14 @@ it('gives a subject link no address outside an app', () => {
     page: '',
     arguments: {},
     url: '',
-    subject: { subjectType: 'note', subjectId: '7' },
+    subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
   }
   // A review context lent to an app's own frontend has no app pages around it.
   expect(hrefForLink(link, '', [])).toBe('')
+})
+
+it('tells apart the subjects of two apps that have the same type and id', () => {
+  const ours: Follows = { subjectApp: 'newsletter', subjectType: 'post', subjectId: '1' }
+
+  expect(subjectIdentity({ ...ours, subjectApp: 'marketing' })).not.toBe(subjectIdentity(ours))
 })

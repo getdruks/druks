@@ -31,32 +31,33 @@ async def list_open_subjects(
     rows = (await session.execute(open_subjects.limit(_WORKFLOW_ROWS))).all()
     grouped = {}
     for row in rows:
-        grouped.setdefault(row.subject_type, {}).setdefault(row.subject_id, []).append(row)
+        identity = (row.subject_app, row.subject_type, row.subject_id)
+        grouped.setdefault(identity, []).append(row)
     subjects = []
-    for subject_type, rows_by_id in grouped.items():
-        for subject_id, workflow_rows in rows_by_id.items():
-            workflows = []
-            for row in workflow_rows:
-                failure = row.failure
-                if failure:
-                    failure = failure.encode()[-_FAILURE_TAIL_BYTES:].decode(errors="ignore")
-                workflows.append(
-                    OpenWorkflowResponse(
-                        app=row.kind.partition(".")[0],
-                        state=RunState(row.state),
-                        run=row.run_id,
-                        latest_agent_call=row.latest_call_id,
-                        failure=failure,
-                        created_at=row.created_at,
-                    )
-                )
-            newest = workflow_rows[0]
-            subjects.append(
-                OpenSubjectResponse(
-                    subject_type=subject_type,
-                    subject_id=subject_id,
-                    subject_key=newest.subject_key,
-                    workflows=workflows,
+    for (subject_app, subject_type, subject_id), workflow_rows in grouped.items():
+        workflows = []
+        for row in workflow_rows:
+            failure = row.failure
+            if failure:
+                failure = failure.encode()[-_FAILURE_TAIL_BYTES:].decode(errors="ignore")
+            workflows.append(
+                OpenWorkflowResponse(
+                    app=row.kind.partition(".")[0],
+                    state=RunState(row.state),
+                    run=row.run_id,
+                    latest_agent_call=row.latest_call_id,
+                    failure=failure,
+                    created_at=row.created_at,
                 )
             )
+        newest = workflow_rows[0]
+        subjects.append(
+            OpenSubjectResponse(
+                subject_app=subject_app,
+                subject_type=subject_type,
+                subject_id=subject_id,
+                subject_key=newest.subject_key,
+                workflows=workflows,
+            )
+        )
     return OpenSubjectsResponse(subjects=subjects)

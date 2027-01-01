@@ -170,6 +170,7 @@ def load_app(name: str) -> type[App]:
         raise exceptions.AppImportError(f"app {name!r} failed to import: {error}") from error
     # Outside the try: a contract break is not an import error.
     app.subjects()
+    app.subjects_by_type()
     app.navigation_pages()
     app.operations()
     return app
@@ -255,6 +256,7 @@ def load(api: "FastAPI") -> None:
     for app in registry.iter_apps():
         modules = app.discover()
         app.subjects()
+        app.subjects_by_type()
         app.navigation_pages()
         app.operations()
         mount(api, app, modules)

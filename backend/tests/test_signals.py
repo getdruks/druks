@@ -70,6 +70,20 @@ async def test_another_subjects_event_skips_the_subscriber(druks_db):
 
 
 @pytest.mark.asyncio
+async def test_a_subject_of_another_app_with_the_same_type_and_id_skips_the_subscriber(druks_db):
+    item = await _note()
+    received = []
+
+    @subscribe("test.other_app", subject=Note)
+    async def receive(*, subject: Note) -> None:
+        received.append(subject)
+
+    await publish("test.other_app", subject={**item.identity, "app": "notebook"})
+
+    assert received == []
+
+
+@pytest.mark.asyncio
 async def test_workflow_filter_narrows_to_that_workflow(druks_db):
     # The body names the fact it came for; the kind it was matched on is routing,
     # so it never reaches the signature. Summarize declares its subject, so the

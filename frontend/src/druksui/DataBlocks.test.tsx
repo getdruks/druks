@@ -70,7 +70,7 @@ function status(facts: Partial<SubjectStatus>): SubjectStatus {
 function subjectStatus(facts: Partial<SubjectStatus>): SubjectStatusValue {
   return {
     value: 'subject_status',
-    subject: { subjectType: 'note', subjectId: '7' },
+    subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
     working: 'auditing',
     default: '',
     status: status(facts),
@@ -287,7 +287,7 @@ describe('values', () => {
               page: '',
               arguments: {},
               url: '',
-              subject: { subjectType: 'note', subjectId: '7' },
+              subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
             },
             image: null,
           },
@@ -410,7 +410,7 @@ describe('values', () => {
     const { container } = renderBlocks([
       {
         block: 'gate_controls',
-        subject: { subjectType: 'note', subjectId: '7' },
+        subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
         status: status({ state: 'running', run: 'run-3' }),
       },
     ])
@@ -522,7 +522,7 @@ describe('Table', () => {
     const failure = 'The estimate is missing.'
     const state = {
       ...subjectStatus({ state: 'failed', failure }),
-      subject: { subjectType: 'product', subjectId: '7' },
+      subject: { subjectApp: 'field_notes', subjectType: 'product', subjectId: '7' },
     }
     const title: TextValue = {
       ...TEXT,
@@ -539,6 +539,31 @@ describe('Table', () => {
 
     expect(screen.getByRole('link', { name: 'Desk' }).nextElementSibling?.textContent).toBe(failure)
     expect(screen.getByRole('cell').textContent).toBe('Failed')
+  })
+
+  it('keeps the reason in the state cell when the title links to a subject of another app', () => {
+    const failure = 'The estimate is missing.'
+    const state = {
+      ...subjectStatus({ state: 'failed', failure }),
+      subject: { subjectApp: 'field_notes', subjectType: 'product', subjectId: '7' },
+    }
+    const title: TextValue = {
+      ...TEXT,
+      text: 'Desk',
+      description: failure,
+      link: {
+        block: 'link', label: '', page: '', arguments: {}, url: '',
+        subject: { ...state.subject, subjectApp: 'catalog' },
+      },
+    }
+    renderBlocks([{
+      ...peers,
+      title: 'Products',
+      columns: [{ label: 'Product', align: 'start' }, { label: 'Status', align: 'start' }],
+      rows: [{ cells: [title, state], group: '', detail: '', key: '' }],
+    }])
+
+    expect(screen.getByRole('cell').textContent).toBe(`Failed${failure}`)
   })
 
   it('starts each group of adjacent rows with a header across all columns, which keeps its link', () => {

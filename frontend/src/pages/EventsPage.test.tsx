@@ -304,7 +304,7 @@ it('shows a recorded block context through the app pages, with no status it neve
       presentation: 'in_app', controls: [{ id: 'approve', label: 'Approve', note_required: false }], context: [
         { block: 'facts', title: '', facts: [
           { label: 'Pump', value: { value: 'text', text: 'Pump A', description: '', link: note, image: null } },
-          { label: 'Work', value: { value: 'subject_status', subject: { subjectType: 'note', subjectId: '7' }, working: 'summarizing', default: '' } },
+          { label: 'Work', value: { value: 'subject_status', subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' }, working: 'summarizing', default: '' } },
         ] },
         { block: 'table', title: 'Readings', columns: [{ label: 'Hour', align: 'start' }], empty: null, select: '', actions: [],
           rows: [{ cells: [{ value: 'number', number: 3, unit: 'bar', tone: 'neutral' }], group: '', detail: '', key: '' }] },

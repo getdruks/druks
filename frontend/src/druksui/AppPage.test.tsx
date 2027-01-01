@@ -344,7 +344,7 @@ describe('a declared page', () => {
       if (!path) return {
         ...NOTES,
         blocks: [],
-        redirect: { ...list, page: '', label: '', subject: { subjectType: 'note', subjectId: '7' } },
+        redirect: { ...list, page: '', label: '', subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' } },
       }
       if (path === '/note/7') return { ...NOTES, title: 'Draft', parents: [list] }
       return NOTES

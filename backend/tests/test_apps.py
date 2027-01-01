@@ -194,7 +194,8 @@ def test_nothing_an_app_declares_can_take_a_read_the_platform_serves(monkeypatch
 
     class Greedy(App):
         name = "greedy"
-        package = "greedy"
+        # Widget is declared in this module, so the app serves its board.
+        package = __name__
         subjects = classmethod(_subjects)
 
         @classmethod
@@ -378,6 +379,8 @@ def test_an_app_without_a_landing_page_gets_the_platform_home(monkeypatch):
         # Gadget is declared in this module, so the app's board lists it.
         package = __name__
         subjects = classmethod(lambda cls: [Gadget])
+        # No workflow of the app declares Gadget, so the app says here that it serves it.
+        subjects_by_type = classmethod(lambda cls: {"gadget": Gadget})
 
         @classmethod
         def discover(cls) -> list[ModuleType]:
@@ -389,7 +392,7 @@ def test_an_app_without_a_landing_page_gets_the_platform_home(monkeypatch):
     (section,) = page["blocks"]
     assert (section["name"], section["follows"]) == (
         "gadget",
-        {"subjectType": "gadget", "subjectId": ""},
+        {"subjectApp": "plain", "subjectType": "gadget", "subjectId": ""},
     )
     (table,) = section["blocks"]
     assert [column["label"] for column in table["columns"]] == [
@@ -403,7 +406,7 @@ def test_an_app_without_a_landing_page_gets_the_platform_home(monkeypatch):
     key, owner, size, opened, status = row["cells"]
     assert (key["text"], key["link"]["subject"]) == (
         "gadget 7",
-        {"subjectType": "gadget", "subjectId": "7"},
+        {"subjectApp": "plain", "subjectType": "gadget", "subjectId": "7"},
     )
     assert (owner["text"], size["number"]) == ("ann", 3.0)
     assert opened["when"].startswith("2026-09-01")

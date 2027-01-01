@@ -9,7 +9,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import UserDefinedType
 
 from druks.models import Base, StoredSubject
-from druks.registry import get_app_name
 from druks.signals import publish
 
 if TYPE_CHECKING:
@@ -39,7 +38,7 @@ class Event(Base):
     # Newest-per-subject is the history/dashboard rollup; the feed orders on the
     # monotonic pk.
     __table_args__ = (
-        sa.Index("events_subject_idx", "subject_type", "subject_id", "created_at"),
+        sa.Index("events_subject_idx", "subject_app", "subject_type", "subject_id", "created_at"),
         sa.Index("events_xid_idx", "xid"),
     )
 
@@ -52,6 +51,10 @@ class Event(Base):
     # What the event is about (a work item, a signal), supplied by the caller.
     # Opaque here: the log keys events without knowing the subject.
     subject_type: Mapped[str | None] = mapped_column(default=None)
+    # The app that defines the subject. Two apps can each have a subject of one type and
+    # id, and a read by type and id alone would give each the events of the other. ``app``
+    # is the app that wrote the event, which can run on the subject of another app.
+    subject_app: Mapped[str | None] = mapped_column(default=None)
     # How the subject showed itself when the event was written — the feed labels
     # rows without ever loading a subject. Absent exactly when the subject is.
     subject_key: Mapped[str | None] = mapped_column(default=None)
@@ -62,14 +65,15 @@ class Event(Base):
 
     @classmethod
     def select_for_run(
-        cls, run: str, *, subject: tuple[str | None, str | None], limit: int
+        cls, run: str, *, subject: tuple[str | None, str | None, str | None], limit: int
     ) -> sa.Select[tuple["Event"]]:
-        """The newest ``limit`` events that the run ``run`` wrote about ``subject``. The
-        subject of a workflow with no row is ``(None, None)``."""
-        subject_type, subject_id = subject
+        """The newest ``limit`` events that the run ``run`` wrote about ``subject``, its
+        app, type and id. The subject of a workflow with no row is ``(None, None, None)``."""
+        subject_app, subject_type, subject_id = subject
         return (
             sa.select(cls)
             .where(
+                cls.subject_app == subject_app,
                 cls.subject_type == subject_type,
                 cls.subject_id == subject_id,
                 cls.payload["run"].astext == run,
@@ -80,12 +84,12 @@ class Event(Base):
 
     @classmethod
     def select_activity(
-        cls, app: str, subjects: Sequence[tuple[str, str]], limit: int
+        cls, app: str, subjects: Sequence[tuple[str, str, str]], limit: int
     ) -> sa.Select[tuple["Event"]]:
         """The newest ``limit`` facts of ``subjects`` in ``app`` that say what a person did,
-        what failed, or what a workflow announced with a ``summary``. A fact that its
-        recorder marked ``is_feed_only`` is left out here, so that it takes no place of
-        the limit."""
+        what failed, or what a workflow announced with a ``summary``. Each subject is the
+        app that defines it, its type and its id. A fact that its recorder marked
+        ``is_feed_only`` is left out here, so that it takes no place of the limit."""
         facts = cls.payload
         is_question = sa.and_(
             cls.type == "workflow.parked",
@@ -114,7 +118,7 @@ class Event(Base):
             sa.select(cls)
             .where(
                 cls.app == app,
-                sa.tuple_(cls.subject_type, cls.subject_id).in_(subjects),
+                sa.tuple_(cls.subject_app, cls.subject_type, cls.subject_id).in_(subjects),
                 sa.or_(
                     cls.type == "workflow.failed",
                     is_question,
@@ -215,6 +219,7 @@ class Event(Base):
         session.add(
             cls(
                 type=type,
+                subject_app=subject.get("app"),
                 subject_type=subject.get("type"),
                 subject_id=str(subject["id"]) if "id" in subject else None,
                 subject_key=key or None,
@@ -234,23 +239,12 @@ class Event(Base):
     ) -> None:
         """Record a subject's domain fact and notify subscribers, in the session's
         transaction. A failing subscriber rolls the domain change back with it."""
-        # The durable package imports this module.
-        from druks.durable.exceptions import WorkflowError
-
-        try:
-            app = get_app_name(type(subject).__module__)
-        except LookupError:
-            raise WorkflowError(
-                f"{type(subject).__module__} declares subject {type(subject).__name__} outside "
-                "every app package. Declare it in a module of the app's package, and "
-                "import that module after the App class."
-            ) from None
         await cls.emit(
             session,
             type=topic,
             subject=subject.identity,
             key=subject.key,
             facts=facts,
-            app=app,
+            app=subject.subject_app,
         )
         await publish(topic, subject=subject.identity, **facts)

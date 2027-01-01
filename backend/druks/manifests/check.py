@@ -494,14 +494,16 @@ class Installation:
             if watcher.watches in self.sign_in_services
             and watcher.watches not in self.key_or_sign_in_services
         }
-        # The first file of each name, and the first record of each name.
+        # The first file of each name, and the first record of each name in each App
+        # file. The app is part of what identifies a row, so two files can each have a
+        # record of one name.
         self.holders = {}
         self.record_holders = {}
         for path, manifest in manifests.items():
             self.holders.setdefault(manifest.name, path)
             if manifest.kind == "App":
                 for number, record in enumerate(manifest.records):
-                    self.record_holders.setdefault(snake_name(record.name), (path, number))
+                    self.record_holders.setdefault((path, snake_name(record.name)), number)
         self.app_names = sorted(
             manifest.name for manifest in manifests.values() if manifest.kind == "App"
         )
@@ -520,16 +522,7 @@ class Installation:
         }
         # The apps of Python. The loader files the app of an App file in the same
         # registry, and a check after a load does not count it.
-        python_apps = [app for app in registry.app_registry.all() if not app.has_app_file]
-        self.python_apps = {app.name for app in python_apps}
-        # A run names its subject by the type alone, and the type of a record is its
-        # bare name.
-        self.python_subjects = {
-            workflow.subject.subject_type: app.name
-            for app in python_apps
-            for workflow in app.workflows.all()
-            if workflow.subject
-        }
+        self.python_apps = {app.name for app in registry.app_registry.all() if not app.has_app_file}
         # Each workflow of the installation by its kind, with the kinds that start it. A
         # workflow of an App file is ``<app>.<name>``, and a Workflow file is its name.
         callers = dict(self.workflows)
@@ -1495,19 +1488,18 @@ class Installation:
                 )
 
     def check_record_name(self, path, app, number, record):
-        """Refuse a record name that another part of the installation holds: a record, a
-        table of another App file, a route of Druks, a service, or a subject of a Python
-        app."""
+        """Refuse a record name that another part of the installation holds: another
+        record of the file, a table of another App file, a route of Druks, or a
+        service. Another app can have a record or a subject of the same name."""
         key = f"records.{number}.name"
         subject_type = snake_name(record.name)
-        holder, _ = self.record_holders[subject_type]
-        if self.record_holders[subject_type] != (path, number):
+        if self.record_holders[path, subject_type] != number:
             yield (
                 key,
-                f"The record name '{record.name}' is taken by a "
-                f"record of {holder}. An installation has one "
-                "record of each name, because the name is the type "
-                "of its runs. Give this record another name.",
+                f"The record name '{record.name}' is taken by another record of this "
+                f"file. A file has one record of each name, because '{subject_type}' is "
+                "the type of its runs and the name of its table. Give this record "
+                "another name.",
             )
         table = f"{app.name}_{subject_type}"
         # A table belongs to the app with the longest name that starts it.
@@ -1546,13 +1538,6 @@ class Installation:
                 key,
                 f"A record cannot take the name '{record.name}'. It is the name of a "
                 "service. Give the record another name.",
-            )
-        if subject_type in self.python_subjects:
-            yield (
-                key,
-                f"The Python app '{self.python_subjects[subject_type]}' has a subject of "
-                f"the type '{subject_type}'. A record cannot take that name. Give the "
-                "record another name.",
             )
 
     def check_field(self, record, field, key, records):

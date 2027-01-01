@@ -15,6 +15,7 @@ class InboxWorkflowQuestion(Schema):
     conversation_id: str | None
     title: str
     question: str
+    subject_app: str | None
     subject_type: str | None
     subject_id: str | None
     subject_label: str | None
@@ -72,6 +73,7 @@ class InboxAnswer(Schema):
     run: str
     app: str | None
     title: str
+    subject_app: str | None
     subject_type: str | None
     subject_id: str | None
     subject_label: str | None
@@ -104,6 +106,7 @@ class WorkflowUpdate(Schema):
     started_by: str | None
     app: str | None
     title: str
+    subject_app: str | None
     subject_type: str | None
     subject_id: str | None
     subject_label: str | None

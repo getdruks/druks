@@ -10,7 +10,7 @@ from druks.durable.schemas import SubjectSummary
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound
 from druks.models import StoredSubject, snake_name
-from druks.registry import get_app_by_module
+from druks.registry import _SubjectApp, get_app_by_module
 
 if TYPE_CHECKING:
     from druks.durable.schemas import SubjectStatus
@@ -22,11 +22,13 @@ class Subject:
     """What a run is about, as identity alone — a pull request, a conversation.
     Subclass it: the class name is the subject type, so ``PullRequest`` is
     ``pull_request``, and the id is the whole record — ``owner/repo#7`` is what a
-    run, an event, or a read is keyed by, and what the subject shows itself as.
-    An app that also keeps a row of its own subclasses ``StoredSubject``
-    instead."""
+    run, an event, or a read is keyed by, and what the subject shows itself as. The app
+    that defines the class is part of the key, so two apps can each define a
+    ``PullRequest``. An app that also keeps a row of its own subclasses
+    ``StoredSubject`` instead."""
 
     subject_type: ClassVar[str]
+    subject_app = _SubjectApp()
     # The account that a subject belongs to. A subject that is no row belongs to no
     # account, unless its class gives an ``owner_id``, as a sign-in does.
     owner_id: ClassVar[None] = None
@@ -41,7 +43,7 @@ class Subject:
 
     @property
     def identity(self) -> dict[str, Any]:
-        return {"type": self.subject_type, "id": self.id}
+        return {"app": self.subject_app, "type": self.subject_type, "id": self.id}
 
     def __str__(self) -> str:
         """How the subject shows itself. An identity-only subject is already named by
@@ -122,6 +124,7 @@ class Subject:
         session = db_session()
         return await get_subject_status(
             session,
+            self.subject_app,
             self.subject_type,
             self.id,
             workflows=workflows,
@@ -135,6 +138,7 @@ class Subject:
         session = db_session()
         return await get_subject_statuses(
             session,
+            cls.subject_app,
             cls.subject_type,
             list(subject_ids),
             workflows=cls._list_app_workflows(),
@@ -155,7 +159,9 @@ class Subject:
             workflows = cls._list_app_workflows()
         open_ids = await db_session().scalars(
             Run.open_subject_ids(
-                cls.subject_type, workflows=[workflow.kind for workflow in workflows]
+                cls.subject_app,
+                cls.subject_type,
+                workflows=[workflow.kind for workflow in workflows],
             ).limit(limit)
         )
         return [cls(id=subject_id) for subject_id in open_ids]

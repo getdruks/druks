@@ -56,7 +56,11 @@ async def test_needs_you_shows_the_picture_title_link_and_small_line(
     title, _, _, review = row["cells"]
     assert title["image"]["id"] == logo.id
     assert title["text"] == "Desk"
-    assert title["link"]["subject"] == {"subjectType": "lead", "subjectId": str(lead)}
+    assert title["link"]["subject"] == {
+        "subjectApp": "desk_question",
+        "subjectType": "lead",
+        "subjectId": str(lead),
+    }
     assert title["description"] == "new · Calls 1"
     assert review["link"] == title["link"]
 
@@ -85,7 +89,11 @@ async def test_a_failure_replaces_the_small_line_in_both_tables(
     title, status, _, _ = failed["rows"][0]["cells"]
     assert title["image"]["id"] == logo.id
     assert title["text"] == "Desk"
-    assert title["link"]["subject"] == {"subjectType": "lead", "subjectId": str(lead)}
+    assert title["link"]["subject"] == {
+        "subjectApp": "desk_failure",
+        "subjectType": "lead",
+        "subjectId": str(lead),
+    }
     assert title["description"] == "No address."
     assert status["status"]["state"] == "failed"
     [table] = upcoming["blocks"]
@@ -119,6 +127,7 @@ async def test_overview_asks_about_the_contact_and_not_about_its_lead(
 
     [question] = questions["rows"]
     assert question["cells"][0]["link"]["subject"] == {
+        "subjectApp": "desk_contact",
         "subjectType": "contact",
         "subjectId": str(contact),
     }

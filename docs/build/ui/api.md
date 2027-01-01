@@ -27,6 +27,7 @@ These declarations show the [serialized fields](/build/ui/serialization). In Pyt
 
 ```python
 class Follows:
+    subject_app: str
     subject_type: str
     subject_id: str = ""
 
@@ -50,9 +51,11 @@ class Page:
   "controls": [],
   "filters": [],
   "blocks": [{"block": "text", "text": "Healthy."}],
-  "follows": {"subjectType": "peer", "subjectId": "7"}
+  "follows": {"subjectApp": "night_watch", "subjectType": "peer", "subjectId": "7"}
 }
 ```
+
+`subjectApp` is the app that defines the subject. Two apps can each have a subject with the same type and ID. A subject or its class supplies the app. A page or a review can follow only a subject that its app serves: one that a workflow of the app declares or that a page of the app opens. Any other subject fails with an error that names its type.
 
 ```python
 page = ui.Page(

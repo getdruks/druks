@@ -53,12 +53,20 @@ def _subject_identity(value):
     if isinstance(value, type):
         subject_type = getattr(value, "subject_type", "")
         if subject_type:
-            return {"subject_type": subject_type, "subject_id": ""}
+            return {
+                "subject_app": value.subject_app,
+                "subject_type": subject_type,
+                "subject_id": "",
+            }
     else:
         identity = getattr(value, "identity", None)
         if identity:
-            # A subject id goes to the stream in a URL, as text.
-            return {"subject_type": identity["type"], "subject_id": str(identity["id"])}
+            return {
+                "subject_app": identity["app"],
+                "subject_type": identity["type"],
+                # A subject id goes to the stream in a URL, as text.
+                "subject_id": str(identity["id"]),
+            }
     raise ValueError(
         "follows= takes the subject that a page watches, or its class for every subject of "
         f"that type, not {type(value).__name__}. The stream carries subjects, not runs. Give "
@@ -68,10 +76,31 @@ def _subject_identity(value):
 
 class Follows(Schema):
     """The subject that a page or a named region watches. An empty ``subject_id``
-    watches every subject of the type."""
+    watches every subject of the type. ``subject_app`` is the app that defines the
+    subject, because two apps can each have a subject of one type and id."""
 
+    subject_app: str
     subject_type: str
     subject_id: str = ""
+
+    def check_subject(self, app_name: str, subjects: dict[str, type]) -> None:
+        """The subject must be one that the app serves. ``subjects`` holds the subject
+        class of each type that it serves. The stream and the page of a subject are routes
+        of the app, and they address the subject by its type and its id alone."""
+        subject_class = subjects.get(self.subject_type)
+        if not subject_class:
+            raise ValueError(
+                f"a block follows a {self.subject_type}. App {app_name!r} serves no "
+                "subject of that type. Follow a subject that a workflow of the app declares "
+                "or that a page of the app opens."
+            )
+        if self.subject_app != subject_class.subject_app:
+            raise ValueError(
+                f"a block follows the {self.subject_type} of app {self.subject_app!r}. "
+                f"App {app_name!r} serves the {self.subject_type} of app "
+                f"{subject_class.subject_app!r} under that type, so it cannot show the other "
+                "one. Show it on a page of its own app."
+            )
 
 
 Watched = Annotated[Follows | None, BeforeValidator(_subject_identity)]
@@ -91,7 +120,8 @@ Subject = Annotated[Follows, BeforeValidator(_subject_identity), AfterValidator(
 
 def _get_status(subject: Follows, info: SerializationInfo) -> dict:
     # A read of a page or of an ask puts the status of each subject in the context.
-    status = info.context["statuses"][(subject.subject_type, subject.subject_id)]
+    identity = (subject.subject_app, subject.subject_type, subject.subject_id)
+    status = info.context["statuses"][identity]
     return status.model_dump(mode=info.mode, by_alias=info.by_alias)
 
 
@@ -221,11 +251,11 @@ class PageBlock(Schema):
         have a text form only when they hold the address of their page."""
         raise NoTextFormError(type(self).__name__)
 
-    def subjects(self) -> list[tuple[str, str]]:
-        """The ``(subject_type, subject_id)`` of every status and gate in this block, at
-        any depth. A read uses them to get the status of each subject."""
+    def subjects(self) -> list[tuple[str, str, str]]:
+        """The ``(subject_app, subject_type, subject_id)`` of every status and gate in this
+        block, at any depth. A read uses them to get the status of each subject."""
         return [
-            (part.subject.subject_type, part.subject.subject_id)
+            (part.subject.subject_app, part.subject.subject_type, part.subject.subject_id)
             for part in iter_parts([self], SubjectStatus, GateControls)
         ]
 
@@ -740,7 +770,8 @@ class SubjectActivity(PageBlock):
         self, serialize: SerializerFunctionWrapHandler, info: SerializationInfo
     ) -> dict:
         if info.context and "activity" in info.context:
-            identity = (self.subject.subject_type, self.subject.subject_id)
+            subject = self.subject
+            identity = (subject.subject_app, subject.subject_type, subject.subject_id)
             entries = info.context["activity"][identity]
             lines = [self._get_line(entry) for entry in entries[: self.limit]]
             return {**serialize(self), "lines": lines}

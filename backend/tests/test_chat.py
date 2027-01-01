@@ -74,6 +74,7 @@ from druks.chat.forms import parse_fields
 from druks.chat.models import Conversation, Message
 from druks.chat.workflows import RunTask, poll_sign_in
 from druks.contrib.software_factory.app import SoftwareFactory
+from druks.contrib.software_factory.datastructures import PullRequest
 from druks.database import get_session, session_scope
 from druks.durable.constants import NOTIFICATIONS_QUEUE, TASK_QUEUE
 from druks.durable.dbos_state import workflow_status
@@ -126,7 +127,7 @@ from druks.testing import (
 )
 from druks.ui.page import get_route_path, list_route_parameters
 from druks.user_settings.models import InstallationSettings, SettingsOverride
-from druks.workflows import _CONVERSATION_INPUT_KEY, FatalError, Subject, _replace_status
+from druks.workflows import _CONVERSATION_INPUT_KEY, FatalError, _replace_status
 from druks_field_notes.app import FieldNotes
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
@@ -4644,10 +4645,7 @@ async def test_a_run_that_never_parked_reports_its_result_or_that_it_had_none(
 
 
 async def test_a_run_with_no_result_names_its_subject_by_type_and_id(druks_db, conversation):
-    class Widget(Subject):
-        pass
-
-    subject = Widget(id="acme/widget#7")
+    subject = PullRequest(id="acme/widget#7")
     run = await seed_run(druks_db, kind="test", subject=subject, account_id=conversation.account_id)
     run.conversation_id = conversation.id
 
@@ -4897,7 +4895,11 @@ async def test_a_parked_run_asks_its_chat_with_its_blocks_and_where_their_work_s
     *_, ask = await list_messages(druks_db, conversation)
     (facts,) = json.loads(ask.body.split("\n")[1])["context"]
     value = facts["facts"][0]["value"]
-    assert value["subject"] == {"subjectType": "note", "subjectId": str(note.id)}
+    assert value["subject"] == {
+        "subjectApp": "field_notes",
+        "subjectType": "note",
+        "subjectId": str(note.id),
+    }
     assert (value["status"]["run"], value["status"]["gate"]) == (run.id, "review")
 
 

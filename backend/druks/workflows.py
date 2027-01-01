@@ -200,7 +200,7 @@ from druks.skills.models import Skill
 from druks.teams.exceptions import AppAccessDenied
 from druks.teams.models import Team
 from druks.tracing import record_gate_wait
-from druks.ui.blocks import Action, Block, Stack, iter_parts
+from druks.ui.blocks import Action, Block, Follows, Stack, iter_parts
 from druks.ui.fields import PageField
 from druks.usage.models import UsageScrape
 from druks.user_settings.models import SettingsOverride
@@ -493,6 +493,7 @@ class Gate(BaseModel):
         workflow._validate_subject(subject)
         if parked_run := await Run.get_latest_for_subject(
             db_session(),
+            subject_app=subject.subject_app,
             subject_type=subject.subject_type,
             subject_id=str(subject.id),
             kind=workflow.kind,
@@ -600,7 +601,13 @@ async def _park(
         context = input_request.get("context", "")
         if stack := Stack.from_context(context):
             # A Workflow file has no app, so no action of its ask names an operation.
-            operations = get_app(workflow.app).operations() if workflow.app else {}
+            operations = {}
+            if workflow.app:
+                app = get_app(workflow.app)
+                operations = app.operations()
+                subjects = app.subjects_by_type()
+                for follows in iter_parts(stack.blocks, Follows):
+                    follows.check_subject(workflow.app, subjects)
             for app_action in iter_parts(stack.blocks, Action):
                 app_action.check_operation(workflow.app, operations)
             for page_field in iter_parts(stack.blocks, PageField):
@@ -774,7 +781,7 @@ async def _create_failure_notification(
                 return
         if subject and run.workflow._tells_a_failure_once:
             newest = await Run.list_for_subject(
-                session, subject["type"], str(subject["id"]), run.kind, limit=2
+                session, subject["app"], subject["type"], str(subject["id"]), run.kind, limit=2
             )
             if newest[0].id == run.id and newest[1:] and newest[1].state == RunState.FAILED:
                 return
@@ -2252,7 +2259,12 @@ class Workflow:
             # Newest first: the waiting run ends before the cancel of the going run frees
             # the line for it.
             for run in await Run.list_for_subject(
-                session, subject.subject_type, str(subject.id), kind=cls.kind, is_active=True
+                session,
+                subject.subject_app,
+                subject.subject_type,
+                str(subject.id),
+                kind=cls.kind,
+                is_active=True,
             ):
                 await run.cancel(failure=failure)
 
@@ -2275,6 +2287,7 @@ class Workflow:
         async with bound_session() as session:
             run = await Run.get_latest_for_subject(
                 session,
+                subject_app=subject.subject_app,
                 subject_type=subject.subject_type,
                 subject_id=str(subject.id),
                 kind=cls.kind,
@@ -2472,6 +2485,7 @@ class Workflow:
                 await check_start_confirmation(
                     session, conversation, question=cls._get_start_question()
                 )
+            # The key names no app: the kind of a workflow admits one subject class.
             key = f"{cls.kind}:{subject['type']}:{subject['id']}" if subject else None
             if cls._runs_wait_in_line and key and not input_:
                 # A run that waits has not read its record yet. It reads it when it begins,
@@ -2542,6 +2556,7 @@ class Workflow:
                 # workflow_status itself answers "runs for this subject". The subject id is
                 # a string: the one shape that every reader compares.
                 options["attributes"] = {
+                    "subject_app": subject["app"],
                     "subject_type": subject["type"],
                     "subject_id": str(subject["id"]),
                     "subject_key": subject_key,
@@ -2745,6 +2760,7 @@ async def _run_instance(cls: type[Workflow], subject: dict | None, input_: dict)
         attributes["druks.app"] = cls.app
     if subject:
         attributes |= {
+            "druks.subject_app": subject["app"],
             "druks.subject_type": subject["type"],
             "druks.subject_id": str(subject["id"]),
         }

@@ -333,6 +333,7 @@ def declare_steps(
                 row = await self.subject
                 finished_run = await Run.get_latest_for_subject(
                     session,
+                    subject_app=row.subject_app,
                     subject_type=row.subject_type,
                     subject_id=str(row.id),
                     kind=self.kind,
@@ -2484,7 +2485,11 @@ async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[d
         listener = registry.get_workflow(entry["workflow"])
         subject = None
         if entry["row"]:
-            subject = {"type": listener.subject.subject_type, "id": entry["row"]}
+            subject = {
+                "app": listener.subject.subject_app,
+                "type": listener.subject.subject_type,
+                "id": entry["row"],
+            }
         try:
             run_id = await listener._start(
                 entry["inputs"],

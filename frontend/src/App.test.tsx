@@ -239,7 +239,7 @@ describe('Inbox', () => {
   const parkedAt = '2026-12-17T16:40:00Z'
   const post = {
     run: 'review', app: 'marketing', askedAt: parkedAt, title: 'Launch video', question: 'Approve the post',
-    subjectType: 'post', subjectId: '4', subjectLabel: 'Post', unreadNotification: null, conversationId: null,
+    subjectApp: 'marketing', subjectType: 'post', subjectId: '4', subjectLabel: 'Post', unreadNotification: null, conversationId: null,
     parents: [{ block: 'link' as const, label: 'Posts', page: 'posts', arguments: {}, url: '', subject: null }],
   }
   const approval = {
@@ -250,13 +250,13 @@ describe('Inbox', () => {
   }
   const failure = {
     run: 'digest', app: null, workflow: 'summarize-mail', title: 'Summarize mail',
-    subjectType: null, subjectId: null, subjectLabel: null, parents: [], startedBy: 'schedule',
+    subjectApp: null, subjectType: null, subjectId: null, subjectLabel: null, parents: [], startedBy: 'schedule',
     startedAt: '2026-12-17T08:30:00Z', at: parkedAt, unreadNotification: 'failed',
     failure: 'Gmail refused the sign-in.', reconnect: { slug: 'gmail', title: 'Gmail' },
     phase: null, provider: null, resumesAt: null, canRetry: true,
   }
   const failedPost = {
-    ...failure, run: post.run, app: post.app, title: post.title, subjectType: post.subjectType,
+    ...failure, run: post.run, app: post.app, title: post.title, subjectApp: post.subjectApp, subjectType: post.subjectType,
     subjectId: post.subjectId, subjectLabel: post.subjectLabel, parents: post.parents, workflow: null, reconnect: null, unreadNotification: null,
   }
 
@@ -717,7 +717,7 @@ describe('Inbox', () => {
     vi.setSystemTime(new Date('2026-12-19T18:00:00Z'))
     vi.mocked(api.needsYouItems).mockResolvedValue([
       { ...post, run: 'today', askedAt: '2026-12-19T17:31:00Z', app: null,
-        subjectType: null, subjectId: null, subjectLabel: null, parents: [] },
+        subjectApp: null, subjectType: null, subjectId: null, subjectLabel: null, parents: [] },
       { ...post, run: 'yesterday', askedAt: '2026-12-18T07:15:00Z' },
       post,
     ])

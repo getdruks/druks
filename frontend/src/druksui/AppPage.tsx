@@ -47,6 +47,7 @@ import {
   pageWatches,
   parentOf,
   readPageSnapshot,
+  subjectIdentity,
   tabAt,
   tabsFor,
   type Tab,
@@ -98,7 +99,7 @@ function usePageSnapshot(app: string, path: string, filters: string) {
     const pending = pendingReads.current
     let target = WHOLE_PAGE
     if (subject && !pageWatches(current, subject)) {
-      target = `${subject.subjectType}/${subject.subjectId}`
+      target = subjectIdentity(subject)
     }
     const readId = ++lastReadId.current
     pending.set(target, readId)
@@ -329,7 +330,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     const { data, error } = selection
     if (
       data?.run.app === app &&
-      data.subject?.type === currentSubject.subjectType && data.subject.id === currentSubject.subjectId
+      data.subject?.app === currentSubject.subjectApp &&
+      data.subject.type === currentSubject.subjectType && data.subject.id === currentSubject.subjectId
     ) {
       selectedDetail = data
     } else if (data || isNotFound(error)) {
@@ -355,7 +357,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     </>
   )
   const questionIndex = questionLinks.findIndex(({ subject }) =>
-    subject?.subjectType === currentSubject?.subjectType && subject?.subjectId === currentSubject?.subjectId,
+    !!subject && !!currentSubject && subjectIdentity(subject) === subjectIdentity(currentSubject),
   )
   let question
   if (questionIndex >= 0) {
@@ -407,7 +409,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     >
       {followed.map((subject) => (
         <SubjectStream
-          key={`${subject.subjectType}/${subject.subjectId}`}
+          key={subjectIdentity(subject)}
           app={app}
           subject={subject}
           onSnapshot={snapshot.reread}

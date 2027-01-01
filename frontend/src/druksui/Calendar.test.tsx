@@ -20,7 +20,7 @@ const DECEMBER: Block = {
     title: 'Acme',
     description: '',
     status: { value: 'status', tone: 'warning', label: 'Needs you', link: null },
-    link: { block: 'link', url: '', label: '', page: '', arguments: {}, subject: { subjectType: 'lead', subjectId: '4' } },
+    link: { block: 'link', url: '', label: '', page: '', arguments: {}, subject: { subjectApp: 'desk', subjectType: 'lead', subjectId: '4' } },
   }],
 }
 

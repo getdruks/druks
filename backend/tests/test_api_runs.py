@@ -308,7 +308,7 @@ async def test_a_run_reads_with_its_app_and_work_item(druks_client, druks_db):
     assert response.status_code == 200
     body = response.json()
     assert body["run"]["app"] == "field_notes"
-    assert body["subject"] == {"type": "note", "id": str(note.id)}
+    assert body["subject"] == {"app": "field_notes", "type": "note", "id": str(note.id)}
     assert body["run"]["id"] == run.id
     assert body["run"]["state"] == "failed"
     assert body["run"]["failure"] == "the disk is full"

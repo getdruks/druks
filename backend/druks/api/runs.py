@@ -80,7 +80,7 @@ async def list_run_events(
         raise RunNotFound(run_id)
     subject = await run.get_subject() or {}
     events = Event.select_for_run(
-        run.id, subject=(subject.get("type"), subject.get("id")), limit=50
+        run.id, subject=(subject.get("app"), subject.get("type"), subject.get("id")), limit=50
     )
     return list(await session.scalars(events))
 
@@ -205,7 +205,7 @@ async def retry_run(
         if not row:
             raise SubjectDeleted()
         latest = await Run.get_latest_for_subject(
-            session, subject["type"], subject["id"], kind=run.kind
+            session, subject["app"], subject["type"], subject["id"], kind=run.kind
         )
         if latest.is_active:
             raise SubjectBusy(latest.id)

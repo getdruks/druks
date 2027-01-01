@@ -39,6 +39,7 @@ _ATTRIBUTES = frozenset(
         "druks.model",
         "druks.repeated_read",
         "druks.run_id",
+        "druks.subject_app",
         "druks.subject_id",
         "druks.subject_type",
         "druks.usage.cache_creation_tokens",

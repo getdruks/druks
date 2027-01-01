@@ -192,13 +192,17 @@ export function readPageSnapshot(app: string, path: string, search: string): Pro
   return search ? api.readPage(app, path, search) : api.readPage(app, path)
 }
 
+export function subjectIdentity(subject: Follows): string {
+  return `${subject.subjectApp}/${subject.subjectType}/${subject.subjectId}`
+}
+
 /** Every subject this snapshot watches: the page's own, and each named
  * region's. One entry per subject. A page that follows the same subject
  * twice opens one stream. */
 export function followedSubjects(snapshot: PageSnapshot): Follows[] {
   const found = new Map<string, Follows>()
   const take = (follows: Follows | null) => {
-    if (follows) found.set(`${follows.subjectType}/${follows.subjectId}`, follows)
+    if (follows) found.set(subjectIdentity(follows), follows)
   }
   take(snapshot.follows)
   take(snapshot.status?.subject ?? null)
@@ -242,11 +246,7 @@ export function mergeRegions(
 }
 
 function watches(follows: Follows | null, subject: Follows): boolean {
-  return (
-    !!follows &&
-    follows.subjectType === subject.subjectType &&
-    follows.subjectId === subject.subjectId
-  )
+  return !!follows && subjectIdentity(follows) === subjectIdentity(subject)
 }
 
 /** Take one named region from ``fresh`` and put it in place of the one

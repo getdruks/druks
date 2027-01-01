@@ -5,7 +5,7 @@ from druks.api.server import _page_read_error_handler
 from druks.apps.loader import load_app
 from druks.registry import get_app_name
 from druks.testing import asgi_client
-from druks.ui import Action, Page
+from druks.ui import Action, Follows, Page
 from druks.ui.exceptions import PageReadError
 from druks_field_notes import pages
 from druks_field_notes.models import Note
@@ -67,6 +67,35 @@ async def test_a_page_naming_an_operation_the_app_lacks_says_which(monkeypatch):
 
     assert response.status_code == 500
     assert "nowhere" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("follows", "says"),
+    [
+        (
+            Follows(subject_app="field_notes", subject_type="ticket", subject_id="7"),
+            "serves no subject of that type",
+        ),
+        # Field Notes has a note of its own, so the routes of its notes are for that one.
+        (
+            Follows(subject_app="notebook", subject_type="note", subject_id="7"),
+            "serves the note of app 'field_notes'",
+        ),
+    ],
+    ids=["a type that the app does not serve", "the same type of another app"],
+)
+async def test_a_page_that_follows_a_subject_that_its_app_does_not_serve_says_so(
+    monkeypatch, follows, says
+):
+    async def stray(note_id: int):
+        return Page("Note", follows=follows)
+
+    api = failing_page(monkeypatch, stray)
+    async with asgi_client(api) as client:
+        response = await client.get("/api/field_notes/pages/notes/1")
+
+    assert response.status_code == 500
+    assert says in response.json()["detail"]
 
 
 async def test_every_page_answers_for_the_proof_app(druks_client: httpx.AsyncClient, druks_db):

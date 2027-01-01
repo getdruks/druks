@@ -221,7 +221,7 @@ def test_a_subject_status_reads_as_the_word_the_dashboard_shows(status, written)
     value = ui.SubjectStatus.model_validate(
         {
             "value": "subject_status",
-            "subject": {"subjectType": "note", "subjectId": "7"},
+            "subject": {"subjectApp": "field_notes", "subjectType": "note", "subjectId": "7"},
             "working": "summarizing",
             "status": status,
         }
@@ -231,11 +231,18 @@ def test_a_subject_status_reads_as_the_word_the_dashboard_shows(status, written)
 
 
 def test_a_subject_status_read_without_a_status_writes_nothing():
-    assert text(ui.SubjectStatus(ui.Follows(subject_type="note", subject_id="7"))) == ""
+    assert (
+        text(
+            ui.SubjectStatus(
+                ui.Follows(subject_app="field_notes", subject_type="note", subject_id="7")
+            )
+        )
+        == ""
+    )
 
 
 def test_a_subject_status_writes_its_default_without_a_status():
-    lead = ui.Follows(subject_type="lead", subject_id="7")
+    lead = ui.Follows(subject_app="field_notes", subject_type="lead", subject_id="7")
     assert text(ui.SubjectStatus(lead, default="Won")) == "Won"
 
 
@@ -248,11 +255,19 @@ def test_a_subject_status_writes_its_default_without_a_status():
             "[History](https://druks.example/field_notes/notes/rack%203%2Fa/history)",
         ),
         (
-            ui.Link("The note", subject=ui.Follows(subject_type="note", subject_id="7")),
+            ui.Link(
+                "The note",
+                subject=ui.Follows(subject_app="field_notes", subject_type="note", subject_id="7"),
+            ),
             "[The note](https://druks.example/field_notes/notes/7)",
         ),
         (
-            ui.Link("The repo", subject=ui.Follows(subject_type="repository", subject_id="acme/x")),
+            ui.Link(
+                "The repo",
+                subject=ui.Follows(
+                    subject_app="field_notes", subject_type="repository", subject_id="acme/x"
+                ),
+            ),
             "[The repo](https://druks.example/field_notes/repository/acme%2Fx)",
         ),
         (ui.Link("Docs", url="https://docs.example/a"), "[Docs](https://docs.example/a)"),
@@ -319,7 +334,13 @@ def test_a_link_on_a_value_or_a_card_takes_the_words_it_sits_on():
     "block, written",
     [
         (ui.Link("Notes", page="notes"), "Notes"),
-        (ui.Link("The note", subject=ui.Follows(subject_type="note", subject_id="7")), "The note"),
+        (
+            ui.Link(
+                "The note",
+                subject=ui.Follows(subject_app="field_notes", subject_type="note", subject_id="7"),
+            ),
+            "The note",
+        ),
         (ui.Link("Settings", url="/settings/connections"), "Settings"),
         (ui.Image(url="/api/files/shot", alternative_text="The shopfront."), "The shopfront."),
         (ui.Link("Docs", url="https://docs.example/a"), "[Docs](https://docs.example/a)"),
@@ -355,7 +376,7 @@ def test_a_form_that_knows_its_page_reads_as_its_actions_linked_to_the_page():
     [
         ui.Action(label="Go", operation="write_note"),
         ui.Form(action=ui.Action(label="Save", operation="write_note")),
-        ui.GateControls(ui.Follows(subject_type="note", subject_id="7")),
+        ui.GateControls(ui.Follows(subject_app="field_notes", subject_type="note", subject_id="7")),
     ],
     ids=["Action", "Form", "GateControls"],
 )

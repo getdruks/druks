@@ -172,12 +172,13 @@ def get_runs_needing_attention(
     subject_types: Sequence[str],
     account: Account | None,
 ) -> Subquery:
-    """The rows that need the caller or have stopped. A question for someone else
-    still takes precedence over a failure on the same row."""
+    """The rows of ``app`` that need the caller or have stopped. A question for someone
+    else still takes precedence over a failure on the same row."""
     status_runs = Run.get_status_runs([workflow.kind for workflow in app.workflows.all()], account)
     return (
         select(status_runs)
         .where(
+            status_runs.c.subject_app == app.name,
             status_runs.c.subject_type.in_(subject_types),
             status_runs.c.needs_answer | status_runs.c.state.in_(STOPPED_STATES),
         )
@@ -197,40 +198,49 @@ def get_records_by_model(app: type[App]) -> dict[type[models.StoredSubject], spe
 
 
 async def get_rows_by_identity(
-    app: type[App], identities: Sequence[tuple[str, str]], account: Account | None
-) -> dict[tuple[str, str], models.StoredSubject]:
-    """The rows with a page that ``account`` sees among ``identities``, each the subject
-    type and the id of a row, by that identity. One statement reads the rows of a
-    record."""
+    app: type[App], identities: Sequence[tuple[str, str, str]], account: Account | None
+) -> dict[tuple[str, str, str], models.StoredSubject]:
+    """The rows with a page that ``account`` sees among ``identities``, each the app, the
+    subject type and the id of a row, by that identity. A row of another app with the
+    same type and id is not among them. One statement reads the rows of a record."""
     rows = {}
     for model in get_records_by_model(app):
         ids = [
-            int(row_id) for subject_type, row_id in identities if subject_type == model.subject_type
+            int(row_id)
+            for subject_app, subject_type, row_id in identities
+            if (subject_app, subject_type) == (app.name, model.subject_type)
         ]
         if ids:
             statement = select(model).where(model.is_visible_to(account), model.id.in_(ids))
             for row in await db_session().scalars(statement):
-                rows[model.subject_type, str(row.id)] = row
+                rows[app.name, model.subject_type, str(row.id)] = row
     return rows
 
 
-def list_identities(runs: Sequence[Row]) -> dict[type[App], list[tuple[str, str]]]:
-    """The subject type and the id of the row of each of ``runs``, by the App file that has
-    the row."""
+def list_identities(runs: Sequence[Row]) -> dict[type[App], list[tuple[str, str, str]]]:
+    """The app, the subject type and the id of the subject of each of ``runs``, by the App
+    file of the workflow of the run."""
     identities = defaultdict(list)
     for run in runs:
         name = registry.get_workflow(run.kind).app
         if name and run.subject_id:
             app = registry.get_app(name)
             if app.has_app_file:
-                identities[app].append((run.subject_type, run.subject_id))
+                identities[app].append((run.subject_app, run.subject_type, run.subject_id))
     return identities
 
 
-def has_row_page(work: CTE | Subquery, subject_types: Sequence[str]) -> ColumnElement[bool]:
-    """Whether ``work`` is on a row with a page, a row of one of ``subject_types``. The
-    dock and Overview both read it, so that they count the same questions."""
-    return work.c.subject_id.is_not(None) & work.c.subject_type.in_(subject_types)
+def has_row_page(
+    work: CTE | Subquery, app: type[App], subject_types: Sequence[str]
+) -> ColumnElement[bool]:
+    """Whether ``work`` is on a row with a page, a row of ``app`` of one of
+    ``subject_types``. The dock and Overview both read it, so that they count the same
+    questions."""
+    return (
+        work.c.subject_id.is_not(None)
+        & (work.c.subject_app == app.name)
+        & work.c.subject_type.in_(subject_types)
+    )
 
 
 async def list_rows_needing_attention(
@@ -253,11 +263,11 @@ async def list_rows_needing_attention(
         work.c.kind,
     ).order_by(since, work.c.run_id)
     runs = (await db_session().execute(statement)).all()
-    identities = [(subject_type, subject_id) for subject_type, subject_id, *_ in runs]
+    identities = [(app.name, subject_type, subject_id) for subject_type, subject_id, *_ in runs]
     visible_rows = await get_rows_by_identity(app, identities, account)
     rows = []
     for subject_type, subject_id, *work_facts in runs:
-        if row := visible_rows.get((subject_type, subject_id)):
+        if row := visible_rows.get((app.name, subject_type, subject_id)):
             rows.append((row, *work_facts))
     return rows
 
@@ -317,7 +327,7 @@ async def get_overview_rows(
         open_work.c.run_id,
         open_work.c.subject_key,
         open_work.c.kind,
-    ).where(open_work.c.needs_answer, ~has_row_page(open_work, subject_types))
+    ).where(open_work.c.needs_answer, ~has_row_page(open_work, app, subject_types))
 
     for moment, run_id, key, kind in await session.execute(statement):
         label = app.workflows.get(kind).get_label()
@@ -434,7 +444,7 @@ def list_page_count_queries(app: type[App], waiting: CTE, account: Account | Non
         select(literal(app.name), literal(home), func.count())
         .where(
             waiting.c.app == app.name,
-            ~has_row_page(waiting, subject_types),
+            ~has_row_page(waiting, app, subject_types),
         )
         .having(func.count() > 0)
     ]
@@ -446,6 +456,7 @@ def list_page_count_queries(app: type[App], waiting: CTE, account: Account | Non
             .where(
                 model.is_visible_to(account),
                 waiting.c.app == app.name,
+                waiting.c.subject_app == app.name,
                 waiting.c.subject_type == model.subject_type,
             )
             .subquery()
@@ -1420,7 +1431,7 @@ async def get_statuses_for_rows(
     A record that no workflow works on gives none."""
     if model.record.name not in app.manifest.subjects:
         return {}
-    identities = {row.id: (model.subject_type, str(row.id)) for row in rows}
+    identities = {row.id: (app.name, model.subject_type, str(row.id)) for row in rows}
     statuses = await app.get_statuses_for_subjects(db_session(), list(identities.values()), account)
     return {row_id: statuses[identity] for row_id, identity in identities.items()}
 
@@ -1480,11 +1491,11 @@ async def get_listed_row_facts(
         )
     )
     first_rows = (await db_session().execute(statement)).all()
-    identities = [(subject_type, row_id) for _, subject_type, row_id, _ in first_rows]
+    identities = [(app.name, subject_type, row_id) for _, subject_type, row_id, _ in first_rows]
     named_rows = await get_rows_by_identity(app, identities, account)
     facts = {}
     for owner_id, subject_type, row_id, needs_answer in first_rows:
-        named = named_rows[subject_type, row_id]
+        named = named_rows[app.name, subject_type, row_id]
         words = f"{named} needs you" if needs_answer else f"{named} failed"
         facts[owner_id] = (words, ui.Link(subject=named))
     return facts
@@ -1697,7 +1708,7 @@ def discover(app: type[App]) -> list[ModuleType]:
     module = sys.modules[f"{app.package}.manifest"]
     declared = app.page_routes.all()
     paths = get_pages_by_path(declared)
-    claimed = {page.subject.subject_type for page in declared if page.subject}
+    claimed = {page.subject for page in declared if page.subject}
     records_with_pages = manifest.records_with_pages
     records = {record.name: record for record in manifest.records}
     views = {view.name: view for view in manifest.views}
@@ -1829,7 +1840,7 @@ def discover(app: type[App]) -> list[ModuleType]:
 
     for record in manifest.records:
         model = getattr(module, record.name)
-        if record.name not in records_with_pages or model.subject_type in claimed:
+        if record.name not in records_with_pages or model in claimed:
             continue
         name = model.subject_type
         row_page = ui.page(f"/{name}/{{row_id}}", label="Overview", subject=model)(
@@ -1874,9 +1885,19 @@ async def list_subject_fields(runs: Sequence[Row], account: Account) -> list[dic
     }
     fields = []
     for run in runs:
-        subject = {"title": None, "subject_type": None, "subject_id": None, "parents": []}
-        shown = {"subject_type": run.subject_type, "subject_id": run.subject_id}
-        identity = (run.subject_type, run.subject_id)
+        subject = {
+            "title": None,
+            "subject_app": None,
+            "subject_type": None,
+            "subject_id": None,
+            "parents": [],
+        }
+        shown = {
+            "subject_app": run.subject_app,
+            "subject_type": run.subject_type,
+            "subject_id": run.subject_id,
+        }
+        identity = (run.subject_app, run.subject_type, run.subject_id)
         app = registry.get_workflow(run.kind).app
         if run.subject_id and app not in rows:
             subject |= {**shown, "title": run.subject_key}

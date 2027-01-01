@@ -52,7 +52,7 @@ const ROSTER = [
   },
 ] as App[]
 
-const NOTE_7 = { subjectType: 'note', subjectId: '7' }
+const NOTE_7 = { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' }
 const NOTE_KEY = pageQueryKey('field_notes', '/notes/7', '')
 
 function region(name: string, text: string, follows = NOTE_7): Block {
@@ -179,7 +179,7 @@ describe('a cached home with a redirect', () => {
       title: `Note ${subjectId}`,
       redirect: {
         block: 'link', label: '', page: '', arguments: {}, url: '',
-        subject: { subjectType: 'note', subjectId },
+        subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId },
       },
     }
   }
@@ -241,7 +241,7 @@ describe('a read that is still in flight', () => {
   })
 
   it('discards an older region when the subject of the page refreshes the whole page', async () => {
-    const follows = { subjectType: 'notebook', subjectId: '1' }
+    const follows = { subjectApp: 'field_notes', subjectType: 'notebook', subjectId: '1' }
     const { queryClient } = renderPage({ ...cached, follows })
     await screen.findByText('Waiting')
     const finishRegionRead = holdNextRead()
@@ -273,7 +273,7 @@ describe('a read that is still in flight', () => {
   })
 
   it('keeps each subject on its own read number', async () => {
-    const NOTE_9 = { subjectType: 'note', subjectId: '9' }
+    const NOTE_9 = { subjectApp: 'field_notes', subjectType: 'note', subjectId: '9' }
     renderPage(snapshot([region('decision', 'first'), region('other', 'nine', NOTE_9)]))
     await waitFor(() => expect(screen.getByText('first')).toBeTruthy())
 

@@ -39,6 +39,7 @@
       "arguments": {},
       "url": "",
       "subject": {
+        "subjectApp": "field_notes",
         "subjectType": "note",
         "subjectId": "0"
       }
@@ -51,7 +52,7 @@
     },
     {
       "block": "subject_activity",
-      "subject": { "subjectType": "note", "subjectId": "7" },
+      "subject": { "subjectApp": "field_notes", "subjectType": "note", "subjectId": "7" },
       "limit": 200,
       "lines": [
         { "when": "2026-08-29T09:14:02Z", "mark": "app", "text": "Gist saved.", "workflow": "Summarize" }
@@ -233,6 +234,7 @@
           "value": {
             "value": "subject_status",
             "subject": {
+              "subjectApp": "field_notes",
               "subjectType": "note",
               "subjectId": "7"
             },
@@ -444,6 +446,7 @@
         {
           "block": "gate_controls",
           "subject": {
+            "subjectApp": "field_notes",
             "subjectType": "note",
             "subjectId": "7"
           },
@@ -465,6 +468,7 @@
       "title": "Decision",
       "name": "catalog_gate",
       "follows": {
+        "subjectApp": "field_notes",
         "subjectType": "note",
         "subjectId": "0"
       },

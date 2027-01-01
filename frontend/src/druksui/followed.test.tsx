@@ -64,7 +64,7 @@ const ROSTER = [
   },
 ] as App[]
 
-const NOTE_7 = { subjectType: 'note', subjectId: '7' }
+const NOTE_7 = { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' }
 
 function region(name: string, text: string, follows = NOTE_7): Block {
   return {
@@ -87,14 +87,14 @@ describe('followedSubjects', () => {
       [
         region('decision', 'waiting'),
         { block: 'card', title: '', description: '', controls: [], blocks: [region('nested', 'also')] },
-        region('other', 'another', { subjectType: 'note', subjectId: '9' }),
+        region('other', 'another', { subjectApp: 'field_notes', subjectType: 'note', subjectId: '9' }),
       ],
-      { subjectType: 'note', subjectId: '7' },
+      { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
     )
 
     expect(followedSubjects(page)).toEqual([
-      { subjectType: 'note', subjectId: '7' },
-      { subjectType: 'note', subjectId: '9' },
+      { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
+      { subjectApp: 'field_notes', subjectType: 'note', subjectId: '9' },
     ])
   })
 
@@ -131,8 +131,8 @@ describe('mergeRegions', () => {
   })
 
   it('replaces the whole page when the page itself follows', () => {
-    const previous = snapshot([{ block: 'text', text: 'old' }], { subjectType: 'note', subjectId: '7' })
-    const fresh = snapshot([{ block: 'text', text: 'new' }], { subjectType: 'note', subjectId: '7' })
+    const previous = snapshot([{ block: 'text', text: 'old' }], { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' })
+    const fresh = snapshot([{ block: 'text', text: 'new' }], { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' })
 
     expect(mergeRegions(previous, fresh, NOTE_7)).toBe(fresh)
   })
@@ -230,7 +230,7 @@ describe('a row header', () => {
   it('links the line under the title and the line of a cell to the row that each one names', async () => {
     const descriptionLink: Link = {
       block: 'link', label: '', page: '', url: '', arguments: {}, tone: 'default',
-      subject: { subjectType: 'reply', subjectId: '4' },
+      subject: { subjectApp: 'field_notes', subjectType: 'reply', subjectId: '4' },
     }
     const page = row({ state: 'finished' }, 'Quote needs you')
     renderPage({
@@ -343,7 +343,7 @@ describe('a row header', () => {
   describe('with a run in the address', () => {
     function runDetail(run: Partial<RunSummary>, results: Partial<RunDetail> = {}): RunDetail {
       return {
-        subject: { type: 'note', id: '7' },
+        subject: { app: 'field_notes', type: 'note', id: '7' },
         run: {
           id: 'selected', app: 'field_notes', kind: 'field_notes.summarize', label: 'Summarize', retryFrom: null,
           state: 'failed', failure: null, gate: null, createdAt: '2026-12-20T10:00:00Z',
@@ -537,8 +537,9 @@ describe('a row header', () => {
 
     it.each<[string, () => Promise<RunDetail>]>([
       ['of another app', async () => runDetail({ state: 'running', app: 'other_notes' })],
-      ['of another row', async () => ({ ...runDetail({ state: 'running' }), subject: { type: 'note', id: '9' } })],
-      ['of a row of another record', async () => ({ ...runDetail({ state: 'running' }), subject: { type: 'reply', id: '7' } })],
+      ['of another row', async () => ({ ...runDetail({ state: 'running' }), subject: { app: 'field_notes', type: 'note', id: '9' } })],
+      ['of a row of another record', async () => ({ ...runDetail({ state: 'running' }), subject: { app: 'field_notes', type: 'reply', id: '7' } })],
+      ['of the same row of another app', async () => ({ ...runDetail({ state: 'running' }), subject: { app: 'notebook', type: 'note', id: '7' } })],
       ['that Druks does not give', async () => { throw new ApiError('run not found', 404, null) }],
     ])('keeps the row and shows nothing of a run %s', async (_name, read) => {
       getRun.mockImplementation(read)
@@ -589,7 +590,7 @@ describe('a row header', () => {
   })
 
   it('updates the header when the page also follows another subject', async () => {
-    const otherSubject = { subjectType: 'note', subjectId: '9' }
+    const otherSubject = { subjectApp: 'field_notes', subjectType: 'note', subjectId: '9' }
     const page = { ...row({}), follows: otherSubject }
     renderPage(page)
     await screen.findByText('Working')
@@ -720,7 +721,7 @@ it('rereads only while the page follows the dock, even when the count stays the 
 it('rereads a row that lists questions each time the dock is read', async () => {
   const question = {
     block: 'link' as const, label: '', page: '', arguments: {}, url: '',
-    subject: { subjectType: 'note', subjectId: '7' },
+    subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
   }
   const queryClient = renderPage({ ...snapshot([{ block: 'text', text: 'Asked' }]), questionLinks: [question] })
   await screen.findByText('Asked')
@@ -742,7 +743,7 @@ describe('a followed region', () => {
   })
 
   it('watches every subject of the type through the board stream', async () => {
-    renderPage(snapshot([region('board', 'waiting', { subjectType: 'note', subjectId: '' })]))
+    renderPage(snapshot([region('board', 'waiting', { subjectApp: 'field_notes', subjectType: 'note', subjectId: '' })]))
 
     await waitFor(() => expect(screen.getByText('waiting')).toBeTruthy())
     expect(sse.mock.calls.at(-1)?.[0]).toBe('/api/field_notes/note/stream')
@@ -812,7 +813,7 @@ describe('the timeline link', () => {
   })
 
   it('stays off a page that follows every subject of a type', async () => {
-    renderPage(snapshot([{ block: 'text', text: 'board' }], { subjectType: 'note', subjectId: '' }))
+    renderPage(snapshot([{ block: 'text', text: 'board' }], { subjectApp: 'field_notes', subjectType: 'note', subjectId: '' }))
 
     await waitFor(() => expect(screen.getByText('board')).toBeTruthy())
     expect(screen.queryByRole('link', { name: /Everything Druks did/ })).toBeNull()
@@ -820,7 +821,7 @@ describe('the timeline link', () => {
 })
 
 describe('a snapshot from one subject', () => {
-  const NOTE_9 = { subjectType: 'note', subjectId: '9' }
+  const NOTE_9 = { subjectApp: 'field_notes', subjectType: 'note', subjectId: '9' }
 
   it('uses the dock refresh setting from the new board snapshot', () => {
     const previous = snapshot([region('board', 'full')])
