@@ -5,7 +5,7 @@ import { Link } from 'wouter'
 
 import { api } from '../api/client'
 import type { RunState, ScheduleArguments, ScheduleCalls } from '../api/types'
-import { readCron, writeCron } from '../lib/cron'
+import { readCron, timetable, writeCron } from '../lib/cron'
 import { clockTime, relTimeFromIso, zonedInput, zonedToUtc } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
 import { dayWords, isFailedResult, refreshSchedules, reportPlace, splitCalls, type Entry } from '../lib/schedules'
@@ -153,12 +153,13 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
   const weekday = WEEK.find(([number]) => number === nextDay)?.[1]
 
   return (
-    <dialog ref={dialog} className="druks-dialog agents-dialog agents-dialog--small wf-alarm" aria-labelledby="alarm" onClose={onClose}>
-      <header className="agents-dialog-head">
-        <div><h2 id="alarm">{entry.name}</h2>{href && <p>{before}<Link className="druks-action-link" href={href}>{who}</Link>{after}</p>}</div>
+    <dialog ref={dialog} data-small className="dui-dialog wf-alarm" aria-labelledby="alarm" onClose={onClose}>
+      <header className="dui-dialog-head">
+        <div><h2 className="dui-dialog-title" id="alarm">{saved && canEdit ? 'Change the time' : entry.name}</h2>
+          {saved && canEdit && <p className="dim">{entry.name}</p>}{href && <p>{before}<Link className="druks-action-link" href={href}>{who}</Link>{after}</p>}</div>
         <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={onClose}><X size={16} aria-hidden="true" /></Button>
       </header>
-      <div className="agents-dialog-body">
+      <div className="dui-dialog-body">
         {!saved && !agentId && <>
           {agents.isPending && <p role="status">Loading agents…</p>}
           {agents.isError && <p role="alert">Could not load agents. <Button onClick={() => void agents.refetch()}>Try again</Button></p>}
@@ -218,27 +219,35 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
           </table>
           <Button size="compact" variant="quiet" disabled={busy} onClick={() => setCalls([...calls, { ...schedule.arguments }])}><Plus size={16} aria-hidden="true" />Add another</Button>
         </div>}
+        {!canEdit && entry.cron ? <p>{timetable(entry.cron, entry.timezone)}</p> :
         <fieldset className="wf-alarm-fields" disabled={!canEdit || busy} onChange={() => setIsEdited(true)}>
+          <legend className="dui-field-label">When it starts</legend>
           {(isDays || isOnce) && (
             <div className="wf-alarm-time">
-              <input type="text" inputMode="numeric" aria-label="Time" value={time} onChange={(event) => setTime(event.target.value)} />
-              {isOnce && <input className="wf-alarm-date" type="date" aria-label="Date" value={date} onChange={(event) => setDate(event.target.value)} />}
+              {isDays && <span>at</span>}
+              <input className="dui-input" type="text" aria-label="Time" value={time} onChange={(event) => setTime(event.target.value)} />
+              {isOnce && <input className="dui-input wf-alarm-date" type="date" aria-label="Date" value={date} onChange={(event) => setDate(event.target.value)} />}
               {isDays && (
                 <fieldset>
                   <legend className="wf-hidden">Days</legend>
                   {WEEK.map(([day, name]) => (
                     <label key={day}>
                       <input type="checkbox" aria-label={name} checked={days[day]} onChange={() => setDays(days.map((isOn, index) => (index === day ? !isOn : isOn)))} />
-                      <span aria-hidden="true">{name[0]}</span>
+                      <span aria-hidden="true">{name.slice(0, 3)}</span>
                     </label>
                   ))}
                 </fieldset>
               )}
             </div>
           )}
-          {isMinutes && <label className="wf-alarm-time wf-alarm-every">Every <input type="text" inputMode="numeric" value={minutes} onChange={(event) => setMinutes(event.target.value)} /> minutes</label>}
-          {!parts && !isOnce && <TextInput aria-label="Cron" value={cron} onChange={(event) => setCron(event.target.value)} />}
-        </fieldset>
+          {isMinutes && <label className="wf-alarm-time wf-alarm-every">Every <input className="dui-input" type="text" inputMode="numeric" value={minutes} onChange={(event) => setMinutes(event.target.value)} /> minutes</label>}
+          {!parts && !isOnce && <>
+            <p>{timetable(entry.cron, entry.timezone)}</p>
+            <details><summary>Technical details</summary>
+              <TextInput aria-label="Cron" value={cron} onChange={(event) => setCron(event.target.value)} />
+            </details>
+          </>}
+        </fieldset>}
         {!saved && Boolean(rooms.data?.length) && <label className="wf-alarm-field">Report in
           <Select value={room} disabled={busy} onChange={(event) => setRoom(event.target.value)}>
             <option value="">Chat</option>
@@ -270,13 +279,15 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
           : 'The schedule was triggered.'}</p>}
         {error && <p className="mcp-error" role="alert"><CircleX size={16} aria-hidden="true" /> {error}</p>}
       </div>
-      <footer className="agents-dialog-foot">
+      <footer className="dui-form-submit">
         {!saved ? <span>{problem || `First run ${weekday} at ${time}`}</span> : <div>
-          {entry.runNow && <Button variant="quiet" size="compact" disabled={busy || isRunNowPaused} onClick={() => void act(runNow, false)}>Run now</Button>}
+          {entry.runNow && canEdit && <Button variant="quiet" size="compact" disabled={busy || isRunNowPaused} onClick={() => void act(runNow, false)}>Run now</Button>}
           {entry.pause && <Button variant="quiet" size="compact" disabled={busy} onClick={() => void act(() => entry.pause!(!entry.isPaused))}>{entry.isPaused ? 'Resume' : 'Pause'}</Button>}
           {entry.remove && <Button variant="quiet" size="compact" disabled={busy} onClick={() => void act(entry.remove!)}>Delete</Button>}
         </div>}
-        {canEdit && <Button variant="primary" size="compact" disabled={disabled} onClick={() => void act(save)}>Save</Button>}
+        <Button variant="quiet" disabled={busy} onClick={onClose}>{canEdit ? 'Cancel' : 'Close'}</Button>
+        {!canEdit && entry.runNow && <Button variant="primary" disabled={busy || isRunNowPaused} onClick={() => void act(runNow, false)}>Run now</Button>}
+        {canEdit && <Button variant="primary" disabled={disabled} onClick={() => void act(save)}>{saved ? 'Save changes' : 'Save'}</Button>}
       </footer>
     </dialog>
   )

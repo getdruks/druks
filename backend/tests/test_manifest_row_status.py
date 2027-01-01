@@ -488,8 +488,8 @@ async def test_a_plain_address_links_from_details_and_the_list_without_a_url_key
 
     [table] = listing["blocks"][0]["blocks"]
     assert read_cells(table)[0][1] == (address, address)
-    form, _ = read_row_form(page)
-    value = form["fields"][1]["value"]
+    [address_fact] = page["editAside"][0]["facts"]
+    value = address_fact["value"]
     assert (value["text"], value["link"]["url"]) == (address, address)
 
 

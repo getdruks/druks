@@ -237,7 +237,7 @@ async def get_workflow(
     if file.loaded and manifest.runs.on_demand:
         # A Workflow file has no app, so it has no module and no records.
         entries = actions.list_start_entries(manifest, records={})
-        if pages.holds_rows_in_a_row(entries):
+        if pages.holds_rows_in_a_row(entries, {}):
             block = ui.Text("Start it from Chat. A form cannot hold its inputs.")
         else:
             fields = [

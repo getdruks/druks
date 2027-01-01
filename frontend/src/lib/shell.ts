@@ -1,4 +1,8 @@
-import { createContext, type ReactNode } from 'react'
+import { createContext, type ReactNode, type RefObject } from 'react'
+
+import type { UnsavedForm } from '../components/settings'
+
+export const UnsavedContext = createContext<RefObject<UnsavedForm | null> | null>(null)
 
 export const AppPathContext = createContext<{ home: ReactNode; controls: ReactNode } | null>(null)
 

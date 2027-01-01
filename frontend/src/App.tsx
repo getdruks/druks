@@ -29,7 +29,7 @@ import { Sidebar } from './components/Sidebar'
 import { hrefForLink, OpenedTabContext, pageFilterSearch, pageQueryKey, readPageSnapshot, tabAt } from './druksui/pages'
 import { dashboardPoll } from './lib/dashboard'
 import { inboxWaitingQuery } from './lib/inbox'
-import { type ActionMessage, ActionMessageContext, AppPathContext } from './lib/shell'
+import { type ActionMessage, ActionMessageContext, AppPathContext, UnsavedContext } from './lib/shell'
 import { useRawLocation } from './lib/useRawLocation'
 import { ScreenWakeLockContext, useScreenWakeLock } from './lib/useScreenWakeLock'
 import { EventsPage } from './pages/EventsPage'
@@ -108,8 +108,10 @@ export function App({ account }: { account: Account }) {
       const form = unsavedFormRef.current
       const leavesForm =
         form &&
-        window.location.pathname !== form.path &&
-        !window.location.pathname.startsWith(`${form.path}/`)
+        (form.exact
+          ? window.location.pathname + window.location.search !== form.path
+          : window.location.pathname !== form.path &&
+            !window.location.pathname.startsWith(`${form.path}/`))
       if (form && leavesForm && !hasAcceptedPop.current) {
         event.stopImmediatePropagation()
         const distance = position.current - destination
@@ -159,7 +161,7 @@ export function App({ account }: { account: Account }) {
       currentUrl.current = window.location.href
     }
     const form = unsavedFormRef.current
-    if (form && to !== form.path && !to.startsWith(`${form.path}/`)) {
+    if (form && to !== form.path && (form.exact || !to.startsWith(`${form.path}/`))) {
       form.confirm(proceed)
     } else {
       proceed()
@@ -169,7 +171,9 @@ export function App({ account }: { account: Account }) {
   return (
     <Router base={ROUTER_BASE} aroundNav={aroundNav}>
       <ActionMessageProvider>
-        <AppShell account={account} unsavedFormRef={unsavedFormRef} />
+        <UnsavedContext.Provider value={unsavedFormRef}>
+          <AppShell account={account} unsavedFormRef={unsavedFormRef} />
+        </UnsavedContext.Provider>
       </ActionMessageProvider>
     </Router>
   )

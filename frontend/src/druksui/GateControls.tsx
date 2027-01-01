@@ -31,7 +31,7 @@ function isGateClosedError(error: unknown) {
 }
 
 export function RetryWorkflow({ run, label, primary, onRetried }: { run: string; label: string; primary: boolean; onRetried?: (id: string) => void }) {
-  const { app, isOnPage } = useContext(PagesContext)
+  const { app, cancelHref, isOnPage } = useContext(PagesContext)
   const { showMessage } = useContext(ActionMessageContext)
   const queryClient = useQueryClient()
   const { path, base } = useRawLocation()
@@ -68,6 +68,8 @@ export function RetryWorkflow({ run, label, primary, onRetried }: { run: string;
       }
     },
   })
+  if (cancelHref) return <button type="button" className="druks-action-link" disabled={retry.isPending}
+    onClick={() => retry.mutate()}>{label}</button>
   return (
     <Button variant={primary ? 'primary' : 'secondary'} size={primary ? 'standard' : 'compact'} disabled={retry.isPending} onClick={() => retry.mutate()}>
       <RotateCw aria-hidden="true" />
@@ -118,6 +120,7 @@ export function Busy({ run, label, step, phase, until, waits, children }: {
   /** The run waits for an answer to a question that the page shows in another place. */
   waits?: boolean
 }) {
+  const { cancelHref } = useContext(PagesContext)
   const [stop, setStop] = useState(false)
   const { timezone } = useFormatters()
   const queryClient = useQueryClient()
@@ -134,7 +137,7 @@ export function Busy({ run, label, step, phase, until, waits, children }: {
       {sentence && <p>{sentence}</p>}
       {children}
     </div>
-    <button className="druks-button druks-button--danger" onClick={() => setStop(true)}>Stop the work</button>
+    <button className={cancelHref ? 'druks-action-link' : 'druks-button druks-button--danger'} onClick={() => setStop(true)}>Stop the work</button>
     {stop && <StopDialog label={label} reason onClose={() => setStop(false)} onStop={async text => {
       await api.cancelRun(run, text || 'cancelled by operator')
       setStop(false)

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import {
   Bold,
   Code,
+  Ellipsis,
   FileCode,
-  Heading,
   Italic,
   Link as LinkIcon,
   List,
@@ -295,7 +295,7 @@ export function MarkdownEditor({
         bullet: current.isActive('bulletList'),
         ordered: current.isActive('orderedList'),
         quote: current.isActive('blockquote'),
-        heading: current.isActive('heading'),
+        heading: current.getAttributes('heading').level ?? 'p',
         block: current.isActive('heading', { level: 1 })
           ? '1'
           : current.isActive('heading', { level: 2 })
@@ -307,6 +307,7 @@ export function MarkdownEditor({
     },
   })
 
+  const [more, setMore] = useState(false)
   const showSource = toolbar && (isSource || !marks?.canFormat)
 
   function toggleLink() {
@@ -331,13 +332,32 @@ export function MarkdownEditor({
       style={{ '--dui-markdown-rows': field.rows } as CSSProperties}
     >
       {toolbar && editor && marks && (
-        <div className="dui-markdown-bar">
-          <div className="dui-markdown-tools" role="toolbar" aria-label="Formatting">
-            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.heading} label="Heading" onClick={() => marks.heading ? editor.chain().focus().setParagraph().run() : editor.chain().focus().setHeading({ level: 2 }).run()}><Heading size={16} aria-hidden="true" /></MarkButton>
-            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.bold} label="Bold" onClick={() => editor.chain().focus().toggleBold().run()}><Bold size={16} aria-hidden="true" /></MarkButton>
-            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.bullet} label="List" onClick={() => editor.chain().focus().toggleBulletList().run()}><List size={16} aria-hidden="true" /></MarkButton>
-            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.code} label="Code" onClick={() => editor.chain().focus().toggleCode().run()}><Code size={16} aria-hidden="true" /></MarkButton>
-            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.link} label="Link" onClick={toggleLink}><LinkIcon size={16} aria-hidden="true" /></MarkButton>
+        <div className="dui-markdown-bar" data-expanded={more || showSource || undefined}>
+          <div className="dui-markdown-tools" data-more={more || undefined} role="toolbar" aria-label="Formatting">
+            <select aria-label="Text style" value={marks.heading} disabled={disabled || showSource || marks.literal}
+              onChange={event => {
+                const level = event.target.value
+                const chain = editor.chain().focus()
+                if (level === 'p') chain.setParagraph().run()
+                else chain.setHeading({ level: Number(level) as 1 | 2 | 3 | 4 | 5 | 6 }).run()
+              }}>
+              <option value="p">Text</option>
+              <option value="1">Heading 1</option>
+              <option value="2">Heading 2</option>
+              <option value="3">Heading 3</option>
+              <option value="4">Heading 4</option>
+              <option value="5">Heading 5</option>
+              <option value="6">Heading 6</option>
+            </select>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.bold} label="Bold" onClick={() => editor.chain().focus().toggleBold().run()}><Bold size={16} aria-hidden /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.italic} label="Italic" onClick={() => editor.chain().focus().toggleItalic().run()}><Italic size={16} aria-hidden /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.strike} label="Strikethrough" onClick={() => editor.chain().focus().toggleStrike().run()}><Strikethrough size={16} aria-hidden /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.code} label="Code" onClick={() => editor.chain().focus().toggleCode().run()}><Code size={16} aria-hidden /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.link} label="Link" onClick={toggleLink}><LinkIcon size={16} aria-hidden /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.bullet} label="List" onClick={() => editor.chain().focus().toggleBulletList().run()}><List size={16} aria-hidden /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.ordered} label="Numbered list" onClick={() => editor.chain().focus().toggleOrderedList().run()}><ListOrdered size={16} aria-hidden /></MarkButton>
+            <MarkButton disabled={disabled || showSource || marks.literal} pressed={marks.hasCursor && marks.quote} label="Quote" onClick={() => editor.chain().focus().toggleBlockquote().run()}><Quote size={16} aria-hidden /></MarkButton>
+            <button type="button" className="dui-tools-more druks-button druks-button--quiet druks-button--icon-only" aria-label="More" aria-expanded={more} onClick={() => setMore(!more)}><Ellipsis aria-hidden /></button>
           </div>
           <Button variant="quiet" size="compact" aria-pressed={showSource} aria-describedby={!marks.canFormat ? `${id}-markdown-help` : undefined} disabled={disabled || !marks.canFormat} onClick={() => setIsSource(!showSource)}><FileCode size={16} aria-hidden="true" />Markdown</Button>
         </div>

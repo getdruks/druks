@@ -550,6 +550,7 @@ export interface PageEntry {
 }
 
 export interface Link {
+  icon?: 'plus'
   block: 'link'
   label: string
   page: string
@@ -792,6 +793,7 @@ export interface Menu {
 // A control that calls one of the app's own operations. The shell finds the method
 // and the URL of the operation in the roster.
 export interface Action {
+  icon?: 'plus'
   block: 'action'
   label: string
   operation: string
@@ -920,8 +922,42 @@ export interface AccountPreview {
   fields: Record<string, string>
 }
 
+export interface InputOptions {
+  type?: string
+  fromRow?: boolean
+  many?: boolean
+  maxLength?: number
+  maxItems?: number
+  minimum?: number
+  maximum?: number
+  gone?: boolean
+  empty?: string
+  add?: Link
+  rowLabel?: string
+  columns?: Record<string, InputOptions>
+  service?: string
+  install?: boolean
+  connect?: string
+}
+
+export interface FormOptions {
+  need?: string
+  edit?: Link
+  kind: 'add' | 'edit' | 'start' | 'remove'
+  title?: string
+  description?: string
+  singular?: string
+  owner?: string
+  after?: string
+  page?: boolean
+  inputs: Record<string, InputOptions>
+}
+
 // What a page function returned at one moment. It is the ``Page`` of the contract.
 export interface PageSnapshot {
+  forms?: Record<string, FormOptions>
+  editAside?: Block[]
+  editBoxes?: Block[]
   editForm?: Extract<Block, { block: 'form' }>
   activityTab?: string
   disabledStarts?: Record<string, string>

@@ -1,6 +1,6 @@
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useState, type ReactNode } from 'react'
 
-import { LoaderCircle, X } from 'lucide-react'
+import { LoaderCircle } from 'lucide-react'
 
 import { api } from '../api/client'
 import type { ArtifactContent, AskControl, Block, FileSummary, GateAnswer, InputRequest } from '../api/types'
@@ -11,58 +11,22 @@ import { MarkdownEditor } from '../druksui/MarkdownEditor'
 import { fileSize } from '../druksui/RunBlocks'
 import { PostFigure } from '../druksui/PreviewTabs'
 import { PREVIEWS } from '../druksui/previews'
+import { ConfirmDialog } from './ConfirmDialog'
 import { Markdown } from './Markdown'
 import './RunControls.css'
 
 export function CancelRun({ runId }: { runId: string }) {
   const [isConfirming, setIsConfirming] = useState(false)
-  const [reason, setReason] = useState('')
-  const [isPending, setIsPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  async function cancel() {
-    setIsPending(true)
-    setError(null)
-    try {
-      await api.cancelRun(runId, reason.trim() || 'cancelled by operator')
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'could not cancel')
-      setIsPending(false)
-    }
-  }
-
-  if (!isConfirming) {
-    return (
-      <button type="button" className="ins-run-link ins-cancel druks-button druks-button--danger druks-button--quiet druks-button--compact" onClick={() => setIsConfirming(true)}>
-        cancel run
-      </button>
-    )
-  }
-  return (
-    <span className="ins-cancel-confirm">
-      <input
-        aria-label="Reason for cancellation"
-        type="text"
-        className="ins-cancel-reason mono"
-        placeholder="reason (optional)"
-        maxLength={500}
-        value={reason}
-        onChange={(event) => setReason(event.target.value)}
-      />
-      <button type="button" className="ins-run-link ins-cancel druks-button druks-button--danger druks-button--quiet druks-button--compact" disabled={isPending} onClick={cancel}>
-        confirm cancel
-      </button>
-      <button
-        type="button"
-        className="ins-run-link druks-button druks-button--quiet druks-button--compact"
-        disabled={isPending}
-        onClick={() => setIsConfirming(false)}
-      >
-        back
-      </button>
-      {error && <span className="review-error">{error}</span>}
-    </span>
-  )
+  const [stopped, setStopped] = useState(false)
+  return <>
+    <button type="button" className="ins-run-link ins-cancel druks-button druks-button--danger druks-button--quiet druks-button--compact"
+      disabled={stopped} onClick={() => setIsConfirming(true)}>Stop the work</button>
+    {isConfirming && <StopDialog reason onClose={() => setIsConfirming(false)} onStop={async text => {
+      await api.cancelRun(runId, text || 'cancelled by operator')
+      setStopped(true)
+      setIsConfirming(false)
+    }} />}
+  </>
 }
 
 export function RetryRun({
@@ -360,7 +324,7 @@ export function InAppReview({
         <span>Nothing more happens.</span>
       </li>}
     </ul>}
-    {confirm && <StopDialog label={workflow || ask.label || 'the work'} onClose={() => setConfirm(false)}
+    {confirm && <StopDialog label={workflow || ask.label} onClose={() => setConfirm(false)}
       onStop={stopBrowser ?? (() => { setConfirm(false); void choose('stop') })} />}
   </>
   return <>
@@ -485,39 +449,14 @@ function DecisionRows({ ask, blocks, drawn, children }: {
 }
 
 export function StopDialog({ label, reason, onStop, onClose }: {
-  label: string; reason?: boolean; onStop: (text: string) => Promise<void> | void; onClose: () => void
+  label?: string; reason?: boolean; onStop: (text: string) => Promise<void> | void; onClose: () => void
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const id = useId()
   const [text, setText] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  useEffect(() => { ref.current!.showModal() }, [])
-  return <dialog ref={ref} className="dui-dialog" data-small aria-labelledby={id}
-    onCancel={event => { if (busy) event.preventDefault() }} onClose={onClose}>
-    <div className="dui-dialog-head">
-      <h2 className="dui-dialog-title" id={id}>Stop “{label}”?</h2>
-      <button className="druks-button druks-button--quiet druks-button--icon-only" aria-label="Close" disabled={busy}
-        onClick={onClose}><X aria-hidden /></button>
-    </div>
-    <div className="dui-dialog-body">
-      <p>What is already done is kept. The rest is not done.</p>
-      {reason && <label className="dui-field-label">Reason <span className="dui-field-required">optional</span>
-        <textarea className="dui-input" maxLength={500} value={text} onChange={event => setText(event.target.value)} />
-      </label>}
-      {error && <p className="dui-field-error" role="alert">{error}</p>}
-    </div>
-    <div className="dui-form-submit">
-      <button className="druks-button druks-button--quiet" disabled={busy} onClick={onClose}>Keep it going</button>
-      <button className="druks-button druks-button--danger" disabled={busy} onClick={async () => {
-        setBusy(true)
-        try {
-          await onStop(text.trim())
-        } catch (caught) {
-          setBusy(false)
-          setError(caught instanceof Error ? caught.message : 'Druks could not be reached. Try again.')
-        }
-      }}>Stop the work</button>
-    </div>
-  </dialog>
+  return <ConfirmDialog title={label ? `Stop “${label}”?` : 'Stop the work?'} label="Stop the work" cancel="Keep it going"
+    onConfirm={() => onStop(text.trim())} onClose={onClose}>
+    <p>What is already done is kept. The rest is not done.</p>
+    {reason && <label className="dui-field-label">Reason <span className="dui-field-required">optional</span>
+      <textarea className="dui-input" maxLength={500} value={text} onChange={event => setText(event.target.value)} />
+    </label>}
+  </ConfirmDialog>
 }

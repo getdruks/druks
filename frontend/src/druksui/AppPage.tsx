@@ -13,7 +13,7 @@ import { Link as RouteLink, useLocation } from 'wouter'
 
 import { appHome, appLabel } from '../apps/registry'
 import { api, ApiError } from '../api/client'
-import type { Block, Field, Follows, PageEntry, PageSnapshot, RunDetail } from '../api/types'
+import type { Action, Block, Field, Follows, PageEntry, PageSnapshot, RunDetail } from '../api/types'
 import { Button } from '../components/Control'
 import { Page } from '../components/Page'
 import { CancelRun } from '../components/RunControls'
@@ -29,10 +29,12 @@ import { AppSurface } from './AppSurface'
 import { Blocks, EmptyPanel } from './Blocks'
 import { Controls, PlainText, SubjectStatus, TitleText, WorkflowLine } from './DataBlocks'
 import { Fields } from './Fields'
-import { formsNeedFreshValues, listForms } from './fieldValues'
+import { disconnected, formsNeedFreshValues, listForms } from './fieldValues'
+import { GeneratedForm } from './Form'
 import { Busy, WorkflowFailure } from './GateControls'
 import { LinkControl } from './LinkControl'
 import {
+  childBlocks,
   followedSubjects,
   gateRuns,
   gateStatuses,
@@ -184,6 +186,7 @@ function usePageSnapshot(app: string, path: string, filters: string) {
   const data = needsFreshRead || isDeleted || isNotFound(snapshot.error) ? undefined : snapshot.data
   return {
     data,
+    cached: needsFreshRead ? snapshot.data : undefined,
     isLoading: snapshot.isLoading || (needsFreshRead && !hasRefreshFailed),
     isError: hasRefreshFailed || (snapshot.isError && !data),
     error: hasRefreshFailed ? refreshError : snapshot.error,
@@ -203,7 +206,46 @@ function usePageSnapshot(app: string, path: string, filters: string) {
   }
 }
 
-/** One page an app declared in Python, rendered by the shell. */
+function contents(blocks: Block[]): Block[] {
+  return blocks.flatMap(block => [
+    block, ...contents(childBlocks(block) ?? []),
+    ...('controls' in block ? contents(block.controls) : []),
+  ])
+}
+
+function EditPage({ snapshot }: { snapshot: PageSnapshot }) {
+  const blocks = contents(snapshot.blocks)
+  const history = blocks.filter(block => block.block === 'subject_activity')
+  const remove = blocks.filter(block => block.block === 'action' && snapshot.forms?.[block.operation]?.kind === 'remove')
+  const boxes = snapshot.editBoxes ?? []
+  const work = boxes.find(block => block.block === 'gate_controls')
+  // A missing connection on the page can be unrelated to the failure. Join the
+  // messages only when the failure explicitly names the disconnected service.
+  const failure = work?.status.state === 'failed' && work.status.failure?.replaceAll('_', ' ').toLowerCase()
+  const notice = failure && boxes.find(block => block.block === 'callout' &&
+    block.title.endsWith(' is not connected') && failure.includes(block.title.toLowerCase()))
+  const joined = work && notice && notice.block === 'callout' && <WorkflowFailure status={work.status}
+    first="connect" inputs={<p>{notice.text}</p>} change={<Controls controls={notice.controls} />} />
+  return <>
+    <div className="dui-edit">
+      <div className="dui-edit-main">
+        {joined}
+        <Blocks blocks={joined ? boxes.filter(block => block !== work && block !== notice) : boxes} />
+        <Blocks blocks={[snapshot.editForm!]} />
+      </div>
+      {!!snapshot.editAside?.length && <aside className="dui-edit-aside">
+        <h2 className="dui-section-title">Cannot be edited here</h2>
+        <Blocks blocks={snapshot.editAside} />
+      </aside>}
+    </div>
+    {!!history.length && <details className="dui-form-fold">
+      <summary>What happened</summary>
+      <Blocks blocks={history} />
+    </details>}
+    <Blocks blocks={remove} />
+  </>
+}
+
 export function AppPage({ app, page }: { app: string; page: string }) {
   const { path: rawPath, search, base } = useRawLocation()
   const location = rawPath.slice(base.length)
@@ -230,6 +272,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     refetchInterval: ({ state }) => (state.data && isActiveRun(state.data.run) ? 2_000 : false),
   })
 
+  // Keep the draft mounted when the first row arrives and the button moves to the header.
+  const [dialog, openDialog] = useState<Action | null>(null)
   const isEditing = query.get('edit') === '1'
   const wasEditing = useRef(isEditing)
   const { refresh } = snapshot
@@ -273,6 +317,17 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const solo = installed?.hasAppFile && appPath
 
   if (snapshot.isLoading) {
+    const cached = snapshot.cached
+    const form = cached?.forms && (isEditing ? cached.editForm : listForms(cached.blocks)[0])
+    if (form && cached) return <Page inset className="dui-page">
+      <h1 className="dui-title">{isEditing ? 'Edit ' + (cached.editTitle || cached.title) : cached.title}</h1>
+      <div className="dui-form" aria-busy="true">
+        {form.fields.map(field => <div key={field.label} className="dui-field">
+          <div className="dui-field-label">{field.label}</div>
+          <div className="dui-skeleton-row" aria-hidden><span /></div>
+        </div>)}
+      </div>
+    </Page>
     return (
       <Page inset className="dui-page">
         {!!pages.length && <PageChrome {...chrome} />}
@@ -298,6 +353,20 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     return appError('This page did not load', 'Druks could not read it. Try again.', () => snapshot.retry(), 'failed', back || undefined)
   }
 
+  const operation = query.get('edit') || dialog?.operation
+  const settings = operation ? snapshot.data.forms?.[operation] : undefined
+  const selected = settings && contents([
+    ...snapshot.data.controls.flatMap((item): Block[] => item.block === 'menu' ? item.controls : [item]),
+    ...snapshot.data.blocks,
+  ]).find(block => block.block === 'action' && block.operation === operation)
+  const action = selected?.block === 'action' && selected.fields.length ? selected : undefined
+  const options = action && settings?.page ? settings : undefined
+  const back = location + (filters ? '?' + filters : '') + window.location.hash
+  const shown: PageSnapshot = options ? {
+    ...snapshot.data, title: options.title!, description: options.description || '',
+    parents: [...snapshot.data.parents ?? [], { block: 'link', url: back, page: '', label: snapshot.data.title, arguments: {}, subject: null }],
+    controls: [], tabCounts: undefined, status: null, image: undefined, external: undefined,
+  } : snapshot.data
   let editHref
   let cancelHref
   // A form whose Save opens another page adds a thing. It has no read state.
@@ -313,8 +382,13 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
 
   const editing = isEditing && snapshot.data.editForm
-  const blocks = editing ? [editing] : snapshot.data.blocks
-  const pageFilters = editing ? [] : snapshot.data.filters
+  const noticesInDialog = action && settings && !options ? action.fields.flatMap(field => {
+    const input = settings.inputs[field.name]
+    return field.isRequired && input && disconnected(field, input) ? [input.service + ' is not connected'] : []
+  }) : []
+  const blocks = options ? [] : editing ? [editing] : snapshot.data.blocks.filter(block =>
+    block.block !== 'callout' || !noticesInDialog.includes(block.title))
+  const pageFilters = editing || options ? [] : snapshot.data.filters
   const splitAt = blocks.findIndex((block) => !['callout', 'gate_controls', 'metrics', 'list'].includes(block.block) &&
     !(block.block === 'section' && block.name === 'short_questions'))
   const beforeTabs = !editing && (counts || snapshot.data.listPlural || installed?.hasAppFile && pageFilters?.length) ? blocks.slice(0, splitAt < 0 ? blocks.length : splitAt) : []
@@ -325,7 +399,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   else if (snapshot.data.overview || page === 'app:overview') kind = 'overview'
   const narrow = !installed?.hasAppFile && !kind && !tabs.length && !pageFilters?.length && !snapshot.data.previews?.length &&
     blocks.length > 0 && blocks.every(isReadingBlock)
-  const inPath = !!snapshot.data.parents?.length
+  const inPath = !!shown.parents?.length
   const menu = solo && <details className="dui-app-menu" onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
   }} onKeyDown={(event) => {
@@ -369,7 +443,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     <>
       <PageChrome
         {...chrome}
-        snapshot={snapshot.data}
+        snapshot={shown}
+        tabs={options ? [] : tabs}
         beforeTabs={<Blocks blocks={beforeTabs} />}
         menu={!inPath && menu}
         cancellableRun={cancellableRun}
@@ -443,7 +518,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       ))}
       <PagesContext.Provider
         value={{
-          app, pages, operations, target, formActionsElement, extraActionsElement, editHref, cancelHref, question,
+          app, pages, operations, openDialog, target, formActionsElement, extraActionsElement, editHref, cancelHref, question,
           previews: snapshot.data.previews, icon: installed?.icon,
           isOnPage: true, manifest: installed?.hasAppFile, snapshot: snapshot.data, refresh,
           listPlural: snapshot.data.listPlural, inlineFilters: inlineView && filterBar,
@@ -453,13 +528,15 @@ export function AppPage({ app, page }: { app: string; page: string }) {
           <Page
             inset
             kind={kind}
-            parents={snapshot.data.parents}
+            parents={shown.parents}
             pathMenu={inPath && menu}
             scroll={isSplit ? 'internal' : 'page'}
             className={isSplit ? 'dui-page dui-page-split' : narrow ? 'dui-page dui-page-narrow' : installed?.hasAppFile ? 'dui-page dui-generated' : 'dui-page'}
             header={isSplit ? heading : undefined}
           >
             {!isSplit && heading}
+            {action && settings && !options && <GeneratedForm action={action} fields={action.fields} options={settings}
+              onDismiss={() => { if (dialog) openDialog(null); else navigate(back, { replace: true }) }} />}
             {target && !gateRuns(snapshot.data.blocks).includes(target.run) && (
               <p role="alert">This input request is unavailable. Return to the Inbox to open the current request.</p>
             )}
@@ -482,14 +559,16 @@ export function AppPage({ app, page }: { app: string; page: string }) {
                 hasStop={stopsInPlace && statusRun?.run === run}
               />
             )}
-            <Blocks blocks={hasMetricsAboveFilters ? blocks.slice(1) : blocks.slice(beforeTabs.length)} />
-            {snapshot.data.overview && snapshot.data.description && (
+            {options && action ? <GeneratedForm action={action} options={options} fields={action.fields} cancelHref={back} /> :
+              editing && snapshot.data.forms ? <EditPage snapshot={snapshot.data} /> :
+                <Blocks blocks={hasMetricsAboveFilters ? blocks.slice(1) : blocks.slice(beforeTabs.length)} />}
+            {!options && snapshot.data.overview && snapshot.data.description && (
               <section className="dui-section dui-phone-about">
                 <h2 className="dui-section-title">About this app</h2>
                 <p className="dui-text">{snapshot.data.description}</p>
               </section>
             )}
-            {snapshot.data.follows?.subjectId && <TimelineLink subject={snapshot.data.follows} />}
+            {!options && snapshot.data.follows?.subjectId && <TimelineLink subject={snapshot.data.follows} />}
           </Page>
         </AppPathContext.Provider>
       </PagesContext.Provider>
@@ -613,6 +692,7 @@ function PageChrome({
   }
   return (
     <>
+      {manifest && snapshot && <title>{title}</title>}
       {!parents?.length && back && (
         <RouteLink href={back.href} className="breadcrumb dui-parent">
           {back.label}
@@ -625,7 +705,7 @@ function PageChrome({
             <h1 className="dui-title" data-long={long || undefined} data-loading={!snapshot || undefined}>{editing && 'Edit '}{manifest ? <TitleText text={name} /> : name}</h1>
             {tabCounts ? <>
               {status?.default && <Status status={{ label: status.default, tone: 'neutral' }} />}
-              {!editing && status?.status?.gate && !status.status.waitingFor &&
+              {status?.status?.gate && !status.status.waitingFor &&
                 <Status status={{ label: questionWord(status.status.isApproval), tone: 'warning' }} />}
             </> : status && <SubjectStatus value={status} isInHeader />}
           </div>
@@ -642,7 +722,7 @@ function PageChrome({
           {editHref && <RouteLink href={editHref} className="dui-action druks-button"><Pencil aria-hidden="true" />Edit</RouteLink>}
           {!cancelHref && controls && <Controls controls={controls} isInHeader />}
           <div className="dui-form-actions" ref={setExtraActionsElement} />
-          {cancelHref && <RouteLink href={cancelHref} className="dui-action druks-button druks-button--quiet">Cancel</RouteLink>}
+          {cancelHref && !snapshot?.forms && <RouteLink href={cancelHref} className="dui-action druks-button druks-button--quiet">Cancel</RouteLink>}
           <div className="dui-form-actions" ref={setFormActionsElement} />
           {menu}
         </div>

@@ -2921,3 +2921,150 @@ describe('a multi-upload field', () => {
     expect(callOperation).not.toHaveBeenCalled()
   })
 })
+
+describe('forms of an App file', () => {
+  function add(fields: Field[], inputs = {}, blocks: PageSnapshot['blocks'] = []) {
+    const button = action({ icon: 'plus', label: 'Add note', fields })
+    readPage.mockResolvedValue({
+      ...notePage([]), controls: [button], blocks,
+      forms: { write_note: { kind: 'add', title: 'Add note', inputs } },
+    })
+    return renderPage()
+  }
+
+  it('marks empty fields together, keeps a refused draft through a refresh and asks before discarding it', async () => {
+    const { queryClient } = add([REQUIRED_BODY, AUTHOR], { body: { maxLength: 4 } })
+    const trigger = await screen.findByRole('button', { name: 'Add note' })
+    expect(trigger.querySelector('svg')).toBeTruthy()
+    fireEvent.click(trigger)
+    const note = screen.getByLabelText('Note required')
+    fireEvent.click(dialogAction('Add note'))
+    expect(screen.getByRole('alert').textContent).toBe('1 field needs a value: Note')
+    expect(note.getAttribute('aria-invalid')).toBe('true')
+    fireEvent.change(note, { target: { value: 'Wait here' } })
+    fireEvent.click(dialogAction('Add note'))
+    expect(screen.getByText('Use 4 characters or fewer.')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toBe('1 field needs a change: Note')
+    expect(callOperation).not.toHaveBeenCalled()
+    await act(() => queryClient.invalidateQueries({ queryKey: ['page'] }))
+    fireEvent.click(screen.getByText('Cancel'))
+    fireEvent.click(screen.getByText('Keep editing'))
+    expect(screen.getByLabelText('Note required')).toHaveProperty('value', 'Wait here')
+    fireEvent.click(screen.getByText('Cancel'))
+    fireEvent.click(screen.getByText('Discard'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('keeps the form open when the question about its draft closes', async () => {
+    add([BODY, AUTHOR])
+    fireEvent.click(await screen.findByRole('button', { name: 'Add note' }))
+    fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'Wait here' } })
+    fireEvent.click(screen.getByText('Cancel'))
+    const question = screen.getByText('Discard what you typed?').closest('dialog')!
+    const escape = new Event('cancel', { cancelable: true })
+    act(() => { question.dispatchEvent(escape) })
+    expect(escape.defaultPrevented).toBe(false)
+    act(() => { question.dispatchEvent(new Event('close')) })
+    expect(screen.queryByText('Discard what you typed?')).toBeNull()
+    expect(screen.getByLabelText('Note')).toHaveProperty('value', 'Wait here')
+  })
+
+  it('opens a long start on its own page and returns to the original page', async () => {
+    readPage.mockResolvedValue({
+      ...notePage([]), controls: [action({ operation: 'start_digest', label: 'Start now', fields: [BODY] })], blocks: [],
+      forms: { start_digest: { kind: 'start', page: true, title: 'Write digest', description: 'For the team.', inputs: {} } },
+    })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start now' }))
+    expect(await screen.findByRole('heading', { name: 'Write digest' })).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByRole('button', { name: 'Start now' })).toBeTruthy()
+  })
+
+  it('keeps the original instant of a row input and converts a new time in the reader’s zone', async () => {
+    const time = { ...BODY, field: 'date_time' as const, name: 'due', label: 'Due', value: '2027-01-08T09:30:33Z' }
+    readPage.mockResolvedValue({
+      ...notePage([]), controls: [action({ operation: 'start_digest', label: 'Start now', fields: [time, AUTHOR] })], blocks: [],
+      forms: { start_digest: { kind: 'start', title: 'Send', inputs: { due: { fromRow: true } } } },
+    })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start now' }))
+    expect(screen.getByLabelText('Due')).toHaveProperty('value', '8 Jan 2027, 04:30')
+    callOperation.mockRejectedValueOnce(new ApiError('Try again.', 422, 'Try again.'))
+    fireEvent.click(dialogAction('Send'))
+    await screen.findByRole('alert')
+    expect(callOperation.mock.calls[0]![2]).not.toHaveProperty('due')
+    fireEvent.change(screen.getByLabelText('Due'), { target: { value: '14 Mar 2027, 02:30' } })
+    fireEvent.click(dialogAction('Send'))
+    expect(screen.getByText(/Choose a date and time\. For example/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Due'), { target: { value: '14 Mar 2027, 03:30' } })
+    fireEvent.click(dialogAction('Send'))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(2))
+    expect(callOperation.mock.calls[1]![2]).toHaveProperty('due', '2027-03-14T07:30:00.000Z')
+  })
+
+  it('keeps needed and optional accounts visible and distinguishes a personal connection from an install', async () => {
+    const account = { ...BODY, field: 'select' as const, options: [] }
+    add([{ ...account, label: 'Page', isRequired: true }, { ...account, label: 'Mailbox', name: 'mailbox' }], {
+      body: { service: 'Facebook', install: true }, mailbox: { service: 'Mail', connect: '/api/connect' },
+    }, [{ block: 'callout', title: 'Facebook is not connected', text: 'Install Facebook.', tone: 'warning', controls: [] }])
+    await screen.findByText('Install Facebook.')
+    fireEvent.click(await screen.findByRole('button', { name: 'Add note' }))
+    expect(screen.queryByText('Install Facebook.')).toBeNull()
+    expect(screen.getByText('Facebook is not connected').closest('dialog')).toBeTruthy()
+    expect(screen.getByText('Ask an admin to connect Facebook.')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Connect Mail' }).getAttribute('href')).toBe('/api/connect')
+    expect(screen.getAllByText('Not connected')).toHaveLength(2)
+    expect(dialogAction('Add note')).toHaveProperty('disabled', true)
+  })
+
+  it('shows the row, column and correction for a refused cell', async () => {
+    add([{ ...BODY, field: 'rows', isMany: true, maxRows: 2, value: [], fields: [REQUIRED_BODY] }],
+      { body: { rowLabel: 'Line' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Add note' }))
+    fireEvent.click(screen.getByText('+ Add one'))
+    fireEvent.click(dialogAction('Add note'))
+    expect(screen.getByRole('alert').textContent).toBe('1 field needs a value: Line 1: Note')
+    expect(screen.getByText('Fill this in.')).toBeTruthy()
+  })
+
+  it('lets a different linked row satisfy a missing workflow need', async () => {
+    const options = ['Ana', 'Kai'].map(label => ({ label, value: label, group: '', link: null }))
+    const fields = [{ ...AUTHOR, field: 'select' as const, options }]
+    readPage.mockResolvedValue({
+      ...notePage([]), controls: [action({ operation: 'start_digest', label: 'Start now', fields })], blocks: [],
+      forms: { start_digest: { kind: 'start', title: 'Send', inputs: {} } },
+    })
+    callOperation.mockRejectedValueOnce(new ApiError('Missing email', 422, [{
+      msg: '“Send” needs the email of the author.', edit: { label: 'Edit author', url: '/field_notes?edit=1' },
+    }]))
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start now' }))
+    fireEvent.click(dialogAction('Send'))
+    expect(await screen.findByRole('link', { name: 'Edit author' })).toBeTruthy()
+    expect(dialogAction('Send')).toHaveProperty('disabled', true)
+    fireEvent.change(screen.getByLabelText('Author'), { target: { value: 'Kai' } })
+    fireEvent.click(dialogAction('Send'))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(2))
+    expect(callOperation.mock.calls[1]![2]).toEqual({ author: 'Kai' })
+  })
+
+  it('opens a fold on refusal and keeps all the values of a list of dates', async () => {
+    const fields: Field[] = [
+      ...Array.from({ length: 10 }, (_, n) => ({ ...BODY, name: 'line' + n, label: 'Line ' + n })),
+      { ...BODY, field: 'text_area', name: 'visits', label: 'Visits', value: '2027-01-08T09:30:00Z\n2027-07-14T05:30:00Z',
+        isList: true, isMarkdown: false, rows: 3 },
+    ]
+    add(fields, { visits: { type: 'time', many: true } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Add note' }))
+    const fold = screen.getByText('Text and lists').closest('details')!
+    expect(fold.open).toBe(false)
+    expect(screen.getByLabelText('Visits 1')).toHaveProperty('value', '8 Jan 2027, 04:30')
+    expect(screen.getByLabelText('Visits 2')).toHaveProperty('value', '14 Jul 2027, 01:30')
+    callOperation.mockRejectedValueOnce(new ApiError('Validation', 422, [{ loc: ['body', 'line0'], msg: 'Use a name.' }]))
+    fireEvent.click(dialogAction('Add note'))
+    await waitFor(() => expect(fold.open).toBe(true))
+    expect(screen.getByRole('alert').textContent).toContain('Line 0')
+  })
+})

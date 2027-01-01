@@ -187,7 +187,40 @@ describe('the header of a page with an in-place form', () => {
       .toEqual(['Cancel', 'Save'])
   })
 
-  // The shell writes edit=1 and reads no other value.
+  it('keeps the metric and its note as one fact while editing', async () => {
+    renderAt('/field_notes/notes/7?edit=1', 'note', {
+      ...note, blocks: [], editForm: note.blocks.find(block => block.block === 'form')!,
+      forms: { write_note: { kind: 'edit', inputs: {} } },
+      editAside: [{ block: 'metrics', title: '', metrics: [{
+        label: 'Call time', description: 'This week', value: { value: 'number', number: 0, unit: '', tone: 'neutral' },
+      }] }],
+    })
+    const list = (await screen.findByText('This week')).closest('.dui-fact-list')
+    expect(list?.textContent).toBe('Call time0This week')
+  })
+
+  it('keeps the connection action with the failure of that service while editing', async () => {
+    const { container } = renderAt('/field_notes/notes/7?edit=1', 'note', {
+      ...note, blocks: [], editForm: note.blocks.find(block => block.block === 'form')!,
+      forms: { write_note: { kind: 'edit', inputs: {} } },
+      editBoxes: [{
+        block: 'gate_controls', subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' },
+        status: {
+          state: 'failed', label: 'Send note', run: '1', canRetry: true, failure: 'Mail is not connected.',
+          kind: 'send', gate: null, reason: null, agent: null, triggeredAt: null, accountUsername: null,
+          phase: null, phaseEndsAt: null,
+        },
+      }, {
+        block: 'callout', tone: 'warning', title: 'Mail is not connected', text: 'Connect Mail before sending.',
+        controls: [{ block: 'link', url: '/api/connect', label: 'Connect Mail', subject: null, page: '', arguments: {} }],
+      }],
+    })
+    const connect = await screen.findByRole('link', { name: 'Connect Mail' })
+    expect(connect.closest('.dui-workflow-failure')?.textContent).toContain('Send note failed')
+    expect(container.querySelector('.dui-callout')).toBeNull()
+    expect(screen.getByText('Send note again')).toBeTruthy()
+  })
+
   it.each(['0', 'true'])('offers Edit for edit=%s', async (value) => {
     renderAt(`/field_notes/notes/7?edit=${value}`, 'note', note)
     const edit = await screen.findByRole('link', { name: 'Edit' })
@@ -260,40 +293,21 @@ describe('the preview on an add page', () => {
     await openWithBothAccounts()
     fireEvent.change(screen.getByLabelText('Text'), { target: { value: 'One price' } })
 
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'Facebook · Druks', 'Instagram · druks.ai',
-    ])
-    expect(within(screen.getByRole('article')).getByText('One price')).toBeTruthy()
-    fireEvent.click(screen.getByRole('tab', { name: 'Instagram · druks.ai' }))
-    expect(screen.getByRole('article').textContent).toContain('One price')
+    expect(screen.getAllByRole('article')).toHaveLength(2)
+    expect(screen.getAllByRole('article').every(article => article.textContent?.includes('One price'))).toBe(true)
     fireEvent.change(screen.getByLabelText('Text for Instagram'), { target: { value: 'Our story' } })
-    expect(screen.getByRole('article').textContent).toContain('Our story')
-    expect(screen.getByRole('article').textContent).not.toContain('One price')
-    // The browser draws the accounts. It asks Druks nothing.
+    const instagram = screen.getByRole('article', { name: 'Preview of the Instagram post' })
+    expect(instagram.textContent).toContain('Our story')
+    expect(instagram.textContent).not.toContain('One price')
+    expect(screen.getAllByRole('article')[0]!.textContent).toContain('One price')
     expect(callOperation).not.toHaveBeenCalled()
   })
 
-  it('keeps the open account when the person removes another one', async () => {
+  it('keeps the other network when the person removes an account', async () => {
     await openWithBothAccounts()
-    fireEvent.click(screen.getByRole('tab', { name: 'Instagram · druks.ai' }))
-
     fireEvent.click(screen.getByLabelText('Druks'))
-    expect(screen.getAllByRole('tab')).toHaveLength(1)
-    expect(screen.getByRole('tab', { selected: true }).textContent).toBe('Instagram · druks.ai')
-  })
-
-  it('moves focus and changes the account with the arrow keys', async () => {
-    await openWithBothAccounts()
-    const facebookTab = screen.getByRole('tab', { name: 'Facebook · Druks' })
-    const instagramTab = screen.getByRole('tab', { name: 'Instagram · druks.ai' })
-    facebookTab.focus()
-    fireEvent.keyDown(facebookTab, { key: 'ArrowRight' })
-    expect(document.activeElement).toBe(instagramTab)
-    expect(screen.getByRole('tabpanel', { name: 'Instagram · druks.ai' })).toBeTruthy()
+    expect(screen.getAllByRole('article')).toHaveLength(1)
     expect(screen.getByRole('article', { name: 'Preview of the Instagram post' })).toBeTruthy()
-    fireEvent.keyDown(instagramTab, { key: 'ArrowLeft' })
-    expect(document.activeElement).toBe(facebookTab)
-    expect(screen.getByRole('tab', { selected: true })).toBe(facebookTab)
   })
 
   it('shows the picked picture before upload and uses the cover only for a video', async () => {

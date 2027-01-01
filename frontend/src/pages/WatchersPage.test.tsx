@@ -69,7 +69,7 @@ describe('WatchersPage', () => {
     expect(dialog.getByText('4m ago').previousElementSibling?.textContent).toBe('Latest poll')
     expect(dialog.getByText('Failed.').parentElement?.textContent).toBe('Failed. Notion is not connected.')
     expect(dialog.getByRole('link', { name: 'Open the file' }).getAttribute('href')).toBe('/workflows/edit?watcher=edited-pages')
-    fireEvent.click(dialog.getByRole('button', { name: 'Done' }))
+    fireEvent.click(dialog.getByText('Close'))
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 

@@ -118,6 +118,32 @@ describe('WorkflowPage', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('fills in the last inputs and asks about the draft only after a change', async () => {
+    vi.spyOn(api, 'readWorkflow').mockResolvedValue({
+      ...workflow, runs: [], weekRuns: 0, lastInputs: { topic: 'Design' },
+      operations: [{ id: 'start_daily_tip_note', method: 'POST', path: '/api/workflows/daily-tip-note/start' }],
+      start: { title: '', description: '', controls: [], follows: null, blocks: [{
+        block: 'form', title: '', description: '', extraActions: [], submit: 'button', layout: 'stack',
+        fields: [{ field: 'text', name: 'topic', label: 'Topic', value: '', isRequired: true, helpText: '', placeholder: '' }],
+        action: { block: 'action', label: 'Daily tip note', operation: 'start_daily_tip_note', arguments: {}, fields: [],
+          tone: 'default', confirm: '', refresh: 'page', link: null },
+      }] },
+    })
+    render(<QueryClientProvider client={new QueryClient()}><Router><ActionMessageProvider>
+      <WorkflowPage name="daily-tip-note" account={account} />
+    </ActionMessageProvider></Router></QueryClientProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Start now' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use my last inputs' }))
+    expect(screen.getByLabelText(/Topic/)).toHaveProperty('value', 'Design')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByText('Discard what you typed?')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start now' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use my last inputs' }))
+    fireEvent.change(screen.getByLabelText(/Topic/), { target: { value: 'Colour' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByText('Discard what you typed?')).toBeTruthy()
+  })
+
   it('shows more runs, then the older ones page by page, until the oldest', async () => {
     vi.spyOn(api, 'readWorkflow').mockResolvedValue(workflow)
     const older = vi.spyOn(api, 'readWorkflowRuns').mockResolvedValue({

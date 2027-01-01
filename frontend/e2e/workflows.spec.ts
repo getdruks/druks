@@ -282,9 +282,10 @@ test('cancel stops one of two runs', async ({ page, request }) => {
   for (const run of [first, second]) {
     await expect.poll(() => getRunState(request, run)).toBe('running')
   }
-  const confirm = page.getByRole('button', { name: 'confirm cancel', exact: true })
-  const back = page.getByRole('button', { name: 'back', exact: true })
-  const cancel = page.getByRole('button', { name: 'cancel run', exact: true })
+  const dialog = page.getByRole('dialog')
+  const confirm = dialog.getByRole('button', { name: 'Stop the work', exact: true })
+  const back = dialog.getByRole('button', { name: 'Keep it going' })
+  const cancel = page.getByRole('button', { name: 'Stop the work', exact: true })
   const sent: string[] = []
   const gate = new Gate()
   await page.route(`**/api/runs/${first}/cancel`, async (route) => {
@@ -295,7 +296,7 @@ test('cancel stops one of two runs', async ({ page, request }) => {
 
   await page.goto(`/runs/${first}`)
   await cancel.click()
-  await page.getByRole('textbox', { name: 'Reason for cancellation' }).fill(`Stopped by the end-to-end tests ${suffix}`)
+  await dialog.getByRole('textbox', { name: 'Reason optional' }).fill(`Stopped by the end-to-end tests ${suffix}`)
   await confirm.click()
   await expect(confirm).toBeDisabled()
   await expect(back).toBeDisabled()
@@ -303,7 +304,7 @@ test('cancel stops one of two runs', async ({ page, request }) => {
   await expect.poll(() => getRunState(request, first)).toBe('cancelled')
 
   await page.reload()
-  await expect(page.getByText('cancelled', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /^Stopped/ })).toBeVisible()
   await expect(cancel).toHaveCount(0)
   expect(sent).toEqual(['POST'])
   expect(await getRunState(request, second)).toBe('running')
@@ -314,7 +315,7 @@ test('cancel stops one of two runs', async ({ page, request }) => {
 
 test('Run now runs a paused schedule, and the schedule stays paused', async ({ page, request }) => {
   const entry = page.getByRole('button', { name: yearly.label })
-  const dialog = page.getByRole('dialog', { name: yearly.label })
+  const dialog = page.getByRole('dialog', { name: 'Change the time' }).filter({ hasText: yearly.label })
 
   await page.goto('/schedules')
   await entry.click()

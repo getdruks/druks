@@ -9,6 +9,7 @@ from collections import abc
 from datetime import UTC, datetime
 from types import ModuleType
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 import pydantic
 from dbos import EnqueueOptions
@@ -33,7 +34,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import models, registry
+from druks import models, registry, ui
 from druks.accounts.context import current_account_id
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
@@ -322,6 +323,38 @@ def make_key(title: str, key_field: spec.Field, title_name: str) -> str:
     return key
 
 
+async def duplicate(
+    session: AsyncSession, model, values: dict, field: spec.Field, guest: str | None
+) -> HTTPException:
+    """Offer the existing row only when it is visible to the caller, in the same list."""
+    record = model.record
+    name = "name" if field.title else spec.in_sentence(field.get_label(record.name))
+    issue = {
+        "loc": ["body", field.name],
+        "msg": f"A {record.get_singular()} with this {name} exists. Give another {name}.",
+    }
+    if model.has_page():
+        account = await Account.get_current(session)
+        table = model.__table__
+        key = record.key_field.name
+        query = select(model).where(
+            model.is_visible_to(account),
+            is_visible_to_guest(record, table, guest),
+            table.c[key] == values[key],
+        )
+        for owner in model.records.values():
+            if owner.find_list_of(record):
+                query = query.where(table.c[owner.link_column] == values.get(owner.link_column))
+        if existing := await session.scalar(query):
+            title = existing.get_title(ZoneInfo(Account.get_local_timezone(account)))
+            issue["link"] = ui.Link(
+                f"Open “{title}”",
+                page=existing.subject_type,
+                arguments={"row_id": str(existing.id)},
+            ).model_dump(mode="json", by_alias=True)
+    return HTTPException(status.HTTP_409_CONFLICT, [issue])
+
+
 def declare_add(
     router: APIRouter,
     app: type[App],
@@ -386,17 +419,8 @@ def declare_add(
             # Only a row with the key of another row is for the person to correct.
             if error.orig.sqlstate != UniqueViolation.sqlstate:
                 raise
-            label = record.get_singular()
-            if title:
-                message = f"A {label} with this name exists. Give another name."
-                raise HTTPException(
-                    status.HTTP_409_CONFLICT,
-                    [{"loc": ["body", title.name], "msg": message}],
-                ) from error
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                # A refusal names a sign-in as the person gave it, not by its id.
-                f"A {label} with the key '{checked[key.name]}' exists. Give another key.",
+            raise await duplicate(
+                session, getattr(module, record.name), row, title or key, guest
             ) from error
         await set_timers(session, module, manifest.workflows, record, row_id=row_id, values=row)
         added = await session.get(getattr(module, record.name), row_id)
@@ -507,7 +531,14 @@ def declare_edit(
             label = record.get_singular()
             key = record.key_field.name
             if key in given:
-                conflict = f"A {label} with the key '{checked[key]}' exists. Give another key."
+                owners = {
+                    owner.link_column: getattr(existing, owner.link_column)
+                    for owner in records.values()
+                    if owner.find_list_of(record)
+                }
+                raise await duplicate(
+                    session, model, owners | given, record.key_field, guest
+                ) from error
             elif record.title_field:
                 # The form shows the title and never the key that Druks made from it.
                 conflict = (
@@ -788,6 +819,39 @@ async def read_keys(
     return {row_id: str(value) for row_id, value in found.all()}
 
 
+async def needed_edit(session: AsyncSession, module, records, row, declarations, given, path):
+    """The first editable empty field on a required path, including a link chosen in the form."""
+    account = await Account.get_current(session)
+    for index, name in enumerate(path.split(".")):
+        field = (row and row.record.fields_by_name.get(name)) or declarations[name]
+        linked = records.get(field.type)
+        if not linked or field.many:
+            break
+        model = getattr(module, field.type)
+        if not index and given.get(name):
+            linked_id = await get_linked_row_id(
+                session, module, linked, name, given[name], guest=None
+            )
+        elif row and name in row.record.fields_by_name:
+            linked_id = row.read_value(name)
+        else:
+            return
+        if not linked_id:
+            break
+        if not model.has_page():
+            return
+        row = await session.get(model, linked_id)
+        if not row or not row.is_visible_to(account):
+            return
+    if row and name in row.record.fields_by_name and field.editable:
+        return ui.Link(
+            row.record.action_label("Edit"),
+            page=row.subject_type,
+            arguments={"row_id": str(row.id), "edit": "1"},
+            tone="primary",
+        )
+
+
 def declare_start(
     router: APIRouter,
     started: type[Workflow],
@@ -842,6 +906,21 @@ def declare_start(
                         owner = records.get(field.type)
                     names.append(f"the {name}")
                 reason = f"“{label}” needs {' and '.join(names)}."
+                if entries and not guest:
+                    edit = await needed_edit(
+                        session,
+                        sys.modules[started.__module__],
+                        records,
+                        row,
+                        declarations,
+                        values.model_dump(),
+                        error.needs[0],
+                    )
+                    if edit:
+                        raise HTTPException(
+                            status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            [{"msg": reason, "edit": edit.model_dump(mode="json", by_alias=True)}],
+                        ) from error
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason) from error
         # A start whose inputs are all empty gives no input, so it joins the run that waits.
         # A value of 0 or false is an input.

@@ -167,5 +167,7 @@ export function isFieldVisible(
 
 export interface UnsavedForm {
   path: string
+  // The form is on this address only, with its query. A path under it is another page.
+  exact?: boolean
   confirm: (proceed: () => void) => void
 }

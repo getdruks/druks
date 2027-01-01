@@ -2,7 +2,7 @@ import { createContext, type ReactNode } from 'react'
 import { api } from '../api/client'
 import { getAppUI, type SubjectTarget } from '../apps/registry'
 
-import type { Block, Follows, Link, Operation, PageEntry, PageSnapshot, SubjectStatus } from '../api/types'
+import type { Action, Block, Follows, Link, Operation, PageEntry, PageSnapshot, SubjectStatus } from '../api/types'
 
 // Which app's pages a block tree belongs to. A Link carries a page name. Only
 // this table turns that name into a URL. The renderer reads the table here. No
@@ -14,6 +14,7 @@ export const PagesContext = createContext<{
   listPlural?: string
   inlineFilters?: ReactNode
   snapshot?: PageSnapshot
+  openDialog?: (action: Action) => void
   refresh?: () => void
   target?: SubjectTarget
   pages: PageEntry[]

@@ -1,59 +1,7 @@
 import { useId, type ReactNode } from 'react'
 
 import type { AccountPreview, Fact, Field, FormPreview } from '../api/types'
-import { listKeys, PREVIEWS, useOpenPreview } from './previews'
-
-/** One tab for each account, named for its service and its account, and the panel of the
- * open one, ``current``, which holds ``children``. */
-export function PreviewTabs({ previews, current, onOpen, className, children }: {
-  previews: AccountPreview[]
-  current: AccountPreview
-  onOpen: (preview: AccountPreview) => void
-  className?: string
-  children: ReactNode
-}) {
-  const id = useId()
-  const keys = listKeys(previews)
-  return (
-    <>
-      <div className="druks-tabs dui-tabs" role="tablist" aria-label="Accounts">
-        {previews.map((preview, index) => (
-          <button
-            key={keys[index]}
-            id={`${id}-${index}`}
-            type="button"
-            className="druks-tab"
-            role="tab"
-            aria-selected={preview === current}
-            aria-controls={`${id}-panel`}
-            tabIndex={preview === current ? 0 : -1}
-            onClick={() => onOpen(preview)}
-            onKeyDown={(event) => {
-              if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-              event.preventDefault()
-              const step = event.key === 'ArrowLeft' ? -1 : 1
-              const next = (index + step + previews.length) % previews.length
-              onOpen(previews[next]!)
-              document.getElementById(`${id}-${next}`)!.focus()
-            }}
-          >
-            {PREVIEWS[preview.service]!.label} · {preview.account}
-          </button>
-        ))}
-      </div>
-      <div
-        // A drawing starts again when another account opens.
-        key={keys[previews.indexOf(current)]}
-        role="tabpanel"
-        id={`${id}-panel`}
-        className={className}
-        aria-labelledby={`${id}-${previews.indexOf(current)}`}
-      >
-        {children}
-      </div>
-    </>
-  )
-}
+import { PREVIEWS } from './previews'
 
 /** Accounts that publish the same post on one network share its drawing. */
 export function PostFigure({ accounts, values, markdown, children }: {
@@ -95,7 +43,8 @@ export function PreviewCard({ previews, fields, values }: {
 }) {
   const id = useId()
   // The shell draws only the accounts of a service that it has a drawing of.
-  const drawn = previews.filter(({ service }) => PREVIEWS[service])
+  const drawn = previews.filter(({ service, field }) => PREVIEWS[service] &&
+    fields.some(one => 'options' in one && one.name === field && one.options.length))
   const accounts = drawn.flatMap(({ service, field, inputs }) => {
     const options = fields.flatMap((one) => ('options' in one && one.name === field ? one.options : []))
     const filled = Object.entries(inputs).flatMap(([input, names]) => {
@@ -104,20 +53,24 @@ export function PreviewCard({ previews, fields, values }: {
     })
     return [values[field]].flat().filter(hasValue).map((picked): AccountPreview => ({
       service,
-      account: options.find(({ value }) => value === picked)?.label ?? String(picked),
+      account: options.find(({ value }) => value === picked)?.label ?? 'Account removed',
       fields: Object.fromEntries(filled),
     }))
   })
-  const { current, open } = useOpenPreview(accounts)
   if (!drawn.length) return null
   return (
-    <aside className="dui-card dui-preview-tabs" aria-labelledby={id}>
-      <h2 className="dui-card-title" id={id}>Preview</h2>
-      {current ? (
-        <PreviewTabs previews={accounts} current={current} onOpen={open}>
-          <AccountDrawing preview={current} values={values} />
-        </PreviewTabs>
-      ) : <p className="dim">Pick an account to see its preview.</p>}
-    </aside>
+    <section className="dui-form-group" aria-labelledby={id}>
+      <h2 className="dui-section-title" id={id}>Preview</h2>
+      {!accounts.length && <p className="dim">Pick an account to see its preview.</p>}
+      <div className="review-preview">
+        {Array.from(new Set(accounts.map(one => one.service)), network => {
+          const group = accounts.filter(one => one.service === network)
+          return (
+          <PostFigure key={network} accounts={group} values={values} markdown={fields.some(one =>
+            'field' in one && one.field === 'text_area' && one.isMarkdown && one.name === group[0]!.fields.text)} />
+          )
+        })}
+      </div>
+    </section>
   )
 }

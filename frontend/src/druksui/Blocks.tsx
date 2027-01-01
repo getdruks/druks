@@ -125,7 +125,7 @@ function BlockContent({ block }: { block: Block }) {
     case 'link':
       return <LinkControl link={block} />
     case 'action':
-      if (snapshot?.tabCounts && block.operation.startsWith('remove_')) return <div className="dui-page-end"><ActionButton action={block} /></div>
+      if (snapshot?.forms?.[block.operation]?.kind === 'remove') return <div className="dui-page-end"><ActionButton action={block} /></div>
       return <ActionButton action={block} />
     case 'form':
       return (
@@ -278,7 +278,8 @@ function BlockContent({ block }: { block: Block }) {
             ) : null}
             {snapshot?.tabCounts && block.name === 'history' && <Finished />}
             {block.name.startsWith('list_') && inlineFilters}
-            <Blocks blocks={block.blocks} />
+            <Blocks blocks={block.name === 'history' && block.controls.length ? block.blocks.map(child =>
+              child.block === 'subject_activity' ? { ...child, lines: child.lines?.slice(0, 5) } : child) : block.blocks} />
           </RegionContext.Provider>
         </section>
       )
@@ -545,9 +546,10 @@ function Finished() {
 
 function RecordText({ block }: { block: Extract<Block, { block: 'text' | 'markdown' }> }) {
   const [expanded, setExpanded] = useState(false)
-  const cut = block.text.length > 1200 ? block.text.lastIndexOf('\n\n', 1200) : -1
+  const { cancelHref } = useContext(PagesContext)
+  const cut = cancelHref && block.text.length > 300 ? 300 : block.text.length > 1200 ? block.text.lastIndexOf('\n\n', 1200) : -1
   const text = cut > 0 && !expanded ? block.text.slice(0, cut) : block.text
-  return <div className="dui-record-text">
+  return <div className="dui-record-text" data-folded={!!cancelHref && cut > 0 && !expanded || undefined}>
     {block.block === 'markdown' ? <Markdown source={text} className="dui-markdown" /> : <p className="dui-text"><PlainText text={text} /></p>}
     {cut > 0 && <button className="druks-action-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {expanded ? 'Show less' : 'Show all'}

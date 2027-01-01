@@ -1,15 +1,14 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Ellipsis, LoaderCircle, Pencil, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight, Ellipsis, Pencil } from 'lucide-react'
+import { useRef, useState } from 'react'
 import { Link, useLocation } from 'wouter'
 
 import { api, ApiError } from '../api/client'
 import type { Account, Block, Field, WorkflowDetail, WorkflowRun, WorkflowStart } from '../api/types'
 import { Button } from '../components/Control'
 import { Menu } from '../components/Menu'
-import { Fields } from '../druksui/Fields'
-import { listInputs, startingValue } from '../druksui/fieldValues'
-import { useAction, useFieldState } from '../druksui/Form'
+import { listInputs } from '../druksui/fieldValues'
+import { GeneratedForm, useAction } from '../druksui/Form'
 import { Page } from '../components/Page'
 import { StepList } from '../components/WorkflowParts'
 import { connectionIdentity, servicePath, toggleApp } from '../lib/connections'
@@ -19,7 +18,7 @@ import { RunInputs, Unavailable } from './RunPage'
 import { Busy, GateControls, WorkflowFailure } from '../druksui/GateControls'
 import { PagesContext } from '../druksui/pages'
 import { timetable } from '../lib/cron'
-import { money, pageDuration, pageNumber, pageTime, zonedInput, zonedToUtc } from '../lib/format'
+import { money, pageDuration, pageNumber, pageTime } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import '../agents.css'
 import '../workflows.css'
@@ -139,6 +138,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
     enabled: Boolean(fromRun && fromRun !== '1'),
   })
   const inputs = form ? listInputs(form.fields) : []
+  const showStart = form && inputs.length > 0 && (starting || fromRun && !previous.isLoading)
   const startInputs = starting && failed ? info?.inputs : previous.data?.run.kind === manifest.name ? previous.data.inputs : undefined
   const [started, setStarted] = useState<WorkflowStart | null>(null)
   const start = useAction([], { onSuccess: result => setStarted(result as WorkflowStart) })
@@ -193,7 +193,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
     </header>
     {error && <p className="dui-field-error" role="alert">{error}</p>}
     {started && started.id !== latest?.id && <Link className="dui-link" href={'/runs/' + started.id}>Open</Link>}
-    {form && inputs.length > 0 && (starting || fromRun && !previous.isLoading) &&
+    {showStart &&
       <StartForm workflow={workflow} form={form} saved={startInputs} close={closeStart}
         onStarted={result => { setStarted(result); closeStart() }} />}
     <div className="wf-layout">
@@ -228,7 +228,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
         {workflow.start && !form && <section className="dui-callout">
           <h2 className="dui-callout-title">Start “{label}” from Chat</h2><p>A form cannot hold what it needs.</p>
         </section>}
-        {missing.map(field => <Missing key={field.name} workflow={workflow} field={field} />)}
+        {!showStart && missing.map(field => <Missing key={field.name} workflow={workflow} field={field} />)}
         <section className="dui-section" aria-label="History">
           <div className="dui-section-head">
             <h2 className="dui-section-title">History</h2>
@@ -352,248 +352,26 @@ function Missing({ workflow, field }: { workflow: WorkflowDetail; field: Field }
   </div>
 }
 
-function writtenDate(value: string, timezone: string) {
-  return new Intl.DateTimeFormat('en-GB', {
-    day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: timezone,
-  }).format(new Date(value))
-}
-
-function readDate(value: string, timezone: string) {
-  const match = /^(\d{1,2})[ /.-]([a-z]+|\d{1,2})[ /.-](\d{4}),? +(\d{1,2}):(\d{2})$/i.exec(value.trim())
-  if (!match) return null
-  const [, day, month, year, hour, minute] = match
-  const number = Number(month) || 1 + ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(month!.slice(0, 3).toLowerCase())
-  const wall = year + '-' + String(number).padStart(2, '0') + '-' + day!.padStart(2, '0') + 'T' + hour!.padStart(2, '0') + ':' + minute
-  if (Number.isNaN(Date.parse(wall + 'Z'))) return null
-  const utc = zonedToUtc(wall, timezone)
-  return zonedInput(utc, timezone) === wall ? utc : null
-}
-
-function StartList({ field, type, items, error, onChange }: {
-  field: Field; type: string; items: string[]; error?: string; onChange: (items: string[]) => void
-}) {
-  const dates = type === 'time'
-  const [editing, setEditing] = useState(-1)
-  const help = field.helpText.replace('One on each line.', '').trim()
-  return <div className="dui-field" role="group" aria-label={field.label}>
-    <div className="dui-field-label">{field.label}{field.isRequired && !startingValue(field)[1]?.toString() &&
-      <span className="dui-field-required"> required</span>}</div>
-    <div className={dates ? 'wf-dates' : 'wf-chips'}>
-      {items.map((item, index) => {
-        const input = dates || editing === index
-        return <span key={index} className={input ? 'wf-item-input' : 'dui-chip'}>
-          {input ? <input className="dui-input" type={type === 'number' ? 'number' : 'text'} autoFocus={index === editing}
-            value={item} aria-label={field.label + ' ' + (index + 1)} aria-invalid={Boolean(error)}
-            placeholder={dates ? 'Choose a date and time' : ''} onChange={event => {
-              const next = [...items]
-              next[index] = event.target.value
-              onChange(next)
-            }} onBlur={() => { if (!dates && item.trim()) setEditing(-1) }}
-            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } }} /> :
-            <button type="button" onClick={() => setEditing(index)}>{item}</button>}
-          <button type="button" aria-label={'Remove ' + (item || field.label + ' ' + (index + 1))} onClick={() => {
-            setEditing(-1)
-            onChange(items.filter((_, at) => at !== index))
-          }}><X size={15} aria-hidden /></button>
-        </span>
-      })}
-      <button type="button" className="druks-action-link" onClick={() => {
-        const entered = items.filter(item => item.trim())
-        setEditing(entered.length)
-        onChange([...entered, ''])
-      }}>+ {dates ? items.length ? 'Add another' : 'Add one' : 'Add'}</button>
-    </div>
-    {help && <p className="dui-field-help dim">{help}</p>}
-    {error && <p role="alert" className="dui-field-error">{error}</p>}
-  </div>
-}
-
 function StartForm({ workflow, form, saved, close, onStarted }: {
   workflow: WorkflowDetail; form: Extract<Block, { block: 'form' }>; saved?: Record<string, unknown>
   close: () => void; onStarted: (result: WorkflowStart) => void
 }) {
-  const { timezone } = useFormatters()
-  const dialog = useRef<HTMLDialogElement>(null)
   const { manifest } = workflow
   const label = manifest.label || workflowLabel(manifest.name)
-  const definitionOf = (field: Field) => manifest.inputs?.find(one => one.name === field.name)
-  const dates = (field: Field) => field.field === 'text_area' && field.isList && definitionOf(field)?.type === 'time'
-  const fields = listInputs(form.fields).map(field => {
-    if (field.field === 'date_time' && field.value) return { ...field, value: writtenDate(field.value, timezone) }
-    if (field.field === 'text_area' && dates(field) && field.value)
-      return { ...field, value: field.value.split('\n').map(item => writtenDate(item, timezone)).join('\n') }
-    return field
-  })
-  const { values, change, resets, fill } = useFieldState(fields)
-  const [refusal, setRefusal] = useState('')
-  const [errors, setErrors] = useState<Record<string, string>>({})
-  const run = useAction(fields, {
-    onRefusal: message => setRefusal(message.text),
-    onSuccess: result => onStarted(result as WorkflowStart),
-  })
-  const optional = fields.filter(field => !field.isRequired)
-  const needed = fields.filter(field => field.isRequired)
-  const grouped = fields.length >= 5 && needed.length > 0 && optional.length >= 2
   const ask = manifest.steps.find(step => step.ask)
-  const missing = fields.filter(isMissing)
-  const invalid = Object.keys(errors).length ? errors : run.fieldErrors
-  const refused = fields.filter(field => invalid[field.name])
-  const empty = (field: Field) => {
-    const value = values[field.name]
-    return Array.isArray(value) ? !value.some(item => String(item).trim()) : value == null || String(value).trim() === ''
-  }
-
-  useEffect(() => {
-    dialog.current!.showModal()
-  }, [])
-
-  function lastValues(fields: Field[], saved: Record<string, unknown>): Record<string, unknown> {
-    const inputs: Record<string, unknown> = {}
-    for (const field of fields) {
-      const value = saved[field.name]
-      if (field.field === 'date_time' && value) {
-        inputs[field.name] = writtenDate(String(value), timezone)
-      } else if (field.field === 'select') {
-        inputs[field.name] = field.options.find((one) => one.value === value)?.value ?? ''
-      } else if (field.field === 'text_area' && field.isList) {
-        inputs[field.name] = Array.isArray(value) ? value.map(item => dates(field) ? writtenDate(String(item), timezone) : String(item)) : []
-      } else if (field.field === 'rows') {
-        const rows = (field.isMany ? value ?? [] : value ? [value] : []) as Record<string, unknown>[]
-        const filled = rows.map((row) => lastValues(field.fields, row))
-        inputs[field.name] = field.isMany ? filled : filled[0] ?? null
-      } else {
-        inputs[field.name] = value
-      }
-    }
-    return inputs
-  }
-
-  const [filled, setFilled] = useState(!saved)
-  if (!filled && saved) {
-    fill(lastValues(fields, saved))
-    setFilled(true)
-  }
-
-  function input(field: Field) {
-    if ((field.field === 'select' || field.field === 'multi_select') && !field.options.length)
-      return isMissing(field) ? <div className="dui-field" key={field.name}>
-        <div className="dui-field-label">{field.label} <span className="dui-field-required">required</span></div>
-        <button type="button" className="druks-button" disabled>{definitionOf(field)?.type === 'agent' ? 'No agents yet.' : 'Not connected'}</button>
-      </div> : <Missing key={field.name} workflow={workflow} field={field} />
-    const definition = definitionOf(field)
-    if (field.field === 'text_area' && field.isList) {
-      const items = (values[field.name] ?? []) as string[]
-      const type = definition?.type ?? 'text'
-      const initial = startingValue(field)[1] as string[]
-      const short = (definition?.maxLength ?? Infinity) <= 40 ||
-        initial.length > 0 && initial.length <= 20 && initial.every(item => item.length <= 32)
-      if (dates(field) || type === 'number' || (type === 'text' && short))
-        return <StartList key={resets[field.name]} field={field} type={type} items={items} error={invalid[field.name]}
-          onChange={next => change(field.name, next)} />
-    }
-    const options = field.field === 'select' ? field.options : []
-    const segments = definition?.choices && options.length >= 2 && options.length <= 4 && options.map(one => one.label).join('').length <= 24
-    const half = field.field === 'select' && options.every(option => option.label.length <= 40) ||
-      ['date_time', 'number'].includes(field.field) || field.field === 'text' && !field.helpText && (definition?.maxLength ?? 0) <= 120
-    let visible: Field = field
-    if (field.field === 'number' && field.minimum != null && field.maximum != null &&
-      Number.isInteger(field.minimum) && Number.isInteger(field.maximum) && field.maximum - field.minimum <= 9) {
-      const min = field.minimum
-      visible = { ...field, field: 'radio', value: String(field.value ?? ''), helpText: '',
-        options: Array.from({ length: field.maximum - min + 1 }, (_, i) => ({ value: String(min + i), label: String(min + i) })) }
-    } else if (segments && field.field === 'select') visible = { ...field, field: 'radio' }
-    else if (field.field === 'text' && definition?.type !== 'repository')
-      visible = { ...field, field: 'text_area', placeholder: '', rows: (definition?.maxLength ?? 0) > 200 ? 3 : 1 }
-    const number = field.field === 'number' && visible.field === 'radio'
-    return <div key={field.name} data-half={half && (!number || visible.field === 'radio' && visible.options.length <= 6) || undefined}>
-      <Fields layout="start" fields={[visible]} values={number ? { ...values, [field.name]: String(values[field.name] ?? '') } : values}
-        errors={invalid} resets={resets} onChange={(name, value) => change(name, number ? Number(value) : value)} />
-    </div>
-  }
-  const folds = new Map<string, Field[]>()
-  if (fields.length > 10) {
-    for (const field of optional) {
-      const type = manifest.inputs?.find(one => one.name === field.name)?.type
-      const group = type === 'agent' ? 'Agents' : type && workflow.signIns[type] ? 'Accounts' :
-        ['upload', 'multi_upload'].includes(field.field) ? 'Files' :
-          ['text', 'text_area', 'rows'].includes(field.field) ? 'Text and lists' : ''
-      if ((field.field === 'select' || field.field === 'multi_select') && !field.options.length) continue
-      if (group && !startingValue(field)[1]?.toString()) folds.set(group, [...folds.get(group) ?? [], field])
-    }
-  }
-  const folded = [...folds.values()].filter(group => group.length > 1).flat()
-  return <dialog className="dui-dialog wf-start" data-small={fields.length <= 3 || undefined}
-    data-rows={fields.some(field => field.field === 'rows') || undefined} ref={dialog} aria-labelledby="start"
-    onCancel={event => { if (run.blocked) event.preventDefault() }} onClose={close}>
-    <header className="dui-dialog-head">
-      <h2 className="dui-dialog-title" id="start">{label}</h2>
-      <Button iconOnly variant="quiet" aria-label="Close" disabled={run.blocked} onClick={close}><X aria-hidden /></Button>
-    </header>
-    <form className="dui-form" noValidate onSubmit={event => {
-      event.preventDefault()
-      const problems: Record<string, string> = {}
-      const payload = { ...values }
-      for (const field of fields) {
-        const value = values[field.name]
-        if (field.isRequired && empty(field)) problems[field.name] =
-          field.field === 'select' ? 'Choose one.' : field.field === 'multi_select' ? 'Choose at least one.' :
-            field.field === 'date_time' ? 'Choose a date and time.' : field.field === 'upload' ? 'Choose a file.' : 'Fill this in.'
-        if (field.field === 'text_area' && field.isList) {
-          const lines = (value as string[]).map(item => item.trim()).filter(Boolean)
-          if (dates(field)) {
-            const times = lines.map(item => readDate(item, timezone))
-            if (times.some(item => !item)) problems[field.name] = 'Choose a date and time.'
-            payload[field.name] = times
-          } else payload[field.name] = lines
-        }
-        const max = definitionOf(field)?.maxLength
-        if (max && typeof value === 'string' && Array.from(value).length > max)
-          problems[field.name] = 'Use ' + pageNumber(max) + ' characters or fewer.'
-        if (field.field === 'date_time') {
-          payload[field.name] = empty(field) ? null : readDate(String(value), timezone)
-          if (!empty(field) && !payload[field.name]) problems[field.name] = 'Choose a date and time. For example, 7 Jan 2027, 09:00.'
-        }
-        if (field.field === 'number' && !empty(field) && ((field.minimum != null && Number(value) < field.minimum) || (field.maximum != null && Number(value) > field.maximum)))
-          problems[field.name] = field.minimum != null && field.maximum != null ? 'Give a number from ' + field.minimum + ' to ' + field.maximum + '.' :
-            field.minimum != null ? 'Give ' + field.minimum + ' or more.' : 'Give ' + field.maximum + ' or less.'
-      }
-      setRefusal('')
-      setErrors(problems)
-      if (!Object.keys(problems).length) void run.call(form.action, payload)
-      dialog.current!.querySelector('.dui-dialog-body')!.scrollTop = 0
-    }}>
-      <div className="dui-dialog-body">
-        {refused.length ? <p role="alert" className="dui-field-error">
-          <strong>{refused.length === 1 ? '1 field needs' : refused.length + ' fields need'} a {refused.every(empty) ? 'value' : 'change'}: </strong>
-          {new Intl.ListFormat('en-GB').format(refused.map(one => one.label))}
-        </p> : refusal ? <p role="alert" className="dui-field-error">{refusal}</p> :
-          missing.length ? missing.map(field => <Missing key={field.name} field={field} workflow={workflow} />) :
-          <p className="dim">{manifest.description}{ask && ' You will be asked ' + (ask.approves ? 'to approve' : 'about') + ' the ' + stepLabels(ask, manifest) + ' before it finishes.'}</p>}
-        {workflow.lastInputs && <button className="druks-action-link" type="button" disabled={run.blocked}
-          onClick={() => fill(lastValues(fields, workflow.lastInputs!))}>Use my last inputs</button>}
-        <fieldset className="wf-fields" disabled={run.blocked}>
-          {(grouped ? needed : fields.filter(field => !folded.includes(field))).map(input)}
-          {grouped && <><h3>Optional</h3>{optional.filter(field => !folded.includes(field)).map(input)}</>}
-          {['Text and lists', 'Files', 'Agents', 'Accounts'].map(name => {
-            const group = folds.get(name)
-            return group && group.length > 1 && <details key={name} open={group.some(field => invalid[field.name] || !empty(field)) || undefined}>
-              <summary>{name}</summary><div className="wf-fields">{group.map(input)}</div>
-            </details>
-          })}
-        </fieldset>
-      </div>
-      <footer className="dui-form-submit">
-        <Button type="button" variant="quiet" disabled={run.blocked} onClick={close}>Cancel</Button>
-        <Button type="submit" variant="primary" disabled={run.blocked || missing.length > 0}>
-          {run.blocked ? <><LoaderCircle className="dui-spin" aria-hidden />Starting…</> : label.length > 30 ? 'Start now' : label}
-        </Button>
-      </footer>
-    </form>
-  </dialog>
+  const inputs = Object.fromEntries((manifest.inputs ?? []).map(input => {
+    const service = input.type && workflow.signIns[input.type]
+    return [input.name, {
+      ...input, type: input.choices ? 'choice' : service ? 'account' : input.type,
+      service, connect: service && connectPath(input.type!, manifest.name),
+    }]
+  }))
+  return <GeneratedForm action={form.action} fields={listInputs(form.fields)} onDismiss={close}
+    saved={saved} lastInputs={workflow.lastInputs} onStarted={onStarted}
+    options={{ kind: 'start', title: label, inputs, description: manifest.description,
+      after: ask ? 'You will be asked ' + (ask.approves ? 'to approve' : 'about') + ' the ' + stepLabels(ask, manifest) + ' before it finishes.' : '' }} />
 }
 
-/** The person's sign-ins to a service. An event of a sign-in starts the workflow only while
- * its switch is on. A workflow that Druks has not loaded yet has no switch. */
 function SignIns({ slug, title, name, busy, act }: {
   slug: string; title: string; name: string; busy: boolean
   act: (action: () => Promise<unknown>, after: () => Promise<unknown>) => Promise<void>

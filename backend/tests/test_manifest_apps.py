@@ -1671,9 +1671,9 @@ async def test_an_add_makes_one_row_and_a_second_add_of_its_key_is_refused(
     assert added.json()["key"] == "getdruks/druks"
     assert added.json()["message"] == "**getdruks/druks** added."
     assert again.status_code == 409
-    assert again.json()["detail"] == (
-        "A vendor with the key 'getdruks/druks' exists. Give another key."
-    )
+    [issue] = again.json()["detail"]
+    assert issue["loc"] == ["body", "repo"]
+    assert issue["msg"] == "A vendor with this repo exists. Give another repo."
 
 
 async def test_an_add_refuses_a_value_outside_the_choices_and_makes_no_row(
@@ -2052,7 +2052,7 @@ async def test_a_guest_field_is_text_on_the_page_and_in_neither_form(
     assert cells[headers.index("Patron")] == "A guest without a phone number"
     assert [field["name"] for field in add["fields"]] == ["code"]
     assert list(inputs) == ["label"]
-    [fact] = [field for field in form["fields"] if field["label"] == "Patron"]
+    [fact] = [field for field in detail["editAside"][0]["facts"] if field["label"] == "Patron"]
     assert fact["value"]["text"] == "A guest without a phone number"
 
 
@@ -2139,9 +2139,9 @@ async def test_an_add_keeps_the_sign_in_of_the_caller_and_shows_its_email(
     assert kept == (
         await druks_db.scalar(select(VaultSecret.id).where(VaultSecret.account_id == ana.id))
     )
-    assert again.json()["detail"] == (
-        "A mailbox with the key 'ana@example.com' exists. Give another key."
-    )
+    [issue] = again.json()["detail"]
+    assert issue["loc"] == ["body", "account"]
+    assert issue["msg"] == "A mailbox with this account exists. Give another account."
     assert (others.status_code, others.json()["detail"]) == (
         422,
         "You have no sign-in to gmail as 'bo@example.com'. Connect it in Settings, or give "
@@ -2704,21 +2704,20 @@ async def test_the_add_form_of_a_record_whose_key_is_a_sign_in_lists_the_sign_in
     pages = []
     for account in [ana, bo, cy]:
         async with call_as(account) as client:
-            pages.append((await client.get("/api/mail_form/pages/mailbox/add")).json())
+            pages.append((await client.get("/api/mail_form/pages/mailbox")).json())
     async with call_as(ana) as client:
         added = await client.post(
             "/api/mail_form/actions/records/mailbox/add", json={"account": "ana-g"}
         )
 
-    [own, other, none] = [page["blocks"][0]["fields"][0] for page in pages]
+    [own, other, none] = [empty_add(page)["fields"][0] for page in pages]
     assert own["field"] == "select"
     assert [option["value"] for option in own["options"]] == ["ana-g", "Ana@Example.com"]
     assert [option["value"] for option in other["options"]] == ["bo@example.com"]
-    assert (none["options"], none["helpText"]) == (
-        [],
-        "Gmail is not connected.",
-    )
-    assert read_links(pages[2]) == [("Connect Gmail", "/api/oauth/gmail/connect?next=/mail_form")]
+    assert none["options"] == []
+    settings = pages[2]["forms"]["add_mailbox"]["inputs"]["account"]
+    assert settings["service"] == "Gmail"
+    assert settings["connect"] == "/api/oauth/gmail/connect?next=/mail_form"
     table = sys.modules["druks_manifest_mail_form.manifest"].Mailbox.__table__
     assert added.status_code == 201
     assert await druks_db.scalar(select(table.c.account)) == second.id
@@ -2810,7 +2809,8 @@ async def test_the_form_asks_for_an_install_when_the_grant_ends(
 
     _, fields = read_row_form(page)
     assert fields["instagram"]["options"] == []
-    assert "Install Instagram in Settings → Connections" in fields["instagram"]["helpText"]
+    settings = page["forms"]["edit_channel"]["inputs"]["instagram"]
+    assert settings["install"] and settings["service"] == "Instagram"
 
 
 async def test_an_edit_refuses_a_value_that_is_no_account_and_lists_the_accounts(
@@ -2848,7 +2848,7 @@ async def test_the_list_and_the_row_show_granted_account_names_and_mark_removed_
     assert cells[1] == "South, Account removed"
     form, fields = read_row_form(page)
     assert fields["facebook_pages"]["value"] == ["102", "103"]
-    assert form["fields"][-1]["value"]["text"] == "North"
+    assert page["editAside"][0]["facts"][-1]["value"]["text"] == "North"
 
 
 ACCOUNT_POSTS = """
@@ -3010,12 +3010,15 @@ async def test_an_input_typed_with_a_service_takes_a_select_of_sign_ins(
     await sign_in_to_gmail(druks_db, ana, "ana@example.com")
 
     async with call_as(ana) as client:
-        page = (await client.get("/api/input_sign_in/pages/memo/add")).json()
+        page = (await client.get("/api/input_sign_in/pages/memo")).json()
 
-    mailbox = page["blocks"][0]["fields"][1]
+    mailbox = empty_add(page)["fields"][1]
     assert (mailbox["name"], mailbox["isRequired"]) == ("mailbox", False)
     assert [option["value"] for option in mailbox["options"]] == ["ana@example.com"]
-    assert read_links(page) == [("Connect Gmail", "/api/oauth/gmail/connect?next=/input_sign_in")]
+    assert (
+        page["forms"]["add_memo"]["inputs"]["mailbox"]["connect"]
+        == "/api/oauth/gmail/connect?next=/input_sign_in"
+    )
 
 
 async def test_the_page_of_a_row_links_the_sign_in_that_its_start_takes(
@@ -3222,7 +3225,6 @@ async def test_the_add_form_uploads_a_file_and_an_edit_keeps_it_unless_it_gives_
 
     async with call_as(ana) as client:
         listing = (await client.get("/api/file_desk/pages/creative")).json()
-        add_page = (await client.get("/api/file_desk/pages/creative/add")).json()
         uploaded = await client.post(
             "/api/file_desk/uploads", files={"file": ("launch.png", b"png", "image/png")}
         )
@@ -3241,8 +3243,9 @@ async def test_the_add_form_uploads_a_file_and_an_edit_keeps_it_unless_it_gives_
         await client.patch(f"{creatives}/{creative}/edit", json={"asset": None})
 
     add = empty_add(listing)
-    assert add["page"] == "add:creative"
-    [form] = add_page["blocks"]
+    assert add["icon"] == "plus"
+    assert "page" not in listing["forms"]["add_creative"]
+    form = add
     _, edit_fields = read_row_form(page)
     assert [(field["field"], field["name"]) for field in form["fields"]] == [
         ("text", "title"),
@@ -4311,7 +4314,9 @@ async def test_an_add_keeps_a_repository_as_github_names_it_and_one_repository_i
     assert (covered.status_code, public.status_code) == (201, 201)
     assert [each["workflow"] for each in covered.json()["started"]] == ["read_site"]
     assert rows == ["acme/site", "python/cpython"]
-    assert again.json()["detail"] == "A site with the key 'acme/site' exists. Give another key."
+    [issue] = again.json()["detail"]
+    assert issue["loc"] == ["body", "repo"]
+    assert issue["msg"] == "A site with this repo exists. Give another repo."
 
 
 async def test_an_add_of_a_repository_that_github_does_not_find_or_does_not_answer_adds_no_row(
@@ -5121,8 +5126,9 @@ async def test_add_opens_a_page_and_returns_to_the_list_with_the_first_row(
     assert form["layout"] == "inplace"
     assert [field["name"] for field in form["fields"]] == ["name", "body"]
     assert form_page["parents"] == [action["link"]]
-    [cancel] = form_page["controls"]
-    assert (cancel["label"], cancel["page"]) == ("Cancel", action["link"]["page"])
+    assert not form_page["controls"]
+    assert add["icon"] == "plus"
+    assert form_page["forms"][action["operation"]]["page"]
     assert added.json()["message"] == "**Launch** added."
     _, [row] = read_table(page, "article")
     assert row[0] == ("Launch", "article", post_id)
@@ -5293,9 +5299,11 @@ async def test_a_duplicate_key_marks_the_title_and_keeps_the_first_row(
         )
 
     assert refused.status_code == 409
-    assert refused.json()["detail"] == [
-        {"loc": ["body", "name"], "msg": "A post with this name exists. Give another name."}
-    ]
+    [issue] = refused.json()["detail"]
+    assert issue["loc"] == ["body", "name"]
+    assert issue["msg"] == "A post with this name exists. Give another name."
+    assert issue["link"]["label"] == "Open “Pricing page”"
+    assert issue["link"]["page"] == "article"
     assert (await druks_db.scalars(select(records.Article.__table__.c.name))).all() == [
         "Pricing page"
     ]
@@ -5550,8 +5558,9 @@ async def test_a_row_offers_its_start_in_the_header_and_remove_at_the_end(
     assert (remove["label"], remove["tone"], remove["confirm"]) == (
         "Remove post",
         "danger",
-        "Remove Launch video? You cannot undo this.",
+        "You cannot undo this.",
     )
+    assert overview["forms"][remove["operation"]]["title"] == "Remove Launch video?"
     save = form["action"]
     assert (save["operation"], save["arguments"], save["link"]) == (
         "edit_article",
@@ -5629,10 +5638,9 @@ workflows:
 
 
 def read_row_form(page):
-    """The in-place form of the page of a row with editable fields, and its fields by
-    name. A fact of the form has no name."""
+    """The edit form of the row and its inputs by name."""
     form = page["editForm"]
-    return form, {entry["name"]: entry for entry in form["fields"] if "field" in entry}
+    return form, {entry["name"]: entry for entry in form["fields"]}
 
 
 def read_question_card(page):
@@ -5701,7 +5709,7 @@ async def test_overview_shows_details_as_one_form_with_a_fact_for_the_field_that
     form = page["editForm"]
     card = next(blocks_of(page, "section"))
 
-    assert (form["layout"], form["title"]) == ("inplace", "Details")
+    assert (form["layout"], form["title"]) == ("inplace", "")
     # The repo already names the page.
     fields = form["fields"]
     assert [(field["name"], field["value"]) for field in fields] == [
@@ -5733,12 +5741,15 @@ async def test_overview_offers_one_start_action_with_its_inputs(
     edit, start = page["controls"]
     assert edit["label"] == "Edit peer"
     assert (start["block"], start["label"]) == ("action", "Compare again")
+    inputs = page["forms"][start["operation"]]["inputs"]
+    assert inputs["score"]["fromRow"]
+    assert "fromRow" not in inputs["depth"]
     assert [
         (field["name"], field["value"], field["isRequired"], field["helpText"])
         for field in start["fields"]
     ] == [
         ("depth", 2, False, ""),
-        ("score", None, False, "Leave it empty to keep the value of this row."),
+        ("score", 12, False, ""),
     ]
 
 
@@ -6190,13 +6201,16 @@ async def test_the_edit_form_links_to_a_new_sign_in_when_the_row_has_a_revoked_o
     )
 
     async with call_as(ana) as client:
-        add_page = (await client.get("/api/mail_reconnect/pages/mailbox/add")).json()
+        add_page = (await client.get("/api/mail_reconnect/pages/mailbox")).json()
         page = (await client.get(path)).json()
 
     _, fields = read_row_form(page)
     assert not fields["account"]["options"]
     [notice] = blocks_of(page, "callout")
-    assert notice["controls"][0]["url"] == read_links(add_page)[0][1]
+    assert (
+        notice["controls"][0]["url"]
+        == add_page["forms"]["add_mailbox"]["inputs"]["account"]["connect"]
+    )
 
 
 async def test_a_subject_link_opens_the_generated_page_for_its_row(

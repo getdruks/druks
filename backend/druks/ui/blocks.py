@@ -282,6 +282,7 @@ class Link(PageBlock):
     model_config = ConfigDict(coerce_numbers_to_str=True)
 
     block: Literal["link"] = "link"
+    icon: Literal["", "plus"] = Field("", exclude_if=lambda value: not value)
     label: str = ""
     page: str = ""
     arguments: dict[str, str] = Field(default_factory=dict)
@@ -355,6 +356,7 @@ class Action(PageBlock):
     http(s) URL. ``refresh`` applies only when the shell opens neither."""
 
     block: Literal["action"] = "action"
+    icon: Literal["", "plus"] = Field("", exclude_if=lambda value: not value)
     label: str
     operation: str
     arguments: dict = Field(default_factory=dict)

@@ -2,11 +2,14 @@
 title: "Links and controls"
 ---
 
+Use `icon="plus"` on a link or action button that adds a record. The icon is optional and appears beside the label in the dashboard.
+
 ## Link
 
 ```python
 class Link:
     block: Literal["link"] = "link"
+    icon: Literal["", "plus"] = ""
     label: str = ""
     page: str = ""
     arguments: dict[str, str] = {}
@@ -34,6 +37,7 @@ ui.Link("Add an account", url=MyApp.calendar.connect_url)
 ```python
 class Action:
     block: Literal["action"] = "action"
+    icon: Literal["", "plus"] = ""
     label: str
     operation: str
     arguments: dict = {}
