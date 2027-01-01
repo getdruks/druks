@@ -151,8 +151,8 @@ def _inline_steps():
 
     # A failed run with no chat queues its owner's notification.
     with (
-        mock.patch("druks.workflows.DBOS.run_step_async", side_effect=run_inline),
-        mock.patch("druks.workflows.DBOS.enqueue_workflow_async"),
+        mock.patch("druks.durable.engine.run_step", side_effect=run_inline),
+        mock.patch("druks.durable.engine.enqueue_workflow"),
     ):
         yield
 
@@ -248,7 +248,7 @@ async def test_a_python_workflow_from_a_room_schedule_has_its_card_before_the_bo
         (card,) = conversation.messages
         assert run.label in card.body and note.key in card.body
 
-    with mock.patch("druks.workflows.DBOS.start_workflow_async"):
+    with mock.patch("druks.durable.engine.start_workflow"):
         await execute_run(run.id, run.kind, note.identity, run.account_id, body)
 
 
@@ -413,7 +413,7 @@ async def test_announce_carries_the_runs_routing(druks_db):
         checkpoints.append(options["name"])
         return await fn()
 
-    with mock.patch("druks.workflows.DBOS.run_step_async", side_effect=run_inline):
+    with mock.patch("druks.durable.engine.run_step", side_effect=run_inline):
         await workflow.announce("test.announced", pr_number=12)
 
     assert received == [(note.identity, {"pr_number": 12})]
@@ -425,7 +425,7 @@ async def test_announce_carries_the_runs_routing(druks_db):
     # Druks marks its own facts with the second name.
     for reserved in ({"kind": "forged.kind"}, {"is_feed_only": True}):
         with (
-            mock.patch("druks.workflows.DBOS.run_step_async", side_effect=run_inline),
+            mock.patch("druks.durable.engine.run_step", side_effect=run_inline),
             pytest.raises(WorkflowError, match=next(iter(reserved))),
         ):
             await workflow.announce("test.announced", **reserved)

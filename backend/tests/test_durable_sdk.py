@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from operator import attrgetter
@@ -15,6 +16,7 @@ import pytest
 from conftest import capture_spans, confirmed_start, make_agent_result, reset_tracing
 from dbos import DBOS, DBOSClient
 from dbos import error as dbos_error
+from dbos._dbos import _get_or_create_dbos_registry
 from dbos._error import DBOSQueueDeduplicatedError
 from dbos._serialization import DefaultSerializer
 from druks import exceptions, registry, workflows
@@ -55,7 +57,6 @@ from druks.durable.constants import (
 )
 from druks.durable.dbos_state import latest_invocations, workflow_status
 from druks.durable.engine import (
-    _workflow_schedules,
     apply_schedules,
     configure_engine,
     get_dbos_client,
@@ -1295,6 +1296,50 @@ async def test_a_run_whose_steps_changed_while_it_waited_fails_with_the_reason(
     assert calls == ["prepare", "plan", "implement", "implement", "plan"]
 
 
+async def test_a_retry_before_the_record_goes_on_from_the_changed_step(
+    runtime, declared_workflows, monkeypatch
+):
+    calls = []
+
+    class ShrinkingFlow(Workflow):
+        subject = Widget
+
+        @step
+        async def prepare(self) -> None:
+            calls.append("prepare")
+
+        @step
+        async def plan(self) -> None:
+            calls.append("plan")
+
+        @step
+        async def implement(self) -> None:
+            calls.append("implement")
+
+        async def run_multistep(self) -> None:
+            await self.prepare()
+            await self.plan()
+            await self.implement()
+            await Review.wait()
+
+    async def only_prepare(self) -> None:
+        await self.prepare()
+
+    workflow_id = await ShrinkingFlow.start(subject=Widget(id=272727))
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.input_gate == "review")
+    # The end of the run meets the step that the new code dropped.
+    await _replay_on(workflow_id, ShrinkingFlow, only_prepare, monkeypatch)
+
+    failed = await _wait_for_run(
+        runtime.engine, workflow_id, lambda run: run.state == RunState.FAILED
+    )
+    assert (failed.failure, failed.failure_kind) == (None, FailureKind.STEP_CHANGED)
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, workflow_id)).retry()
+    await _wait_for_run(runtime.engine, retry_id, lambda run: run.state == RunState.FINISHED)
+    assert calls == ["prepare", "plan", "implement"]
+
+
 async def test_the_retry_of_a_run_whose_own_error_met_a_changed_step_fails_with_that_error(
     runtime, declared_workflows, monkeypatch
 ):
@@ -1736,9 +1781,10 @@ async def test_a_run_waits_for_credit_and_finishes_when_the_key_has_credit(runti
     workflow_id = await runtime.AgentBodyFlow.start(subject=None, repo="owner/app")
 
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
-    # Each of the two waits releases the sandbox, and so does the end of the run.
+    # Each of the two waits releases the sandbox, and so does the end of the run. A run that
+    # another test left can end meanwhile.
     assert len(attempts) == 3
-    assert reaped == [workflow_id] * 3
+    assert reaped.count(workflow_id) == 3
     async with get_session(runtime.engine) as session:
         failure_codes = await session.scalars(
             select(AgentCall.failure_code).where(AgentCall.run_id == workflow_id)
@@ -2008,11 +2054,13 @@ async def test_task_name_uses_declaring_app(runtime, declared_apps):
     assert task(summarize).name == "alpha.summarize"
 
 
+def _get_tick(kind: str) -> Callable:
+    """The workflow that DBOS starts at each time of the schedule of ``kind``."""
+    return _get_or_create_dbos_registry().workflow_info_map[f"{kind}.scheduled"]
+
+
 async def test_scheduled_tick_fires_dispatch_not_run(runtime):
-    _, entry = next(
-        row for row in _workflow_schedules if row[0].kind == "durable_sdk.scheduled_dispatch"
-    )
-    await entry(datetime.now(UTC))
+    await _get_tick("durable_sdk.scheduled_dispatch")(datetime.now(UTC))
     async with get_session(runtime.engine) as session:
         run_id = await session.scalar(
             select(Run.id).where(Run.kind == "durable_sdk.scheduled_dispatch")
@@ -2027,7 +2075,7 @@ async def test_a_run_starts_only_as_an_account_that_can_use_the_app(runtime, mon
         return False
 
     monkeypatch.setattr(Account, "can_use_app", can_use_app)
-    _, tick = next(row for row in _workflow_schedules if row[0].kind == "durable_sdk.daily_sweep")
+    tick = _get_tick("durable_sdk.daily_sweep")
     swept = SINK.count("swept")
 
     with pytest.raises(PermissionDenied):
@@ -2171,10 +2219,12 @@ async def test_a_scheduled_dispatch_needs_a_default_for_each_parameter(runtime, 
 
 
 async def test_apply_schedules_drops_undeclared(runtime):
-    workflow, entry = next(
-        row for row in _workflow_schedules if row[0].kind == "durable_sdk.daily_sweep"
+    await engine.set_schedule(
+        "stale_cron",
+        workflow_name="durable_sdk.daily_sweep.scheduled",
+        cron="0 0 1 1 *",
+        timezone="UTC",
     )
-    DBOS.create_schedule(schedule_name="stale_cron", workflow_fn=entry, schedule=workflow.every)
     assert "stale_cron" in {schedule["schedule_name"] for schedule in DBOS.list_schedules()}
 
     async with session_scope(runtime.engine) as session:
@@ -3203,7 +3253,7 @@ async def test_a_gate_wait_spans_from_the_recorded_park_to_its_end(
             raise asyncio.CancelledError
         return await receive(topic, timeout_seconds=timeout_seconds)
 
-    monkeypatch.setattr(DBOS, "recv_async", stop_at_the_gate_once)
+    monkeypatch.setattr("druks.durable.engine.recv", stop_at_the_gate_once)
     workflow_id = await HoldFlow.start(subject=subject)
     if is_recovered:
         await _wait_for_run(runtime.engine, workflow_id, lambda run: stops)

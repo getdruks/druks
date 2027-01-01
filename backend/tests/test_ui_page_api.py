@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from dbos import DBOS
 from druks import ui
 from druks.chat.models import Conversation
 from druks.contrib.software_factory.workflows import PullRequestReview
@@ -335,7 +334,7 @@ async def test_note_activity_reads_the_review_and_the_workflows_summary(
 ):
     note = await summarize.subject
     reply = {"action": "approve", "answered_by": "sam@example.com", "note": "Ready."}
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=reply))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value=reply))
     await summarize.review()
     await summarize.announce("note.gist_approved")
     await summarize.announce("note.printed", summary="Sent to the printer.")

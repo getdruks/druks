@@ -15,7 +15,7 @@ services:
       - ./e2e/ca.pem:/e2e/ca.pem:ro
       # mitmdump loads this file at its start. It names the test CA as the trusted upstream CA.
       - ./e2e/mitmproxy.yaml:/home/mitmproxy/.mitmproxy/config.yaml:ro
-  web:
+  web: &druks
     extra_hosts:
       - "api.anthropic.com:${E2E_MOCK_ADDRESS:-172.17.0.1}"
       - "api.openai.com:${E2E_MOCK_ADDRESS:-172.17.0.1}"
@@ -23,3 +23,4 @@ services:
       SSL_CERT_FILE: /e2e/ca.pem
     volumes:
       - ./e2e/ca.pem:/e2e/ca.pem:ro
+  worker: *druks

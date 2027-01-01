@@ -10,11 +10,12 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
 import httpx
-from dbos import DBOS, StepOptions
+from dbos import StepOptions
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.database import get_session
+from druks.durable import engine
 from druks.durable.engine import step_session
 from druks.exceptions import LockHeldError
 from druks.locks import lock
@@ -526,17 +527,15 @@ _REVOKE_RETRIES: StepOptions = {
 }
 
 
-@DBOS.workflow(name=REVOKE_GRANT_WORKFLOW)
+@engine.workflow(name=REVOKE_GRANT_WORKFLOW)
 async def revoke_grant_at_provider(grant_id: str) -> None:
     """End a revoked grant at its provider, after the revoke commits. The call runs
     again while the provider does not confirm, and the workflow fails when its attempts
     run out. In both cases the row then loses what it kept for the call."""
     try:
-        await DBOS.run_step_async(_REVOKE_RETRIES, post_revocation, grant_id)
+        await engine.run_step(_REVOKE_RETRIES, post_revocation, grant_id)
     finally:
-        await DBOS.run_step_async(
-            StepOptions(name="forget_revocation"), forget_revocation, grant_id
-        )
+        await engine.run_step(StepOptions(name="forget_revocation"), forget_revocation, grant_id)
 
 
 async def post_revocation(grant_id: str) -> None:

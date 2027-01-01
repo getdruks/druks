@@ -467,7 +467,7 @@ async def test_an_agent_lists_its_room_schedules(tmp_path: Path, druks_db, monke
             SlackChannel, "list_channel_names", AsyncMock(return_value={"C1": "eng"})
         )
         monkeypatch.setattr(
-            "dbos.DBOS.list_schedules_async",
+            "druks.durable.engine.list_schedules",
             AsyncMock(
                 return_value=[{"schedule_name": schedules[0].schedule_name, "status": "ACTIVE"}]
             ),

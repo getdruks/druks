@@ -5,7 +5,6 @@ import mimetypes
 import secrets
 from html.parser import HTMLParser
 
-from dbos import DBOS
 from microsoft_teams import cards
 from microsoft_teams.api import MessageActivityInput
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +19,7 @@ from druks.chat.enums import ConversationSource
 from druks.chat.exceptions import ChannelHasNoThreadsError, FormError
 from druks.chat.models import Conversation, Message
 from druks.chat.service import deliver
+from druks.durable import engine
 from druks.files.datastructures import File
 from druks.notifications.constants import CLOSED_MESSAGE
 from druks.notifications.models import Notification, mint_correlation_token
@@ -230,7 +230,7 @@ class MsteamsChannel(Channel):
         else:
             return conversation
         await session.commit()
-        await DBOS.start_workflow_async(deliver, conversation.id)
+        await engine.start_workflow(deliver, conversation.id)
         return conversation
 
     @classmethod

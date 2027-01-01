@@ -2,7 +2,7 @@ import json
 from contextlib import suppress
 from datetime import datetime
 
-from dbos import DBOS, StepOptions, WorkflowSerializationFormat, WorkflowStatusString
+from dbos import StepOptions, WorkflowSerializationFormat, WorkflowStatusString
 from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import lazyload, load_only
@@ -15,6 +15,7 @@ from druks.chat.constants import REFUSED_MESSAGE, SKIPPED_MESSAGE
 from druks.chat.enums import MessageRole
 from druks.chat.models import Conversation
 from druks.chat.workflows import RunTask
+from druks.durable import engine
 from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import step_session
 from druks.durable.enums import RunState
@@ -37,31 +38,27 @@ from .models import Schedule
 async def apply_schedule(schedule: Schedule) -> None:
     """Make or replace the DBOS schedule that fires the schedule's due times, in the
     timezone of its account. A time that passes while Druks is down does not fire later."""
-    await DBOS.apply_schedules_async(
-        [
-            {
-                "schedule_name": schedule.schedule_name,
-                "workflow_fn": run_schedule,
-                "schedule": schedule.cron,
-                "context": {"schedule_id": schedule.id},
-                "cron_timezone": schedule.account.local_timezone,
-            }
-        ]
+    await engine.set_schedule(
+        schedule.schedule_name,
+        workflow_name=constants.RUN_SCHEDULE_WORKFLOW,
+        cron=schedule.cron,
+        timezone=schedule.account.local_timezone,
+        context={"schedule_id": schedule.id},
     )
 
 
-@DBOS.workflow(name=constants.RUN_SCHEDULE_WORKFLOW)
+@engine.workflow(name=constants.RUN_SCHEDULE_WORKFLOW)
 async def run_schedule(scheduled_at: datetime, context: dict) -> None:
     """Make the schedule's tool calls at a due time, one for each item. When Druks skips a
     call, the owner hears why, and the due time fails after the last item."""
     schedule_id = context["schedule_id"]
-    items = await DBOS.run_step_async(
+    items = await engine.run_step(
         StepOptions(name=f"{constants.RUN_SCHEDULE_WORKFLOW}.items"), list_items, schedule_id
     )
     skipped = []
     for item in items:
         try:
-            await DBOS.run_step_async(
+            await engine.run_step(
                 StepOptions(name=f"{constants.RUN_SCHEDULE_WORKFLOW}.call"),
                 call_tool,
                 schedule_id,
@@ -72,16 +69,16 @@ async def run_schedule(scheduled_at: datetime, context: dict) -> None:
             skipped.append({"item": item, "reason": reason})
             if item:
                 reason = f"{json.dumps(item, ensure_ascii=False)}: {reason}"
-            conversation_id = await DBOS.run_step_async(
+            conversation_id = await engine.run_step(
                 StepOptions(name=f"{constants.RUN_SCHEDULE_WORKFLOW}.report_skip"),
                 report_skip,
                 schedule_id,
                 reason,
             )
             if conversation_id:
-                await DBOS.start_workflow_async(chat_service.deliver, conversation_id)
+                await engine.start_workflow(chat_service.deliver, conversation_id)
     if skipped:
-        await DBOS.set_event_async(
+        await engine.set_event(
             constants.SKIPPED_CALLS_EVENT,
             skipped,
             serialization_type=WorkflowSerializationFormat.PORTABLE,

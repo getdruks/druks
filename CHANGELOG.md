@@ -17,6 +17,15 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   result of each run as JSON. A run that returns something else, such as a row of a
   table, fails with `result_not_json` after its work is done. An app does not load
   when the return annotation of a workflow allows only such a value.
+- **Druks runs two processes, `web` and `worker`.** `druks worker` runs every
+  workflow, schedule and chat turn, and `web` serves HTTP. The Compose files have
+  both. An installation with its own process manager starts `druks worker` beside
+  the server, once. Give `worker` the image, the secrets and the mounts that
+  your `compose.override.yaml` gives `web`.
+- **The Compose Postgres allows 300 connections.** An external database needs
+  room for the pools of both processes.
+- **A test that patches DBOS patches `druks.durable.engine`.** Druks calls
+  `engine.run_step`, `engine.recv` and `engine.start_workflow`, not `DBOS`.
 - **An App file with a record named `guest` does not load.** `guest` is now a
   type of a field, and a type is a reserved name for a record. Give the record
   another name.

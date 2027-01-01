@@ -29,7 +29,6 @@ from conftest import (
     read_model_card,
     set_endpoint,
 )
-from dbos import DBOS
 from druks import ui
 from druks.accounts.context import current_conversation_id
 from druks.accounts.enums import AccountKind, Role
@@ -132,6 +131,7 @@ from druks_field_notes.app import FieldNotes
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
 from fastapi import WebSocket, WebSocketDisconnect
+from fastapi.websockets import WebSocketState
 from pydantic_core import to_json
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
@@ -2296,7 +2296,7 @@ async def test_an_unconfirmed_start_replaces_the_form_and_only_the_person_can_an
 ):
     conversation = slack_conversation
     conversation.source = source
-    monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
     message = await start_turn(druks_db, conversation)
     await record_question(conversation, message, FORM)
     start = {"tool": "chat_run_task", "arguments": {"task": "Check the release"}}
@@ -3214,7 +3214,9 @@ async def test_each_open_page_receives_the_same_live_event(druks_db, conversatio
             if event["type"] == "event":
                 raise WebSocketDisconnect()
 
-        socket = SimpleNamespace(app=api, send_json=send_json)
+        socket = SimpleNamespace(
+            app=api, client_state=WebSocketState.CONNECTED, send_json=send_json
+        )
         tasks.append(
             asyncio.create_task(
                 sockets.stream_conversation(socket, conversation.id, conversation.account)
@@ -3231,7 +3233,7 @@ async def test_each_open_page_receives_the_same_live_event(druks_db, conversatio
 async def test_the_live_socket_of_a_conversation_is_under_the_path_of_the_app(
     conversation, tmp_path, monkeypatch
 ):
-    monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
     path = f"/api/apps/chat/conversations/{conversation.id}/ws"
     headers = {IDENTITY_HEADER: conversation.account.username, "origin": "http://testserver"}
 
@@ -3242,6 +3244,47 @@ async def test_the_live_socket_of_a_conversation_is_under_the_path_of_the_app(
         snapshot = page.receive_json()
 
     assert (snapshot["type"], snapshot["id"]) == ("snapshot", conversation.id)
+
+
+async def test_a_page_that_leaves_ends_its_stream_also_when_the_cancel_gets_lost(
+    druks_db, conversation, tmp_path, monkeypatch
+):
+    is_reading = asyncio.Event()
+    lost = []
+
+    async def xread(*args, **kwargs):
+        is_reading.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            # asyncio.wait_for of Python 3.11 drops a cancel in the same way.
+            if lost:
+                raise
+            lost.append(True)
+        return []
+
+    async def receive():
+        if websocket.client_state == WebSocketState.CONNECTING:
+            return {"type": "websocket.connect"}
+        await is_reading.wait()
+        return {"type": "websocket.disconnect", "code": 1000}
+
+    monkeypatch.setattr(sockets, "get_client", lambda: SimpleNamespace(xread=xread))
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
+    scope = {
+        "type": "websocket",
+        "app": header_app(tmp_path),
+        "headers": [
+            (b"host", b"testserver"),
+            (b"origin", b"http://testserver"),
+            (IDENTITY_HEADER.lower().encode(), conversation.account.username.encode()),
+        ],
+    }
+    websocket = WebSocket(scope, receive=receive, send=AsyncMock())
+
+    await asyncio.wait_for(sockets.conversation_socket(websocket, conversation.id), 5)
+
+    assert lost == [True]
 
 
 async def test_conversation_recency_comes_from_messages_not_pins(druks_db):
@@ -3955,7 +3998,7 @@ async def test_a_person_whose_team_has_a_model_continues_from_the_card(
     druks_db, tmp_path, monkeypatch
 ):
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     # The Chat Bot runs on the installation's key, which an admin added before.
     await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
     await installation_key()
@@ -4009,7 +4052,7 @@ async def test_a_teammate_who_uses_their_own_subscription_starts_set_up_druks_on
     druks_db, tmp_path, monkeypatch
 ):
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     await Account.get_or_create(druks_db, "owner@example.com")
     teammate = await Account.get_or_create(druks_db, "teammate@example.com")
     onboarding = await Conversation.create_onboarding(druks_db, account_id=teammate.id)
@@ -4061,7 +4104,7 @@ async def test_a_teammates_claude_sign_in_on_the_card_chooses_their_subscription
 
     monkeypatch.setattr(AnthropicProvider, "exchange", classmethod(exchange))
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
-    monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
     await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
     await installation_key()
     await druks_db.commit()
@@ -4324,7 +4367,7 @@ async def test_a_button_of_the_tools_card_sends_its_label_as_the_person_s_messag
     druks_db, tmp_path, monkeypatch
 ):
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     onboarding = await Conversation.create_onboarding(druks_db, account_id=owner.id)
     card = await show_tools_card(druks_db, onboarding, [JIRA_SERVICE])
@@ -4360,7 +4403,7 @@ async def test_a_key_from_the_card_writes_the_model_message_and_starts_its_turn(
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     monkeypatch.setattr(AnthropicProvider, "check_key", AsyncMock())
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     async with asgi_client(header_app(tmp_path)) as client:
         response = await client.post(
             "/api/apps/chat/onboarding/model/keys",
@@ -4385,7 +4428,7 @@ async def test_a_connect_in_settings_starts_no_turn_and_the_card_offers_continue
 ):
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     headers = {IDENTITY_HEADER: "me@example.com"}
     app = header_app(tmp_path, providers={"anthropic": {"sign_in": "setup_token"}})
     async with asgi_client(app) as client:
@@ -4415,7 +4458,7 @@ async def test_a_teammates_connect_in_settings_leaves_the_choice_on_the_card(
 ):
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     # The owner, the first account, added the installation's key that the Chat Bot runs on.
     await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
     await installation_key()

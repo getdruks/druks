@@ -120,6 +120,13 @@ export function compose(...args: string[]) {
   execFileSync('docker', ['compose', ...args], { cwd: installDir, stdio: 'inherit' })
 }
 
+/** Restart both processes of Druks, and wait until web answers. Each loads the manifest files at its start, and the
+ * worker runs the workflows and the turns. What a test starts before the worker is back waits in the queue. */
+export async function restartDruks(request: APIRequestContext) {
+  compose('restart', 'web', 'worker')
+  await expect.poll(() => request.get('/health').then((response) => response.ok(), () => false)).toBe(true)
+}
+
 /** The running boxes that drukbox's docker provider made. */
 export function listBoxes(): string[] {
   const output = execFileSync('docker', ['ps', '--quiet', '--filter', 'label=managed-by=drukbox'], { encoding: 'utf8' })

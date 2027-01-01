@@ -152,7 +152,25 @@ def main() -> None:
         help="Load one installed app and check its contracts. Needs no database.",
     )
     app_parser.add_argument("app", help="The installed app's name.")
+    subparsers.add_parser(
+        "worker",
+        help=(
+            "Run the worker: the one process that runs the workflows and the schedules. "
+            "An installation without it serves its pages and runs no workflow."
+        ),
+    )
     args = parser.parse_args()
+
+    # The server module loads the settings itself.
+    if args.command == "worker":
+        import os
+
+        import uvicorn
+
+        os.environ["DRUKS_ROLE"] = "worker"
+        # Nothing calls the worker yet, so the kernel picks its port.
+        uvicorn.run("druks.api.server:app", host="127.0.0.1", port=0)
+        return
 
     # Doctor must run before any shared setup that could itself crash
     # on a misconfigured install — its whole point is to diagnose that

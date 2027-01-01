@@ -1,8 +1,8 @@
-from dbos import DebouncerClient, EnqueueOptions
+from dbos import EnqueueOptions
 
 from druks.db import db_session
+from druks.durable import engine
 from druks.durable.constants import TASK_QUEUE
-from druks.durable.engine import get_dbos_client
 from druks.registry import service_registry
 from druks.signals import subscribe
 from druks.skills.constants import SYNC_DELAY_LIMIT_SECONDS, SYNC_DELAY_SECONDS
@@ -37,9 +37,10 @@ async def _queue_skill_sync(host: str, repo: str) -> None:
             "workflow_name": sync_skill_collection.name,
             "queue_name": TASK_QUEUE,
         }
-        syncs = DebouncerClient(
-            get_dbos_client(), options, debounce_timeout_sec=SYNC_DELAY_LIMIT_SECONDS
-        )
-        await syncs.debounce_async(
-            collection.id, SYNC_DELAY_SECONDS, {"collection_id": collection.id}
+        await engine.debounce_workflow(
+            options,
+            collection.id,
+            {"collection_id": collection.id},
+            delay_seconds=SYNC_DELAY_SECONDS,
+            limit_seconds=SYNC_DELAY_LIMIT_SECONDS,
         )

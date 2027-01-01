@@ -5,7 +5,6 @@ from collections.abc import Callable
 from functools import partial
 
 import aiohttp
-from dbos import DBOS
 from slack_sdk.errors import SlackApiError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +17,7 @@ from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.exceptions import ChannelHasNoThreadsError, FileNotInThreadError, FormError
 from druks.chat.models import Automation, Conversation, Message
 from druks.chat.service import deliver
+from druks.durable import engine
 from druks.exceptions import ValidationError
 from druks.files.datastructures import File
 from druks.notifications.constants import CLOSED_MESSAGE, STATUS_REASON
@@ -287,7 +287,7 @@ class SlackChannel(Channel):
         else:
             return conversation
         await session.commit()
-        await DBOS.start_workflow_async(deliver, conversation.id)
+        await engine.start_workflow(deliver, conversation.id)
         return conversation
 
     @classmethod

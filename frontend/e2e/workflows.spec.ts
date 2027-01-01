@@ -1,6 +1,6 @@
 import type { APIRequestContext, Page } from '@playwright/test'
 
-import { compose, expect, Gate, startConversation, test } from './fixtures'
+import { expect, Gate, restartDruks, startConversation, test } from './fixtures'
 
 // The suite runs again on the same install with no cleanup, so each name has a random last word.
 const suffix = Math.random().toString(36).slice(2, 8)
@@ -62,12 +62,6 @@ steps:
   [yearly.name]: `runs: {onSchedule: "15 4 1 3 *"}\n${NOTE_STEPS}`,
 }
 
-/** Restart web and wait until it answers. Druks loads the Workflow files at its start. */
-async function restartWeb(request: APIRequestContext) {
-  compose('restart', 'web')
-  await expect.poll(() => request.get('/health').then((response) => response.ok(), () => false)).toBe(true)
-}
-
 async function startRun(request: APIRequestContext, name: string, inputs: Record<string, unknown> = {}): Promise<string> {
   const response = await request.post(`/api/workflows/${name}/start`, { data: inputs })
   expect(response.status(), await response.text()).toBe(202)
@@ -106,7 +100,7 @@ test.beforeAll(async ({ playwright }) => {
     const response = await request.post('/api/workflows/files', { data: { text } })
     expect(response.status(), await response.text()).toBe(201)
   }
-  await restartWeb(request)
+  await restartDruks(request)
   await request.dispose()
 })
 
@@ -197,7 +191,7 @@ test('the run of a deleted workflow keeps its result, and the list drops it afte
   await page.goto(`/runs/${run}`)
   await expect(page.getByRole('region', { name: 'Note' })).toContainText('kept')
 
-  await restartWeb(request)
+  await restartDruks(request)
   await page.goto('/workflows')
   await expect(page.getByRole('link', { name: echo.label, exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: gone.label, exact: true })).toHaveCount(0)

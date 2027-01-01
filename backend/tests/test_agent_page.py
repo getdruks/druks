@@ -1,11 +1,10 @@
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 from conftest import IDENTITY_HEADER, header_client, seed_note_run
-from dbos import DBOS
 from druks.accounts.models import Account
 from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
@@ -134,7 +133,7 @@ async def test_each_item_of_a_schedule_shows_its_latest_result_and_pages_its_run
     runs[4].result = {"answer": "## Ready\nMore"}
     runs[5].result = {**runs[4].result, "summary": "Merged one."}
     await druks_db.flush()
-    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     headers = {IDENTITY_HEADER: owner.username}
     with header_client(tmp_path) as client:
         [shown] = client.get(f"/api/agents/{agent.id}/schedules", headers=headers).json()
@@ -194,7 +193,7 @@ async def test_a_run_of_a_schedule_links_to_its_chat_and_its_thread(
     workflow_chat.thread_id = "C1:1712.5"
     scheduled_run.conversation_id = workflow_chat.id
     await druks_db.flush()
-    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     monkeypatch.setattr(SlackChannel, "list_channel_names", AsyncMock(return_value={"C1": "eng"}))
     headers = {IDENTITY_HEADER: owner.username}
     with header_client(tmp_path) as client:
@@ -305,7 +304,7 @@ async def test_a_room_schedule_shows_its_room_on_the_agent_page(
     agent, owner = page_agent
     headers = {IDENTITY_HEADER: owner.username}
     monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
-    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         SlackChannel, "check_room", AsyncMock(return_value={"id": "C1", "name": "eng"})
     )
@@ -350,8 +349,7 @@ async def test_agent_reads_keep_other_chats_and_hidden_runs_private(
     run.schedule_item = schedule.for_each[0]
     monkeypatch.setattr(Run, "_list_owned_kinds", staticmethod(lambda: ["chat.run_task"]))
     monkeypatch.setattr(
-        DBOS,
-        "list_schedules_async",
+        "druks.durable.engine.list_schedules",
         AsyncMock(return_value=[{"schedule_name": schedule.schedule_name, "status": "PAUSED"}]),
     )
     monkeypatch.setattr(
@@ -462,9 +460,11 @@ async def test_schedule_switch_admits_its_owner_and_admin_but_not_the_agent_owne
         cron="0 9 * * *",
         tool_names=["list_schedules"],
     )
-    monkeypatch.setattr(DBOS, "get_schedule_async", AsyncMock(return_value={"status": "ACTIVE"}))
-    monkeypatch.setattr(DBOS, "pause_schedule", Mock())
-    monkeypatch.setattr(DBOS, "resume_schedule", Mock())
+    monkeypatch.setattr(
+        "druks.durable.engine.get_schedule", AsyncMock(return_value={"status": "ACTIVE"})
+    )
+    monkeypatch.setattr("druks.durable.engine.pause_schedule", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.resume_schedule", AsyncMock())
     await druks_db.flush()
     with header_client(tmp_path) as client:
         denied = client.patch(
@@ -510,7 +510,7 @@ async def test_schedules_keep_their_source_without_slack_or_a_task(
         tool_names=["list_schedules"],
     )
     states = AsyncMock(return_value=[{"schedule_name": schedule.schedule_name, "status": "ACTIVE"}])
-    monkeypatch.setattr(DBOS, "list_schedules_async", states)
+    monkeypatch.setattr("druks.durable.engine.list_schedules", states)
     monkeypatch.setattr(
         SlackChannel, "list_channel_names", AsyncMock(side_effect=ServiceNotConnectedError("slack"))
     )

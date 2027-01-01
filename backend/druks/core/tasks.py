@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 from druks.browser.models import BrowserRecording
 from druks.chat.models import Conversation
 from druks.db import db_session
+from druks.durable import engine
 from druks.durable.constants import STALE_PARKED_FAILURE
 from druks.durable.models import Run
 from druks.files.storage import reap_deleted_file_bytes
@@ -160,6 +161,13 @@ async def cancel_stale_parked_runs() -> None:
 async def record_step_changes() -> None:
     for run in await Run.list_step_changed(db_session()):
         await run.record_step_change()
+
+
+@task
+async def apply_schedules() -> None:
+    """Apply a change of a schedule setting now, not at the next start of the worker. web
+    enqueues this in the transaction that saves the setting."""
+    await engine.apply_schedules(db_session())
 
 
 @task(every="17 3 * * *")

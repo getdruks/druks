@@ -59,6 +59,7 @@ from druks.durable.engine import (
     init_dbos,
     launch,
     shutdown,
+    start_workflow,
     trigger_schedule,
 )
 from druks.durable.enums import AgentCallStatus
@@ -5761,7 +5762,7 @@ async def test_a_called_run_that_still_works_keeps_the_box_for_the_retry_of_its_
         held.append(looks[1])
         # The caller fails at its wait for the second look, which still works.
         with monkeypatch.context() as patch:
-            patch.setattr(DBOS, "retrieve_workflow_async", fail)
+            patch.setattr("druks.durable.engine.retrieve_workflow", fail)
             go.set()
             assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FAILED
         assert ("release", "host-1") not in box.log
@@ -5939,11 +5940,10 @@ async def list_new_runs(runtime, kind, before):
 def turns(runtime, monkeypatch):
     """Answer each chat turn in place of the harness."""
     messages = []
-    start = DBOS.start_workflow_async
 
     async def answer(workflow, *args, **kwargs):
         if workflow is not chat.deliver:
-            return await start(workflow, *args, **kwargs)
+            return await start_workflow(workflow, *args, **kwargs)
         async with session_scope(runtime.engine) as session:
             conversation = await session.get(Conversation, args[0])
             message = await conversation.get_unanswered_message(session)
@@ -5956,7 +5956,7 @@ def turns(runtime, monkeypatch):
             await chat.send_assistant_message(session, conversation, reply)
 
     monkeypatch.setattr(get_settings().urls, "endpoint", "https://druks.example")
-    monkeypatch.setattr(DBOS, "start_workflow_async", answer)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", answer)
     return messages
 
 

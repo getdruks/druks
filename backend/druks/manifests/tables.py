@@ -53,7 +53,7 @@ def change_file_tables(connection: Connection) -> None:
 
 def check_file_tables(connection: Connection) -> None:
     """Raise ``TableMismatchError`` when the tables of an enabled App file do not match
-    the file. ``web`` calls it at start; it changes no table, only ``druks init-db``
+    the file. Each process calls it at start; it changes no table, only ``druks init-db``
     does. A table or a column that ``druks init-db`` already kept matches."""
     mismatches = []
     for app in [app for app in iter_apps() if app.has_app_file]:

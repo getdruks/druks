@@ -4,18 +4,18 @@ from datetime import datetime
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 
 import druks
 import pytest
 from conftest import IDENTITY_HEADER, header_app
-from dbos import DBOS
 from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import App, loader
+from druks.core.tasks import apply_schedules
 from druks.durable import Run, engine
 from druks.durable.dbos_state import operation_outputs, workflow_status
 from druks.durable.models import StepResult
@@ -36,7 +36,7 @@ from druks.signals import subscribe
 from druks.testing import asgi_client, seed_run
 from druks.webhooks import WebhookEvent
 from fastapi import FastAPI
-from sqlalchemy import update
+from sqlalchemy import column, delete, update
 
 SCAN = """\
 apiVersion: druks/v1
@@ -584,10 +584,23 @@ async def test_only_admins_pause_and_resume_a_watcher_and_see_who_paused_it(
         "schedule": "0 0 1 1 *",
         "cron_timezone": get_settings().timezone,
     }
-    monkeypatch.setattr(engine, "get_dbos_client", lambda: AsyncMock())
-    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[schedule]))
-    monkeypatch.setattr(DBOS, "pause_schedule", Mock())
-    monkeypatch.setattr(DBOS, "resume_schedule", Mock())
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[schedule]))
+    monkeypatch.setattr("druks.durable.engine.pause_schedule", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.resume_schedule", AsyncMock())
+
+    async def work_off_the_queue() -> None:
+        """Apply the schedules once for each task that web queued, as the worker does."""
+        queued = await druks_db.execute(
+            delete(workflow_status)
+            .where(column("name") == apply_schedules.name)
+            .returning(workflow_status.c.workflow_uuid)
+        )
+        for _ in queued.all():
+            with monkeypatch.context() as worker:
+                worker.setattr(engine, "_initialized", True)
+                worker.setattr(engine, "get_dbos_client", lambda: AsyncMock())
+                await apply_schedules._function()
+
     settings = "/api/settings/apps"
     pause = {"workflowSettings": {kind: {"schedule_enabled": False}}}
     resume = {"workflowSettings": {kind: {"schedule_enabled": True}}}
@@ -598,7 +611,9 @@ async def test_only_admins_pause_and_resume_a_watcher_and_see_who_paused_it(
         assert (await client.patch(settings, json=pause, headers=headers)).status_code == 403
 
         assert (await client.patch(settings, json=pause, headers=ADMIN)).status_code == 200
-        DBOS.pause_schedule.assert_called_once_with(kind)
+        engine.pause_schedule.assert_not_awaited()
+        await work_off_the_queue()
+        engine.pause_schedule.assert_awaited_once_with(kind)
         rows = (
             await client.get("/api/workflows/watchers", headers={IDENTITY_HEADER: other.username})
         ).json()
@@ -609,7 +624,8 @@ async def test_only_admins_pause_and_resume_a_watcher_and_see_who_paused_it(
         assert idle["state"] == "new" and not idle["targets"] and not idle["nextPollAt"]
 
         assert (await client.patch(settings, json=resume, headers=ADMIN)).status_code == 200
-        DBOS.resume_schedule.assert_called_once_with(kind)
+        await work_off_the_queue()
+        engine.resume_schedule.assert_awaited_once_with(kind)
         rows = (await client.get("/api/workflows/watchers", headers=ADMIN)).json()
         active = next(row for row in rows if row["name"] == kind)
         assert active["file"] == "watch.yaml" and active["service"] == "Mailgun"

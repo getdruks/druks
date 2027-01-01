@@ -8,7 +8,6 @@ from conftest import (
     seed_call,
     seed_note_run,
 )
-from dbos import DBOS
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
@@ -50,7 +49,7 @@ def app(tmp_path):
 
 @pytest.fixture
 async def client(app, editor, monkeypatch):
-    monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
     try:
         async with asgi_client(app) as client:
             client.headers.update({IDENTITY_HEADER: editor.username})
@@ -382,7 +381,7 @@ async def test_preview_cost_and_work_stay_out_of_agent_reads(druks_db, editor, c
     run.conversation_id = conversation.id
     (await seed_call(druks_db, run, "summarize")).cost_usd = 8
     await druks_db.commit()
-    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     assert (await client.get(f"/api/apps/chat/conversations/{conversation.id}")).json()[
         "costUsd"
     ] == 3.5

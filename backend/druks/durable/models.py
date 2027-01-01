@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy
-from dbos import DBOS, EnqueueOptions
+from dbos import EnqueueOptions
 from dbos import error as dbos_error
 from pydantic import JsonValue
 from pydantic_core import to_jsonable_python
@@ -39,6 +39,7 @@ from druks.accounts.models import Account
 from druks.chat.constants import POST_CANCEL_WORKFLOW
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
+from druks.durable import engine
 from druks.durable.constants import (
     ANSWER_CLAIM_KEY,
     ANSWER_CLAIM_SECONDS,
@@ -68,6 +69,7 @@ from druks.durable.enums import (
     STOPPED_STATES,
     TERMINAL_STATES,
     AgentCallStatus,
+    FailureKind,
     RunState,
     WorkflowEvent,
 )
@@ -870,9 +872,7 @@ class Run(Base):
         step_changed_runs = []
         # DBOS reads an empty list of ids as no filter, and lists every workflow.
         if runs:
-            workflows = await DBOS.list_workflows_async(
-                workflow_ids=[run.id for run in runs], load_input=False
-            )
+            workflows = await engine.list_workflows([run.id for run in runs], load_output=True)
             errors = {workflow.workflow_id: workflow.error for workflow in workflows}
             for run in runs:
                 match errors[run.id]:
@@ -1060,7 +1060,7 @@ class Run(Base):
         """How long the workflow's own steps and agent calls have taken, as DBOS timed
         them. A wait for an answer, a sleep and a restart count nothing. A step still
         running counts nothing yet. A fork keeps the steps it reused, with their times."""
-        steps = await DBOS.list_workflow_steps_async(run_id, load_output=False)
+        steps = await engine.list_workflow_steps(run_id)
         return timedelta(
             milliseconds=sum(
                 step["completed_at_epoch_ms"] - step["started_at_epoch_ms"]
@@ -1276,7 +1276,7 @@ class Run(Base):
         # reply. DBOS keeps a consumed notification under its key. A duplicate —
         # concurrent or late — collapses against it instead of buffering FIFO on
         # the topic and ghost-resuming the gate's next round with a stale answer.
-        await DBOS.send_async(
+        await engine.send(
             self.id,
             fields,
             topic=self.input_gate,
@@ -1302,7 +1302,7 @@ class Run(Base):
         """The error that ended this run's replay on a step that the code of its workflow
         no longer has at that place. A parent that waited for such a run carries the
         error of the other run: it is not its own."""
-        match (await DBOS.get_workflow_status_async(self.id)).error:
+        match (await engine.get_workflow_status(self.id)).error:
             case dbos_error.DBOSUnexpectedStepError(inputs=(self.id, *_)) as error:
                 return error
         return
@@ -1344,7 +1344,7 @@ class Run(Base):
         self.input_request = None
         self.failure = failure
         await self.session.flush()
-        await DBOS.cancel_workflow_async(self.id)
+        await engine.cancel_workflow(self.id)
         if gate:
             record_gate_wait(self.id, gate=gate, parked_at=requested_at, is_answered=False)
         # A cancelled run runs no more steps. A workflow of its own reports it. A
@@ -1384,7 +1384,7 @@ class Run(Base):
                     facts={"failure": failure},
                     app=self.workflow.app if self.workflow else None,
                 )
-        steps = await DBOS.list_workflow_steps_async(self.id, load_output=False)
+        steps = await engine.list_workflow_steps(self.id)
         # A wait names its run too. Only a start says that this run started it.
         started_ids = [
             step["child_workflow_id"]
@@ -1418,17 +1418,28 @@ class Run(Base):
                 )
 
     async def retry(self) -> str:
-        steps = await DBOS.list_workflow_steps_async(self.id)
+        steps = await engine.list_workflow_steps(self.id)
+        failed_ids = set(
+            await self.session.scalars(
+                select(operation_outputs.c.function_id).where(
+                    operation_outputs.c.workflow_uuid == self.id,
+                    operation_outputs.c.error.is_not(None),
+                )
+            )
+        )
         # A failed attempt does not choose the start when a later attempt of the same step
         # finished. The body can refuse a step's result. Then no step failed. The fork
         # goes to the workflow's last own step. A lifecycle step replays the old run's record.
         finished_ids = {
-            step["function_name"]: step["function_id"] for step in steps if not step["error"]
+            step["function_name"]: step["function_id"]
+            for step in steps
+            if step["function_id"] not in failed_ids
         }
         failed_steps = [
             step
             for step in steps
-            if step["error"] and finished_ids.get(step["function_name"], 0) < step["function_id"]
+            if step["function_id"] in failed_ids
+            and finished_ids.get(step["function_name"], 0) < step["function_id"]
         ]
         own_steps = [step for step in steps if step["function_name"].startswith(f"{self.kind}.")]
         start_step = max((step["function_id"] for step in failed_steps or own_steps), default=1)
@@ -1441,8 +1452,11 @@ class Run(Base):
         ]
         replacement_children = {}
         # A replay that met a changed step goes on from that step, on the new code. The
-        # steps before it keep their results.
-        if step_change := await self.get_step_change():
+        # steps before it keep their results. Only the worker reads which step that is.
+        step_change = None
+        if self.failure_kind == FailureKind.STEP_CHANGED:
+            step_change = await self.get_step_change()
+        if step_change:
             start_step = step_change.inputs[1]
         elif waits:
             # The run stopped while it waited for runs that it started. The fork goes to
@@ -1451,24 +1465,24 @@ class Run(Base):
             # each run that did not finish starts again before it.
             start_step = waits[0]["function_id"]
             for wait in waits:
-                if wait["error"]:
+                if wait["function_id"] in failed_ids:
                     child = wait["child_workflow_id"]
-                    replacement = await DBOS.fork_workflow_async(child, 1, queue_name=RUN_QUEUE)
-                    replacement_children[child] = replacement.workflow_id
+                    replacement_children[child] = await engine.fork_workflow(
+                        child, 1, queue_name=RUN_QUEUE
+                    )
         # A run in a line retries in its line, so that a start during the retry waits.
         partition_key = await self.session.scalar(
             select(workflow_status.c.queue_partition_key).where(
                 workflow_status.c.workflow_uuid == self.id
             )
         )
-        handle = await DBOS.fork_workflow_async(
+        workflow_id = await engine.fork_workflow(
             self.id,
             start_step,
             queue_name=SUBJECT_RUN_QUEUE if partition_key else RUN_QUEUE,
             queue_partition_key=partition_key,
             replacement_children=replacement_children,
         )
-        workflow_id = handle.workflow_id
         async with get_session(_step_engine()) as session:
             await Run.create_row(
                 session,
@@ -1497,10 +1511,9 @@ class Run(Base):
                 # is loaded now. DBOS copied the fingerprint of the old file.
                 workflow = replaced_run.workflow
                 if workflow and workflow._fingerprint:
-                    await DBOS.update_workflow_attributes_async(
+                    await engine.merge_workflow_attributes(
                         replacement_children[replaced_run.id],
                         {"fingerprint": workflow._fingerprint},
-                        merge=True,
                     )
             # The fork reuses the steps that reported. It takes their status message.
             options: EnqueueOptions = {

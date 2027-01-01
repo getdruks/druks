@@ -148,7 +148,7 @@ async def slack_card(druks_db):
 def started(monkeypatch):
     """What the click handler starts and does not wait for."""
     started = AsyncMock()
-    monkeypatch.setattr("druks.services.slack.webhooks.DBOS.start_workflow_async", started)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", started)
     return started
 
 

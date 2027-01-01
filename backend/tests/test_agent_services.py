@@ -32,6 +32,7 @@ from druks.mcp.gateway import exceptions, services
 from druks.testing import seed_call, seed_dbos_status, seed_run
 from druks.usage.models import UsageScrape
 from druks_field_notes.workflows import Summarize, Survey
+from sqlalchemy import text
 
 pytestmark = pytest.mark.usefixtures("tmp_data_dir")
 
@@ -400,13 +401,25 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
     item = await make_test_note()
     run = await seed_note_run(druks_db, note=item, state="failed")
     retried_run_id = "retried-run"
-    steps = [
-        {"function_id": 2, "function_name": "run.running:propagate", "error": None},
-        {"function_id": 6, "function_name": f"{run.kind}.fetch", "error": RuntimeError("first")},
-        {"function_id": 8, "function_name": f"{run.kind}.fetch", "error": RuntimeError("final")},
-    ]
+    for function_id, name, error in (
+        (2, "run.running:propagate", None),
+        (6, f"{run.kind}.fetch", "first"),
+        (8, f"{run.kind}.fetch", "final"),
+    ):
+        await druks_db.execute(
+            text(
+                "INSERT INTO dbos.operation_outputs "
+                "(workflow_uuid, function_id, function_name, error) "
+                "VALUES (:run, :function_id, :name, :error)"
+            ),
+            {"run": run.id, "function_id": function_id, "name": name, "error": error},
+        )
     # DBOS gives each step the run that it started or waited for, and these did neither.
-    steps = [step | {"child_workflow_id": None} for step in steps]
+    steps = [
+        {"function_id": 2, "function_name": "run.running:propagate", "child_workflow_id": None},
+        {"function_id": 6, "function_name": f"{run.kind}.fetch", "child_workflow_id": None},
+        {"function_id": 8, "function_name": f"{run.kind}.fetch", "child_workflow_id": None},
+    ]
     list_steps = mock.AsyncMock(return_value=steps)
     events = []
 
@@ -419,17 +432,17 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
             "scheduled",
             subject=item.identity,
         )
-        return SimpleNamespace(workflow_id=retried_run_id)
+        return retried_run_id
 
     async def _publish(event, **facts):
         events.append((event, facts))
 
     fork = mock.AsyncMock(side_effect=_fork)
-    monkeypatch.setattr("dbos.DBOS.list_workflow_steps_async", list_steps)
-    monkeypatch.setattr("dbos.DBOS.fork_workflow_async", fork)
+    monkeypatch.setattr("druks.durable.engine.list_workflow_steps", list_steps)
+    monkeypatch.setattr("druks.durable.engine.fork_workflow", fork)
     # The run did not end on a changed step, so its error is not a step mismatch.
     get_status = mock.AsyncMock(return_value=SimpleNamespace(error=RuntimeError("final")))
-    monkeypatch.setattr("dbos.DBOS.get_workflow_status_async", get_status)
+    monkeypatch.setattr("druks.durable.engine.get_workflow_status", get_status)
     monkeypatch.setattr("druks.durable.models.publish", _publish)
 
     result = await run.retry()

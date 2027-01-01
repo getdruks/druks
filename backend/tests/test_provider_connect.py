@@ -13,7 +13,6 @@ from conftest import (
     header_app,
     read_model_card,
 )
-from dbos import DBOS
 from druks.accounts.models import Account
 from druks.chat import workflows
 from druks.chat.app import Chat
@@ -262,7 +261,7 @@ async def test_sign_in_with_claude_connects_with_the_code_that_claude_ai_shows(
     monkeypatch.setattr(AnthropicProvider, "exchange", classmethod(exchange))
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     headers = {IDENTITY_HEADER: "me@example.com"}
     code_path = "/api/apps/chat/onboarding/model/sign-ins/anthropic/code"
     async with asgi_client(header_app(tmp_path)) as client:
@@ -315,7 +314,7 @@ async def test_an_installation_on_setup_tokens_takes_a_pasted_token_in_the_card(
     tmp_path, monkeypatch, druks_db
 ):
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     app = header_app(tmp_path, providers={"anthropic": {"sign_in": "setup_token"}})
     async with asgi_client(app) as client:
@@ -346,7 +345,7 @@ async def test_sign_in_with_chatgpt_shows_the_code_and_starts_the_workflow_that_
 ):
     monkeypatch.setattr(pbase, "post_token", AsyncMock(return_value=_DEVICE_CODE))
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     async with asgi_client(header_app(tmp_path)) as client:
         started = await client.post(
             "/api/apps/chat/onboarding/model/sign-ins/openai",
@@ -424,9 +423,9 @@ async def test_the_workflow_that_waits_stores_only_an_approved_plan(
 
     sleep, publish, start = AsyncMock(), AsyncMock(), AsyncMock()
     monkeypatch.setattr(workflows, "poll_sign_in", record_poll)
-    monkeypatch.setattr(DBOS, "sleep_async", sleep)
+    monkeypatch.setattr("druks.durable.engine.sleep", sleep)
     monkeypatch.setattr(workflows.service, "publish", publish)
-    monkeypatch.setattr(DBOS, "start_workflow_async", start)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start)
     with monkeypatch.context() as clock:
         if ending == "deadline":
             clock.setattr(pbase, "_utc_now", lambda: datetime.now(UTC) - timedelta(hours=1))
@@ -505,7 +504,7 @@ async def test_a_refused_key_makes_one_call_and_stores_nothing(
 async def test_a_key_that_passes_its_check_joins_the_installation_for_an_admin(
     tmp_path, monkeypatch, druks_db
 ):
-    monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
     models = {"data": [{"id": "claude-opus-4-7", "display_name": "Claude Opus 4.7"}]}
     _mock_get(monkeypatch, _resp(200, models))
     body = {"provider": "anthropic", "key": " sk-ant-1 "}

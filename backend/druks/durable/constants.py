@@ -1,5 +1,5 @@
-# Workflows enqueue here; execution distributes across whichever processes
-# launched DBOS. A workflow whose runs wait in line uses SUBJECT_RUN_QUEUE.
+# Workflows enqueue here, and the worker runs them. A workflow whose runs wait in line
+# uses SUBJECT_RUN_QUEUE.
 RUN_QUEUE = "druks"
 TASK_QUEUE = "druks_tasks"
 # The runs of a workflow whose runs on a subject wait in line. The queue runs one run of
@@ -12,6 +12,12 @@ CALLED_INPUT_KEY = "__called__"
 PAUSE_QUEUE = "druks_chat_pauses"
 # Delivery retries on its own schedule, fully decoupled from run lifecycles.
 NOTIFICATIONS_QUEUE = "druks_notifications"
+# What web starts at once for a person, such as a chat's turn or the edit of a message whose
+# button someone clicked. It has no limit, so it never waits behind a run or a task.
+PLATFORM_QUEUE = "druks_platform"
+# DBOS makes a pool of this many threads the default one of the worker. With no limit, a burst
+# of runs starts threads until the container refuses one, and runs then fail.
+WORKER_THREADS = 32
 # The claim in Redis of the one answer that a round of a question takes, and how long it
 # lasts. A run takes its answer and leaves the question well inside that time. A send
 # that fails, or a process that dies with the claim, blocks the round no longer than that.

@@ -1,7 +1,5 @@
-import asyncio
 from typing import Annotated
 
-from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request
 
 from druks.accounts.dependencies import current_account, current_session_account
@@ -11,6 +9,7 @@ from druks.api.dependencies import SessionDep
 from druks.chat.dependencies import current_conversation, require_regular_conversation
 from druks.chat.models import Conversation
 from druks.chat.service import check_start_confirmation
+from druks.durable import engine
 from druks.exceptions import PermissionDenied
 from druks.notifications.schemas import ChannelResponse
 from druks.services.exceptions import ServiceNotConnectedError
@@ -290,10 +289,12 @@ async def set_schedule_enabled(
     schedule = await Schedule.get_or_none(session, schedule_id)
     if not schedule:
         raise HTTPException(404, "Schedule not found. Reload the page.")
-    if not await DBOS.get_schedule_async(schedule.schedule_name):
+    if not await engine.get_schedule(schedule.schedule_name):
         raise HTTPException(
             409, "The schedule is missing from DBOS. Delete it and create it again in Chat."
         )
-    action = DBOS.resume_schedule if is_enabled else DBOS.pause_schedule
-    await asyncio.to_thread(action, schedule.schedule_name)
+    if is_enabled:
+        await engine.resume_schedule(schedule.schedule_name)
+    else:
+        await engine.pause_schedule(schedule.schedule_name)
     return {"isEnabled": is_enabled}

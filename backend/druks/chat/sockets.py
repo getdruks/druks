@@ -1,14 +1,15 @@
 import asyncio
 import json
 
-from dbos import DBOS
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
+from fastapi.websockets import WebSocketState
 
 from druks.accounts.dependencies import require_operator
 from druks.accounts.models import Account
 from druks.browser.login import is_same_origin
 from druks.database import get_session, session_scope
+from druks.durable import engine
 from druks.redis import get_client
 
 from .constants import EVENTS_KEY
@@ -40,7 +41,7 @@ async def conversation_socket(websocket: WebSocket, conversation_id: str) -> Non
             return
     await websocket.accept()
     if conversation.is_active:
-        await DBOS.start_workflow_async(deliver, conversation_id)
+        await engine.start_workflow(deliver, conversation_id)
     try:
         async with asyncio.TaskGroup() as group:
             streaming = group.create_task(stream_conversation(websocket, conversation_id, account))
@@ -54,7 +55,9 @@ async def conversation_socket(websocket: WebSocket, conversation_id: str) -> Non
 async def stream_conversation(websocket: WebSocket, conversation_id: str, account: Account) -> None:
     position = "0-0"
     events = [{"type": "messages"}]
-    while True:
+    # The cancel of this task can get lost. redis-py sends each command in asyncio.wait_for,
+    # which on Python 3.11 drops a cancel that comes as the command ends.
+    while websocket.client_state != WebSocketState.DISCONNECTED:
         for event in events:
             if event["type"] == "messages":
                 async with get_session(websocket.app.state.engine) as session:

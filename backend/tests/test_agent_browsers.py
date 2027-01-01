@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from conftest import connect_provider, make_agent_result
-from dbos import DBOS
 from drukbox_sdk.exceptions import SandboxNotFoundError
 from druks.accounts.context import current_schedule_id
 from druks.accounts.enums import AccountKind, Role
@@ -617,7 +616,7 @@ async def test_one_allow_opens_a_signed_in_page_and_a_public_page_in_one_step(
         assert public_page.json()["url"] == "https://news.example/"
         return make_agent_result({"summary": "News"})
 
-    monkeypatch.setattr(DBOS, "recv_async", answer)
+    monkeypatch.setattr("druks.durable.engine.recv", answer)
 
     assert await browser_step(news, read) == {"summary": "News"}
 
@@ -850,7 +849,7 @@ async def test_the_step_starts_again_after_the_person_signs_in(
             return make_agent_result({})
         return make_agent_result({"summary": "News"})
 
-    monkeypatch.setattr(DBOS, "recv_async", sign_in)
+    monkeypatch.setattr("druks.durable.engine.recv", sign_in)
 
     assert await browser_step(news, read) == {"summary": "News"}
 
@@ -1496,7 +1495,7 @@ async def click(chat, email, reply):
 def started(monkeypatch):
     """The turns that Druks starts."""
     start = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start)
     return start
 
 

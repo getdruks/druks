@@ -116,7 +116,7 @@ def slack(monkeypatch):
 @pytest.fixture
 def delivery(monkeypatch):
     started = AsyncMock()
-    monkeypatch.setattr("druks.chat.channels.slack.channel.DBOS.start_workflow_async", started)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", started)
     return started
 
 
@@ -1077,9 +1077,7 @@ async def test_a_click_on_an_agents_question_does_not_take_the_thread_back(
     await receive(
         room_event(user="U200", text=f"<@{BOT}> Designer make a logo", ts="11.0", thread_ts="10.0")
     )
-    monkeypatch.setattr(
-        "druks.notifications.clicks.DBOS", SimpleNamespace(start_workflow_async=AsyncMock())
-    )
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
 
     await take_choice(
         druks_db,
@@ -1938,11 +1936,10 @@ async def test_a_schedule_accepts_a_slack_channel_name_mention_or_id(
     apply_schedule = AsyncMock()
     monkeypatch.setattr("druks.schedules.service.apply_schedule", apply_schedule)
     monkeypatch.setattr(
-        "dbos.DBOS.list_schedules_async",
+        "druks.durable.engine.list_schedules",
         AsyncMock(
-            side_effect=lambda **query: [
-                {"schedule_name": name, "status": "ACTIVE"}
-                for name in query["schedule_name_prefix"]
+            side_effect=lambda names: [
+                {"schedule_name": name, "status": "ACTIVE"} for name in names
             ]
         ),
     )

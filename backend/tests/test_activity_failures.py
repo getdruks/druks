@@ -2,7 +2,6 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
-from dbos import DBOS
 from druks.accounts.models import Account
 from druks.apps import App
 from druks.durable.models import Run
@@ -57,10 +56,10 @@ def inline_checkpoints(monkeypatch):
         return await operation(*args)
 
     sleep = AsyncMock()
-    monkeypatch.setattr(DBOS, "run_step_async", run_step)
-    monkeypatch.setattr(DBOS, "sleep_async", sleep)
+    monkeypatch.setattr("druks.durable.engine.run_step", run_step)
+    monkeypatch.setattr("druks.durable.engine.sleep", sleep)
     # A failed run with no chat queues its owner's notification.
-    monkeypatch.setattr(DBOS, "enqueue_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", AsyncMock())
     return sleep
 
 

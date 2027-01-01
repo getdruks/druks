@@ -1,6 +1,6 @@
 import { TOKEN } from './anthropic'
 import {
-  compose, expect, expectChatFacts, Gate, getConversation, listBoxes, markTurns, send, startConversation, test, TITLE,
+  expect, expectChatFacts, Gate, getConversation, listBoxes, markTurns, restartDruks, send, startConversation, test, TITLE,
 } from './fixtures'
 
 test('two turns share one box, and a reload shows each message once', async ({ page, request, anthropic, violations }) => {
@@ -53,8 +53,7 @@ test('a turn that runs through a Druks restart shows its reply once', async ({ p
 
   const id = await startConversation(page, `${first.user} Keep talking.`)
   await expect(log).toContainText(`${first.reply} Before the restart,`)
-  compose('restart', 'web')
-  await expect.poll(() => request.get('/health').then((response) => response.ok(), () => false)).toBe(true)
+  await restartDruks(request)
   restarted.open()
   await expect(log).toContainText(`${first.reply} Before the restart, and after it.`)
 

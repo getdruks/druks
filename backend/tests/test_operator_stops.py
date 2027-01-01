@@ -54,7 +54,7 @@ async def test_failed_operator_cancellation_records_no_stop(druks_client, druks_
     async def unavailable(workflow_id: str) -> None:
         raise RuntimeError("Cancellation unavailable")
 
-    monkeypatch.setattr("dbos.DBOS.cancel_workflow_async", unavailable)
+    monkeypatch.setattr("druks.durable.engine.cancel_workflow", unavailable)
     with pytest.raises(RuntimeError, match="Cancellation unavailable"):
         await druks_client.post(f"/api/runs/{run.id}/cancel", json={"reason": "Wrong source"})
 

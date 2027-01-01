@@ -430,7 +430,7 @@ def test_incoherent_app_save_is_rejected_and_rolled_back_before_schedules(
     async def record():
         reconciled.append(True)
 
-    monkeypatch.setattr("druks.user_settings.routes.apply_schedules", record)
+    monkeypatch.setattr("druks.core.tasks.apply_schedules.enqueue", record)
     with settings_client(tmp_path) as client:
         response = client.patch(
             "/api/settings/apps",

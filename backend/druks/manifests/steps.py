@@ -54,7 +54,7 @@ from zoneinfo import ZoneInfo
 
 import jinja2
 import pydantic
-from dbos import DBOS, StepOptions, WorkflowSerializationFormat
+from dbos import StepOptions, WorkflowSerializationFormat
 from dbos import error as dbos_error
 from fastapi import HTTPException
 from githubkit.exception import RequestError, RequestFailed
@@ -72,8 +72,9 @@ from druks.agents.constants import AGENT_EVENT
 from druks.agents.models import Agent
 from druks.apps import App
 from druks.core.models import uuid7_str
-from druks.durable import FatalError, Run, RunState
+from druks.durable import FatalError, Run, engine
 from druks.durable.engine import autocommit_session, bound_session, step_session
+from druks.durable.enums import RunState
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.files import File
@@ -547,7 +548,7 @@ def declare_steps(
         if workflow.agent:
             self.agent_id = await getattr(self, "run.agent")(values)
             # The page of an agent reads which workflows worked as the agent.
-            await DBOS.set_event_async(
+            await engine.set_event(
                 AGENT_EVENT, self.agent_id, serialization_type=WorkflowSerializationFormat.PORTABLE
             )
             # The agent tells the outputs to the person of the run. A run that a chat
@@ -1616,8 +1617,8 @@ def declare_step(
                 raise FatalError(f"{failure} did not run: {error}") from error
             called = f"{failure} called {workflow_step.call}"
 
-            if workflow_step.once and DBOS.workflow_id:
-                await DBOS.set_event_async(call_started, service.title)
+            if workflow_step.once and engine.get_workflow_id():
+                await engine.set_event(call_started, service.title)
             try:
                 service_answer = await getattr(client, method)(**arguments)
                 if file_outputs and service_answer:
@@ -1682,7 +1683,7 @@ def declare_step(
         self: Workflow, values: dict, acting: dict | None, *, is_first_try: bool
     ) -> dict | None:
         if workflow_step.once:
-            title = await DBOS.get_event_async(self.workflow_id, call_started, timeout_seconds=0)
+            title = await engine.get_event(self.workflow_id, call_started)
 
             if title:
                 raise unanswered_call(self, title)
@@ -1880,7 +1881,7 @@ def declare_step(
         called_run = f"the workflow '{workflow_file.name}'"
         if "reason" in started:
             raise FatalError(f"{failure} did not start {called_run}: {started['reason']}")
-        called = await DBOS.retrieve_workflow_async(started["run"], existing_workflow=False)
+        called = await engine.retrieve_workflow(started["run"], existing_workflow=False)
         try:
             return await called.get_result()
         except dbos_error.DBOSUnexpectedStepError as error:
@@ -2549,8 +2550,8 @@ async def run_recorded(name: str, work: Callable[[AsyncSession], Awaitable]):
         async with step_session() as session:
             return await work(session)
 
-    if DBOS.workflow_id and not DBOS.step_status:
-        return await DBOS.run_step_async(StepOptions(name=name), checkpoint)
+    if engine.get_workflow_id() and not engine.is_in_step():
+        return await engine.run_step(StepOptions(name=name), checkpoint)
     async with bound_session() as session:
         return await work(session)
 
@@ -3188,9 +3189,7 @@ async def run_tick(cls: type[Workflow]) -> None:
         "empty_needs": listed["empty_needs"],
         "up_to_date": listed["up_to_date"],
     }
-    await DBOS.set_event_async(
-        "rows", result, serialization_type=WorkflowSerializationFormat.PORTABLE
-    )
+    await engine.set_event("rows", result, serialization_type=WorkflowSerializationFormat.PORTABLE)
 
 
 async def list_timer_starts(
@@ -3226,7 +3225,7 @@ async def list_timer_starts(
     return []
 
 
-@DBOS.workflow(name=constants.TIMER_WORKFLOW)
+@engine.workflow(name=constants.TIMER_WORKFLOW)
 async def run_timer(kind: str, row_id: int, time: str, account_id: str | None) -> None:
     """The timer that ``actions.set_timers`` sets. Run the step ``schedule.time`` of the
     workflow ``kind``, and start the run that the step lists, as ``start_from_trigger``

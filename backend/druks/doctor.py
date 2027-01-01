@@ -16,7 +16,6 @@ from urllib.parse import urlparse
 import httpx
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from dbos._dbos import _get_or_create_dbos_registry
 from drukbox_sdk import SandboxAPI, Secret
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -32,6 +31,7 @@ from .database import (
     list_migration_histories,
     session_scope,
 )
+from .durable.engine import list_workflow_names
 from .harnesses.providers import get_providers
 from .harnesses.registry import get_harnesses
 from .mcp.constants import BEARER_HEADER, BEARER_PREFIX
@@ -624,7 +624,7 @@ def check_capability_modules(settings: Settings) -> CheckResult:
             "services": set(service_registry._items),
         }
         # Tasks register straight into DBOS's own map — it is their registry.
-        discovered["tasks"] = set(_get_or_create_dbos_registry().workflow_info_map)
+        discovered["tasks"] = list_workflow_names()
         package_module = importlib.import_module(package)
         for info in pkgutil.walk_packages(package_module.__path__, prefix=f"{package}."):
             if info.ispkg or info.name.rsplit(".", 1)[-1] in _ROLES:

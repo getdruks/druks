@@ -84,7 +84,7 @@ def github(monkeypatch):
 @pytest.fixture
 def delivery(monkeypatch):
     started = AsyncMock()
-    monkeypatch.setattr("druks.chat.channels.github.channel.DBOS.start_workflow_async", started)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", started)
     return started
 
 

@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 import asyncssh
 import pydantic
-from dbos import DBOS, DebouncerClient, EnqueueOptions, StepOptions
+from dbos import EnqueueOptions, StepOptions
 from pydantic_core import to_json
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,8 +30,9 @@ from druks.apps import App
 from druks.browser.constants import SIGN_IN_TOOL
 from druks.browser.exceptions import BrowserCardAnsweredError
 from druks.browser.models import BrowserPermission, BrowserProfile
+from druks.durable import engine
 from druks.durable.constants import NOTIFICATIONS_QUEUE, TASK_QUEUE
-from druks.durable.engine import enqueue_in_transaction, get_dbos_client, step_session
+from druks.durable.engine import enqueue_in_transaction, step_session
 from druks.durable.models import Run
 from druks.durable.schemas import WorkflowStart
 from druks.exceptions import ObjectNotFound, ValidationError
@@ -459,10 +460,10 @@ async def reset_live_stream(conversation_id: str) -> None:
     await publish(conversation_id, {"type": "messages"})
 
 
-@DBOS.workflow(name="chat.deliver")
+@engine.workflow(name="chat.deliver")
 async def deliver(conversation_id: str) -> None:
     # Before the lock, so a message behind a running turn is acknowledged at once.
-    has_new_message = await DBOS.run_step_async(
+    has_new_message = await engine.run_step(
         StepOptions(name="chat.deliver.acknowledge", retries_allowed=True, max_attempts=5),
         acknowledge_messages,
         conversation_id,
@@ -470,7 +471,7 @@ async def deliver(conversation_id: str) -> None:
     # Before the turns, so that an earlier wait does not end during a turn. After them, so
     # that the wait counts from the agent's answer.
     if has_new_message:
-        await DBOS.run_step_async(
+        await engine.run_step(
             StepOptions(name="chat.deliver.lesson_review", retries_allowed=True, max_attempts=5),
             queue_review,
             conversation_id,
@@ -479,7 +480,7 @@ async def deliver(conversation_id: str) -> None:
     # messages between them.
     async with lock(f"chat:{conversation_id}:delivery"):
         try:
-            await DBOS.run_step_async(
+            await engine.run_step(
                 StepOptions(
                     name="chat.deliver.turns",
                     retries_allowed=True,
@@ -502,7 +503,7 @@ async def deliver(conversation_id: str) -> None:
             logger.exception("Chat delivery failed for conversation %s", conversation_id)
             await record_failed(conversation_id, constants.DELIVERY_FAILED_MESSAGE)
     if has_new_message:
-        await DBOS.run_step_async(
+        await engine.run_step(
             StepOptions(
                 name="chat.deliver.lesson_review_after_turns", retries_allowed=True, max_attempts=5
             ),
@@ -523,16 +524,13 @@ async def queue_review(conversation_id: str) -> None:
                 "workflow_name": constants.LESSON_REVIEW_WORKFLOW,
                 "queue_name": TASK_QUEUE,
             }
-            reviews = DebouncerClient(
-                get_dbos_client(),
+            await engine.debounce_workflow(
                 options,
-                debounce_timeout_sec=constants.LESSON_REVIEW_WAIT_LIMIT_SECONDS,
-            )
-            await reviews.debounce_async(
                 conversation_id,
-                constants.LESSON_REVIEW_QUIET_SECONDS,
                 conversation_id,
                 until_message_id,
+                delay_seconds=constants.LESSON_REVIEW_QUIET_SECONDS,
+                limit_seconds=constants.LESSON_REVIEW_WAIT_LIMIT_SECONDS,
             )
 
 
@@ -611,9 +609,9 @@ async def send_reply(conversation_id: str, reply_id: str) -> None:
         await conversation.channel.send_reply(session, conversation, reply)
 
 
-@DBOS.workflow(name=constants.DELIVER_REPLY_WORKFLOW)
+@engine.workflow(name=constants.DELIVER_REPLY_WORKFLOW)
 async def deliver_reply(conversation_id: str, reply_id: str) -> None:
-    await DBOS.run_step_async(
+    await engine.run_step(
         StepOptions(name="chat.deliver.reply", retries_allowed=True, max_attempts=5),
         send_reply,
         conversation_id,
@@ -634,7 +632,7 @@ async def queue_reply(session: AsyncSession, reply: Message) -> None:
 
 
 async def record_failed(conversation_id: str, error_message: str) -> None:
-    await DBOS.run_step_async(
+    await engine.run_step(
         StepOptions(name="chat.deliver.failed"), end_turns, conversation_id, error_message
     )
     await reset_live_stream(conversation_id)
@@ -1826,16 +1824,16 @@ async def report_failure(session: AsyncSession, run: Run, *, failure: str) -> st
     return await report_run(session, run, body, outcome=f"failed: {failure}")
 
 
-@DBOS.workflow(name=constants.POST_CANCEL_WORKFLOW)
+@engine.workflow(name=constants.POST_CANCEL_WORKFLOW)
 async def post_cancel(run_id: str) -> None:
     """Post a cancelled run's report to its chat. `Run.cancel` queues it by name."""
-    conversation_id = await DBOS.run_step_async(
+    conversation_id = await engine.run_step(
         StepOptions(name="chat.post_cancel.report", retries_allowed=True, max_attempts=5),
         report_cancel,
         run_id,
     )
     if conversation_id:
-        await DBOS.start_workflow_async(deliver, conversation_id)
+        await engine.start_workflow(deliver, conversation_id)
 
 
 async def report_cancel(run_id: str) -> str | None:
@@ -1959,7 +1957,7 @@ async def accept_browser_card(
                 is_internal=True,
             )
             await session.commit()
-            await DBOS.start_workflow_async(deliver, conversation.id)
+            await engine.start_workflow(deliver, conversation.id)
         else:
             profile = await BrowserProfile.get_or_create_own(session, account=account, host=host)
             await session.commit()
@@ -2008,7 +2006,7 @@ async def name_conversation(
             await publish(conversation.id, {"type": "messages"})
 
 
-@DBOS.workflow(name=constants.CANCEL_TURNS_WORKFLOW)
+@engine.workflow(name=constants.CANCEL_TURNS_WORKFLOW)
 async def cancel_turns(conversation_id: str) -> None:
     async def cancel() -> None:
         await publish(conversation_id, {"type": "messages"})
@@ -2037,7 +2035,7 @@ async def cancel_turns(conversation_id: str) -> None:
                 .values(state=MessageState.CANCELLED)
             )
 
-    await DBOS.run_step_async(
+    await engine.run_step(
         StepOptions(name="chat.cancel_turns.cancel", retries_allowed=True, max_attempts=5),
         cancel,
     )

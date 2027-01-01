@@ -471,6 +471,10 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
 
+    # What this process does. ``druks worker`` starts the one process that launches DBOS
+    # and runs the workflows and the schedules. Every other process is ``web``.
+    role: Literal["web", "worker"] = Field(default="web", alias="DRUKS_ROLE")
+
     timezone: Annotated[str, AfterValidator(validate_timezone)] = "UTC"
     # The Connections page names the manager on each managed card.
     manager: Manager = Manager()

@@ -6,7 +6,6 @@ from druks.api.dependencies import SessionDep
 from druks.apps.exceptions import InvalidSettingsError
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Reminder
-from druks.durable.engine import apply_schedules
 from druks.harnesses.base import Harness
 from druks.harnesses.config import check_agent_configs
 from druks.harnesses.providers import get_provider
@@ -240,9 +239,11 @@ async def update_app_settings(
         "schedule" in changes or "schedule_enabled" in changes
         for changes in body.workflow_settings.values()
     ):
-        # Update the DBOS crons immediately, not at the next launch. The reconciler reads the
-        # overrides that the session of this request wrote.
-        await apply_schedules(session)
+        # A task needs its app, and the server imports the routes before it loads the apps.
+        from druks.core.tasks import apply_schedules  # noqa: PLC0415
+
+        # The worker updates the crons of DBOS once this transaction commits.
+        await apply_schedules.enqueue()
 
     if body.instruction_models or body.instruction_billings:
         await Instruction.wake_runs_waiting_for_provider(session)

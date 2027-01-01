@@ -2,7 +2,7 @@ import logging
 import secrets
 import string
 
-from dbos import DBOS, SetEnqueueOptions, SetWorkflowAttributes, SetWorkflowID, StepOptions
+from dbos import StepOptions
 from pydantic_core import to_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,7 @@ from druks.chat.constants import (
 from druks.chat.enums import BotAccess, MessageState, PauseSignal
 from druks.chat.models import Conversation
 from druks.chat.service import deliver, report_run
+from druks.durable import engine
 from druks.durable.constants import PAUSE_QUEUE
 from druks.durable.engine import step_session
 from druks.durable.models import Run
@@ -143,7 +144,7 @@ async def route_message(
             )
             await conversation.create_message(session, OPERATOR_PAIRED_MESSAGE, is_internal=True)
             await session.commit()
-            await DBOS.start_workflow_async(deliver, conversation.id)
+            await engine.start_workflow(deliver, conversation.id)
             return
         if account_id := connection.identity["operators"].get(user["user_id"]):
             return await Conversation.get_or_create_for_user(
@@ -164,7 +165,7 @@ async def route_message(
     if await redeem_one_time_code(connection, body):
         conversation = await add_admin(session, connection, user)
         await session.commit()
-        await DBOS.start_workflow_async(deliver, conversation.id)
+        await engine.start_workflow(deliver, conversation.id)
         return
     # The person who sent the one-time code talks under the admin account, and everyone
     # else under the bot account.
@@ -225,30 +226,29 @@ async def take_over(
     await conversation.create_message(session, body, is_internal=True, source_id=key)
     await session.commit()
     if pause_id := await conversation.get_pause_id(session):
-        await DBOS.send_async(pause_id, PauseSignal.EXTEND, topic=PAUSE_TOPIC)
+        await engine.send(pause_id, PauseSignal.EXTEND, topic=PAUSE_TOPIC)
     else:
         # The typed message names the pause, and the conversation holds one open pause.
-        with (
-            SetWorkflowID(key),
-            SetWorkflowAttributes({"paused_conversation_id": conversation.id}),
-            SetEnqueueOptions(
-                deduplication_id=f"chat.pause:{conversation.id}",
-                duplication_policy="return-existing",
-            ),
-        ):
-            await DBOS.enqueue_workflow_async(PAUSE_QUEUE, pause, conversation.id)
+        await engine.enqueue_workflow(
+            PAUSE_QUEUE,
+            pause,
+            conversation.id,
+            workflow_id=key,
+            attributes={"paused_conversation_id": conversation.id},
+            deduplication_id=f"chat.pause:{conversation.id}",
+        )
 
 
-@DBOS.workflow(name="chat.pause")
+@engine.workflow(name="chat.pause")
 async def pause(conversation_id: str) -> None:
     """Hold the chat's turns while a person answers it from the number's phone. The
     pause ends when the phone stays quiet for a time, or when the admin resumes the chat."""
-    admin_id = await DBOS.run_step_async(
+    admin_id = await engine.run_step(
         StepOptions(name="chat.pause.report"), report_pause, conversation_id
     )
     if admin_id:
-        await DBOS.start_workflow_async(deliver, admin_id)
-    while await DBOS.recv_async(PAUSE_TOPIC, timeout_seconds=PAUSE_SECONDS) == PauseSignal.EXTEND:
+        await engine.start_workflow(deliver, admin_id)
+    while await engine.recv(PAUSE_TOPIC, timeout_seconds=PAUSE_SECONDS) == PauseSignal.EXTEND:
         continue
 
 
@@ -276,7 +276,7 @@ async def resume(session: AsyncSession, conversation: Conversation) -> bool:
     """End the chat's pause before it ends by itself. Its saved messages go into its
     next turn."""
     if pause_id := await conversation.get_pause_id(session):
-        await DBOS.send_async(pause_id, PauseSignal.RESUME, topic=PAUSE_TOPIC)
+        await engine.send(pause_id, PauseSignal.RESUME, topic=PAUSE_TOPIC)
         return True
     return False
 

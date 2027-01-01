@@ -7,8 +7,10 @@ On the server, check service status and the startup log first.
 ```bash
 cd ~/druks
 docker compose ps
-docker compose logs --tail=200 web
+docker compose logs --tail=200 web worker
 ```
+
+If the dashboard opens but new runs stay scheduled, `worker` is down. Start it with `docker compose up -d worker`.
 
 If `web` is running, run `docker compose exec web druks doctor`. Pending setup can still return a healthy result. A failed check exits with a nonzero status.
 
@@ -18,7 +20,7 @@ Read the field named in the error. `DRUKS_SECRETS_KEY` must contain one or more 
 
 Move [secrets](/operate/secrets) out of `druks.toml`. Correct invalid values there or in the secrets section of `.env`. [Reapply the settings](/operate/toml) with the installer for your release.
 
-For a [model provider key](/operate/provider-key), check that the provider ID matches the secret filename and that `web` can read it.
+For a [model provider key](/operate/provider-key), check that the provider ID matches the secret filename and that `web` and `worker` can read it.
 
 ## A manifest fails validation
 

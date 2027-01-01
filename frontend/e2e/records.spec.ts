@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url'
 
 import { expect, test as base, type APIRequestContext, type Route } from '@playwright/test'
 
-import { compose } from './fixtures'
+import { compose, restartDruks } from './fixtures'
 
 const ACTIONS = '/api/apps/e2e_records/actions/records'
 const KEY_FIELDS: Record<string, string> = { topic: 'name', post: 'title', parcel: 'code' }
@@ -44,8 +44,7 @@ test.beforeAll(async ({ request }) => {
   // compose runs in the folder of the installation, so the path is absolute.
   compose('cp', fileURLToPath(new URL('records.yaml', import.meta.url)), 'web:/app/data/manifests/e2e-records.yaml')
   compose('run', '--rm', 'web', 'druks', 'init-db')
-  compose('restart', 'web')
-  await expect.poll(() => request.get('/health').then((response) => response.ok(), () => false)).toBe(true)
+  await restartDruks(request)
 })
 
 // The suite runs again on the same install, so each key has a random part.

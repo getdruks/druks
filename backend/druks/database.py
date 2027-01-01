@@ -26,10 +26,13 @@ def run_migrations(database_url: str) -> None:
     """Bring the schema to head — the migrate container's job (``druks
     init-db``). Core first, then each installed app's own migrations: an
     external app owns an independent history, so this order is the contract,
-    not a cross-repo revision link. Production schema is owned by Alembic. The
-    tables of the App files come last, in one transaction."""
+    not a cross-repo revision link. Production schema is owned by Alembic. DBOS
+    migrates its own tables, and it is first, because a migration can change what
+    they hold. The tables of the App files come last, in one transaction."""
+    from druks.durable.engine import migrate_dbos
     from druks.manifests.tables import change_file_tables
 
+    migrate_dbos(database_url)
     for _, _, config in list_migration_histories(database_url):
         command.upgrade(config, "head")
     with create_engine_from_url(database_url).begin() as connection:

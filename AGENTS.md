@@ -38,6 +38,10 @@ For app-surface changes, inspect the proof app at
   during replay. An interrupted operation can run again. Do not imply
   arbitrary-line resume or exactly-once external side effects.
 - Derive `Run.state` from DBOS workflow status. Do not add a second writable state mirror.
+- Send every call to DBOS through `druks/durable/engine.py`. `druks worker` launches DBOS
+  and runs every workflow and schedule. `web` and the `druks` commands are DBOS clients: a
+  start enters a queue, and a read of what DBOS pickled raises `WorkerOnlyError`. So does
+  `engine.apply_schedules`: `web` enqueues the task `core.apply_schedules`.
 - Import the public concern namespaces in `docs/build/python/imports.md`.
   Do not import Druks internals.
 - Keep backend app discovery in runtime packaging. Keep shared-dashboard app UI

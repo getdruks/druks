@@ -5,7 +5,6 @@ from typing import Annotated, Literal
 from urllib.parse import urlencode
 
 import httpx2
-from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
@@ -24,6 +23,7 @@ from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
 from druks.apps.exceptions import InvalidSettingsError
 from druks.apps.settings import field_kind, validate_setting_override
+from druks.durable import engine
 from druks.durable.reads import list_active_runs_for_conversation
 from druks.durable.schemas import ActiveRunResponse
 from druks.harnesses.connections import connect_key, connect_subscription, connect_token
@@ -115,7 +115,7 @@ async def create_conversation(
         session, account_id=account.id, body=body, agent_id=agent_id
     )
     await session.commit()
-    await DBOS.start_workflow_async(deliver, conversation.id)
+    await engine.start_workflow(deliver, conversation.id)
     await session.refresh(
         conversation,
         [
@@ -244,7 +244,7 @@ async def create_message(
     message = await conversation.create_message(session, body)
     await session.commit()
     await publish(conversation.id, {"type": "messages"})
-    await DBOS.start_workflow_async(deliver, conversation.id)
+    await engine.start_workflow(deliver, conversation.id)
     return message
 
 
@@ -288,7 +288,7 @@ async def retry_message(
     )
     await session.commit()
     await publish(conversation.id, {"type": "messages"})
-    await DBOS.start_workflow_async(deliver, conversation.id)
+    await engine.start_workflow(deliver, conversation.id)
     return message
 
 
@@ -307,7 +307,7 @@ async def cancel(
         raise HTTPException(404, "Message not found.")
     with suppress(ChatSandboxGone):
         await cancel_turn(session, conversation, message)
-    await DBOS.start_workflow_async(deliver, conversation.id)
+    await engine.start_workflow(deliver, conversation.id)
 
 
 @router.get("/thread", operation_id="read_thread", tags=["agent", "bot"])
@@ -800,7 +800,7 @@ async def finish_claude_sign_in(
     await connect_subscription(session, AnthropicProvider(), account, completed)
     await AnthropicProvider.end_sign_in(account.id)
     if conversation_id := await write_model_message(session, account.id):
-        await DBOS.start_workflow_async(deliver, conversation_id)
+        await engine.start_workflow(deliver, conversation_id)
 
 
 @router.post(
@@ -820,7 +820,7 @@ async def paste_claude_token(
     if not account.is_default:
         await account.update_preferences(chat_subscription=AnthropicProvider.id)
     if conversation_id := await write_model_message(session, account.id):
-        await DBOS.start_workflow_async(deliver, conversation_id)
+        await engine.start_workflow(deliver, conversation_id)
 
 
 @router.post(
@@ -838,7 +838,7 @@ async def sign_in_with_chatgpt(
         challenge = await OpenAiProvider.start_sign_in(account.id)
     except ConnectError as error:
         raise HTTPException(422, str(error)) from error
-    await DBOS.start_workflow_async(
+    await engine.start_workflow(
         wait_for_sign_in,
         account.id,
         challenge["connection_id"],
@@ -873,7 +873,7 @@ async def add_model_key(
         raise _refuse_field("provider", str(error)) from error
     await connect_key(session, get_provider(provider), account, key)
     if conversation_id := await write_model_message(session, account.id):
-        await DBOS.start_workflow_async(deliver, conversation_id)
+        await engine.start_workflow(deliver, conversation_id)
 
 
 @router.post("/onboarding/model/message", status_code=204, operation_id="continue_onboarding")
@@ -889,7 +889,7 @@ async def continue_onboarding(
     if not account.is_default:
         await account.update_preferences(chat_subscription=chat_subscription)
     if conversation_id := await write_model_message(session, account.id):
-        await DBOS.start_workflow_async(deliver, conversation_id)
+        await engine.start_workflow(deliver, conversation_id)
 
 
 @router.put(

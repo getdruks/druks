@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from conftest import connect_provider
-from dbos import DBOS
 from druks.accounts.models import Account
 from druks.apps import loader
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
@@ -73,7 +72,7 @@ async def test_done_pairs_each_answer_with_its_question_and_document(
         {"action": "request_changes", "answered_by": coworker.username, "note": "Add the date."},
         {"action": "approve", "answered_by": run.account.username},
     ]
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(side_effect=replies))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(side_effect=replies))
     for version in ("First", "Second"):
         call = await seed_call(druks_db, run, "summarize")
         druks_db.add(
@@ -107,7 +106,7 @@ async def test_done_uses_the_approver_of_each_round(client, druks_db, summarize,
         {"action": "approve", "answered_by": other.username},
         {"action": "approve", "answered_by": "op@example.com"},
     ]
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(side_effect=replies))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(side_effect=replies))
     await summarize.review(context="Their draft", approver=other.username)
     await summarize.review(context="My draft", approver="op@example.com")
 
@@ -120,7 +119,7 @@ async def test_done_pages_past_a_notice_and_an_unnamed_answer_in_the_same_second
 ):
     account = await Account.get_for_username(druks_db, "op@example.com")
     admin = await Account.get_or_create(druks_db, "admin@example.com")
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value={"action": "approve"}))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value={"action": "approve"}))
     await summarize.review()
     [answer] = done(client)["items"]
     subscription = await connect_provider(OpenAiProvider, {"tokens": {"access_token": "new"}})
@@ -149,7 +148,7 @@ async def test_done_names_the_changed_fields_of_an_approval_that_is_not_valid(
         "answered_by": "op@example.com",
         "changed_fields": {"body": "Body"},
     }
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=reply))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value=reply))
     await AskReply.wait(
         input_request={"presentation": "in_app", "label": "Approve?", "approves": "approval"}
     )
@@ -171,7 +170,7 @@ async def test_done_includes_a_workflow_file_without_a_row(
     workflow._workflow_id = run.id
     token = current_workflow.set(workflow)
     reply = {"action": "continue", "answered_by": run.account.username}
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=reply))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value=reply))
     try:
         await AskReply.wait(input_request={"presentation": "in_app", "label": "Check now?"})
     finally:

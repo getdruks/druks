@@ -1,0 +1,447 @@
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import psycopg
+import pytest
+from druks.testing import TEST_REDIS_URL, worker_name
+
+# web and the worker as an installation runs them: two processes of one Druks, with one
+# Postgres and one Redis, and an app that Python finds as an installed package. The app
+# writes what it does, and the process that did it, to the file of TWO_PROCESS_LOG.
+APP = """
+import json
+import os
+
+from dbos import _dbos
+from druks.apps import App
+
+
+class TwoProcess(App):
+    name = "two_process"
+
+
+def record(what: str, **facts) -> None:
+    with open(os.environ["TWO_PROCESS_LOG"], "a") as log:
+        log.write(json.dumps({"what": what, "pid": os.getpid(), **facts}) + "\\n")
+
+
+def is_launched() -> bool:
+    return bool(_dbos._dbos_global_instance)
+"""
+WORKFLOWS = '''
+import os
+from pathlib import Path
+
+from druks.workflows import Subject, Workflow, step
+
+from two_process.app import record
+
+
+class Topic(Subject):
+    @classmethod
+    async def list_summaries(cls, account):
+        return []
+
+
+class Decide(Workflow):
+    subject = Topic
+
+    async def run_multistep(self) -> None:
+        reply = await self.review()
+        record("decided", run=self.workflow_id, action=reply.action)
+
+
+class NotReady(Exception):
+    """An error that only a process with this app can unpickle."""
+
+
+class Prepare(Workflow):
+    subject = Topic
+
+    @step
+    async def fetch(self) -> str:
+        record("fetched", topic=self._subject["id"])
+        return "fetched"
+
+    @step
+    async def publish(self, page: str) -> None:
+        marker = Path(os.environ["TWO_PROCESS_LOG"]).with_name(self._subject["id"])
+        if not marker.exists():
+            marker.touch()
+            raise NotReady("The page is not ready.")
+        record("published", run=self.workflow_id, page=page)
+
+    async def run_multistep(self) -> None:
+        await self.publish(await self.fetch())
+
+
+class Tick(Workflow):
+    every = "0 0 1 1 *"
+
+    async def run(self) -> None:
+        record("ticked", run=self.workflow_id)
+'''
+ROUTES = """
+import os
+
+from fastapi import APIRouter
+
+from druks.durable import engine
+
+from two_process.app import is_launched, record
+from two_process.workflows import Decide, Prepare, Topic
+
+router = APIRouter()
+
+
+@router.get("/process")
+async def get_process() -> dict:
+    return {"pid": os.getpid(), "is_launched": is_launched()}
+
+
+@engine.step(name="two_process.post_note")
+async def post_note(body: str) -> None:
+    record("noted", body=body)
+
+
+@router.post("/notes/{body}", status_code=204)
+async def start_note(body: str) -> None:
+    await engine.start_workflow(post_note, body)
+
+
+@router.post("/decide/{topic}")
+async def decide(topic: str) -> str:
+    return await Decide.start(subject=Topic(id=topic))
+
+
+@router.post("/prepare/{topic}")
+async def prepare(topic: str) -> str:
+    return await Prepare.start(subject=Topic(id=topic))
+"""
+# web and the worker load a Workflow file when they start.
+FILES = {
+    "ask-a-person": """
+inputs:
+  - {name: topic, type: text}
+steps:
+  - {name: confirm, ask: [topic]}
+""",
+    "call-a-person": """
+inputs:
+  - {name: topic, type: text}
+steps:
+  - {name: ask, uses: ask-a-person}
+""",
+    "keep-a-note": """
+inputs:
+  - {name: body, type: text}
+outputs:
+  - {name: note, type: text}
+steps:
+  - name: write
+    outputs:
+      - {name: note, type: text, value: "{{ workflow.body }}, kept"}
+""",
+}
+TIDY_FILE = """apiVersion: druks/v1
+kind: Workflow
+name: tidy-each-year
+runs: {onSchedule: "15 4 1 3 *"}
+steps:
+  - {name: tidy, run: "true"}
+"""
+PG_BASE = os.environ.get("DRUKS_TEST_PG", "postgresql://druks:druks@localhost:5432")
+DATABASE = worker_name("druks_worker_process_test")
+DRUKS = str(Path(sys.executable).with_name("druks"))
+
+
+def wait_for(read: Callable, *, seconds: float = 30):
+    """The first true answer of ``read``."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if answer := read():
+            return answer
+        time.sleep(0.1)
+    raise AssertionError(f"{read} gave no answer in {seconds} seconds")
+
+
+def start(stack: ExitStack, folder: Path, env: dict, *command: str) -> subprocess.Popen:
+    log = stack.enter_context((folder / f"{Path(command[0]).name}.log").open("a"))
+    process = subprocess.Popen(command, env=env, cwd=folder, stdout=log, stderr=log)
+    stack.callback(process.wait, timeout=20)
+    stack.callback(process.terminate)
+    return process
+
+
+@pytest.fixture(scope="module")
+def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
+    folder = tmp_path_factory.mktemp("two_processes")
+    package = folder / "packages" / "two_process"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "app.py").write_text(APP)
+    (package / "workflows.py").write_text(WORKFLOWS)
+    (package / "routes.py").write_text(ROUTES)
+    metadata = folder / "packages" / "two_process-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: two_process\nVersion: 1.0\n")
+    (metadata / "entry_points.txt").write_text(
+        "[druks.apps]\ntwo_process = two_process.app:TwoProcess\n"
+    )
+    (folder / "druks.toml").write_text('[identity]\nmode = "none"\n')
+    manifests = folder / "data" / "manifests"
+    manifests.mkdir(parents=True)
+    for name, body in FILES.items():
+        header = f"apiVersion: druks/v1\nkind: Workflow\nname: {name}"
+        (manifests / f"{name}.yaml").write_text(f"{header}\nruns: {{onDemand: true}}{body}")
+    with psycopg.connect(f"{PG_BASE}/postgres", autocommit=True) as admin:
+        admin.execute(f"DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)")
+        admin.execute(f"CREATE DATABASE {DATABASE}")
+    database_url = f"{PG_BASE.replace('postgresql://', 'postgresql+psycopg://')}/{DATABASE}"
+    env = {name: value for name, value in os.environ.items() if name != "DRUKS_ROLE"} | {
+        "DRUKS_CONFIG": str(folder / "druks.toml"),
+        "DRUKS_DATABASE_URL": database_url,
+        "DRUKS_REDIS_URL": TEST_REDIS_URL,
+        "DRUKS_DATA_DIR": str(folder / "data"),
+        "DRUKS_LOG_LEVEL": "INFO",
+        "PYTHONPATH": str(folder / "packages"),
+        "TWO_PROCESS_LOG": str(folder / "done.jsonl"),
+    }
+    migrated = subprocess.run([DRUKS, "init-db"], env=env, cwd=folder, capture_output=True)
+    assert migrated.returncode == 0, migrated.stderr.decode()
+
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    with ExitStack() as stack:
+        uvicorn = str(Path(sys.executable).with_name("uvicorn"))
+        web = start(stack, folder, env, uvicorn, "druks.api.server:app", "--port", str(port))
+        client = stack.enter_context(httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30))
+
+        def is_up() -> bool:
+            assert web.poll() is None, (folder / "uvicorn.log").read_text()
+            try:
+                return client.get("/health").is_success
+            except httpx.TransportError:
+                return False
+
+        def read(run_id: str) -> dict:
+            response = client.get(f"/api/runs/{run_id}")
+            # The worker makes the row of a scheduled run when it starts the run.
+            if response.status_code == 404:
+                return {"state": None}
+            assert response.status_code == 200, response.text
+            return response.json()["run"]
+
+        def list_done(what: str) -> list[dict]:
+            log = folder / "done.jsonl"
+            lines = log.read_text().splitlines() if log.exists() else []
+            return [line for line in map(json.loads, lines) if line["what"] == what]
+
+        def wait_for_state(run_id: str, state: str) -> dict:
+            return wait_for(lambda: (run := read(run_id))["state"] == state and run)
+
+        def select(statement: str, *values: object) -> list[tuple]:
+            with psycopg.connect(f"{PG_BASE}/{DATABASE}") as connection:
+                return connection.execute(statement, values).fetchall()
+
+        def restart_worker() -> None:
+            nonlocal worker
+            worker.terminate()
+            worker.wait(timeout=20)
+            worker = start(stack, folder, env, DRUKS, "worker")
+            running.worker = worker.pid
+
+        wait_for(is_up, seconds=60)
+        # No worker runs yet, so web puts this run in the queue and nothing takes it.
+        queued = client.post("/api/apps/two_process/decide/first").raise_for_status().json()
+        time.sleep(1)
+        state_without_worker = read(queued)["state"]
+        worker = start(stack, folder, env, DRUKS, "worker")
+        running = SimpleNamespace(
+            client=client,
+            queued=queued,
+            state_without_worker=state_without_worker,
+            web=web.pid,
+            worker=worker.pid,
+            read=read,
+            list_done=list_done,
+            wait_for_state=wait_for_state,
+            select=select,
+            restart_worker=restart_worker,
+        )
+        try:
+            yield running
+        finally:
+            # pytest shows them only for a test that fails.
+            for name in ("uvicorn", "druks"):
+                print((folder / f"{name}.log").read_text())
+
+
+def test_web_queues_a_run_and_answers_it_and_the_worker_runs_it(installation):
+    client, run_id = installation.client, installation.queued
+    assert installation.state_without_worker == "scheduled"
+
+    parked = wait_for(lambda: (run := installation.read(run_id))["state"] == "parked" and run)
+    assert parked["inputRequest"]["presentation"] == "in_app"
+    answered = client.post(f"/api/runs/{run_id}/resume", json={"control": "approve"})
+
+    assert answered.status_code == 204, answered.text
+    installation.wait_for_state(run_id, "finished")
+    assert installation.list_done("decided") == [
+        {"what": "decided", "pid": installation.worker, "run": run_id, "action": "approve"}
+    ]
+    assert client.get("/api/apps/two_process/process").json() == {
+        "pid": installation.web,
+        "is_launched": False,
+    }
+
+
+def test_web_cancels_a_run_that_the_worker_holds(installation):
+    client = installation.client
+    run_id = client.post("/api/apps/two_process/decide/second").raise_for_status().json()
+    installation.wait_for_state(run_id, "parked")
+
+    response = client.post(f"/api/runs/{run_id}/cancel", json={"reason": "Not needed."})
+
+    assert response.json()["result"] == "cancelled", response.text
+    run = installation.read(run_id)
+    assert (run["state"], run["failure"]) == ("cancelled", "Not needed.")
+    late = client.post(f"/api/runs/{run_id}/resume", json={"control": "approve"})
+    assert late.status_code == 409
+
+
+def test_web_cancels_a_run_and_each_run_that_it_called(installation):
+    client = installation.client
+    started = client.post("/api/workflows/call-a-person/start", json={"topic": "A name"})
+    assert started.status_code == 202, started.text
+    caller_id = started.json()["id"]
+    [(called_id,)] = wait_for(
+        lambda: installation.select(
+            "SELECT id FROM durable_runs WHERE kind = 'ask-a-person' AND input_gate IS NOT NULL"
+        )
+    )
+
+    response = client.post(f"/api/runs/{caller_id}/cancel", json={"reason": "Not needed."})
+
+    assert response.status_code == 200, response.text
+    for run_id in (caller_id, called_id):
+        run = installation.read(run_id)
+        assert (run["state"], run["failure"]) == ("cancelled", "Not needed.")
+
+
+def test_web_shows_what_a_run_took_and_gave(installation):
+    client = installation.client
+    started = client.post("/api/workflows/keep-a-note/start", json={"body": "A plan"})
+    assert started.status_code == 202, started.text
+    run_id = started.json()["id"]
+    installation.wait_for_state(run_id, "finished")
+
+    run = client.get(f"/api/runs/{run_id}")
+    workflow = client.get("/api/workflows/keep-a-note")
+
+    for page in (run, workflow):
+        assert page.status_code == 200, page.text
+    assert "A plan, kept" in run.text
+    assert "A plan" in workflow.text
+
+
+def test_the_worker_runs_what_web_starts_at_once(installation):
+    response = installation.client.post("/api/apps/two_process/notes/hello")
+
+    assert response.status_code == 204, response.text
+    assert wait_for(lambda: installation.list_done("noted")) == [
+        {"what": "noted", "pid": installation.worker, "body": "hello"}
+    ]
+
+
+def test_web_retries_a_run_from_the_step_that_failed(installation):
+    client = installation.client
+    first_id = client.post("/api/apps/two_process/prepare/page").raise_for_status().json()
+    failed = installation.wait_for_state(first_id, "failed")
+    assert failed["failure"] == "The page is not ready."
+
+    response = client.post(f"/api/runs/{first_id}/retry")
+
+    assert response.status_code == 200, response.text
+    retry_id = response.json()["run"]
+    installation.wait_for_state(retry_id, "finished")
+    assert installation.list_done("published") == [
+        {"what": "published", "pid": installation.worker, "run": retry_id, "page": "fetched"}
+    ]
+    # The retry keeps the result of the step that finished.
+    assert len(installation.list_done("fetched")) == 1
+
+
+def test_web_retries_a_run_that_failed_and_recorded_no_reason(installation):
+    client = installation.client
+    first_id = client.post("/api/apps/two_process/prepare/silent").raise_for_status().json()
+    installation.wait_for_state(first_id, "failed")
+    # A worker that stops hard at the end of a run leaves such a row.
+    installation.select(
+        "UPDATE durable_runs SET failure = NULL, failure_kind = NULL WHERE id = %s RETURNING id",
+        first_id,
+    )
+
+    response = client.post(f"/api/runs/{first_id}/retry")
+
+    assert response.status_code == 200, response.text
+    installation.wait_for_state(response.json()["run"], "finished")
+
+
+def test_the_worker_runs_the_schedule_that_web_changes(installation):
+    client, kind = installation.client, "two_process.tick"
+
+    def set_schedule(**changes) -> None:
+        response = client.patch("/api/settings/apps", json={"workflowSettings": {kind: changes}})
+        assert response.status_code == 200, response.text
+
+    # The worker makes the schedule when it starts. Run now fires it once.
+    assert not installation.list_done("ticked")
+    fired = wait_for(
+        lambda: (
+            (response := client.post(f"/api/dashboard/schedules/{kind}/run")).is_success
+            and response.json()["run"]
+        )
+    )
+    installation.wait_for_state(fired, "finished")
+
+    # DBOS reads a sixth field as seconds.
+    set_schedule(schedule="* * * * * *")
+    ticks = wait_for(lambda: (done := installation.list_done("ticked"))[2:] and done)
+    set_schedule(schedule_enabled=False)
+
+    assert {tick["pid"] for tick in ticks} == {installation.worker}
+    assert ticks[0]["run"] == fired
+    rows = client.get("/api/dashboard/schedules").json()["rows"]
+    assert [row["enabled"] for row in rows if row["kind"] == kind] == [False]
+
+
+def test_web_keeps_a_schedule_that_only_the_worker_declares(installation):
+    client = installation.client
+    # web loads no file after its start, so it does not know the schedule of this one.
+    saved = client.post("/api/workflows/files", json={"text": TIDY_FILE})
+    assert saved.status_code == 201, saved.text
+    installation.restart_worker()
+
+    def read_schedules() -> dict[str, str]:
+        return dict(
+            installation.select("SELECT schedule_name, schedule FROM dbos.workflow_schedules")
+        )
+
+    wait_for(lambda: "tidy-each-year" in read_schedules(), seconds=60)
+    changes = {"two_process.tick": {"schedule": "0 0 2 1 *"}}
+    response = client.patch("/api/settings/apps", json={"workflowSettings": changes})
+
+    assert response.status_code == 200, response.text
+    wait_for(lambda: read_schedules()["two_process.tick"] == "0 0 2 1 *")
+    assert read_schedules()["tidy-each-year"] == "15 4 1 3 *"

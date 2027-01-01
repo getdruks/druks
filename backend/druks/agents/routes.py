@@ -1,7 +1,6 @@
 import logging
 from datetime import UTC, datetime, timedelta
 
-from dbos import DBOS
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from pydantic import JsonValue
 from sqlalchemy import select
@@ -20,6 +19,7 @@ from druks.chat.enums import BotAccess, ConversationSource
 from druks.chat.models import Conversation
 from druks.chat.schemas import ConversationDetailResponse
 from druks.chat.workflows import DraftAgent, ImproveInstructions, RunTask
+from druks.durable import engine
 from druks.durable.enums import FailureKind, RunState
 from druks.durable.exceptions import WorkflowError
 from druks.durable.models import Run
@@ -84,7 +84,7 @@ async def preview_agent(
         await conversation.create_message(session, body)
     await session.commit()
     if body.strip():
-        await DBOS.start_workflow_async(chat_service.deliver, conversation.id)
+        await engine.start_workflow(chat_service.deliver, conversation.id)
     await session.refresh(
         conversation,
         ["messages", "message_count", "active_message_id", "last_message_at", "cost_usd"],

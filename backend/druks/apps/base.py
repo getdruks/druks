@@ -945,7 +945,7 @@ class App:
 
     @classmethod
     async def on_startup(cls) -> None:
-        """Converge the runtime state when the API process boots, after the apps load and
+        """Converge the runtime state when the worker starts, after the apps load and
         DBOS launches. It does nothing by default. An app overrides it, for example to sync
         schedules. The caller logs a failure and continues. One app thus cannot stop the
         boot."""

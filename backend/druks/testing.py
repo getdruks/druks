@@ -399,9 +399,9 @@ def druks_without_dispatch() -> Iterator[None]:
     with (
         mock.patch.object(Workflow, "start", classmethod(_noop)),
         mock.patch("druks.workflows.set_run_phase", _phase_noop),
-        mock.patch("dbos.DBOS.cancel_workflow_async", _cancel),
-        mock.patch("dbos.DBOS.list_workflow_steps_async", _no_steps),
-        mock.patch("dbos.DebouncerClient.debounce_async", _noop),
+        mock.patch("druks.durable.engine.cancel_workflow", _cancel),
+        mock.patch("druks.durable.engine.list_workflow_steps", _no_steps),
+        mock.patch("druks.durable.engine.debounce_workflow", _noop),
     ):
         yield
 

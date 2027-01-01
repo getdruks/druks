@@ -6,13 +6,13 @@ import time
 from functools import partial
 from urllib.parse import parse_qs, quote, urlsplit
 
-from dbos import DBOS
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse, Response
 
 from druks.chat.channels.slack.constants import LINK_BUTTON_ACTION_ID
 from druks.chat.channels.slack.delivery import deliver, escape_mrkdwn
 from druks.db import db_session
+from druks.durable import engine
 from druks.durable.engine import step_session
 from druks.exceptions import ObjectNotFound
 from druks.locks import lock
@@ -227,7 +227,7 @@ class SlackInteractivity(SlackWebhook):
             # The round ended. The clicked message thus loses its buttons.
             self.log_ignored(event="block_actions", reason=type(error).__name__)
             notification = await Notification.get_for_token(db_session(), token)
-            await DBOS.start_workflow_async(
+            await engine.start_workflow(
                 replace_buttons,
                 notification.id,
                 channel=channel,
@@ -245,7 +245,7 @@ class SlackInteractivity(SlackWebhook):
             # The question can still be open. The message thus stays. Only the clicker reads
             # why.
             self.log_ignored(event="block_actions", reason=type(error).__name__)
-            await DBOS.start_workflow_async(
+            await engine.start_workflow(
                 explain_reason,
                 channel,
                 user=user,
@@ -253,7 +253,7 @@ class SlackInteractivity(SlackWebhook):
                 thread_ts=message.get("thread_ts", ""),
             )
             return JSONResponse({"accepted": False})
-        await DBOS.start_workflow_async(
+        await engine.start_workflow(
             replace_buttons,
             notification.id,
             channel=channel,
@@ -279,7 +279,7 @@ class SlackInteractivity(SlackWebhook):
         account. A person with no linked account gets a DM that says how to connect one.
         Nothing then runs."""
         if account_id:
-            await DBOS.start_workflow_async(
+            await engine.start_workflow(
                 run_action,
                 notification.id,
                 position,
@@ -299,13 +299,13 @@ class SlackInteractivity(SlackWebhook):
             reason = CONNECT_MESSAGE.format(url=f"{endpoint}/api/oauth/slack/connect?next={page}")
         self.log_ignored(event="block_actions", reason="NoLinkedAccount")
         # The person's DM keeps the link. Slack can lose a message that only one person sees.
-        await DBOS.start_workflow_async(
+        await engine.start_workflow(
             explain_reason, channel=user, user="", reason=reason, thread_ts=""
         )
         return JSONResponse({"accepted": False})
 
 
-@DBOS.workflow(name="slack.run_action")
+@engine.workflow(name="slack.run_action")
 async def run_action(
     notification_id: str,
     position: list[int],
@@ -332,7 +332,7 @@ async def run_action(
 
 # DBOS runs a lone step as a workflow of its own. The click handler thus starts these two
 # and does not wait for them.
-@DBOS.step(name="slack.replace_buttons", retries_allowed=True, max_attempts=5)
+@engine.step(name="slack.replace_buttons", retries_allowed=True, max_attempts=5)
 async def replace_buttons(
     notification_id: str,
     *,
@@ -373,7 +373,7 @@ async def replace_buttons(
             await edit(actions=actions, fields=fields, token=notification.correlation_token)
 
 
-@DBOS.step(name="slack.explain_reason", retries_allowed=True, max_attempts=5)
+@engine.step(name="slack.explain_reason", retries_allowed=True, max_attempts=5)
 async def explain_reason(channel: str, *, user: str, reason: str, thread_ts: str) -> None:
     """Show ``reason`` to the person who clicked, and to nobody else."""
     async with step_session() as session:

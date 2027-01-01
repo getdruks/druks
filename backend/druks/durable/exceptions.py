@@ -26,6 +26,17 @@ class WorkflowError(DruksError):
     pass
 
 
+class WorkerOnlyError(DruksError):
+    """A process that runs no workflow asked for what only the worker can do. A value that
+    DBOS pickled needs the classes that the worker holds, and the schedules of the
+    installation are the ones that the worker declares."""
+
+    def __init__(
+        self, action: str, *, instead: str = "Read a column of Druks that holds the fact."
+    ) -> None:
+        super().__init__(f"Only the worker {action}. This process is not the worker. {instead}")
+
+
 class AgentCallNotFound(DruksError):
     def __init__(self, agent_call_id: str) -> None:
         super().__init__(f"No agent call {agent_call_id}.")

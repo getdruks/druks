@@ -1377,7 +1377,7 @@ async def test_create_schedule_with_a_room_stores_the_room_and_makes_no_conversa
     )
     monkeypatch.setattr(SlackChannel, "list_channel_names", AsyncMock(return_value={"C1": "eng"}))
     monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
-    monkeypatch.setattr("dbos.DBOS.list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     conversation = await Conversation.create(
         druks_db, account_id=account.id, body="Check releases", agent_id=schedule_agent.id
     )
@@ -1415,7 +1415,7 @@ async def test_a_schedule_in_a_chat_keeps_its_chat(
     app, account, druks_db, monkeypatch, pat_token, schedule_agent
 ):
     monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
-    monkeypatch.setattr("dbos.DBOS.list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     conversation = await Conversation.create(
         druks_db, account_id=account.id, agent_id=schedule_agent.id
     )
@@ -1475,7 +1475,7 @@ async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
     monkeypatch.setattr(Workflow, "start", classmethod(_START_WORKFLOW))
     apply = AsyncMock()
     monkeypatch.setattr("druks.schedules.service.apply_schedule", apply)
-    monkeypatch.setattr("dbos.DBOS.list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     inputs = []
 
     async def enqueue(session, options, subject, input_):

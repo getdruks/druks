@@ -31,6 +31,7 @@ workflow_status = sa.Table(
 )
 
 # Read-only handle on the steps that a run recorded. DBOS owns and migrates the real table.
+# It pickles the error of a step, so Druks reads only whether there is one.
 operation_outputs = sa.Table(
     "operation_outputs",
     sa.MetaData(schema=DBOS_SYSTEM_SCHEMA),

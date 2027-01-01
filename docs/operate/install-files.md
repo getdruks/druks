@@ -16,7 +16,7 @@ To run a recurring task now, [schedule an agent](/use/schedules). To test a new 
 
 For a file you wrote outside the editor, [check it with Compose](/build/check) first.
 
-1. If you used the editor, the file is in place. Otherwise copy the `.yaml` or `.md` file to the host’s `manifests/` directory. The default is `~/druks-data/manifests/` (`/app/data/manifests/` in `web`).
+1. If you used the editor, the file is in place. Otherwise copy the `.yaml` or `.md` file to the host’s `manifests/` directory. The default is `~/druks-data/manifests/` (`/app/data/manifests/` in the containers).
 2. For an App file, review [table changes](/build/yaml/table-changes). From the Compose directory (normally `~/druks`), apply the schema changes.
 
 ```bash
@@ -26,7 +26,7 @@ docker compose run --rm web druks init-db
 3. If Druks refuses a change, correct the rows or restore the file. For all file types, restart Druks from the Compose directory.
 
 ```bash
-docker compose restart web
+docker compose restart web worker
 ```
 
 ## Check the result

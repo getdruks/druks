@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from conftest import IDENTITY_HEADER, header_client, install_service, seed_note_run
-from dbos import DBOS
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.chat import service
@@ -102,8 +101,8 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     )
     reminder.next_send_at = agent.utc_now() - timedelta(seconds=1)
     await druks_db.flush()
-    monkeypatch.setattr(DBOS, "delete_schedule_async", AsyncMock())
-    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.delete_schedule", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     bridge = Mock(request=AsyncMock())
     monkeypatch.setattr(service, "Bridge", Mock(return_value=bridge))
     host = Mock(aclose=AsyncMock())
@@ -230,7 +229,7 @@ async def test_delete_stops_a_room_schedule_without_a_chat(druks_db, agent_and_o
     run.schedule_id = schedule.id
     await druks_db.flush()
     stop = AsyncMock()
-    monkeypatch.setattr(DBOS, "delete_schedule_async", stop)
+    monkeypatch.setattr("druks.durable.engine.delete_schedule", stop)
 
     await agent.delete()
 
@@ -343,8 +342,8 @@ async def test_stop_keeps_the_schedule_and_refuses_change_or_resume(
         cron="0 9 * * *",
         tool_names=["chat_run_task"],
     )
-    monkeypatch.setattr(DBOS, "delete_schedule_async", AsyncMock())
-    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.delete_schedule", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     headers = {IDENTITY_HEADER: owner.username}
     with header_client(tmp_path) as client:
         url = f"/api/schedules/{schedule.id}"
@@ -432,7 +431,7 @@ async def test_deleted_chats_close_posted_questions_and_status_but_post_nothing_
     monkeypatch.setattr(SlackChannel, "remove_buttons", remove)
     monkeypatch.setattr(SlackChannel, "show_status", show)
     monkeypatch.setattr(SlackChannel, "post_buttons", post)
-    monkeypatch.setattr(DBOS, "get_result_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.get_result", AsyncMock())
     await agent.delete()
     await druks_db.commit()
     assert question.is_acknowledged

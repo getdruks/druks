@@ -7,7 +7,6 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastmcp.utilities.lifespan import combine_lifespans
-from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -42,7 +41,13 @@ from druks.database import (
     session_scope,
 )
 from druks.durable.constants import FILE_CHANGED_FAILURE
-from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
+from druks.durable.engine import (
+    cancel_workflow,
+    configure_engine,
+    init_dbos,
+    launch,
+    shutdown,
+)
 from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.models import Run
 from druks.events.routes import router as events_router
@@ -100,10 +105,46 @@ def configure_state(app: FastAPI, settings: Settings) -> None:
     configure_engine(app.state.engine)
 
 
+async def start_worker(app: FastAPI) -> None:
+    """Launch DBOS, so that this process runs the workflows and the schedules. Each write
+    that a start makes is here too, because there is one worker."""
+    # Before DBOS launches, because a recovered workflow reads a card, a provider key or an
+    # agent at once.
+    async with session_scope(app.state.engine) as session:
+        await Service.sync_configuration(session)
+        await connections.sync_configuration(session)
+    async with session_scope(app.state.engine) as session:
+        await Agent.load_files(session)
+    # DBOS.launch() recovers each live run at once, so a run of a file that changed
+    # is cancelled before it. The client cancels with no launch, and DBOS recovers
+    # and dequeues no cancelled run. The read ends before the launch, which can change the
+    # tables of DBOS.
+    async with session_scope(app.state.engine) as session:
+        changed = [run.id for run in await Run.list_changed(session)]
+    for run_id in changed:
+        await cancel_workflow(run_id)
+    init_dbos()
+    await launch()
+    # Run.cancel() needs the launched DBOS. Its DBOS cancel finds the run cancelled
+    # already, and the rest records the failure and tells the person.
+    async with session_scope(app.state.engine) as session:
+        for run_id in changed:
+            run = await session.get_one(Run, run_id)
+            await run.cancel(failure=FILE_CHANGED_FAILURE)
+    # Each app converges its own runtime state (e.g. schedules) here, after
+    # DBOS is live. Druks logs a failing hook and goes on. One app cannot stop the
+    # boot.
+    for registered_app in iter_apps():
+        try:
+            await registered_app.on_startup()
+        except Exception:
+            logging.getLogger(__name__).exception("app %r on_startup failed", registered_app.name)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    # Tests pre-populate the engine before lifespan fires. Production creates
-    # its engine here from the settings that assembled this API.
+    # Tests pre-populate the engine before lifespan fires, and drive DBOS through their own
+    # fixtures. Production creates its engine here from the settings that assembled this API.
     created_engine = None
     if not hasattr(app.state, "engine"):
         settings = get_settings()
@@ -119,49 +160,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # the check for drift that happens while Druks runs.
             async with session_scope(app.state.engine) as session:
                 await resolve_single_operator(session)
-        # This runs before DBOS launches, because a recovered workflow reads a card or a
-        # provider key at once.
-        async with session_scope(app.state.engine) as session:
-            await Service.sync_configuration(session)
-            await connections.sync_configuration(session)
-        # Before DBOS launches: a recovered run must not read a table that does not
-        # match its App file. web changes no table; only druks init-db does.
+        # A page and a run must not read a table that does not match its App file. No start
+        # changes a table; only druks init-db does.
         async with app.state.engine.connect() as connection:
             await connection.run_sync(check_file_tables)
-        async with session_scope(app.state.engine) as session:
-            await Agent.load_files(session)
-        # DBOS runs embedded here. This process serves HTTP and also executes
-        # durable workflows. Tests pre-populate app.state.engine and never reach
-        # here. They drive DBOS through their own fixtures.
-        # DBOS.launch() recovers each live run at once, so a run of a file that changed
-        # is cancelled before it. The client cancels with no launch, and DBOS recovers
-        # and dequeues no cancelled run. The first launch makes the tables of DBOS, so a
-        # new database has none, and no run. Each read ends before the launch, which
-        # can change those tables.
-        async with session_scope(app.state.engine) as session:
-            changed = []
-            if await session.scalar(text("SELECT to_regclass('dbos.workflow_status')")):
-                changed = [run.id for run in await Run.list_changed(session)]
-        for run_id in changed:
-            await get_dbos_client().cancel_workflow_async(run_id)
-        init_dbos()
-        await launch()
-        # Run.cancel() needs the launched DBOS. Its DBOS cancel finds the run cancelled
-        # already, and the rest records the failure and tells the person.
-        async with session_scope(app.state.engine) as session:
-            for run_id in changed:
-                run = await session.get_one(Run, run_id)
-                await run.cancel(failure=FILE_CHANGED_FAILURE)
-        # Each app converges its own runtime state (e.g. schedules) here, after
-        # DBOS is live. Druks logs a failing hook and goes on. One app cannot stop the
-        # boot.
-        for registered_app in iter_apps():
-            try:
-                await registered_app.on_startup()
-            except Exception:
-                logging.getLogger(__name__).exception(
-                    "app %r on_startup failed", registered_app.name
-                )
+        if settings.role == "worker":
+            await start_worker(app)
 
     try:
         yield

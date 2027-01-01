@@ -13,7 +13,6 @@ import jwt as pyjwt
 import pytest
 from blinker import default_namespace, signal
 from cryptography.hazmat.primitives.asymmetric import rsa
-from dbos import DBOS
 from druks import tracing, workflows
 from druks.accounts import jwt as assertion
 from druks.accounts.context import current_start_confirmed
@@ -303,10 +302,10 @@ def _no_durable_dispatch(request, monkeypatch):
     # undoes both in reverse order and puts the real attribute back.
     monkeypatch.setattr(Workflow, "start", classmethod(_noop))
     monkeypatch.setattr("druks.workflows.set_run_phase", _phase_noop)
-    monkeypatch.setattr("dbos.DBOS.cancel_workflow_async", _dbos_cancel)
-    monkeypatch.setattr("dbos.DBOS.list_workflow_steps_async", _no_steps)
-    monkeypatch.setattr("dbos.DBOS.start_workflow_async", _noop)
-    monkeypatch.setattr("dbos.DebouncerClient.debounce_async", _noop)
+    monkeypatch.setattr("druks.durable.engine.cancel_workflow", _dbos_cancel)
+    monkeypatch.setattr("druks.durable.engine.list_workflow_steps", _no_steps)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", _noop)
+    monkeypatch.setattr("druks.durable.engine.debounce_workflow", _noop)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -425,6 +424,8 @@ _OWN_DATABASE_MODULES = {
     "test_manifest_apps_durable",
     "test_app_migrations",
     "test_proof_app_migration",
+    "test_worker_process",
+    "test_dbos_client_durable",
 }
 
 
@@ -644,10 +645,11 @@ def direct_steps(monkeypatch):
     async def call_through(options, function, *args, **kwargs):
         steps.append(options)
         # DBOS numbers the steps of a run from one.
-        monkeypatch.setattr(DBOS, "step_id", len(steps))
+        step_id = len(steps)
+        monkeypatch.setattr("druks.durable.engine.get_step_id", lambda: step_id)
         return await function(*args, **kwargs)
 
-    monkeypatch.setattr(DBOS, "run_step_async", call_through)
+    monkeypatch.setattr("druks.durable.engine.run_step", call_through)
     monkeypatch.setattr("druks.workflows._notify_account", AsyncMock())
     return steps
 

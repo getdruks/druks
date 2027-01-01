@@ -2,15 +2,15 @@
 title: "Find a run in the logs"
 ---
 
-Open the run and copy its ID. In the Compose directory, search the web log for that ID.
+`worker` runs the workflows and the chat turns. `web` serves the dashboard and receives the webhooks. Open the run and copy its ID. In the Compose directory, search both logs for that ID.
 
 ```bash
 cd ~/druks
 read -r -p "Run ID: " run_id
-docker compose logs web | grep -F -- "$run_id"
+docker compose logs web worker | grep -F -- "$run_id"
 ```
 
-To follow the web and sandbox services as work runs, use `docker compose logs -f web drukbox`.
+To follow the services as work runs, use `docker compose logs -f web worker drukbox`.
 
 ## Choose a log format
 

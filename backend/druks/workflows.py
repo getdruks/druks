@@ -31,16 +31,8 @@ from zoneinfo import ZoneInfo
 
 import pydantic
 from croniter import croniter
-from dbos import (
-    DBOS,
-    EnqueueOptions,
-    SetEnqueueOptions,
-    SetWorkflowAttributes,
-    SetWorkflowID,
-    StepOptions,
-)
+from dbos import EnqueueOptions, StepOptions, WorkflowSerializationFormat
 from dbos import error as dbos_error
-from dbos._dbos import _get_or_create_dbos_registry
 from drukbox_sdk import Secret
 from opentelemetry import trace
 from pydantic import BaseModel, Field, JsonValue, create_model
@@ -84,6 +76,7 @@ from druks.chat.service import (
     start_workflow_conversation,
 )
 from druks.db import db_session
+from druks.durable import engine
 from druks.durable.activity import set_run_phase
 from druks.durable.constants import (
     CALLED_INPUT_KEY,
@@ -104,7 +97,6 @@ from druks.durable.engine import (
     autocommit_session,
     bound_session,
     enqueue_in_transaction,
-    get_dbos_client,
     register_schedule,
     register_task_schedule,
     step_session,
@@ -309,7 +301,8 @@ _UNATTENDED_INPUT_KEY = "__unattended__"
 # the agents of that run cannot find the box of the run that called it.
 _SHARED_SANDBOX_INPUT_KEY = "__shared_sandbox__"
 
-# The DBOS event that names what a run waits on: a topic, or the reset of its quota.
+# The DBOS event that names what a run waits on: a topic, or the reset of its quota. It is
+# portable JSON, because web reads it to know whether an answer has a taker.
 _WAITING_ON_EVENT = "waiting_on"
 
 # Lifecycle steps do real IO: the database, Redis and the event subscribers. A transient
@@ -576,7 +569,7 @@ class Gate(BaseModel):
             async with step_session():
                 await cls.on_wait(workflow)
 
-        await DBOS.run_step_async(StepOptions(name=f"{cls.name}._on_wait"), _on_wait)
+        await engine.run_step(StepOptions(name=f"{cls.name}._on_wait"), _on_wait)
         reply = await _park(
             workflow, gate=cls, input_request=input_request, ttl_seconds=ttl_seconds
         )
@@ -690,7 +683,7 @@ async def _park(
         if approver := input_request.get("approver"):
             # The ask keeps the username as the account spells it. Each answer then
             # compares it exactly.
-            input_request["approver"] = await DBOS.run_step_async(
+            input_request["approver"] = await engine.run_step(
                 StepOptions(name=f"{gate.name}.approver"), workflow._get_approver, approver
             )
     requested_at = datetime.now(UTC)
@@ -718,7 +711,7 @@ async def _park(
         else:
             # The step keeps its recorded name. A parked run then replays it.
             await _post_to_chat(workflow.workflow_id, name="chat.ask_admin", post=ask_for_answer)
-    payload = await DBOS.recv_async(gate.name, timeout_seconds=ttl_seconds)
+    payload = await engine.recv(gate.name, timeout_seconds=ttl_seconds)
     # ast-grep-ignore: rule-2 -- An empty reply is valid; None means the wait expired.
     if payload is None:
         raise GateTimeout(gate.name)
@@ -758,13 +751,13 @@ async def _notify_account(workflow_id: str, subject: dict | None) -> None:
                 session, run, subject=subject, account_id=account_id, deep_link=run.get_link()
             )
 
-    notification_id = await DBOS.run_step_async(
+    notification_id = await engine.run_step(
         StepOptions(name="notifications.gate_park", **_IO_RETRIES), _create
     )
     if notification_id:
         # The step memoized the row, one for each parked round. This enqueue at body level
         # is the deterministic child-start of DBOS. A replayed park then never sends twice.
-        await DBOS.enqueue_workflow_async(NOTIFICATIONS_QUEUE, send_notification, notification_id)
+        await engine.enqueue_workflow(NOTIFICATIONS_QUEUE, send_notification, notification_id)
 
 
 async def _notify_conversation(workflow_id: str, subject: dict | None) -> bool:
@@ -793,16 +786,16 @@ async def _notify_conversation(workflow_id: str, subject: dict | None) -> bool:
                         deep_link=run.get_link(),
                     )
 
-    notification_id = await DBOS.run_step_async(
+    notification_id = await engine.run_step(
         StepOptions(name="notifications.chat_park", **_IO_RETRIES), _create
     )
     if notification_id:
-        await DBOS.enqueue_workflow_async(NOTIFICATIONS_QUEUE, send_notification, notification_id)
+        await engine.enqueue_workflow(NOTIFICATIONS_QUEUE, send_notification, notification_id)
     return bool(notification_id)
 
 
 async def _notify_failure(workflow_id: str, subject: dict | None, failure: str) -> None:
-    notification_id = await DBOS.run_step_async(
+    notification_id = await engine.run_step(
         StepOptions(name="notifications.run_failed", **_IO_RETRIES),
         _create_failure_notification,
         workflow_id,
@@ -810,7 +803,7 @@ async def _notify_failure(workflow_id: str, subject: dict | None, failure: str) 
         failure,
     )
     if notification_id:
-        await DBOS.enqueue_workflow_async(NOTIFICATIONS_QUEUE, send_notification, notification_id)
+        await engine.enqueue_workflow(NOTIFICATIONS_QUEUE, send_notification, notification_id)
 
 
 async def _create_failure_notification(
@@ -847,7 +840,7 @@ async def _create_failure_notification(
 
 
 async def _notify_quota_wait(workflow_id: str, subject: dict | None, resumes_at: datetime) -> None:
-    notification_id = await DBOS.run_step_async(
+    notification_id = await engine.run_step(
         StepOptions(name="notifications.quota_wait", **_IO_RETRIES),
         _create_quota_wait_notification,
         workflow_id,
@@ -855,7 +848,7 @@ async def _notify_quota_wait(workflow_id: str, subject: dict | None, resumes_at:
         resumes_at,
     )
     if notification_id:
-        await DBOS.enqueue_workflow_async(NOTIFICATIONS_QUEUE, send_notification, notification_id)
+        await engine.enqueue_workflow(NOTIFICATIONS_QUEUE, send_notification, notification_id)
 
 
 async def _create_quota_wait_notification(
@@ -911,6 +904,12 @@ async def _replace_status(workflow_id: str, subject: dict | None, stack: Stack) 
         await queue_status_send(status)
 
 
+async def _set_waiting_on(topic: str) -> None:
+    await engine.set_event(
+        _WAITING_ON_EVENT, topic, serialization_type=WorkflowSerializationFormat.PORTABLE
+    )
+
+
 async def _post_to_chat(workflow_id: str, name: str, post: Callable) -> None:
     # A run with a chat answers through chat. When post() returns the conversation, the
     # conversation's agent takes its message from there.
@@ -920,10 +919,10 @@ async def _post_to_chat(workflow_id: str, name: str, post: Callable) -> None:
             if run.conversation_id:
                 return await post(session, run)
 
-    conversation_id = await DBOS.run_step_async(StepOptions(name=name, **_IO_RETRIES), _post)
+    conversation_id = await engine.run_step(StepOptions(name=name, **_IO_RETRIES), _post)
     if conversation_id:
         # The start is at body level. A replay then never starts it twice.
-        await DBOS.start_workflow_async(deliver, conversation_id)
+        await engine.start_workflow(deliver, conversation_id)
 
 
 def step(method: Callable | None = None, *, name: str | None = None, retries: int = 0) -> Callable:
@@ -969,7 +968,7 @@ class _Task:
 
         # DBOS only warns on a duplicate durable name. It keeps the last registration. An
         # enqueue then runs the other body, with no error.
-        if self.name in _get_or_create_dbos_registry().workflow_info_map:
+        if self.name in engine.list_workflow_names():
             raise WorkflowError(
                 f"task {self.name} shares its durable name with a registered workflow "
                 "or task. Two capabilities cannot share a durable identity. Rename one."
@@ -986,7 +985,7 @@ class _Task:
                     "with no arguments. Give each parameter a default."
                 )
 
-        @DBOS.workflow(name=self.name)
+        @engine.workflow(name=self.name)
         async def _entry(input_: dict) -> None:
             await self._run(input_)
 
@@ -994,14 +993,14 @@ class _Task:
 
         if every:
 
-            @DBOS.workflow(name=f"{self.name}.scheduled")
+            @engine.workflow(name=f"{self.name}.scheduled")
             async def _scheduled_entry(
                 _scheduled_at: datetime, _context: dict | None = None
             ) -> None:
                 await self._run({})
 
             self._scheduled_entry = _scheduled_entry
-            register_task_schedule(f"{self.name}.scheduled", cron=every, entry=_scheduled_entry)
+            register_task_schedule(f"{self.name}.scheduled", cron=every)
 
     async def enqueue(self, **input_) -> None:
         if _in_step.get():
@@ -1016,10 +1015,10 @@ class _Task:
             raise WorkflowError(
                 f"task {self.name} takes no input. Call enqueue() with no arguments."
             )
-        if DBOS.workflow_id:
+        if engine.get_workflow_id():
             # Inside a workflow, DBOS records the enqueue as a child of the workflow. A
             # replay then does not enqueue the task again.
-            await DBOS.enqueue_workflow_async(TASK_QUEUE, self._entry, arguments)
+            await engine.enqueue_workflow(TASK_QUEUE, self._entry, arguments)
         else:
             # Elsewhere the task enters the queue in the caller's transaction. A rollback
             # then enqueues nothing.
@@ -1040,7 +1039,7 @@ class _Task:
             async with step_session():
                 await self._function(**kwargs)
 
-        await DBOS.run_step_async(
+        await engine.run_step(
             StepOptions(
                 name=self.name,
                 retries_allowed=self._retries > 0,
@@ -1143,7 +1142,7 @@ async def _emit_run_event(
             if subject:
                 return {"kind": run.kind, "subject": subject, "payload": payload}
 
-    transition = await DBOS.run_step_async(
+    transition = await engine.run_step(
         StepOptions(name=f"run.{state.value}", **_IO_RETRIES), _transition
     )
     # Only the execution that records the step traces the wait. A replay adds no trace.
@@ -1163,7 +1162,7 @@ async def _emit_run_event(
             )
 
     if transition:
-        await DBOS.run_step_async(
+        await engine.run_step(
             StepOptions(name=f"run.{state.value}:propagate", **_IO_RETRIES), _propagate
         )
 
@@ -1231,7 +1230,7 @@ async def _broadcast_fatal(error: FatalError) -> None:
         async with step_session():
             await publish(error.broadcast_topic, **error.broadcast_facts)
 
-    await DBOS.run_step_async(StepOptions(name=error.broadcast_topic, **_IO_RETRIES), _fan_out)
+    await engine.run_step(StepOptions(name=error.broadcast_topic, **_IO_RETRIES), _fan_out)
 
 
 async def _record_failure(
@@ -1256,11 +1255,11 @@ async def _record_failure(
     await _notify_failure(workflow_id, subject=subject, failure=failure)
 
 
-@DBOS.workflow(name=STEP_CHANGED_WORKFLOW)
+@engine.workflow(name=STEP_CHANGED_WORKFLOW)
 async def record_step_change(run_id: str) -> None:
     """Record the failure of a run whose replay met a step that the code of its workflow
     no longer has at that place. ``Run.record_step_change`` queues it by name."""
-    step_change = await DBOS.run_step_async(
+    step_change = await engine.run_step(
         StepOptions(name="run.step_changed", **_IO_RETRIES), _read_step_change, run_id
     )
     await _record_failure(
@@ -1653,7 +1652,7 @@ class Workflow:
         message. The card names the workflow and what the run is about, with ``facts`` and
         ``outcome`` under it. ``agent_id`` is the agent of a workflow of a file. The call is
         a checkpoint, so a replay and a retry get the same conversation."""
-        self.conversation_id = await DBOS.run_step_async(
+        self.conversation_id = await engine.run_step(
             StepOptions(name="chat.start_workflow_conversation"),
             start_workflow_conversation,
             self.workflow_id,
@@ -1690,13 +1689,13 @@ class Workflow:
                     is_feed_only=is_feed_only,
                 )
 
-        await DBOS.run_step_async(StepOptions(name=topic, **_IO_RETRIES), record)
+        await engine.run_step(StepOptions(name=topic, **_IO_RETRIES), record)
 
         async def notify() -> None:
             async with step_session():
                 await publish(topic, subject=self._subject, kind=self.kind, **facts)
 
-        await DBOS.run_step_async(StepOptions(name=f"{topic}:propagate", **_IO_RETRIES), notify)
+        await engine.run_step(StepOptions(name=f"{topic}:propagate", **_IO_RETRIES), notify)
 
     async def report(self, blocks: list[Block]) -> None:
         """Show ``blocks`` as the status of the workflow, in place of the status before.
@@ -1706,7 +1705,7 @@ class Workflow:
         stack = Stack(blocks)
         # Druks sends a status as text too. A part with no text form then fails before the step.
         stack.to_markdown()
-        await DBOS.run_step_async(
+        await engine.run_step(
             StepOptions(name="report", **_IO_RETRIES),
             _replace_status,
             self.workflow_id,
@@ -1722,12 +1721,12 @@ class Workflow:
             async with step_session() as session:
                 return await AgentCall.get_cost_for_run(session, self.workflow_id)
 
-        return await DBOS.run_step_async(StepOptions(name="get_cost", **_IO_RETRIES), read)
+        return await engine.run_step(StepOptions(name="get_cost", **_IO_RETRIES), read)
 
     async def get_duration(self) -> timedelta:
         """How much time this run's steps and agent calls used so far. The read is a
         checkpoint. A replay reads what the run read the first time."""
-        return await DBOS.run_step_async(
+        return await engine.run_step(
             StepOptions(name="get_duration", **_IO_RETRIES),
             Run.get_duration,
             self.workflow_id,
@@ -1795,7 +1794,7 @@ class Workflow:
                 profile = await session.get(BrowserProfile, error.profile_id)
                 await profile.allow(self.kind)
 
-        await DBOS.run_step_async(StepOptions(name="browser.allow", **_IO_RETRIES), allow)
+        await engine.run_step(StepOptions(name="browser.allow", **_IO_RETRIES), allow)
 
     async def _wait_for_credit(
         self, error: HarnessCreditError, *, seconds: float, is_first: bool
@@ -1803,7 +1802,7 @@ class Workflow:
         """Sleep until the next call on the API key whose credit is used up. The chat of the
         run reads of the first wait on each key. A new key, account, model or billing wakes
         the run."""
-        await DBOS.run_step_async(
+        await engine.run_step(
             StepOptions(name="notifications.credit_wait", **_IO_RETRIES),
             self._notify_credit_wait,
             error,
@@ -1862,10 +1861,10 @@ class Workflow:
         delivers a failure instead, the wait raises ``WaitFailed``."""
         # The wait takes answers before its label shows. An answer sent after the label
         # shows then arrives.
-        await DBOS.set_event_async(_WAITING_ON_EVENT, topic)
+        await _set_waiting_on(topic)
         await set_run_phase(label)
-        facts = await DBOS.recv_async(topic, timeout_seconds=ttl_seconds)
-        await DBOS.set_event_async(_WAITING_ON_EVENT, value="")
+        facts = await engine.recv(topic, timeout_seconds=ttl_seconds)
+        await _set_waiting_on("")
         # ast-grep-ignore: rule-2 -- Empty facts are an answer; None means the wait expired.
         if facts is None:
             raise WaitTimeout(topic)
@@ -1878,15 +1877,15 @@ class Workflow:
         arrived. The run stays running, shows ``label``, and releases its warm sandbox."""
         # ``answer`` ignores what arrives before the run sets ``waiting_on``. The release
         # is slow.
-        await DBOS.set_event_async(_WAITING_ON_EVENT, until)
+        await _set_waiting_on(until)
         await self._reap_run()
         await set_run_phase(label)
         if until:
-            answer = await DBOS.recv_async(until, timeout_seconds=seconds)
-            await DBOS.set_event_async(_WAITING_ON_EVENT, value="")
+            answer = await engine.recv(until, timeout_seconds=seconds)
+            await _set_waiting_on("")
             # ast-grep-ignore: rule-2 -- An empty dict is an answer; None means no answer.
             return answer is not None
-        await DBOS.sleep_async(seconds)
+        await engine.sleep(seconds)
         return False
 
     async def get_prompt_context(self, **context) -> dict:
@@ -2409,11 +2408,8 @@ class Workflow:
                 kind=cls.kind,
             )
         message = {"failure": failure} if failure else facts
-        if (
-            run
-            and await DBOS.get_event_async(run.id, _WAITING_ON_EVENT, timeout_seconds=0) == topic
-        ):
-            await DBOS.send_async(run.id, message=message, topic=topic)
+        if run and await engine.get_event(run.id, _WAITING_ON_EVENT) == topic:
+            await engine.send(run.id, message, topic=topic)
 
     @classmethod
     async def _get_run_account(
@@ -2468,10 +2464,10 @@ class Workflow:
                     "the app."
                 )
         account = await Account.get_for_run(session, account_id)
-        if DBOS.workflow_id:
+        if engine.get_workflow_id():
             # A replay runs the caller's body again. The step keeps the first answer. A later
             # change to a team then cannot refuse a run that started.
-            can_use_workflow = await DBOS.run_step_async(
+            can_use_workflow = await engine.run_step(
                 StepOptions(name=f"{cls.kind}.can_use_app"), account.can_use_workflow, cls
             )
         else:
@@ -2611,14 +2607,14 @@ class Workflow:
                 # so it takes this start too.
                 # Two people that an event names with ``actor`` get a run each.
                 waiting_account = account if actor else None
-                if DBOS.workflow_id:
+                if engine.get_workflow_id():
 
                     async def read_waiting_id() -> str | None:
                         async with step_session() as read_session:
                             return await Run.get_waiting_id(read_session, key, waiting_account)
 
                     # A replay joins the run that the first execution joined.
-                    waiting_id = await DBOS.run_step_async(
+                    waiting_id = await engine.run_step(
                         StepOptions(name=f"{cls.kind}.join_waiting", **_IO_RETRIES),
                         read_waiting_id,
                     )
@@ -2668,8 +2664,8 @@ class Workflow:
                     # the slot atomically.
                     #
                     # The workflow holds it while it is enqueued or pending. A parked run
-                    # keeps it. DBOS frees it at the terminal outcome, also when DBOS stops
-                    # the recovery of a dead workflow. Runs with no subject have no limit.
+                    # keeps it. DBOS frees it at the terminal outcome. Runs with no subject
+                    # have no limit.
                     options["deduplication_id"] = key
                 # Druks stamps the routing metadata as DBOS custom attributes, so that
                 # workflow_status itself answers "runs for this subject". The subject id is
@@ -2694,28 +2690,19 @@ class Workflow:
             if cls._fingerprint:
                 # A retry is a DBOS fork, so it keeps the fingerprint of the file it started on.
                 options.setdefault("attributes", {})["fingerprint"] = cls._fingerprint
-            if DBOS.workflow_id:
+            if engine.get_workflow_id():
                 # In a workflow body, DBOS records the start as a child of the workflow. A
                 # replay then finds the run. It does not start the run again.
-                enqueue_options = nullcontext()
-                if "queue_partition_key" in options:
-                    enqueue_options = SetEnqueueOptions(
-                        queue_partition_key=options["queue_partition_key"]
-                    )
-                elif subject:
-                    enqueue_options = SetEnqueueOptions(
-                        deduplication_id=options["deduplication_id"],
-                        duplication_policy="return-existing",
-                    )
-                with (
-                    SetWorkflowID(workflow_id),
-                    SetWorkflowAttributes(options.get("attributes")),
-                    enqueue_options,
-                ):
-                    handle = await DBOS.enqueue_workflow_async(
-                        options["queue_name"], cls._entry, subject, arguments
-                    )
-                run_id = handle.workflow_id
+                run_id = await engine.enqueue_workflow(
+                    options["queue_name"],
+                    cls._entry,
+                    subject,
+                    arguments,
+                    workflow_id=workflow_id,
+                    attributes=options.get("attributes"),
+                    deduplication_id=options.get("deduplication_id"),
+                    partition_key=options.get("queue_partition_key"),
+                )
             else:
                 # Outside a workflow the run enters the queue in the caller's transaction.
                 # A rollback then starts nothing.
@@ -2742,7 +2729,7 @@ class Workflow:
                 if (
                     not started_by
                     and not is_following_event.get()
-                    and not DBOS.workflow_id
+                    and not engine.get_workflow_id()
                     and not current_schedule_id.get()
                     and (caller := await Account.get_current(session))
                 ):
@@ -2763,13 +2750,13 @@ class Workflow:
     @classmethod
     async def replace(cls, *, subject: Subject | StoredSubject, **input_) -> str:
         """Start a new run of this workflow in place of the subject's active run."""
-        if _in_step.get() or not DBOS.workflow_id:
+        if _in_step.get() or not engine.get_workflow_id():
             raise WorkflowError(
                 "replace() runs only in a workflow body, outside every @step. Call it there."
             )
         # DBOS has no start that replaces the active run. Its cancel joins no transaction.
         # The cancel is one recorded step. A replay then cannot cancel the new run.
-        await DBOS.run_step_async(
+        await engine.run_step(
             StepOptions(name=f"{cls.kind}.replace", **_IO_RETRIES),
             partial(cls.cancel, subject, failure=REPLACED_FAILURE),
         )
@@ -2820,7 +2807,7 @@ def _make_step(kind: str, name: str, method: Callable, retries: int) -> Callable
                         await StepResult.record(
                             session,
                             run_id=self._workflow_id,
-                            function_id=DBOS.step_id,
+                            function_id=engine.get_step_id(),
                             result=result,
                         )
                     return result
@@ -2836,7 +2823,7 @@ def _make_step(kind: str, name: str, method: Callable, retries: int) -> Callable
             options["should_retry"] = lambda error: not isinstance(error, FatalError)
         while True:
             try:
-                return await DBOS.run_step_async(options, _do)
+                return await engine.run_step(options, _do)
             except BrowserProfileNeededError as error:
                 # A step cannot wait for a person. The body waits, and then the step
                 # runs again from its start.
@@ -2880,7 +2867,7 @@ async def _run_instance(
     async with step_session() as session:
         account = await Account.get_for_run(session, input_.get(_ACCOUNT_INPUT_KEY))
     instance, run_kwargs = _bind_instance(cls, subject=subject, input_=input_, account=account)
-    instance._workflow_id = DBOS.workflow_id  # type: ignore[assignment]
+    instance._workflow_id = engine.get_workflow_id()  # type: ignore[assignment]
     if cls.manifest and cls.manifest.sandbox and not instance._shared_sandbox:
         async with step_session() as session:
             instance._shared_sandbox = await Run.get_first_id(session, instance._workflow_id)
@@ -2910,6 +2897,15 @@ async def _run_instance(
             input_=None if is_cron else input_,
             body=lambda: getattr(instance, cls._body_method)(**run_kwargs),
         )
+    except dbos_error.DBOSUnexpectedStepError as error:
+        # record_step_change records the failure later. A retry can come before it, and the
+        # kind says that it goes on from the changed step. Not a step: a step of this run can
+        # meet the same mismatch.
+        if error.inputs[0] == instance._workflow_id:
+            async with step_session() as session:
+                run = await session.get(Run, instance._workflow_id)
+                run.failure_kind = FailureKind.STEP_CHANGED.value
+        raise
     finally:
         current_account_id.reset(account_token)
         current_workflow.reset(token)
@@ -2944,7 +2940,7 @@ def _register_entry(cls: type[Workflow]) -> None:
     # the kind, says which class this is. Recovery then binds the class again by name. No
     # checkpoint ever holds a class object. The workflow's output is the run's result, for
     # a body that waits for the run. Each other reader takes it from ``Run.result``.
-    @DBOS.workflow(name=cls.kind)
+    @engine.workflow(name=cls.kind)
     async def _entry(subject: dict | None, input_: dict):
         # DBOS saves the arguments when a run starts. A run from before subjects named
         # their app replays with a subject that has none.
@@ -3176,7 +3172,7 @@ class Instruction:
         last_unpaid = None
         while True:
             try:
-                result = await DBOS.run_step_async(
+                result = await engine.run_step(
                     # A cancel of the run stops the call while its agent runs.
                     StepOptions(name=checkpoint, preemptible=True),
                     _invoke,
@@ -3188,7 +3184,7 @@ class Instruction:
             except HarnessKnownLimitError:
                 # No provider refused this call, so the call after the wait reads of no
                 # failure.
-                wait = await DBOS.run_step_async(
+                wait = await engine.run_step(
                     StepOptions(name=f"{checkpoint}.retry_wait"),
                     _quota_wait,
                     self,
@@ -3240,7 +3236,7 @@ class Instruction:
                     wait_seconds = delay * random.uniform(0.9, 1.1)
                 elif error.retry is Retry.QUOTA:
                     # A usage scrape of the subscription says when the limit is over.
-                    wait = await DBOS.run_step_async(
+                    wait = await engine.run_step(
                         StepOptions(name=f"{checkpoint}.retry_wait"),
                         _quota_wait,
                         self,
@@ -3264,7 +3260,7 @@ class Instruction:
                     await workflow._reap_run()
                 # The sleep is durable. Its end time checkpoints at this point. A restart then
                 # resumes with the rest of the wait. A replay skips the sleep entirely.
-                await DBOS.sleep_async(wait_seconds)
+                await engine.sleep(wait_seconds)
             else:
                 if last_unpaid and workflow.conversation_id:
                     await _post_to_chat(
@@ -3316,7 +3312,7 @@ class Instruction:
                 break
             # Every run that waits gets the wake. The step says how long this run still waits.
             # A replay then waits in the same way.
-            wait = await DBOS.run_step_async(
+            wait = await engine.run_step(
                 StepOptions(name=f"{checkpoint}.wait_remaining"),
                 _quota_wait,
                 self,
@@ -3352,16 +3348,8 @@ class Instruction:
             select(Run.id).where(Run.state == RunState.RUNNING.value)
         )
         for run_id in running_ids:
-            if (
-                await DBOS.get_event_async(run_id, _WAITING_ON_EVENT, timeout_seconds=0)
-                == _PROVIDER_TOPIC
-            ):
-                await session.run_sync(
-                    get_dbos_client().send_in_transaction,
-                    destination_id=run_id,
-                    message={},
-                    topic=_PROVIDER_TOPIC,
-                )
+            if await engine.get_event(run_id, _WAITING_ON_EVENT) == _PROVIDER_TOPIC:
+                await engine.send_in_transaction(session, run_id, {}, topic=_PROVIDER_TOPIC)
 
     async def _run(
         self,
