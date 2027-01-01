@@ -1744,10 +1744,12 @@ def discover(app: type[App]) -> list[ModuleType]:
     def declare_list(record: spec.Record) -> PageRoute:
         name = models.snake_name(record.name)
         title = f"Add {record.get_label().lower()}"
+        entries = actions.list_add_entries(record, manifest, records)
+        form_fields = {entry.name for entry in entries}
         previews = [
             {"service": field.type, "field": field.name, "inputs": field.preview}
             for field in record.fields
-            if field.preview
+            if field.preview and field.name in form_fields
         ]
 
         async def read_add() -> ui.Page:
@@ -1764,7 +1766,6 @@ def discover(app: type[App]) -> list[ModuleType]:
             f"/{name}", f"list:{name}", record.get_list_label(), make_list_page(record)
         )
         if record.name in manifest.subjects and not record.saves:
-            entries = actions.list_add_entries(record, manifest, records)
             # The drawing of each account needs the room of a page beside the form.
             if entries and not previews and all(entry.has_short_input for entry in entries):
                 add_dialogs[record.name] = entries

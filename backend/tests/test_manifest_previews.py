@@ -29,7 +29,7 @@ workflows:
   - name: prepare
     record: Post
     runs: {onRecordAdd: true}
-    inputs: [{name: body}]
+    inputs: [{name: pages}, {name: profile}, {name: body}]
     steps: [{name: prepare, run: "true"}]
 """
 
@@ -80,6 +80,17 @@ async def test_a_short_add_form_keeps_its_page_when_the_shell_draws_its_accounts
 
     # Without ``preview``, a form of an account and a text opens in a dialog on the list.
     assert listing["controls"][0]["page"] == "add:notice"
+
+
+async def test_an_add_form_without_the_account_opens_in_a_dialog(
+    manifests, granted_accounts, druks_db
+):
+    notices = NOTICES.replace("{name: page}, {name: message}", "{name: message}")
+    await load_records(manifests, druks_db, "plain_notices", notices)
+    async with asgi_client(mount_app_files()) as client:
+        listing = (await client.get("/api/plain_notices/pages/notice")).json()
+
+    assert listing["controls"][0]["operation"] == "add_notice"
 
 
 @pytest.mark.parametrize(

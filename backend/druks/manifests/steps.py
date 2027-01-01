@@ -648,17 +648,17 @@ def declare_steps(
                     drawn_accounts = []
                     drawn_values = {}
                     for field in previewed:
-                        held = shown[field.name]
-                        if not is_empty(held):
+                        picked = shown[field.name]
+                        if not is_empty(picked):
                             fields = {}
                             for part, names in field.preview.items():
-                                values = {
+                                candidates = {
                                     name: read_value(name, given, set(link_keys)) for name in names
                                 }
-                                filled = [name for name in names if not is_empty(values[name])]
+                                filled = [name for name in names if not is_empty(candidates[name])]
                                 if filled:
                                     fields[part] = filled[0]
-                                    drawn_values[filled[0]] = values[filled[0]]
+                                    drawn_values[filled[0]] = candidates[filled[0]]
                             account_names = accounts.get(field.type, {})
                             drawn_accounts += [
                                 {
@@ -667,7 +667,7 @@ def declare_steps(
                                     "account": account_names.get(account) or account,
                                     "fields": fields,
                                 }
-                                for account in (held if field.many else [held])
+                                for account in (picked if field.many else [picked])
                             ]
                     if drawn_accounts:
                         # The drawings show these values, so the context beside them holds
