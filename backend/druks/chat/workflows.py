@@ -34,32 +34,44 @@ logger = logging.getLogger(__name__)
 
 
 class RunTask(Workflow):
-    """Does a task that a person gave in a chat, in a fresh box, as the chat's agent. The
-    run reports the task and its answer to the chat, unless a schedule started it and the
-    agent has nothing to report. A task that the agent could not do fails the run with the
-    agent's reason."""
+    """Does a task that a person gave in a chat, in a fresh box, as the agent of the chat
+    or of the schedule. The run reports the task and its answer to the chat, unless a
+    schedule started it and the agent has nothing to report. A task that the agent could
+    not do fails the run with the agent's reason."""
+
+    _always_reports = False
 
     async def run(self, task: str, item: str | None = None) -> dict[str, str | bool | None]:
-        conversation = await db_session().get(Conversation, self.conversation_id)
-        if not conversation.is_active:
-            raise FatalError("The conversation was deleted.")
-        # The agent can change owner or turn private after the conversation began.
-        if conversation.agent and not conversation.agent.is_visible_to(conversation.account):
-            owner = await db_session().get(Account, conversation.agent.owner_id)
+        session = db_session()
+        run = await session.get(Run, self.workflow_id)
+        if self.conversation_id:
+            caller = await session.get(Conversation, self.conversation_id)
+            if not caller.is_active:
+                raise FatalError("The conversation was deleted.")
+        else:
+            await session.refresh(run, ["schedule"])
+            caller = run.schedule
+        # The agent can change owner or turn private after the person asked for the task.
+        if caller.agent and not caller.agent.is_visible_to(caller.account):
+            owner = await session.get(Account, caller.agent.owner_id)
             raise PermissionDenied(PRIVATE_AGENT_MESSAGE.format(owner=owner.username))
-        output = await Chat.run_task(agent_id=conversation.agent_id, task=task, item=item)
-        if output.is_done:
-            # A schedule starts the run outside any turn, so the chat holds no call that
-            # names this run. The task and the item in the result tell the agent which ask
-            # the answer is for.
-            return {
-                "task": task,
-                "item": item,
-                "answer": output.answer,
-                "summary": output.summary,
-                "has_report": output.has_report,
-            }
-        raise FatalError(output.answer)
+        output = await Chat.run_task(agent_id=caller.agent_id, task=task, item=item)
+        if not output.is_done:
+            raise FatalError(output.answer)
+        # A task for a room has its conversation only when it has something to tell there:
+        # a report, or the answer that a person who retried it waits for.
+        if self._has_room and (output.has_report or run.retry_from):
+            await self.open_conversation(outcome=output.summary)
+        # A schedule starts the run outside any turn, so the chat holds no call that names
+        # this run. The task and the item in the result tell the agent which ask the answer
+        # is for.
+        return {
+            "task": task,
+            "item": item,
+            "answer": output.answer,
+            "summary": output.summary,
+            "has_report": output.has_report,
+        }
 
     @classmethod
     async def list_tasks(cls, runs: Sequence[Run]) -> dict[str, dict[str, str | None]]:

@@ -22,7 +22,7 @@ After a revision, repeated steps show the latest attempt. In Chat, one status me
 
 A workflow you start in Chat reports there. When a workflow with a [saved agent](/build/yaml/agent) and outputs starts outside Chat, Druks opens a conversation for the account that runs it. Ask the agent about the result there.
 
-For a conversation Druks starts, look for a new thread at your [Slack notification destination](/use/notifications). Without Slack, open **Inbox → Updates**, or select **Open the chat** on a workflow question. You can also use **Older chats** on the agent page. A new conversation appears in Chat’s list only after you write in it.
+For a conversation Druks starts, look for a new thread at your [Slack notification destination](/use/notifications). When a [schedule for a Slack channel](/operate/slack#scheduled-reports) starts the workflow, the thread is in that channel. Without Slack, open **Inbox → Updates**, or select **Open the chat** on a workflow question. You can also use **Older chats** on the agent page. The chat of a run that a schedule started is linked from that run on the agent page. A new conversation appears in Chat’s list only after you write in it.
 
 A workflow called by a [`uses` step](/build/yaml/uses) returns its results to the calling workflow.
 

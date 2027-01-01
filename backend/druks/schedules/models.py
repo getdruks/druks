@@ -1,14 +1,18 @@
 from collections.abc import Collection, Sequence
 from datetime import datetime
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+import sqlalchemy
 from croniter import CroniterBadDateError, croniter
 from dbos import DBOS
 from sqlalchemy import CTE, ForeignKey, Index, and_, cast, func, literal, select, tuple_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from druks.accounts.context import current_account_id, current_key_scope
 from druks.accounts.models import Account
 from druks.api.exceptions import InvalidToolArguments
 from druks.chat.models import Conversation
@@ -18,28 +22,42 @@ from druks.durable.models import AgentCall, Run
 from druks.exceptions import ValidationError
 from druks.mcp.inbound import check_arguments
 from druks.models import Base
+from druks.registry import channel_registry
 
 from .constants import SCHEDULE_NAME_PREFIX, SKIPPED_CALLS_EVENT, SKIPPED_STATE
+
+if TYPE_CHECKING:
+    from druks.agents.models import Agent
 
 
 class Schedule(Base, Uuid7Pk, SoftDelete):
     """A tool call that a person asked an agent to make on a cron, once or once for each
-    item of ``for_each``. DBOS fires each due time, and Druks makes the calls as the person,
-    from the schedule's conversation."""
+    item of ``for_each``. DBOS fires each due time, and Druks makes the calls as the person."""
 
     __tablename__ = "schedules"
-    __table_args__ = (Index("schedules_account_idx", "account_id", "created_at"),)
+    __table_args__ = (
+        Index("schedules_account_idx", "account_id", "created_at"),
+        sqlalchemy.CheckConstraint(
+            "num_nonnulls(conversation_id, room_id) = 1 AND (room_id IS NULL) = (source IS NULL)",
+            name="schedules_destination_check",
+        ),
+    )
 
     # The account that asked for the schedule. Each call runs as this account. Only it
     # changes the schedule, and only it or an admin stops it.
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     account: Mapped[Account] = relationship(lazy="joined")
-    conversation_id: Mapped[str] = mapped_column(
+    # The agent that makes the calls. A schedule of the Bot has none.
+    agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    agent: Mapped["Agent | None"] = relationship(lazy="joined")
+    # Where the runs that its calls start report: the chat where the person asked, or a
+    # room on a channel. A schedule has exactly one of the two.
+    conversation_id: Mapped[str | None] = mapped_column(
         ForeignKey("chat_conversations.id", ondelete="CASCADE")
     )
-    # Where the runs that its calls start report: the chat where the person asked, or
-    # the internal conversation of a room.
-    conversation: Mapped[Conversation] = relationship(lazy="joined")
+    conversation: Mapped[Conversation | None] = relationship(lazy="joined")
+    source: Mapped[str | None]
+    room_id: Mapped[str | None]
     # The tool's name and arguments, as the agent calls it.
     tool: Mapped[str]
     arguments: Mapped[dict] = mapped_column(JSONB)
@@ -49,15 +67,49 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
     cron: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
 
+    @property
+    def channel_title(self) -> str | None:
+        """The name of the channel where its runs report. A web chat has none."""
+        if self.conversation:
+            return self.conversation.channel_title
+        return channel_registry.get(self.source).service.title
+
+    @hybrid_property
+    def scoped_to(self) -> str:
+        """The scope of the key that makes its calls: that of its agent, or of the Bot."""
+        return f"agent:{self.agent_id}" if self.agent_id else "chat"
+
+    @scoped_to.inplace.expression
+    @classmethod
+    def _scoped_to(cls) -> sqlalchemy.ColumnElement[str]:
+        return sqlalchemy.case(
+            (cls.agent_id.is_(None), "chat"), else_=func.concat("agent:", cls.agent_id)
+        )
+
+    @classmethod
+    def is_usable(cls) -> sqlalchemy.ColumnElement[bool]:
+        """Whether the schedule is active, its chat still is, and the request can act on
+        it. A request with the key of a box finds only its account's schedules in that box.
+        The delete of an agent deletes its schedules."""
+        is_usable = and_(
+            cls.is_active,
+            sqlalchemy.or_(
+                cls.conversation_id.is_(None), cls.conversation.has(Conversation.is_active)
+            ),
+        )
+        key_scope = current_key_scope.get()
+        if key_scope:
+            return and_(
+                is_usable,
+                sqlalchemy.or_(
+                    cls.account_id != current_account_id.get(), cls.scoped_to == key_scope
+                ),
+            )
+        return is_usable
+
     @classmethod
     async def get_or_none(cls, session: AsyncSession, schedule_id: str) -> "Schedule | None":
-        return await session.scalar(
-            select(cls).where(
-                cls.id == schedule_id,
-                cls.is_active,
-                cls.conversation.has(and_(Conversation.is_active, Conversation.in_current_scope())),
-            )
-        )
+        return await session.scalar(select(cls).where(cls.id == schedule_id, cls.is_usable()))
 
     @classmethod
     async def create(
@@ -65,22 +117,31 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
         session: AsyncSession,
         *,
         account: Account,
-        conversation_id: str,
+        agent_id: str | None,
         tool: str,
         arguments: dict,
         cron: str,
         tool_names: Collection[str],
+        conversation_id: str | None = None,
+        source: str | None = None,
+        room_id: str | None = None,
         for_each: Sequence[dict] = (),
     ) -> "Schedule":
         cls._check_tool(tool, tool_names)
         cls._check_cron(cron)
-        if not (await Conversation.get_locked(session, conversation_id)).is_active:
+        if (
+            conversation_id
+            and not (await Conversation.get_locked(session, conversation_id)).is_active
+        ):
             raise ValidationError(
                 "The conversation was deleted. Create a schedule in another chat."
             )
         schedule = cls(
             account=account,
+            agent_id=agent_id,
             conversation_id=conversation_id,
+            source=source,
+            room_id=room_id,
             tool=tool,
             arguments=arguments,
             for_each=list(for_each),
@@ -147,11 +208,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
     ) -> list["Schedule"]:
         statement = (
             select(cls)
-            .where(
-                cls.account_id == account_id,
-                cls.is_active,
-                cls.conversation.has(and_(Conversation.is_active, Conversation.in_current_scope())),
-            )
+            .where(cls.account_id == account_id, cls.is_usable())
             .order_by(cls.created_at.desc(), cls.id.desc())
         )
         if for_update:
@@ -163,10 +220,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
         cls, session: AsyncSession, schedule_id: str, account_id: str, *, for_update: bool = False
     ) -> "Schedule | None":
         statement = select(cls).where(
-            cls.id == schedule_id,
-            cls.account_id == account_id,
-            cls.is_active,
-            cls.conversation.has(and_(Conversation.is_active, Conversation.in_current_scope())),
+            cls.id == schedule_id, cls.account_id == account_id, cls.is_usable()
         )
         if for_update:
             statement = statement.with_for_update(of=cls)
@@ -174,16 +228,11 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
 
     @classmethod
     async def list_for_agent(cls, session: AsyncSession, agent_id: str) -> list["Schedule"]:
-        """The schedules that report in the agent's conversations, newest first."""
+        """The agent's schedules, newest first."""
         return list(
             await session.scalars(
                 select(cls)
-                .join(Conversation, Conversation.id == cls.conversation_id)
-                .where(
-                    Conversation.agent_id == agent_id,
-                    Conversation.is_active,
-                    cls.is_active,
-                )
+                .where(cls.agent_id == agent_id, cls.is_usable())
                 .order_by(cls.created_at.desc(), cls.id.desc())
             )
         )
@@ -208,6 +257,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
             Run.kind,
             Run.state.label("state"),
             func.coalesce(Run.failure, last_error).label("reason"),
+            Run.conversation_id,
         ).where(
             Run.schedule_id.in_(schedule_ids),
             Run.kind.in_(await account.list_workflow_names()),
@@ -241,6 +291,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
             literal(None),
             literal(SKIPPED_STATE),
             skipped.c.call["reason"].astext,
+            literal(None),
         )
         return runs.union_all(skips).cte()
 

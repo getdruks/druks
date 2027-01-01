@@ -34,7 +34,7 @@ const news: DashboardAgentSchedule = {
   arguments: { task: 'Find news about the companies I call today' }, cron: '30 8 * * 1-5',
   timezone: 'Europe/Madrid', nextRunAt: '2026-12-16T07:30:00Z', isEnabled: true, results: [null],
 }
-const finished: ScheduleResult = { runId: 'r1', createdAt: '2026-12-15T06:00:00Z', state: 'finished', text: null }
+const finished: ScheduleResult = { runId: 'r1', conversationId: 'c1', threadUrl: null, createdAt: '2026-12-15T06:00:00Z', state: 'finished', text: null }
 const failure: ScheduleResult = { ...finished, runId: 'r2', state: 'failed', text: 'The model is down.' }
 const call: DashboardReminder = {
   id: 'm1', conversationId: 'c2', agent: null, body: 'Call Fabrikam about the renewal', cron: '',

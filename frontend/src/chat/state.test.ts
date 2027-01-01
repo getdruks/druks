@@ -2,7 +2,7 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import { describe, expect, it } from 'vitest'
 
 import type { Field } from '../api/types'
-import { compareConversations, conversationReducer, formAnswer, formErrors, initialConversation, questionAnswer, replyRows, savedReplyRows, type Conversation, type ConversationAction, type Message } from './state'
+import { compareConversations, conversationReducer, conversationTitle, formAnswer, formErrors, initialConversation, questionAnswer, replyRows, savedReplyRows, type Conversation, type ConversationAction, type Message } from './state'
 
 const conversation: Conversation = {
   deletedAt: null,
@@ -18,6 +18,10 @@ function event(sequence: number, update: SessionUpdate, epoch = 'one'): Conversa
 }
 
 describe('Chat events', () => {
+  it('shows the saved title of a workflow chat in a Slack room', () => {
+    expect(conversationTitle({ ...conversation, kind: 'workflow', source: 'slack', title: '#eng', userName: 'Ana' })).toBe('#eng')
+  })
+
   it('orders conversations by their latest message with a stable id tie-breaker', () => {
     const later = { ...conversation, id: '01995a3c-0000-7000-8000-000000000002' }
     const latest = { ...conversation, id: '01995a3c-0000-7000-8000-000000000003', lastMessageAt: '2026-09-19T10:00:00Z' }

@@ -13,7 +13,7 @@ from githubkit.exception import RequestFailed
 from pydantic import AwareDatetime, StringConstraints
 from slack_sdk.errors import SlackApiError
 
-from druks.accounts.context import current_conversation_id
+from druks.accounts.context import current_conversation_id, current_schedule_id
 from druks.accounts.dependencies import (
     current_account,
     current_admin_account,
@@ -237,8 +237,6 @@ async def create_message(
         raise HTTPException(404, "Conversation not found.")
     if not body.strip():
         raise HTTPException(422, "Write a message.")
-    if conversation.kind == ConversationKind.SCHEDULE:
-        raise HTTPException(409, "A schedule reports in this chat. Write in another chat.")
     if conversation.kind == ConversationKind.PREVIEW:
         raise HTTPException(
             409, "Send this preview's message from the agent editor with its draft."
@@ -605,7 +603,7 @@ async def run_task(
     starts posts nothing when it has nothing to report. Use it to schedule a task
     that none of your other tools does. Use it also when the person asks for a task to run on its
     own. Do other work yourself."""
-    if not current_conversation_id.get():
+    if not current_conversation_id.get() and not current_schedule_id.get():
         raise HTTPException(422, "This call comes from no chat. Start a task from a chat.")
     return await RunTask.start(subject=None, task=task, item=item)
 

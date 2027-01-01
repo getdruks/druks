@@ -2375,10 +2375,15 @@ async def test_only_a_confirmation_runs_each_tool_once_before_the_agent_answers(
     _, person, *notes = prompt["content"]
     assert text in person["text"]
     if expected:
-        key = {"allowed_tools": Toolkit.ALL, "key_name": CHAT_KEY_NAME}
+        caller = {
+            "scoped_to": conversation.scoped_to,
+            "allowed_tools": Toolkit.ALL,
+            "key_name": CHAT_KEY_NAME,
+            "conversation_id": conversation.id,
+        }
         assert run_tool.await_args_list == [
-            call(druks_db, conversation, "chat_run_task", arguments, **key),
-            call(druks_db, conversation, "software_factory_review", review, **key),
+            call(druks_db, conversation.account_id, "chat_run_task", arguments, **caller),
+            call(druks_db, conversation.account_id, "software_factory_review", review, **caller),
         ]
         [note] = notes
         assert 'chat_run_task returned "run-id"' in note["text"]
@@ -3250,7 +3255,28 @@ async def test_conversation_recency_comes_from_messages_not_pins(druks_db):
     assert [conversation.id for conversation in conversations] == [later.id, earlier.id, empty.id]
 
 
-async def test_the_list_has_a_chat_that_druks_made_for_a_workflow_after_its_person_writes(
+async def test_the_first_message_of_the_person_sets_written_at_once(druks_db, monkeypatch):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    conversation = await Conversation.create(druks_db, account_id=owner.id)
+    first = await conversation.create_message(druks_db, "Review this")
+    assert conversation.written_at == first.created_at
+
+    monkeypatch.setattr(Base, "utc_now", lambda: first.created_at + timedelta(hours=1))
+    second = await conversation.create_message(druks_db, "Any news?")
+    await druks_db.refresh(conversation)
+    assert conversation.written_at == first.created_at < second.created_at
+
+
+async def test_an_internal_message_and_a_reply_leave_written_at_empty(druks_db):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    conversation = await Conversation.create(druks_db, account_id=owner.id)
+    await conversation.create_message(druks_db, "The run finished.", is_internal=True)
+    await conversation.create_message(druks_db, "Ready.", role=MessageRole.ASSISTANT)
+    await druks_db.refresh(conversation)
+    assert conversation.written_at is None
+
+
+async def test_the_list_of_chats_has_a_workflow_chat_only_after_its_person_writes(
     druks_db, conversation
 ):
     owner = conversation.account
@@ -3267,7 +3293,45 @@ async def test_the_list_has_a_chat_that_druks_made_for_a_workflow_after_its_pers
     await workflow_chat.create_message(druks_db, "Why?")
 
     listed = await Conversation.list_for_account(druks_db, owner)
-    assert {chat.id for chat in listed} == {conversation.id, workflow_chat.id}
+    assert listed == [workflow_chat, conversation]
+
+
+@pytest.mark.usefixtures("tmp_data_dir")
+async def test_the_session_file_of_a_run_chat_nobody_wrote_in_is_released_after_30_days(
+    druks_db, monkeypatch
+):
+    owner = await Account.get_or_create(druks_db, "owner@example.com")
+    now = Base.utc_now()
+    monkeypatch.setattr(Base, "utc_now", lambda: now - timedelta(days=31))
+    chats = [await Conversation.create(druks_db, account_id=owner.id) for _ in range(5)]
+    old_unwritten, written, recent, default_chat, deleted = chats
+    for chat in chats:
+        if chat is not default_chat:
+            chat.kind = ConversationKind.WORKFLOW
+        await chat.create_message(druks_db, "Report", role=MessageRole.ASSISTANT)
+        archive = await File.create(
+            name="session.tar.gz",
+            content_type="application/gzip",
+            content=b"session",
+            app="chat",
+            uploaded_by=None,
+        )
+        await chat.set_session_file(druks_db, archive)
+    await written.create_message(druks_db, "Thanks")
+    deleted.deleted_at = now
+    monkeypatch.setattr(Base, "utc_now", lambda: now - timedelta(days=30))
+    await recent.create_message(druks_db, "Another report", role=MessageRole.ASSISTANT)
+    monkeypatch.setattr(Base, "utc_now", lambda: now)
+    file_id = old_unwritten.session_file.id
+
+    assert await Conversation.release_idle_sessions(druks_db) == 1
+    assert old_unwritten.session_file is None
+    assert (await druks_db.get(FileRecord, file_id)).deleted_at == now
+    assert [message.body for message in await list_messages(druks_db, old_unwritten)] == ["Report"]
+    for chat in (written, recent, default_chat, deleted):
+        assert chat.session_file
+        assert not (await druks_db.get(FileRecord, chat.session_file.id)).deleted_at
+    assert await Conversation.release_idle_sessions(druks_db) == 0
 
 
 async def test_a_conversation_lists_the_runs_it_started_that_are_still_active(

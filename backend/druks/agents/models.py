@@ -941,18 +941,27 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         self.channels.clear()
         for conversation in conversations:
             await conversation.delete()
-        for schedule in await session.scalars(
-            select(Schedule)
-            .where(
-                Schedule.conversation_id.in_([conversation.id for conversation in conversations]),
-                Schedule.is_active,
+        schedules = list(
+            await session.scalars(
+                select(Schedule)
+                .where(Schedule.agent_id == self.id, Schedule.is_active)
+                .order_by(Schedule.created_at.desc(), Schedule.id.desc())
             )
-            .order_by(Schedule.created_at.desc(), Schedule.id.desc())
-        ):
+        )
+        for schedule in schedules:
             await schedule.delete()
         for conversation in conversations:
             if conversation.kind != ConversationKind.PREVIEW:
                 await conversation.cancel_runs(failure="The agent was deleted.")
+        # A run that a schedule for a room started has no conversation until it reports.
+        for run in await session.scalars(
+            select(Run).where(
+                Run.schedule_id.in_([schedule.id for schedule in schedules]),
+                Run.conversation_id.is_(None),
+                Run.state.in_(ACTIVE_STATES),
+            )
+        ):
+            await run.cancel(failure="The agent was deleted.", is_operator_stop=True)
         for draft in await session.scalars(
             select(Agent).where(Agent.published_id == self.id, Agent.is_active).order_by(Agent.id)
         ):

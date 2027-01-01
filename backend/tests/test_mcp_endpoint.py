@@ -14,6 +14,7 @@ import httpx
 import httpx2
 import pytest
 from conftest import (
+    confirmed_start,
     connect_provider,
     connect_service,
     finish_agent_run,
@@ -22,7 +23,12 @@ from conftest import (
     seed_note_run,
     set_endpoint,
 )
-from druks.accounts.context import current_conversation_id
+from druks.accounts.context import (
+    current_account_id,
+    current_conversation_id,
+    current_key_scope,
+    current_schedule_id,
+)
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
@@ -32,9 +38,12 @@ from druks.api.server import _agent_api_error_handler, mcp_app
 from druks.apps import App, loader
 from druks.browser.constants import BROWSER_TOOLS
 from druks.chat import service as chat
+from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
 from druks.chat.constants import CHAT_KEY_NAME, CONVERSATION_HEADER, REFUSED_MESSAGE
+from druks.chat.dependencies import current_conversation
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
+from druks.chat.exceptions import StartConfirmationRequired
 from druks.chat.models import Conversation, Message, Reminder
 from druks.chat.workflows import RunTask
 from druks.contrib.software_factory.app import SoftwareFactory
@@ -50,8 +59,10 @@ from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import InvalidAgentToolError
 from druks.mcp.inbound import check_arguments
 from druks.mcp.server import create_mcp_app
+from druks.notifications.models import Notification
 from druks.redis import get_client
 from druks.registry import get_workflow
+from druks.schedules.constants import SCHEDULE_KEY_NAME
 from druks.schedules.exceptions import ScheduleSkipped
 from druks.schedules.models import Schedule
 from druks.schedules.service import call_tool, report_skip
@@ -65,10 +76,10 @@ from druks.usage.models import UsageScrape
 from druks.workflows import _UNATTENDED_INPUT_KEY, Workflow, current_workflow
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastmcp.client import Client
 from fastmcp.client.transports import StreamableHttpTransport
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select
 from starlette.routing import Route
 
 _START_WORKFLOW = Workflow.start.__func__
@@ -1099,6 +1110,79 @@ async def test_a_start_outside_an_operators_agent_turn_needs_no_confirmation(
     assert await druks_db.get(Run, run_id)
 
 
+async def test_a_call_from_a_schedule_names_no_chat(account, druks_db, monkeypatch):
+    api = FastAPI(dependencies=[Depends(current_conversation)])
+
+    @api.get("/caller", operation_id="get_caller", tags=["agent"])
+    async def get_caller(request: Request) -> dict:
+        """Return the request headers and the caller of this tool."""
+        return {
+            "headers": list(request.headers),
+            "account_id": current_account_id.get(),
+            "scoped_to": current_key_scope.get(),
+            "schedule_id": current_schedule_id.get(),
+            "conversation_id": current_conversation_id.get(),
+        }
+
+    mcp = create_mcp_app(api)
+    monkeypatch.setattr("druks.api.server.app", api)
+    async with mcp.lifespan(api):
+        caller = await server.run_tool(
+            druks_db,
+            account.id,
+            "get_caller",
+            {},
+            scoped_to="agent:a1",
+            allowed_tools=Toolkit.ALL,
+            key_name=SCHEDULE_KEY_NAME,
+            schedule_id="s1",
+        )
+
+    assert CONVERSATION_HEADER.lower() not in caller["headers"]
+    assert (caller["account_id"], caller["scoped_to"]) == (account.id, "agent:a1")
+    assert (caller["schedule_id"], caller["conversation_id"]) == ("s1", None)
+
+
+async def test_a_start_from_a_schedule_with_no_chat_needs_no_confirmation(druks_db):
+    scope_token = current_key_scope.set("agent:a1")
+    schedule_token = current_schedule_id.set("s1")
+    try:
+        await chat.check_start_confirmation(druks_db, None, question="Start?")
+    finally:
+        current_schedule_id.reset(schedule_token)
+        current_key_scope.reset(scope_token)
+
+
+async def test_a_start_with_the_key_of_a_box_and_no_chat_and_no_schedule_is_refused(druks_db):
+    scope_token = current_key_scope.set("agent:a1")
+    try:
+        with pytest.raises(StartConfirmationRequired):
+            await chat.check_start_confirmation(druks_db, None, question="Start?")
+    finally:
+        current_key_scope.reset(scope_token)
+
+
+async def test_run_task_starts_from_a_schedule_with_no_chat(app, account, druks_db, monkeypatch):
+    monkeypatch.setattr(Workflow, "start", classmethod(_START_WORKFLOW))
+    _, token = await PersonalAccessToken.create(
+        druks_db, account_id=account.id, name=SCHEDULE_KEY_NAME, scoped_to="agent:a1"
+    )
+    schedule_token = current_schedule_id.set("s1")
+    try:
+        async with asgi_client(app) as client:
+            response = await client.post(
+                "/api/chat/tasks",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"task": "Check the release"},
+            )
+    finally:
+        current_schedule_id.reset(schedule_token)
+
+    assert response.status_code == 202
+    run = await druks_db.get(Run, response.json())
+    assert (run.account_id, run.schedule_id, run.conversation_id) == (account.id, "s1", None)
+
+
 async def test_a_chat_key_needs_a_chat_and_only_druks_starts_a_run(
     app, account, druks_db, monkeypatch
 ):
@@ -1133,11 +1217,13 @@ async def test_a_chat_key_needs_a_chat_and_only_druks_starts_a_run(
         )
         started = await server.run_tool(
             druks_db,
-            conversation,
+            conversation.account_id,
             "software_factory_review",
             values,
+            scoped_to=conversation.scoped_to,
             allowed_tools=Toolkit.ALL,
             key_name=CHAT_KEY_NAME,
+            conversation_id=conversation.id,
         )
         repeated = await client.post(path, headers=headers, json=values)
     assert repeated.status_code == 409
@@ -1250,6 +1336,139 @@ async def test_the_schedule_tools_check_each_call_before_saving(app, account, dr
     assert "100 items" in too_many["message"]
 
 
+@pytest.fixture
+async def schedule_agent(druks_db, account):
+    return await Agent.create(
+        druks_db,
+        owner=account,
+        name="Writer",
+        description="Writes.",
+        instructions="Write.",
+        skills=[],
+        services=[],
+        harness="claude",
+        model="anthropic/claude-opus-4-7",
+        is_private=True,
+    )
+
+
+@pytest.fixture
+async def room_schedule(druks_db, account, schedule_agent):
+    schedule = await Schedule.create(
+        druks_db,
+        account=account,
+        agent_id=schedule_agent.id,
+        source="slack",
+        room_id="C1",
+        tool="chat_run_task",
+        arguments={"task": "Check the release"},
+        cron="0 9 * * *",
+        tool_names=["chat_run_task"],
+    )
+    await druks_db.commit()
+    return schedule
+
+
+async def test_create_schedule_with_a_room_stores_the_room_and_makes_no_conversation(
+    app, account, druks_db, monkeypatch, pat_token, schedule_agent
+):
+    monkeypatch.setattr(
+        SlackChannel, "check_room", AsyncMock(return_value={"id": "C1", "name": "eng"})
+    )
+    monkeypatch.setattr(SlackChannel, "list_channel_names", AsyncMock(return_value={"C1": "eng"}))
+    monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
+    monkeypatch.setattr("dbos.DBOS.list_schedules_async", AsyncMock(return_value=[]))
+    conversation = await Conversation.create(
+        druks_db, account_id=account.id, body="Check releases", agent_id=schedule_agent.id
+    )
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+    count = select(func.count()).select_from(Conversation)
+    before = await druks_db.scalar(count)
+    daily = {"tool": "chat_run_task", "arguments": {"task": "Check releases"}, "cron": "0 9 * * *"}
+    headers = {CONVERSATION_HEADER: conversation.id}
+    async with live(app), _client(app, pat_token, headers=headers) as client:
+        await _call_error(client, "create_schedule", {**daily, "room": "#eng"})
+        reply = await finish_question(druks_db, conversation, message)
+        assert "Reports in: #eng" in reply.question["question"]
+        yes = await conversation.create_message(druks_db, "yes")
+        await chat.deliver_start(druks_db, conversation, yes)
+        [schedule] = await druks_db.scalars(select(Schedule))
+        assert (schedule.source, schedule.room_id, schedule.conversation_id) == (
+            "slack",
+            "C1",
+            None,
+        )
+        assert schedule.agent_id == conversation.agent_id
+        assert await druks_db.scalar(count) == before
+        assert await yes.mark_delivered(druks_db)
+        await druks_db.commit()
+        await _call_error(
+            client, "change_schedule", {**daily, "schedule_id": schedule.id, "for_each": []}
+        )
+        changed = await finish_question(druks_db, conversation, yes)
+        assert "Reports in: #eng" in changed.question["question"]
+
+
+async def test_a_schedule_in_a_chat_keeps_its_chat(
+    app, account, druks_db, monkeypatch, pat_token, schedule_agent
+):
+    monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
+    monkeypatch.setattr("dbos.DBOS.list_schedules_async", AsyncMock(return_value=[]))
+    conversation = await Conversation.create(
+        druks_db, account_id=account.id, agent_id=schedule_agent.id
+    )
+    headers = {"Authorization": f"Bearer {pat_token}", CONVERSATION_HEADER: conversation.id}
+    async with asgi_client(app) as client:
+        with confirmed_start():
+            response = await client.post(
+                "/api/schedules",
+                headers=headers,
+                json={"tool": "list_schedules", "arguments": {}, "cron": "0 9 * * *"},
+            )
+    schedule = await druks_db.get(Schedule, response.json()["id"])
+    assert (schedule.conversation_id, schedule.room_id) == (conversation.id, None)
+    assert schedule.agent_id == conversation.agent_id
+
+
+async def test_the_due_time_of_a_room_schedule_calls_its_tool_with_no_chat(
+    account, schedule_agent, room_schedule, monkeypatch
+):
+    run_tool = AsyncMock()
+    monkeypatch.setattr("druks.schedules.service.run_tool", run_tool)
+    account_token = current_account_id.set(account.id)
+    scope_token = current_key_scope.set(f"agent:{schedule_agent.id}")
+    try:
+        await call_tool(room_schedule.id)
+    finally:
+        current_key_scope.reset(scope_token)
+        current_account_id.reset(account_token)
+
+    run_tool.assert_awaited_once()
+    assert run_tool.await_args.args[1] == account.id
+    assert run_tool.await_args.kwargs["conversation_id"] is None
+    assert run_tool.await_args.kwargs["scoped_to"] == f"agent:{schedule_agent.id}"
+    assert run_tool.await_args.kwargs["allowed_tools"] == Toolkit.ALL
+    assert run_tool.await_args.kwargs["schedule_id"] == room_schedule.id
+
+
+async def test_a_skipped_call_of_a_room_schedule_tells_only_its_owner(
+    druks_db, account, room_schedule, monkeypatch
+):
+    set_endpoint("https://druks.example.com")
+    post = AsyncMock()
+    monkeypatch.setattr(SlackChannel, "send_reply", post)
+
+    assert not await report_skip(room_schedule.id, "Access denied.")
+
+    [notice] = await druks_db.scalars(select(Notification))
+    assert (notice.account_id, notice.conversation_id) == (account.id, None)
+    assert notice.body == REFUSED_MESSAGE.format(tool=room_schedule.tool, reason="Access denied.")
+    assert notice.deep_link == f"https://druks.example.com/agents/{room_schedule.agent_id}"
+    post.assert_not_awaited()
+
+
 async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
     app, account, druks_db, monkeypatch, pat_token
 ):
@@ -1320,6 +1539,7 @@ async def test_a_schedule_whose_tool_refuses_the_call_says_why(app, account, dru
     schedule = await Schedule.create(
         druks_db,
         account=account,
+        agent_id=conversation.agent_id,
         conversation_id=conversation.id,
         tool="cancel_run",
         arguments={"run": "no-such-run", "reason": "Not needed"},
@@ -1333,26 +1553,15 @@ async def test_a_schedule_whose_tool_refuses_the_call_says_why(app, account, dru
             await call_tool(schedule.id)
 
 
-async def test_a_schedule_acts_only_in_the_chats_of_its_box(app, account, druks_db):
-    agent = await Agent.create(
-        druks_db,
-        owner=account,
-        name="Writer",
-        description="Writes.",
-        instructions="Write.",
-        skills=[],
-        services=[],
-        harness="claude",
-        model="anthropic/claude-opus-4-7",
-        is_private=True,
-    )
+async def test_a_schedule_acts_only_in_the_chats_of_its_box(app, account, druks_db, schedule_agent):
     conversation = await Conversation.create(
-        druks_db, account_id=account.id, body="Nudge them", agent_id=agent.id
+        druks_db, account_id=account.id, body="Nudge them", agent_id=schedule_agent.id
     )
     bot_chat = await Conversation.create(druks_db, account_id=account.id, body="Hi")
     schedule = await Schedule.create(
         druks_db,
         account=account,
+        agent_id=conversation.agent_id,
         conversation_id=conversation.id,
         tool="chat_create_reminder",
         arguments={"body": "Planted", "delay_seconds": 60, "conversation_id": bot_chat.id},
@@ -1388,6 +1597,7 @@ async def test_a_schedule_whose_agent_no_longer_answers_its_owner_says_why(accou
     schedule = await Schedule.create(
         druks_db,
         account=account,
+        agent_id=conversation.agent_id,
         conversation_id=conversation.id,
         tool="chat_create_reminder",
         arguments={"body": "Stand up", "delay_seconds": 60},

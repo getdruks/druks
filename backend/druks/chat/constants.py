@@ -12,6 +12,7 @@ CHAT_BRIDGE_PORT = 43123
 BRIDGE_VERSION = hashlib.sha256(Path(__file__).with_name("bridge.mjs").read_bytes()).hexdigest()
 # The bridge statuses with a live session and no running turn.
 BRIDGE_SETTLED_STATUSES = ("idle", "replied", "cancelled")
+SESSION_FILE_DAYS = 30
 TRANSCRIPTION_TIMEOUT_SECONDS = 120.0
 # The address of a page that a message shows. A browser reads each of these characters as
 # it is. A part that starts with a dot, an encoded character, a query, or a backslash would

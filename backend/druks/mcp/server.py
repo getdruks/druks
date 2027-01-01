@@ -237,18 +237,20 @@ class StrictInputValidation(Middleware):
 
 async def run_tool(
     session: AsyncSession,
-    conversation: Conversation,
+    account_id: str,
     tool: str,
     arguments: dict,
     *,
+    scoped_to: str,
     allowed_tools: AllowedTools,
     key_name: str,
+    conversation_id: str | None = None,
     schedule_id: str | None = None,
     schedule_item: dict | None = None,
 ) -> object:
-    """Run a tool as the conversation's agent, for a person who confirmed the start or the
-    schedule, and return its answer. Raises ``ToolCallRefused`` when the tool refuses.
-    Commits ``session``.
+    """Run a tool as the agent of a chat or of a schedule, for a person who confirmed the
+    start or the schedule, and return its answer. Raises ``ToolCallRefused`` when the tool
+    refuses. Commits ``session``.
 
     The tool runs in this process, and its key passes the same checks as in a request from
     outside. The confirmation and the schedule are context variables, so no such request
@@ -259,23 +261,19 @@ async def run_tool(
     # The agent chose the tool and its arguments, so the tool acts only where the agent
     # acts: in the chats of its box.
     key = await get_druks_account_token(
-        session,
-        conversation.account_id,
-        allowed_tools,
-        name=key_name,
-        scoped_to=conversation.scoped_to,
+        session, account_id, allowed_tools, name=key_name, scoped_to=scoped_to
     )
     # The route reads the key and locks the conversation in its own transaction.
     await session.commit()
     authorization = key.secrets["value"]
     token = await PatTokenVerifier().verify_token(authorization.removeprefix(BEARER_PREFIX))
+    headers = {"Authorization": authorization}
+    if conversation_id:
+        headers[CONVERSATION_HEADER] = conversation_id
     # The tool runs in a context of its own, as for a request from outside.
     context = Context()
     context.run(auth_context_var.set, AuthenticatedUser(token))
-    context.run(
-        _call_headers.set,
-        {"Authorization": authorization, CONVERSATION_HEADER: conversation.id},
-    )
+    context.run(_call_headers.set, headers)
     context.run(current_start_confirmed.set, True)
     context.run(current_schedule_id.set, schedule_id)
     context.run(current_schedule_item.set, schedule_item)

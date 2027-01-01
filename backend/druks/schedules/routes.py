@@ -94,25 +94,28 @@ async def create_schedule(
     as repositories or customers, make one schedule with an item for each thing in for_each.
     When one of the person's schedules already does it for another thing, add an item to that
     schedule with change_schedule, and make no second schedule. Each call goes through the
-    same checks as when you call the tool. Its runs report to this chat. With room, they
-    report at the top of that room, where everyone in it reads them. The bot and the person
-    must both be members of the room. A chat_run_task run with nothing to report posts
-    nothing. Local time is the timezone that each turn opens
+    same checks as when you call the tool. Its runs report to this chat. With room, each
+    run is a thread in that room, under a card from Druks, and everyone in the room reads
+    it. The bot and the person must both be members of the room. A chat_run_task run with
+    nothing to report posts nothing. Local time is the timezone that each turn opens
     with. When the person gives the time in another timezone, convert it to local time
     for the cron. The answer's nextRunAt is local. Tell the person that time as it is,
     with the name of the local timezone. When Druks refuses the time, ask the person
     rather than guess."""
     if not conversation:
         raise HTTPException(422, "This call comes from no chat. Make a schedule from a chat.")
-    destination = conversation
+    destination = {"conversation_id": conversation.id}
+    room_name = None
     if room:
-        destination = await service.get_room_channel().create_room_conversation(
-            session, account_id=conversation.account_id, agent_id=conversation.agent_id, room=room
-        )
+        channel = service.get_room_channel()
+        found_room = await channel.check_room(session, account_id=account.id, room=room)
+        destination = {"source": channel.name, "room_id": found_room["id"]}
+        room_name = f"#{found_room['name']}"
     schedule = await Schedule.create(
         session,
         account=account,
-        conversation_id=destination.id,
+        agent_id=conversation.agent_id,
+        **destination,
         tool=tool,
         arguments=arguments,
         for_each=for_each,
@@ -123,7 +126,7 @@ async def create_schedule(
     await check_start_confirmation(
         session,
         conversation,
-        question=service.get_start_question(schedule, destination, title="Start this schedule?"),
+        question=service.get_start_question(schedule, title="Start this schedule?", room=room_name),
     )
     await service.apply_schedule(schedule)
     await session.commit()
@@ -169,13 +172,13 @@ async def list_schedule_runs(
     schedule = await Schedule.get_or_none(session, schedule_id)
     if (
         not schedule
-        or not schedule.conversation.agent_id
+        or not schedule.agent_id
         or not service.can_read_calls(schedule, account)
         or schedule.tool
         not in await service.list_usable_tools(account, request.app.state.tool_apps)
     ):
         raise HTTPException(404, "Schedule not found.")
-    await Agent.get_for_account(session, schedule.conversation.agent_id, account)
+    await Agent.get_for_account(session, schedule.agent_id, account)
     if index >= len(schedule.items):
         raise HTTPException(404, "The item is missing. Reload the page.")
     results = await schedule.list_item_results(
@@ -183,7 +186,7 @@ async def list_schedule_runs(
     )
     page = results[:PAGE_SIZE]
     return {
-        "runs": await service.add_result_texts(page),
+        "runs": await service.add_result_texts(session, account, page),
         "next_cursor": page[-1]["id"] if len(results) > PAGE_SIZE else None,
     }
 
@@ -238,11 +241,14 @@ async def change_schedule(
         tool_names=request.app.state.agent_tools.values(),
     )
     schedule.check_calls(request.app.state.tool_parameters[tool])
+    room_name = None
+    if schedule.room_id:
+        room_name = (await service.list_room_names([schedule]))[schedule.id]
     await check_start_confirmation(
         session,
         conversation,
         question=service.get_start_question(
-            schedule, schedule.conversation, title="Start the changed schedule?"
+            schedule, title="Start the changed schedule?", room=room_name
         ),
     )
     # DBOS keeps a paused schedule paused.

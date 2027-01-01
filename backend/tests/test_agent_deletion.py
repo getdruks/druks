@@ -61,6 +61,7 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
         await Schedule.create(
             druks_db,
             account=account,
+            agent_id=agent.id,
             conversation_id=conversation.id,
             tool="chat_run_task",
             arguments={"task": "Review"},
@@ -208,6 +209,34 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     run_tool.assert_not_awaited()
 
 
+async def test_delete_stops_a_room_schedule_without_a_chat(druks_db, agent_and_owner, monkeypatch):
+    agent, owner = agent_and_owner
+    schedule = await Schedule.create(
+        druks_db,
+        account=owner,
+        agent_id=agent.id,
+        source="slack",
+        room_id="C1",
+        tool="chat_run_task",
+        arguments={"task": "Review"},
+        cron="0 9 * * *",
+        tool_names=["chat_run_task"],
+    )
+    # A run that the schedule started has no conversation until it reports.
+    run = await seed_note_run(druks_db, account_id=owner.id)
+    run.schedule_id = schedule.id
+    await druks_db.flush()
+    stop = AsyncMock()
+    monkeypatch.setattr(DBOS, "delete_schedule_async", stop)
+
+    await agent.delete()
+
+    stop.assert_awaited_once_with(schedule.schedule_name)
+    assert schedule.deleted_at
+    await druks_db.refresh(run)
+    assert (run.conversation_id, run.state) == (None, "cancelled")
+
+
 async def test_delete_cancels_a_run_whose_app_is_no_longer_loaded(druks_db, agent_and_owner):
     agent, owner = agent_and_owner
     conversation = await Conversation.create(
@@ -304,6 +333,7 @@ async def test_stop_keeps_the_schedule_and_refuses_change_or_resume(
     schedule = await Schedule.create(
         druks_db,
         account=owner,
+        agent_id=agent.id,
         conversation_id=conversation.id,
         tool="chat_run_task",
         arguments={"task": "Review"},

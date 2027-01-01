@@ -115,6 +115,7 @@ async def test_a_chat_key_changes_no_reminder_or_schedule_of_another_box(
     schedule = await Schedule.create(
         druks_db,
         account=owner,
+        agent_id=shopper_chat.agent_id,
         conversation_id=shopper_chat.id,
         tool="list_schedules",
         arguments={},
@@ -156,17 +157,23 @@ async def test_a_chat_key_changes_no_reminder_or_schedule_of_another_box(
     assert schedule.cron == "0 9 * * *"
 
 
+@pytest.mark.parametrize("is_room", [False, True])
 async def test_a_chat_key_lists_only_the_chats_of_its_box(
-    druks_db, tmp_path, owner, writer, shopper_chat
+    druks_db, tmp_path, owner, writer, shopper_chat, is_room
 ):
     writer_chat = await start_turn(druks_db, owner, writer)
     Reminder.create(
         druks_db, shopper_chat, owner, body="Buy milk", send_at=None, delay_seconds=300, cron=""
     )
+    if is_room:
+        destination = {"source": "slack", "room_id": "C1"}
+    else:
+        destination = {"conversation_id": shopper_chat.id}
     await Schedule.create(
         druks_db,
         account=owner,
-        conversation_id=shopper_chat.id,
+        agent_id=shopper_chat.agent_id,
+        **destination,
         tool="list_schedules",
         arguments={},
         cron="0 9 * * *",

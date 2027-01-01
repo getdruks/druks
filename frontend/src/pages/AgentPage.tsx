@@ -45,6 +45,14 @@ function ResultText({ result }: { result: ScheduleResult | null }) {
   }
 }
 
+function ResultLinks({ result }: { result: ScheduleResult }) {
+  if (!result.conversationId && !result.threadUrl) return null
+  return <div className="agents-result-links">
+    {result.conversationId && <Link className="druks-action-link" href={`/chat/${result.conversationId}`}>Open chat</Link>}
+    {result.threadUrl && <a className="druks-action-link" href={result.threadUrl} target="_blank" rel="noreferrer">Open in Slack</a>}
+  </div>
+}
+
 function ScheduleRow({ schedule, index, result }: { schedule: AgentSchedule; index: number; result: ScheduleResult | null }) {
   const [isOpen, setIsOpen] = useState(false)
   const timezone = useTimezone()
@@ -65,6 +73,7 @@ function ScheduleRow({ schedule, index, result }: { schedule: AgentSchedule; ind
       <ResultText result={result} />
       {result && <><time dateTime={result.createdAt}>{dayLabel(result.createdAt, timezone, true)}</time>{mark}</>}
     </button>
+    {result && <ResultLinks result={result} />}
     {isOpen && <div className="agents-history">
       {history.isPending && <p role="status">Loading runs…</p>}
       {history.isSuccess && !history.data.pages.some((page) => page.runs.length) && <p>This call started no run.</p>}
@@ -73,7 +82,10 @@ function ScheduleRow({ schedule, index, result }: { schedule: AgentSchedule; ind
         const when = <time dateTime={run.createdAt}>{dayLabel(run.createdAt, timezone, true)}</time>
         return <li key={run.runId ?? run.createdAt}>
           {run.runId ? <Link href={`/runs/${run.runId}`}>{when}</Link> : when}
-          <ResultText result={run} />
+          <div>
+            <ResultText result={run} />
+            <ResultLinks result={run} />
+          </div>
         </li>
       })}</ul>
       <div>

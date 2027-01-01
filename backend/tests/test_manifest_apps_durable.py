@@ -34,7 +34,7 @@ from conftest import (
 )
 from dbos import DBOS
 from druks import ui
-from druks.accounts.context import current_account_id
+from druks.accounts.context import current_account_id, current_schedule_id
 from druks.accounts.dependencies import current_account
 from druks.accounts.enums import Role
 from druks.accounts.models import Account, PersonalAccessToken
@@ -80,6 +80,7 @@ from druks.mcp.gateway import routes as gate_routes
 from druks.models import Base
 from druks.notifications.buttons import decode_button
 from druks.notifications.clicks import take_choice
+from druks.notifications.constants import RUN_FINISHED_REASON
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
@@ -118,6 +119,7 @@ from druks.workspaces import Workspace
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from githubkit_schemas.latest.models import AppPermissions
+from slack_sdk.errors import SlackApiError
 from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
@@ -5975,6 +5977,102 @@ async def review_push(runtime, repo):
     await deliver("site.pushed", repo=repo, branch="review", to_default_branch=False, paths=[])
     [run] = await list_new_runs(runtime, "review-a-push", before)
     return run
+
+
+async def start_room_workflow(runtime, agent, kind, **inputs):
+    async with session_scope(runtime.engine) as session:
+        schedule = await Schedule.create(
+            session,
+            account=await session.get(Account, agent.owner_id),
+            agent_id=agent.id,
+            source="slack",
+            room_id="C41",
+            tool=kind,
+            tool_names=[kind],
+            arguments=inputs,
+            cron="0 9 * * *",
+        )
+    token = current_schedule_id.set(schedule.id)
+    try:
+        return await get_workflow(kind).start(inputs, subject=None, account_id=schedule.account_id)
+    finally:
+        current_schedule_id.reset(token)
+
+
+async def test_a_workflow_file_from_a_room_schedule_opens_with_its_card_in_the_room(
+    runtime, scout, turns, linked_slack, box, monkeypatch
+):
+    answering_scripts(box)
+    monkeypatch.setattr("druks.notifications.constants.STATUS_DELAY_SECONDS", 0.1)
+    monkeypatch.setattr(SlackClient, "chat_update", AsyncMock(return_value=Answer(ok=True)))
+
+    run_id = await start_room_workflow(runtime, scout, "review-a-reply", reply="Thanks")
+    parked, _ = await wait_for_the_ask(runtime.engine, run_id)
+    async with asyncio.timeout(15):
+        while len([post for post in linked_slack if post[0] == "C41"]) < 3:
+            await asyncio.sleep(0.05)
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert run.state == RunState.FINISHED
+    assert parked.conversation_id == run.conversation_id
+    card, *replies = [post for post in linked_slack if post[0] == "C41"]
+    assert not card[2] and run.get_link() in card[1]
+    assert "Review a reply" in card[1]
+    thread_ts = f"{linked_slack.index(card) + 1}.0"
+    assert [post[2] for post in replies] == [thread_ts] * 3
+    assert any("Steps" in post[1] for post in replies)
+    assert any("Thanks" in post[1] for post in replies)
+    assert replies[-1][1] == "The review is ready."
+    assert turns[0][0] == scout.id
+
+
+@pytest.mark.parametrize("notification_channel", [None, "C-notices"])
+async def test_a_room_that_refuses_the_card_leaves_a_web_chat_and_tells_the_owner(
+    runtime, reviewer, turns, linked_slack, monkeypatch, notification_channel
+):
+    post = SlackClient.chat_postMessage
+    refused = []
+
+    async def refuse_room(client, *, channel, **kwargs):
+        if channel == "C41":
+            refused.append(kwargs["text"])
+            raise SlackApiError("not_in_channel", {"ok": False, "error": "not_in_channel"})
+        return await post(client, channel=channel, **kwargs)
+
+    monkeypatch.setattr(SlackClient, "chat_postMessage", refuse_room)
+    async with session_scope(runtime.engine) as session:
+        account = await session.get(Account, reviewer.owner_id)
+        account.notification_channel_id = notification_channel
+
+    run_id = await start_room_workflow(runtime, reviewer, "review-a-push", repo="docs")
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert run.state == RunState.FINISHED
+    [card] = refused
+    assert run.get_link() in card
+    async with get_session(runtime.engine) as session:
+        conversation = await session.get(Conversation, run.conversation_id)
+        assert conversation.source == ConversationSource.WEB and not conversation.thread_id
+        assert conversation.agent_id == reviewer.id
+        [notice] = await session.scalars(
+            select(Notification).where(
+                Notification.run_id == run.id, Notification.account_id == reviewer.owner_id
+            )
+        )
+        assert notice.reason == RUN_FINISHED_REASON
+        async with asyncio.timeout(15):
+            while not notice.delivered_at:
+                await asyncio.sleep(0.05)
+                await session.refresh(notice)
+    assert turns[0][0] == reviewer.id
+    [destination] = [
+        (channel, thread) for channel, text, thread in linked_slack if conversation.id in text
+    ]
+    assert destination == (notification_channel or "U1", None)
+    assert not any(
+        run.get_link() in text or text == "The review is ready." for _, text, _ in linked_slack
+    )
 
 
 @pytest.mark.parametrize(("room", "channel"), [("C1", "C1"), (None, "D1")])

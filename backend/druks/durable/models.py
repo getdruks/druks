@@ -85,6 +85,7 @@ from druks.usage.models import UsageScrape
 
 if TYPE_CHECKING:
     from druks.sandbox.datastructures import AgentResult
+    from druks.schedules.models import Schedule
     from druks.workflows import Workflow
 
 
@@ -100,6 +101,12 @@ class Run(Base):
             "durable_runs_conversation_idx",
             "conversation_id",
             postgresql_where=sqlalchemy.text("conversation_id IS NOT NULL"),
+        ),
+        Index(
+            "durable_runs_schedule_idx",
+            "schedule_id",
+            sqlalchemy.text("created_at DESC"),
+            postgresql_where=sqlalchemy.text("schedule_id IS NOT NULL"),
         ),
     )
 
@@ -187,6 +194,11 @@ class Run(Base):
     )
     # Stopping a schedule must not erase the origin of its runs.
     schedule_id: Mapped[str | None] = mapped_column(default=None)
+    # The schedules package imports this one, so the relationship refers to Schedule by name.
+    # A reader loads it with ``session.refresh(run, ["schedule"])``.
+    schedule: Mapped["Schedule | None"] = relationship(
+        "Schedule", primaryjoin="foreign(Run.schedule_id) == Schedule.id", viewonly=True
+    )
     schedule_item: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     started_by: Mapped[str | None] = column_property(
         _run_status.select_for_run(id, _run_status.get_started_by(schedule_id))
@@ -981,8 +993,8 @@ class Run(Base):
     @classmethod
     def has_newer_start(cls) -> sqlalchemy.ColumnElement:
         """Whether a later run of the same work replaces the run. The work is the workflow
-        for one account and for one item of a schedule. A task in words is the work of its
-        chat, because each such task is a run of one workflow."""
+        for one account and for one item of a schedule. A task in words that no schedule
+        starts is the work of its chat, because each such task is a run of one workflow."""
         # The chat workflows import the durable package. This import cannot be at the top.
         from druks.chat.workflows import RunTask  # noqa: PLC0415
 
@@ -995,7 +1007,9 @@ class Run(Base):
                 newer.schedule_id.is_not_distinct_from(cls.schedule_id),
                 newer.schedule_item.is_not_distinct_from(cls.schedule_item),
                 sqlalchemy.or_(
-                    cls.kind != RunTask.kind, newer.conversation_id == cls.conversation_id
+                    cls.kind != RunTask.kind,
+                    cls.schedule_id.is_not(None),
+                    newer.conversation_id == cls.conversation_id,
                 ),
                 tuple_(newer.created_at, newer.id) > tuple_(cls.created_at, cls.id),
             )
@@ -1139,7 +1153,7 @@ class Run(Base):
         of its agent, or a task of a private agent or of a draft. Another workflow that a
         private agent starts can concern more people, such as an approver, so the agent
         hides none of its runs."""
-        # Agents, chat and services import the durable package.
+        # Agents, chat, schedules and services import the durable package.
         from druks.agents.enums import AgentKind  # noqa: PLC0415
         from druks.agents.models import Agent  # noqa: PLC0415
         from druks.chat.models import Conversation  # noqa: PLC0415
@@ -1149,6 +1163,7 @@ class Run(Base):
             ProposeLesson,
             RunTask,
         )
+        from druks.schedules.models import Schedule  # noqa: PLC0415
         from druks.services import Connection  # noqa: PLC0415
 
         personal_kinds = [
@@ -1161,15 +1176,19 @@ class Run(Base):
         # that person sees the poll of the sign-in.
         watcher_kinds = [workflow.kind for workflow in iter_workflows() if workflow.watcher]
 
-        is_from_private_agent = (
+        is_private = sqlalchemy.or_(Agent.is_private, Agent.kind == AgentKind.DRAFT)
+        # A task that a schedule for a room started has no conversation until it reports.
+        is_from_private_agent = sqlalchemy.or_(
             select(Conversation.id)
             .join(Agent, Agent.id == Conversation.agent_id)
-            .where(
-                Conversation.id == cls.conversation_id,
-                sqlalchemy.or_(Agent.is_private, Agent.kind == AgentKind.DRAFT),
-            )
+            .where(Conversation.id == cls.conversation_id, is_private)
             .correlate(cls)
-            .exists()
+            .exists(),
+            select(Schedule.id)
+            .join(Agent, Agent.id == Schedule.agent_id)
+            .where(Schedule.id == cls.schedule_id, is_private)
+            .correlate(cls)
+            .exists(),
         )
         return sqlalchemy.or_(
             cls.account_id == (account.id if account else None),
@@ -1452,7 +1471,7 @@ class Run(Base):
             await enqueue_in_transaction(session, options, workflow_id)
             await session.commit()
         # The fork reuses the steps that parked, and the step that made the conversation
-        # of the run. The fork can write its row first, so the row takes both facts from
+        # of the run. The fork can write its row first, so the row takes these facts from
         # here.
         async with get_session(_step_engine()) as session:
             await session.execute(
@@ -1463,6 +1482,8 @@ class Run(Base):
                         Run.input_requested_at, self.input_requested_at
                     ),
                     conversation_id=func.coalesce(Run.conversation_id, self.conversation_id),
+                    schedule_id=func.coalesce(Run.schedule_id, self.schedule_id),
+                    schedule_item=func.coalesce(Run.schedule_item, self.schedule_item),
                 )
             )
             await session.commit()

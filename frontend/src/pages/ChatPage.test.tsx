@@ -378,15 +378,13 @@ describe('Chat page', () => {
     expect(screen.getByRole('button', { name: 'Pin Alex' })).toBeTruthy()
   })
 
-  it('shows a schedule\'s conversation by what reports in it, with no message box', async () => {
-    const schedule: Conversation = { ...conversation, title: '#eng', kind: 'schedule' }
-    vi.mocked(chatApi.list).mockResolvedValue([schedule])
-    vi.mocked(chatApi.get).mockResolvedValue(schedule)
+  it('lets the person reply in a workflow chat in Slack', async () => {
+    const chat: Conversation = { ...conversation, source: 'slack', title: '#eng', kind: 'workflow' }
+    vi.mocked(chatApi.list).mockResolvedValue([chat])
+    vi.mocked(chatApi.get).mockResolvedValue(chat)
     mount()
     await connected()
-    expect(screen.getByRole('link', { name: /Schedule reports in #eng/ })).toBeTruthy()
-    expect(screen.getByText('A schedule reports here. You cannot write in this chat.')).toBeTruthy()
-    expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+    expect(screen.getByRole('textbox', { name: 'Message' })).toBeTruthy()
   })
 
   it('moves Today to Yesterday when the account calendar passes midnight', async () => {
@@ -445,7 +443,7 @@ describe('Chat page', () => {
     vi.mocked(chatApi.list).mockResolvedValue([
       { ...current, id: 'older', isPinned: true, createdAt: '2026-12-09T09:00:00Z' },
       { ...current, id: 'slack', source: 'slack', createdAt: '2026-12-11T09:00:00Z' },
-      { ...current, id: 'schedule', kind: 'schedule', createdAt: '2026-12-12T09:00:00Z' },
+      { ...current, id: 'workflow', kind: 'workflow', createdAt: '2026-12-12T09:00:00Z' },
       current,
     ])
     vi.mocked(chatApi.get).mockResolvedValue(current)

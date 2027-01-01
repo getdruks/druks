@@ -384,6 +384,7 @@ async def test_private_save_needs_no_channel_and_stops_other_accounts_schedules(
                 await Schedule.create(
                     druks_db,
                     account=account,
+                    agent_id=conversation.agent_id,
                     conversation_id=conversation.id,
                     tool="review_payments",
                     arguments={},

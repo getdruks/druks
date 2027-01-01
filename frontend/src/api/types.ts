@@ -204,7 +204,7 @@ export interface ScheduleDetails {
 }
 
 export interface DashboardAgentSchedule extends ScheduleDetails {
-  conversationId: string
+  conversationId: string | null
   agent: string | null
   arguments: ScheduleArguments
 }
@@ -1284,6 +1284,8 @@ export interface AgentListEntry extends Agent {
 
 export interface ScheduleResult {
   runId: string | null
+  conversationId: string | null
+  threadUrl: string | null
   createdAt: string
   state: RunState | 'skipped'
   text: string | null

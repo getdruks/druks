@@ -7,6 +7,7 @@ import pytest
 from dbos import DBOS
 from druks.accounts.models import Account
 from druks.api import dashboard
+from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Conversation, Reminder
 from druks.durable.dbos_state import workflow_events, workflow_status
 from druks.schedules.models import Schedule
@@ -281,6 +282,7 @@ async def test_the_schedules_hold_the_agent_schedules_and_the_reminders_of_the_c
             await Schedule.create(
                 druks_db,
                 account=owner,
+                agent_id=chat.agent_id,
                 conversation_id=chat.id,
                 tool="removed_app_scan",
                 arguments={"repo": "acme/api"},
@@ -311,6 +313,30 @@ async def test_the_schedules_hold_the_agent_schedules_and_the_reminders_of_the_c
     assert (reminder["body"], reminder["cron"]) == ("Call Fabrikam", "30 8 * * *")
 
 
+async def test_the_dashboard_names_the_room_of_a_schedule_without_a_chat(
+    client, druks_db, monkeypatch
+):
+    owner = await Account.get_or_create(druks_db, "op@example.com")
+    await Schedule.create(
+        druks_db,
+        account=owner,
+        agent_id=None,
+        source="slack",
+        room_id="C1",
+        tool="list_schedules",
+        arguments={},
+        cron="0 9 * * *",
+        tool_names=["list_schedules"],
+    )
+    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr(SlackChannel, "list_channel_names", AsyncMock(return_value={"C1": "eng"}))
+
+    [schedule] = client.get("/api/dashboard/schedules").json()["schedules"]
+
+    assert (schedule["agent"], schedule["conversationId"]) == (None, None)
+    assert (schedule["channel"], schedule["room"]) == ("Slack", "#eng")
+
+
 async def test_an_agent_schedule_gives_the_newest_result_of_each_item_not_its_due_time(
     client, druks_db, monkeypatch
 ):
@@ -320,6 +346,7 @@ async def test_an_agent_schedule_gives_the_newest_result_of_each_item_not_its_du
     schedule = await Schedule.create(
         druks_db,
         account=account,
+        agent_id=chat.agent_id,
         conversation_id=chat.id,
         tool="chat_run_task",
         tool_names=["chat_run_task"],
@@ -371,6 +398,7 @@ async def test_an_agent_schedule_gives_the_outcome_of_a_due_time_that_left_no_re
     schedule = await Schedule.create(
         druks_db,
         account=account,
+        agent_id=chat.agent_id,
         conversation_id=chat.id,
         tool="chat_run_task",
         tool_names=["chat_run_task"],

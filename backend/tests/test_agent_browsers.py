@@ -1585,7 +1585,7 @@ async def test_a_reply_in_a_channel_shows_the_card_to_the_web_chat(
     assert (await read_card(chat, account.username, reply))["buttons"] == ["Not now", "Allow"]
 
 
-@pytest.mark.parametrize("case", ["allowed", "stopped", "schedule", "file"])
+@pytest.mark.parametrize("case", ["allowed", "stopped", "file"])
 async def test_a_reply_shows_no_card_when_the_person_has_nothing_to_answer(
     druks_db, account, turn, chat, monkeypatch, case
 ):
@@ -1595,8 +1595,6 @@ async def test_a_reply_shows_no_card_when_the_person_has_nothing_to_answer(
         await allow(druks_db, turn, profile)
     elif case == "stopped":
         status = "cancelled"
-    elif case == "schedule":
-        turn.conversation.kind = ConversationKind.SCHEDULE
     else:
         url = "file://atlas.example/etc/passwd"
     await druks_db.commit()

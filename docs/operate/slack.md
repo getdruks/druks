@@ -10,9 +10,14 @@ Naming an agent overrides the channel assignment. An existing thread keeps its o
 
 ## Scheduled reports
 
-A [schedule](/use/schedules) can post to a channel. **Everyone in the channel can read the reports.** All your schedules with that agent in the same channel share a read-only Chat conversation, such as **Schedule reports in #eng**.
+A [schedule](/use/schedules) can post to a channel. **Everyone in the channel can read the reports.** Each run is one thread under a card from Druks.
 
-Each report starts a thread owned by the reporting agent, except when the report asks a question.
+- **A workflow** posts its card when the run starts. Its steps, questions, report and any failure are replies in the thread.
+- **An agent task** posts its card when it has a report or fails. A task with nothing to report posts nothing.
+
+A question in the thread mentions the person who made the schedule. Only that person can answer it. Tag `@Druks` in the thread to reach the agent of that run.
+
+The [agent page](/use/schedules#check-the-last-run) lists the runs of the schedule.
 
 ## Agent pictures
 
