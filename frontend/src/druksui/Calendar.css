@@ -1,13 +1,3 @@
-@media (min-width: 900px) {
-  .dui-page > .page-shell-body > .dui-switches:has(+ .dui-section > .dui-calendar:first-child) {
-    align-self: flex-end;
-    max-width: calc(100% - 220px);
-    min-height: 36px;
-    margin-bottom: -48px;
-    z-index: 1;
-  }
-}
-
 .dui-calendar { min-width: 0; }
 .dui-month { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
 .dui-month h2 { margin: 0; font-size: 16px; font-weight: 600; }
@@ -15,7 +5,7 @@
 .dui-weeks {
   overflow-x: auto;
   border: 1px solid var(--druks-color-border-default);
-  border-radius: var(--dui-radius-large);
+  border-radius: var(--druks-radius-large);
   background: var(--druks-color-surface);
   color: var(--druks-color-text-tertiary);
   font-size: 12.5px;
@@ -54,7 +44,7 @@
   margin-top: 6px;
   padding: 6px 8px;
   border: 1px solid var(--druks-color-border-default);
-  border-radius: var(--dui-radius-surface);
+  border-radius: var(--druks-radius-surface);
   background: var(--druks-color-surface);
   color: var(--druks-color-text-primary);
   font-size: 13px;

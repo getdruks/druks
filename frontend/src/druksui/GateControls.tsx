@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight, RotateCw } from 'lucide-react'
 import { useContext, useState } from 'react'
 import { Link, useLocation } from 'wouter'
 
@@ -66,7 +66,8 @@ export function RetryWorkflow({ run, label, primary }: { run: string; label: str
     },
   })
   return (
-    <Button variant={primary ? 'primary' : 'secondary'} size="compact" disabled={retry.isPending} onClick={() => retry.mutate()}>
+    <Button variant={primary ? 'primary' : 'secondary'} size={primary ? 'standard' : 'compact'} disabled={retry.isPending} onClick={() => retry.mutate()}>
+      <RotateCw aria-hidden="true" />
       {label}
     </Button>
   )
@@ -88,9 +89,9 @@ export function StopReason({ status }: {
 
 export function WorkflowFailure({ status }: { status: SubjectStatus }) {
   const { absTime } = useFormatters()
-  const { label, finishedAt } = status
+  const { label, state, finishedAt } = status
   return (
-    <section className="dui-workflow-failure">
+    <section className="dui-workflow-failure" data-stopped={state === 'cancelled' || state === 'orphaned' || undefined}>
       <header>
         <h2>{label} failed</h2>
         {finishedAt && (

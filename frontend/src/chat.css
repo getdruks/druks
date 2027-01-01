@@ -94,7 +94,7 @@
 .chat-plan-status { margin-left: 12px; font-size: 12px; color: var(--druks-color-text-secondary); }
 .chat-plan li[data-state="completed"] .chat-plan-status { color: var(--druks-color-status-success); }
 /* An app page gives the dashboard's fields their control height. The chat is not an app page. */
-.chat-question { --dui-control-height: 36px; display: flex; flex-direction: column; gap: 12px; max-width: 75ch; min-width: 0; padding: 14px 16px; border: 1px solid var(--druks-color-border-default); border-radius: 6px; background: var(--druks-color-surface); overflow-wrap: anywhere; }
+.chat-question { display: flex; flex-direction: column; gap: 12px; max-width: 75ch; min-width: 0; padding: 14px 16px; border: 1px solid var(--druks-color-border-default); border-radius: 6px; background: var(--druks-color-surface); overflow-wrap: anywhere; }
 .chat-question-choices { display: grid; gap: var(--druks-spacing-content-gap); margin: 0; padding: 0; list-style: none; }
 .chat-question-choices > li { display: grid; min-width: 0; }
 .chat-question-choice, .chat-question-other { border-color: var(--druks-color-border-default); }
@@ -175,7 +175,7 @@
   .chat-composer textarea { min-height: 44px; font-size: 16px; }
   .chat-composer-actions { gap: 4px; }
   .chat-tool-status { font-size: 12px; }
-  .chat-question { --dui-control-height: 44px; padding: 12px; }
+  .chat-question { padding: 12px; }
   .chat-question .dui-input { font-size: 16px; }
   .chat-pin-error { flex-wrap: wrap; }
 }

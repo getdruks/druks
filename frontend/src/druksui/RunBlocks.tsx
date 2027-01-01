@@ -1,3 +1,4 @@
+import { File } from 'lucide-react'
 import { useState } from 'react'
 
 import type { ActivityLine, FileSummary, ProgressStep, StatusValue, TimelineItem } from '../api/types'
@@ -6,8 +7,11 @@ import { useFormatters } from '../lib/preferences'
 import { LinkControl } from './LinkControl'
 import './SubjectActivity.css'
 
-export function Status({ status }: { status: StatusValue }) {
-  const className = `dui-status dui-status-${status.tone}`
+export function Status({ status }: {
+  status: { label: string; tone: StatusValue['tone'] | 'stopped'; link?: StatusValue['link'] }
+}) {
+  const wrap = status.label.length > 24 ? ' dui-status-wrap' : ''
+  const className = `dui-status dui-status-${status.tone}${wrap}`
   if (status.link) {
     return <LinkControl link={status.link} label={status.label} className={className} />
   }
@@ -44,7 +48,7 @@ export function Timeline({ title, items }: { title: string; items: TimelineItem[
   if (!items.length) return null
   return (
     <div className="dui-timeline">
-      {title && <h3 className="dui-block-title">{title}</h3>}
+      {title && <h2 className="dui-block-title">{title}</h2>}
       <ol className="dui-timeline-items">
         {items.map((item, index) => (
           <li key={index} className="dui-timeline-item">
@@ -164,16 +168,19 @@ export function Files({ title, files }: { title: string; files: FileSummary[] })
   if (!files.length) return null
   return (
     <div className="dui-files">
-      {title && <h3 className="dui-block-title">{title}</h3>}
+      {title && <h2 className="dui-block-title">{title}</h2>}
       <ul className="dui-file-list">
         {files.map((file) => (
           <li key={file.id} className="dui-file">
-            {file.contentType.startsWith('image/') && (
-              <img className="dui-file-preview" src={file.url} alt={file.name} loading="lazy" />
-            )}
-            <FileLink file={file} />
-            <span className="mono dim">{file.contentType}</span>
-            <span className="mono dim">{fileSize(file.size)}</span>
+            <span className="dui-file-kind">
+              {file.contentType.startsWith('image/')
+                ? <img src={file.url} alt={file.name} loading="lazy" />
+                : <File size={16} aria-hidden="true" />}
+            </span>
+            <span>
+              <FileLink file={file} />
+              <small><span>{file.contentType}</span> <span>{fileSize(file.size)}</span></small>
+            </span>
           </li>
         ))}
       </ul>

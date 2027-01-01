@@ -703,7 +703,7 @@ describe('one in-place form for reading and editing', () => {
 
     await screen.findByLabelText('Author')
     const shared = container.querySelector('.dui-form-shared')!
-    expect(Array.from(shared.querySelectorAll('.dui-field-label'), (label) => label.textContent))
+    expect(Array.from(shared.querySelectorAll('.dui-fact dt, .dui-field-label'), (label) => label.textContent))
       .toEqual(['Source', 'Author'])
     expect(within(shared as HTMLElement).getByText('Inbox')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))

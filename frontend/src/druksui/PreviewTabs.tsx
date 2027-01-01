@@ -16,7 +16,7 @@ export function PreviewTabs({ previews, current, onOpen, className, children }: 
   const keys = listKeys(previews)
   return (
     <>
-      <div className="druks-tabs" role="tablist" aria-label="Accounts">
+      <div className="druks-tabs dui-tabs" role="tablist" aria-label="Accounts">
         {previews.map((preview, index) => (
           <button
             key={keys[index]}

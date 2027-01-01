@@ -1,10 +1,15 @@
 import {
+  Archive, Banknote, Briefcase, ChartColumn, ClipboardList, File, Image as Picture,
+  Mail, Megaphone, Newspaper, Phone, Sprout, Truck, Users, Video as VideoIcon, type LucideIcon,
+} from 'lucide-react'
+import {
   createContext, useContext, useEffect, useId, useRef,
   useSyncExternalStore, type DragEvent as ReactDragEvent, type ReactNode,
 } from 'react'
 import { Link as RouteLink } from 'wouter'
 
 import type { Action, Block, CardBlock } from '../api/types'
+import { AppGlyph } from '../components/AppGlyph'
 import { Markdown } from '../components/Markdown'
 import { workState } from '../lib/states'
 import { Calendar } from './Calendar'
@@ -213,18 +218,16 @@ function BlockContent({ block }: { block: Block }) {
     case 'callout':
       return (
         <div className={`dui-callout dui-callout-${block.tone}`} role="note">
-          {block.title && <div className="dui-callout-title">{block.title}</div>}
+          {block.title && <h2 className="dui-callout-title">{block.title}</h2>}
           <div className="dui-callout-text">{block.text}</div>
           <Controls controls={block.controls} />
         </div>
       )
     case 'empty_state':
       return (
-        <div className="dui-empty">
-          <div className="dui-empty-title">{block.title}</div>
-          {block.description && <div className="dui-empty-desc dim">{block.description}</div>}
+        <EmptyPanel title={block.title} description={block.description}>
           <Controls controls={block.controls} />
-        </div>
+        </EmptyPanel>
       )
     case 'card':
       // A card that is a link opens the whole text, so only a plain card folds.
@@ -274,13 +277,41 @@ function BlockContent({ block }: { block: Block }) {
   }
 }
 
+// A manifest may name a mark for the empty page that the dock does not carry.
+const EMPTY_MARKS: Record<string, LucideIcon> = {
+  archive: Archive, banknote: Banknote, briefcase: Briefcase, 'chart-column': ChartColumn,
+  'clipboard-list': ClipboardList, file: File, image: Picture, mail: Mail, megaphone: Megaphone,
+  newspaper: Newspaper, phone: Phone, sprout: Sprout, truck: Truck, users: Users, video: VideoIcon,
+}
+
+export function EmptyPanel({ title, description, mark, failed, children }: {
+  title: string
+  description?: string
+  mark?: ReactNode
+  failed?: boolean
+  children?: ReactNode
+}) {
+  const { icon = 'box' } = useContext(PagesContext)
+  const Icon = EMPTY_MARKS[icon]
+  return (
+    <div className="dui-empty">
+      <span className="dui-empty-mark" aria-hidden="true" data-failed={failed || undefined}>
+        {mark ?? (Icon ? <Icon size={28} /> : <AppGlyph name={icon} size={28} />)}
+      </span>
+      <h2 className="dui-empty-title">{title}</h2>
+      {description && <p className="dui-empty-desc">{description}</p>}
+      {children}
+    </div>
+  )
+}
+
 function CardPanel({ block, children }: { block: CardBlock; children?: ReactNode }) {
   const { app, pages, path } = useContext(PagesContext)
   const wrapHref = block.link && !block.controls.length ? hrefForLink(block.link, app, pages) : ''
   const title = block.title && (
-    <div className="dui-card-title">
+    <h2 className="dui-card-title">
       {block.link && !wrapHref ? <LinkControl link={block.link} label={block.title} /> : block.title}
-    </div>
+    </h2>
   )
   const inner = (
     <>
@@ -339,7 +370,7 @@ function CardsStatic({
   if (!inside) return null
   return (
     <div className="dui-cards-block">
-      {block.title && <h3 className="dui-block-title">{block.title}</h3>}
+      {block.title && <h2 className="dui-block-title">{block.title}</h2>}
       {inside}
     </div>
   )
@@ -468,7 +499,7 @@ function CardsDrop({
         }}
       >
         <div className="dui-cards-block">
-          {block.title && <h3 className="dui-block-title">{block.title}</h3>}
+          {block.title && <h2 className="dui-block-title">{block.title}</h2>}
           {inside}
         </div>
       </div>

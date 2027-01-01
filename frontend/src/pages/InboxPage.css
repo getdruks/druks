@@ -2,7 +2,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   border: 1px solid var(--druks-color-border-default);
-  border-radius: var(--dui-radius-large);
+  border-radius: var(--druks-radius-large);
   background: var(--druks-color-surface);
   overflow: hidden;
 }

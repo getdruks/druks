@@ -368,7 +368,7 @@ describe('Cards', () => {
       const more = screen.getByRole('button', { name: 'Show more' })
       const text = document.getElementById(more.getAttribute('aria-controls')!)!
       expect(text.contains(screen.getByText('First paragraph'))).toBe(true)
-      expect(text.style.maxHeight).toBe('152.4px')
+      expect(text.style.maxHeight).toBe('158.5px')
       expect(text.style.overflow).toBe('clip')
 
       fireEvent.click(more)
@@ -380,12 +380,12 @@ describe('Cards', () => {
     })
 
     it('offers Show more only while the text exceeds the fold height', () => {
-      height = 153
+      height = 159
       renderBlocks([profile])
       const more = screen.getByRole('button', { name: 'Show more' })
       const text = document.getElementById(more.getAttribute('aria-controls')!)!
 
-      height = 152.4
+      height = 158.5
       act(() => resize())
       expect(screen.queryByRole('button')).toBeNull()
       expect(text.style.maxHeight).toBe('')
