@@ -137,7 +137,6 @@ form.dui-form-inplace .dui-form-shared { gap: var(--druks-spacing-step-5); }
 }
 .dui-form-group + .dui-form-group { margin-top: 20px; }
 .dui-form-group > .dui-section-title { margin: 0 0 16px; padding-bottom: 8px; border-bottom: 1px solid var(--druks-color-border-strong); }
-.dui-form-group .review-preview img { max-height: 240px; }
 .dui-form-body + .dui-form-submit {
   position: sticky;
   bottom: 0;

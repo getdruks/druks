@@ -104,3 +104,6 @@ RECENT_STATES = {
     RunState.ORPHANED: (ui_constants.STOPPED, "neutral"),
     RunState.CANCELLED: (ui_constants.STOPPED, "neutral"),
 }
+
+# A notice of the rows that a view leaves out names this many of them.
+MISSING_VALUES_ROWS = 8

@@ -99,7 +99,7 @@ describe('WorkflowsPage', () => {
     renderPage({ workflows: [row('explain-change', { manifest: { name: 'explain-change', runs: { onEvent }, steps: [] } })] })
 
     // The table, and the list of a narrow screen.
-    expect(await screen.findAllByText('When a pull request opens in GitHub or on report.approved')).toHaveLength(2)
+    expect(await screen.findAllByText('When a pull request opens in GitHub or when report approved')).toHaveLength(2)
     expect(screen.queryByRole('region', { name: /^Watchers/ })).toBeNull()
   })
 

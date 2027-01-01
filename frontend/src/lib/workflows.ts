@@ -2,7 +2,7 @@ import { Circle, CircleCheck, CircleDot, CircleHelp, CircleMinus, CircleSlash, C
 
 import { appHome } from '../apps/registry'
 import { api } from '../api/client'
-import { cronWords, timetable } from './cron'
+import { timetable } from './cron'
 import type { AgentListEntry, FileState, MappedWorkflow, RunDetail, RunState, RunStep, WorkflowManifest, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRun } from '../api/types'
 
 const capitalize = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
@@ -81,10 +81,10 @@ export function workflowAgent(value: string, agents: AgentListEntry[]) {
 
 /** The start by one of ``events``, such as "When a pull request opens in GitHub". An event
  * with no label shows its name. */
-export function eventWords(events: string[], labels: WorkflowEvents = {}, onPage = false): string {
+export function eventWords(events: string[], labels: WorkflowEvents = {}): string {
   const words = events.map((event) => {
     const label = labels[event]?.label
-    return label ? `when ${uncapitalize(label)}` : !onPage ? `on ${event}` : `when ${uncapitalize(workflowLabel(event.replaceAll('.', ' ')))}`
+    return label ? `when ${uncapitalize(label)}` : `when ${uncapitalize(workflowLabel(event.replaceAll('.', ' ')))}`
   })
   return capitalize(words.join(' or '))
 }
@@ -118,27 +118,20 @@ export function changeReaches(parts: WorkflowMap, key: string) {
 }
 
 /** What starts a workflow, in words. */
-export function whenItStarts({ runs, record }: MappedWorkflow, events?: WorkflowEvents, onMap = false) {
-  const changed = new Set(runs.onRecordChange?.map((change) => change.split('.')[0]!))
-  const starts = []
-  const noun = (name: string) => onMap ? uncapitalize(workflowLabel(name)) : workflowLabel(name)
-  if (runs.onRecordAdd && record) {
-    const isChanged = changed.delete(record)
-    starts.push(`When a ${noun(record)} is ${isChanged ? 'added or changed' : 'added'}`)
-  }
-  for (const name of changed) starts.push(`When a ${noun(name)} changes`)
-  // A schedule is a cron of five fields, or the name of the field that holds the time.
-  if (runs.onSchedule?.includes(' ')) starts.push(onMap ? timetable(runs.onSchedule) : cronWords(runs.onSchedule))
-  else if (runs.onSchedule) starts.push(onMap && record
-    ? `At the ${noun(runs.onSchedule.split('.').at(-1)!.replace(/_(at|on)$/u, ''))} of each ${noun(record)}`
-    : `At the time in ${runs.onSchedule}`)
-  if (runs.onEvent) starts.push(eventWords(Object.keys(runs.onEvent), events, onMap))
-  if (runs.onWorkflowFinished) starts.push(`After ${runs.onWorkflowFinished.map((name) => onMap ? `“${workflowLabel(name)}”` : workflowLabel(name)).join(', ')}`)
-  const words = starts.join(' · ')
-  if (!runs.onDemand) return words || 'Has no start'
-  if (words) return `${words}, or from Start`
-  if (record) return `From Start, on a ${uncapitalize(workflowLabel(record))}`
-  return 'From Start'
+export function whenItStarts(workflow: MappedWorkflow, events?: WorkflowEvents, called = false) {
+  const { runs, record, recordLabels, timezone, schedule, isPaused, scheduleLabel } = workflow
+  const starts: string[] = []
+  const noun = (name: string) => recordLabels?.[name] || uncapitalize(workflowLabel(name))
+  if (runs.onRecordAdd && record) starts.push('When a ' + noun(record) + ' is added')
+  const changed = new Set(runs.onRecordChange?.map(change => change.split('.')[0]!))
+  for (const name of changed) starts.push('When a ' + noun(name) + ' changes')
+  const time = schedule || runs.onSchedule
+  if (time?.includes(' ')) starts.push(timetable(time, timezone) + (isPaused ? ' · Paused' : ''))
+  else if (time && record) starts.push('At the ' + (scheduleLabel || uncapitalize(workflowLabel(time))) + ' of each ' + noun(record))
+  if (runs.onEvent) starts.push(eventWords(Object.keys(runs.onEvent), events))
+  for (const name of runs.onWorkflowFinished ?? []) starts.push('After “' + workflowLabel(name) + '”')
+  if (runs.onDemand) starts.push(starts.length ? 'when a person starts it' : 'Only when a person starts it')
+  return starts.map((start, i) => i ? uncapitalize(start) : start).join(', or ') || (called ? 'Started by another workflow' : 'Nothing starts it')
 }
 
 export function liveWords(live: number) {

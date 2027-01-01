@@ -24,6 +24,6 @@ async def visits(month: date | None = None, account: Account = Depends(current_a
     return ui.Page("Visits", blocks=[ui.Calendar(selected, [visit])])
 ```
 
-Weeks start on Monday. When you load events, include the days from neighboring months that complete those weeks. The calendar shows each day’s events in time order in the reader’s timezone.
+Weeks start on Monday. When you load events, include the days from neighboring months that complete those weeks. The calendar groups events by local day in the reader’s timezone. On days with more than four events, it shows warnings and failures first, then the earliest other events. Select the count to see the rest. On a phone, only days with events appear.
 
 Month controls change only the `month` query parameter. They set it to the first day, for example `?month=2026-12-01`.

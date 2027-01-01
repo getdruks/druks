@@ -3,7 +3,6 @@ import { Fragment, useContext, useEffect, useId, useRef, useState, type ReactNod
 
 import type {
   Action,
-  ChartSeries,
   Fact,
   FileSummary,
   ImageBlock,
@@ -31,12 +30,6 @@ import { LinkControl } from './LinkControl'
 import { HasExactTimesContext, HasTextFormContext, pageFilterSearch, PagesContext, subjectIdentity } from './pages'
 import { Image, Status } from './RunBlocks'
 import './DataBlocks.css'
-
-// The plot's own coordinates. CSS gives it its real size.
-const PLOT_WIDTH = 300
-const PLOT_HEIGHT = 120
-const BAR_GAP = 1
-const MARK_RADIUS = 2.5
 
 /** One value: of a fact, a metric, a list item, or a table cell. */
 export function Datum({ value, decimals }: { value: Value; decimals?: boolean }) {
@@ -257,12 +250,14 @@ function TextDatum({ text, description, link, image }: TextValue) {
   )
 }
 
-function Chips({ values }: { values: TextValue[] }) {
+/** With `more`, the page holds only the first values: each shows, and the number of the rest does not open. */
+function Chips({ values, more }: { values: TextValue[]; more?: number }) {
   const [isOpen, setIsOpen] = useState(false)
-  const rest = values.slice(3)
+  const limit = more == null ? 3 : values.length
+  const rest = values.slice(limit)
   const { manifest } = useContext(PagesContext)
   if (!values.length) return manifest ? <span className="dim">None</span> : null
-  const chips = (isOpen ? values : values.slice(0, 3)).map(({ text, link, image }, index) => (
+  const chips = (isOpen ? values : values.slice(0, limit)).map(({ text, link, image }, index) => (
     <span className="dui-chip" key={index}>
       {image && <Thumbnail key={image.id} file={image} />}
       {link ? <LinkControl link={link} label={text} className="dui-chip-link" /> : <span>{text}</span>}
@@ -270,7 +265,7 @@ function Chips({ values }: { values: TextValue[] }) {
   ))
   // The next Tab reaches the first newly opened link.
   if (rest.length) {
-    chips.splice(3, 0,
+    chips.splice(limit, 0,
       <button
         key="more"
         type="button"
@@ -279,10 +274,11 @@ function Chips({ values }: { values: TextValue[] }) {
         title={rest.map((chip) => chip.text).join(', ')}
         onClick={() => setIsOpen(!isOpen)}
       >
-        {isOpen ? manifest ? 'Show less' : 'Less' : manifest ? `and ${rest.length} more` : `+${rest.length}`}
+        {isOpen ? 'Show less' : manifest ? `and ${rest.length} more` : `+${rest.length}`}
       </button>,
     )
   }
+  if (more) chips.push(<span key="rest" className="dui-chip-count">+{pageNumber(more)}</span>)
   return <span className="dui-chips">{chips}</span>
 }
 
@@ -319,207 +315,14 @@ export function Controls({ controls, isInHeader = false, isInSectionHead = false
   )
 }
 
-export function Chart({
-  kind,
-  title,
-  categories,
-  series,
-  categoryLabel,
-  valueLabel,
-}: {
-  kind: 'line' | 'bar' | 'area' | 'pie'
-  title: string
-  categories: string[]
-  series: ChartSeries[]
-  categoryLabel: string
-  valueLabel: string
-}) {
-  const { manifest } = useContext(PagesContext)
-  function point(value: number, values: number[]) {
-    return manifest ? pageNumber(value, values.some((n) => !Number.isInteger(n))) :
-      value.toLocaleString(undefined, { maximumFractionDigits: 20 })
-  }
-  const caption = title && <figcaption className="dui-block-title">{title}</figcaption>
-  // The same numbers, for a reader who gets no picture.
-  const data = (
-    <table className="dui-chart-data">
-      <caption>{[title, valueLabel].filter(Boolean).join(' — ') || 'chart data'}</caption>
-      <thead>
-        <tr>
-          <th scope="col">{categoryLabel || 'category'}</th>
-          {series.map((one) => (
-            <th key={one.label} scope="col">
-              {one.label}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {categories.map((category, index) => (
-          <tr key={index}>
-            <th scope="row">{category}</th>
-            {series.map((one) => (
-              <td key={one.label}>{one.points[index] == null ? 'Not set' : point(one.points[index], one.points)}</td>
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  )
-  if (kind === 'pie') {
-    const shares = series[0]?.points ?? []
-    const total = shares.reduce((sum, share) => sum + share, 0)
-    // Where a part of the whole ends on the unit circle, clockwise from twelve o'clock.
-    const edge = (part: number) => {
-      const angle = (2 * Math.PI * part) / total
-      return `${Math.sin(angle)} ${-Math.cos(angle)}`
-    }
-    return (
-      <figure className="dui-chart" data-kind={kind}>
-        {caption}
-        <svg className="dui-chart-pie" viewBox="-1 -1 2 2" aria-hidden="true">
-          {shares.length === 1 ? (
-            <circle className="dui-chart-slice dui-chart-bar-0" r={1} />
-          ) : (
-            shares.map((share, index) => {
-              const start = shares.slice(0, index).reduce((sum, earlier) => sum + earlier, 0)
-              const largeArc = share * 2 > total ? 1 : 0
-              return (
-                <path
-                  key={index}
-                  className={`dui-chart-slice dui-chart-bar-${index % 4}`}
-                  d={`M0 0L${edge(start)}A1 1 0 ${largeArc} 1 ${edge(start + share)}Z`}
-                />
-              )
-            })
-          )}
-        </svg>
-        <div className="dui-chart-legend" aria-hidden="true">
-          {categories.map((category, index) => (
-            <span key={index} className="dui-chart-key">
-              <span className={`dui-chart-swatch dui-chart-bar-${index % 4}`} />
-              {category}
-              <span className="dui-chart-value">
-                {point(shares[index]!, shares)}
-              </span>
-            </span>
-          ))}
-        </div>
-        {data}
-      </figure>
-    )
-  }
-  // One scale for every series, and always through zero. A negative point then
-  // reads below the line, not as a shorter bar.
-  const points = series.flatMap((one) => one.points)
-  const lowest = Math.min(0, ...points)
-  const highest = Math.max(0, ...points)
-  const span = highest - lowest || 1
-  const wide = Math.max(1, categories.length)
-  const place = (value: number) => ((highest - value) / span) * PLOT_HEIGHT
-  const across = (index: number) => ((index + 0.5) / wide) * PLOT_WIDTH
-  const baseline = place(0)
-  const markRoom = kind === 'bar' ? 0 : MARK_RADIUS
-  // The bars of more than one series are too narrow for a number each.
-  const barValues = kind === 'bar' && series.length === 1 ? series[0]!.points : []
-  const barTexts = barValues.map((value) => point(value, barValues))
-  const longestText = Math.max(0, ...barTexts.map((text) => text.length))
-  return (
-    <figure className="dui-chart" data-kind={kind}>
-      {caption}
-      <div className="dui-chart-plot-box">
-        {barValues.length > 0 && (
-          <div className="dui-chart-bar-values" aria-hidden="true">
-            {barValues.map((value, index) => (
-              <span
-                key={index}
-                style={{
-                  left: `${(index / wide) * 100}%`,
-                  width: `${100 / wide}%`,
-                  // Zero on a chart where the longest number is wider than its bar's share.
-                  maxWidth: `calc((${100 / wide}% - ${longestText + 1}ch) * 9999)`,
-                  bottom: `${(1 - Math.min(place(value), baseline) / PLOT_HEIGHT) * 100}%`,
-                }}
-              >
-                {barTexts[index]}
-              </span>
-            ))}
-          </div>
-        )}
-        <svg
-          className="dui-chart-plot"
-          viewBox={`${-markRoom} ${-markRoom} ${PLOT_WIDTH + 2 * markRoom} ${PLOT_HEIGHT + 2 * markRoom}`}
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          <line x1={-markRoom} x2={PLOT_WIDTH + markRoom} y1={baseline} y2={baseline} className="dui-chart-zero" />
-          {series.map((one, rank) => {
-            const shape = `dui-chart-bar-${rank % 4}`
-            if (kind === 'bar') {
-              const width = PLOT_WIDTH / wide / (series.length || 1) - BAR_GAP
-              return one.points.map((value, index) => (
-                <rect
-                  key={`${one.label}:${index}`}
-                  className={`dui-chart-bar ${shape}`}
-                  x={across(index) - (series.length * (width + BAR_GAP)) / 2 + rank * (width + BAR_GAP)}
-                  y={Math.min(place(value), baseline)}
-                  width={Math.max(1, width)}
-                  height={Math.max(1, Math.abs(baseline - place(value)))}
-                />
-              ))
-            }
-            const line = one.points.map((value, index) => `${across(index)},${place(value)}`).join(' ')
-            // Markers as well as the line. A line of one point draws no segment
-            // and shows nothing.
-            const marks = one.points.map((value, index) => (
-              <circle
-                key={`${one.label}:${index}`}
-                className={`dui-chart-mark ${shape}`}
-                cx={across(index)}
-                cy={place(value)}
-                r={MARK_RADIUS}
-              />
-            ))
-            if (kind === 'area') {
-              return (
-                <g key={one.label}>
-                  <polygon
-                    className={`dui-chart-area ${shape}`}
-                    points={`${across(0)},${baseline} ${line} ${across(one.points.length - 1)},${baseline}`}
-                  />
-                  {marks}
-                </g>
-              )
-            }
-            return (
-              <g key={one.label}>
-                <polyline className={`dui-chart-line ${shape}`} points={line} />
-                {marks}
-              </g>
-            )
-          })}
-        </svg>
-      </div>
-      <div className="dui-chart-categories" aria-hidden="true">
-        {categories.map((category, index) => (
-          <span key={index} className="dui-chart-label mono dim">
-            {category}
-          </span>
-        ))}
-      </div>
-      {series.length > 1 && (
-        <div className="dui-chart-legend" aria-hidden="true">
-          {series.map((one, rank) => (
-            <span key={one.label} className="dui-chart-key">
-              <span className={`dui-chart-swatch dui-chart-bar-${rank % 4}`} />
-              {one.label}
-            </span>
-          ))}
-        </div>
-      )}
-      {data}
-    </figure>
-  )
+export function MissingValues() {
+  const { snapshot } = useContext(PagesContext)
+  return snapshot?.missingValues?.map(({ message, rows, total }, index) => (
+    <div key={index} className="dui-missing-values">
+      <span>{message}</span>
+      <Chips values={rows} more={total - rows.length} />
+    </div>
+  ))
 }
 
 export function ImageGallery({ title, images }: { title: string; images: ImageBlock[] }) {
@@ -1067,17 +870,18 @@ export function List({ title, items }: { title: string; items: Value[] }) {
   if (work.length) {
     const related = snapshot?.tabCounts
     const more = snapshot?.relatedMore
-    const fold = work.length > 3 && (related || work.some((item) => item.button))
+    const limit = snapshot?.listPlural && !snapshot.listLayout && !related ? 1 : 3
+    const fold = work.length > limit && (related || work.some((item) => item.button))
     return (
       <div className="dui-work" data-related={related ? true : undefined}>
         <ul className="dui-list" aria-label={related ? 'Rows that wait or failed' : undefined}>
-          {(fold && !expanded ? work.slice(0, 3) : work).map((item, index) =>
+          {(fold && !expanded ? work.slice(0, limit) : work).map((item, index) =>
             <WorkLine key={item.question || index} item={item} />)}
         </ul>
         {more?.url ? <a className="dui-link" href={more.url}>{more.label}</a>
           : more ? <LinkControl link={more} />
           : fold && <button className="druks-action-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? 'Show less' : `Show ${work.length - 3} more`}
+          {expanded ? 'Show less' : `Show ${work.length - limit} more`}
         </button>}
       </div>
     )

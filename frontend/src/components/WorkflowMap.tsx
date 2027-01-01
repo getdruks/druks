@@ -1,154 +1,225 @@
 import { useQuery } from '@tanstack/react-query'
-import { Bot, Package, Plug, Puzzle, Radar, Workflow } from 'lucide-react'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Bot, ChevronRight, Eye, Package, Plug, Puzzle, Workflow, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { Link } from 'wouter'
 
-import type { WorkflowMap as Parts, WorkflowMapPart } from '../api/types'
-import { changeReaches, liveWords, partPath, whenItStarts, workflowEventsQuery } from '../lib/workflows'
-import { Button } from './Control'
+import type { WorkflowMap as Parts, WorkflowMapPart as Part, WorkflowValue } from '../api/types'
+import { EmptyPanel, PAGE_MARKS } from '../druksui/Blocks'
+import { timetable } from '../lib/cron'
+import { changeReaches, partPath, whenItStarts, workflowEventsQuery, workflowLabel } from '../lib/workflows'
+import { AppGlyph } from './AppGlyph'
+import { SearchField } from './SearchField'
+import './WorkflowMap.css'
 
-const icons = { Agent: Bot, App: Package, Workflow, Service: Plug, Step: Puzzle, Watcher: Radar }
-const lanes = [
-  { title: 'Apps and workflows', left: 276, width: 294, kinds: ['App', 'Workflow'] },
-  { title: 'Agents', left: 0, width: 186, kinds: ['Agent'] },
-  { title: 'Shared steps', left: 660, width: 190, kinds: ['Step'] },
-  { title: 'Services', left: 980, width: 176, kinds: ['Service'] },
-  { title: 'Watchers', left: 0, width: 186, kinds: ['Watcher'] },
-]
+const icons = { Agent: Bot, App: Package, Workflow, Service: Plug, Step: Puzzle, Watcher: Eye }
+const sections = { App: 'Apps', Workflow: 'Workflows', Agent: 'Agents', Step: 'Shared steps', Service: 'Services', Watcher: 'Watchers' }
+const kinds = Object.keys(sections) as Part['kind'][]
 
-type Position = { left: number, top: number, width: number }
-
-function pathBetween(a: Position, b: Position) {
-  const [start, end] = a.left < b.left ? [a, b] : [b, a]
-  const y = start.top + 24
-  const to = end.top + 24
-  const x = end.left
-  if (a.left === b.left) return `M${x},${y} C${x - 36},${y} ${x - 36},${to} ${x},${to}`
-  const right = start.left + start.width
-  const turn = x === 980 ? 850 : right
-  const middle = (turn + x) / 2
-  return `M${right},${y} H${turn} C${middle},${y} ${middle},${to} ${x},${to}`
+function icon(part: Part) {
+  const Icon = part.kind === 'App' ? PAGE_MARKS[part.icon ?? ''] : icons[part.kind]
+  return Icon ? <Icon size={16} aria-hidden /> : <AppGlyph name={part.icon ?? 'box'} size={16} />
 }
 
-export function WorkflowMap({ parts, search }: { parts: Parts, search: string }) {
-  const [picked, setPicked] = useState<string | null>(null)
+function problem(part: Part) {
+  if (part.problems) return 'Not valid'
+  if (part.kind === 'Service' && !part.isConnected) return 'Not connected'
+  if (part.isPaused) return 'Does not run'
+  return part.isIdle ? 'Starts nothing' : ''
+}
+
+function fields(values: WorkflowValue[]): string {
+  return values.map(value => {
+    const type = value.choices?.map(workflowLabel).join(' or ') || (value.type && workflowLabel(value.type))
+    const details = [type, value.many && 'many', value.optional && 'optional', value.fields && fields(value.fields)]
+    return [value.label || workflowLabel(value.name), ...details].filter(Boolean).join(' · ')
+  }).join(', ')
+}
+
+export function WorkflowMap({ parts }: { parts: Parts }) {
+  const [picked, setPicked] = useState('')
+  const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState<'invalid' | 'idle' | ''>('')
   const button = useRef<HTMLButtonElement>(null)
   const card = useRef<HTMLElement>(null)
   const events = useQuery(workflowEventsQuery)
-  const entries = Object.entries(parts)
+  const entries = Object.entries(parts).sort(([, a], [, b]) => a.title.localeCompare(b.title))
   const invalid = entries.filter(([, part]) => part.problems)
-  const idle = entries.filter(([, part]) => part.isIdle)
-  const active = picked ? parts[picked] : undefined
-  const reaches = picked ? changeReaches(parts, picked) : []
-  const affected = new Set([picked, ...reaches.map((part) => `${part.kind}:${part.name}`)])
-  const live = reaches.reduce((count, part) => {
+  const idle = entries.filter(([, part]) => part.isIdle || part.isPaused)
+  const active = parts[picked]
+  // A part can leave the map while its card is open. It does not open again by itself.
+  if (picked && !active) setPicked('')
+  const reached = new Set(active ? changeReaches(parts, picked) : [])
+  const affected = entries.filter(([, part]) => reached.has(part))
+  const live = affected.reduce((count, [, part]) => {
     if (!part.workflows.length) return count + part.live
-    return count + part.workflows.filter((workflow) => workflow.uses.some((key) => affected.has(key)))
+    return count + part.workflows.filter(workflow => workflow.uses.some(id => id === picked || reached.has(parts[id]!)))
       .reduce((total, workflow) => total + workflow.live, 0)
   }, active?.live ?? 0)
-  const positions: Record<string, Position> = {}
-  const headings = []
-  let height = 0
-  let agentsEnd = 0
-  for (const lane of lanes) {
-    const rows = entries.filter(([, part]) => lane.kinds.includes(part.kind))
-    if (lane.title === 'Watchers' && !rows.length) continue
-    const top = lane.title === 'Watchers' ? Math.max(agentsEnd, height - 31 - rows.length * 62) : 0
-    headings.push(<span className="wf-lane" key={lane.title} style={{ left: lane.left, top }}>{lane.title}</span>)
-    const ordered = rows.map(([key]) => {
-      const users = entries.flatMap(([id, other]) => other.uses.includes(key) && positions[id] ? [positions[id].top] : [])
-      const center = users.length ? (Math.min(...users) + Math.max(...users)) / 2 : top + 30
-      return { key, center }
-    }).sort((a, b) => a.center - b.center)
-    let next = top + 30
-    for (const { key, center } of ordered) {
-      const row = Math.max(next, center)
-      positions[key] = { top: row, left: lane.left, width: lane.width }
-      next = row + 62
-      height = Math.max(height, next)
-    }
-    if (lane.title === 'Agents') agentsEnd = next + 10
+  const workflows = entries.flatMap(([, part]) => part.workflows)
+  function close() {
+    button.current?.focus()
+    setPicked('')
   }
   useEffect(() => {
     if (!picked) return
+    card.current?.focus()
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        button.current?.focus()
-        setPicked(null)
-      }
+      if (event.key === 'Escape') close()
     }
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
   }, [picked])
-  useEffect(() => {
-    // The card of a part near the bottom can open below the window.
-    card.current?.scrollIntoView({ block: 'nearest' })
-  }, [picked])
 
-  const match = search.trim().toLowerCase()
-  function subtitle(key: string, part: WorkflowMapPart) {
-    if (part.problems) return 'Not valid. The next start fails'
-    const users = entries.filter(([, other]) => other.uses.includes(key)).length
+  if (!entries.length) return <EmptyPanel title="Nothing is on the map yet"
+    description="Apps, workflows, agents and services show here once they are added." />
+
+  function subtitle(id: string, part: Part) {
+    const count = workflows.filter(one => one.uses.includes(id)).length
+    const n = part.workflows.length
+    const issue = problem(part)
+    let line = ''
     switch (part.kind) {
-      case 'Agent': return `Works on ${users}`
-      case 'Watcher': return part.isIdle ? 'Starts nothing' : part.event
-      case 'Service': return part.file ? 'Service file' : 'Service of Druks'
-      case 'Step': return `Used by ${users}`
-      case 'Workflow': return whenItStarts(part.workflows[0]!, events.data, true)
-      case 'App': return part.file ? `App · ${part.workflows.length} workflow${part.workflows.length === 1 ? '' : 's'} inside` : 'App · Python package'
+      case 'App':
+        line = n ? n + (n === 1 ? ' workflow' : ' workflows') : part.file ? 'App file' : 'Python package'
+        break
+      case 'Agent':
+        line = part.chosenBy ? 'Chosen at each start of ' + part.chosenBy : count ?
+          'Works on ' + count + (count === 1 ? ' workflow' : ' workflows') : 'Not used'
+        break
+      case 'Step':
+        line = count ? 'Used by ' + count + (count === 1 ? ' workflow' : ' workflows') : 'Not used'
+        break
+      case 'Service':
+        line = part.file ? 'Service file' : 'Service of Druks'
+        break
+      case 'Watcher': {
+        const event = part.event && events.data?.[part.event]
+        const name = part.event && workflowLabel(part.event.replaceAll('.', ' '))
+        line = [part.schedule && timetable(part.schedule, part.timezone ?? 'UTC'),
+          event ? event.service + ': ' + (event.label || name) : name].filter(Boolean).join(' · ')
+        break
+      }
+      case 'Workflow':
+        if (part.workflows[0]) line = whenItStarts(part.workflows[0], events.data,
+          workflows.some(one => Object.values(one.steps).includes(id)))
+        break
     }
+    return [line, issue].filter(Boolean).join(' · ')
   }
 
-  return <>
-    {(invalid.length > 0 || idle.length > 0) && (
-      <p className="wf-map-alerts">
-        {invalid.length > 0 && <Link href={partPath(invalid[0]![1])}>{invalid.length === 1 ? '1 file is' : `${invalid.length} files are`} not valid</Link>}
-        {invalid.length > 0 && idle.length > 0 && ' · '}
-        {idle.length > 0 && <Link href={partPath(idle[0]![1])}>{idle.length === 1 ? '1 watcher does' : `${idle.length} watchers do`} not run</Link>}
-      </p>
-    )}
-    <div className="wf-map-scroll">
-      <div className="wf-map" style={{ minHeight: height }}>
-        {headings}
-        <svg width="1156" height={height} aria-hidden="true">
-          {entries.flatMap(([id, part]) => part.uses.map((key) => (
-            <path key={`${id}/${key}`} d={pathBetween(positions[id]!, positions[key]!)}
-              className={active ? picked === id || picked === key ? 'strong' : 'faint' : undefined} />
-          )))}
-        </svg>
-        {Object.keys(positions).map((id) => {
-          const part = parts[id]!
-          const position = positions[id]!
-          const Icon = icons[part.kind]
-          const selected = id === picked
-          const faded = (active && !selected && !active.uses.includes(id) && !part.uses.includes(picked!))
-            || !`${part.title} ${part.name} ${part.description ?? ''}`.toLowerCase().includes(match)
-          return <Fragment key={id}>
-            <button type="button" className="wf-part" style={position} aria-pressed={selected}
-              aria-describedby={selected ? 'map-selection' : undefined}
-              ref={selected ? button : undefined} data-faded={faded || undefined}
-              data-invalid={part.problems || undefined} data-idle={part.isIdle || undefined}
-              onClick={() => setPicked(id)}>
-              <Icon size={15} aria-hidden="true" />
-              <span><strong className="wf-line">{part.title}</strong><span className="wf-line">{subtitle(id, part)}</span></span>
-            </button>
-            {selected && (
-              <section id="map-selection" className="wf-pick druks-panel" aria-label={part.title} aria-live="polite" ref={card}
-                style={{ marginLeft: Math.min(position.left, 870), marginTop: position.top + 56 }}>
-                <header><strong>{part.title}</strong>{part.kind === 'Step' ? 'Shared step' : part.kind}</header>
-                <p className="wf-note"><ReactMarkdown allowedElements={[]} unwrapDisallowed>{part.description}</ReactMarkdown></p>
-                {part.uses.length > 0 && <p className="wf-hidden">Uses {part.uses.map((key) => parts[key]!.title).join(', ')}.</p>}
-                <p>A change reaches {reaches.length}{reaches.length > 0 && `: ${new Intl.ListFormat('en-GB').format(reaches.map((one) => one.title))}`}. <span className="wf-now">{liveWords(live)}.</span></p>
-                <div>
-                  <Link className="druks-button druks-button--compact druks-button--primary" href={partPath(part)}>Open</Link>
-                  <Button size="compact" onClick={() => { button.current?.focus(); setPicked(null) }}>Close</Button>
-                </div>
-              </section>
-            )}
-          </Fragment>
-        })}
+  function node(id: string, part: Part, chip = false) {
+    const bad = problem(part)
+    return <button key={id} type="button" className={chip ? 'wf-map-chip' : 'wf-part'}
+      aria-pressed={id === picked} data-bad={!!bad || undefined} data-reached={reached.has(part) || undefined}
+      onClick={event => {
+        if (!card.current?.contains(event.currentTarget)) button.current = event.currentTarget
+        setPicked(id)
+      }}>
+      {icon(part)}
+      {chip ? <span>{part.title}{bad && ' · ' + (part.isIdle && !part.problems ? 'does not run' : bad.toLowerCase())}</span> : <>
+        <span><strong>{part.title}</strong> <small>{subtitle(id, part)}</small></span>
+        <ChevronRight size={16} aria-hidden />
+      </>}
+    </button>
+  }
+
+  function links(part: Part) {
+    if (part.kind !== 'App' && part.kind !== 'Workflow') return null
+    const uses = new Set([part])
+    for (const source of uses) {
+      for (const id of source.uses) {
+        const other = parts[id]!
+        // A workflow named in onWorkflowFinished starts this one, in the opposite direction.
+        if (other.kind === 'Workflow' && source.workflows.some(one => one.runs.onWorkflowFinished?.includes(other.name))
+          && !source.workflows.some(one => Object.values(one.steps).includes(id))) continue
+        uses.add(other)
+      }
+    }
+    const groups = kinds.slice(1).map(kind => {
+      const links = entries.filter(([, other]) => other !== part && other.kind === kind && uses.has(other))
+      if (!links.length) return null
+      return <div key={kind}>
+        <dt>{kind === 'Workflow' ? 'Starts' : sections[kind]}</dt>
+        <dd>{links.map(([id, other]) => node(id, other, true))}</dd>
       </div>
+    })
+    if (part.kind === 'App' && part.workflows.length) groups.splice(1, 0,
+      <div key="own"><dt>Workflows</dt><dd>{part.workflows.map(workflow =>
+        <details key={workflow.name}>
+          <summary className="wf-map-chip"><Workflow size={16} aria-hidden />{workflow.label || workflowLabel(workflow.name)}</summary>
+          <small>{whenItStarts(workflow, events.data)}</small>
+        </details>)}</dd></div>)
+    return groups.some(Boolean) && <dl className="wf-map-links">{groups}</dl>
+  }
+
+  function section(title: string, rows: typeof entries) {
+    if (!rows.length) return null
+    const loose = []
+    const cards = []
+    for (const [id, part] of rows) {
+      const groups = links(part)
+      if (groups) cards.push(<div key={id} className="wf-map-row">{node(id, part)}{groups}</div>)
+      else loose.push(node(id, part))
+    }
+    return <section className="dui-section" key={title}>
+      <h2 className="dui-section-title">{title}</h2>
+      <div className="wf-map-group">
+        {cards}
+        {!!loose.length && <div className="wf-map-loose">{loose}</div>}
+      </div>
+    </section>
+  }
+
+  const words = search.trim()
+  const matching = filter === 'invalid' ? invalid : filter === 'idle' ? idle : entries.filter(([, part]) =>
+    [part.title, part.name, part.description, part.event, ...part.workflows.map(one => one.label || one.name)]
+      .join(' ').toLowerCase().includes(words.toLowerCase()))
+  const others = filter || words ? entries.filter(entry => !matching.includes(entry)) : entries
+  const rest = kinds.map(kind => section(sections[kind], others.filter(([, part]) => part.kind === kind)))
+  function show(value: typeof filter, text = '') {
+    setFilter(value)
+    setSearch(text)
+    setPicked('')
+  }
+  return <>
+    {!!(invalid.length || idle.length) && <div className="wf-map-alerts">
+      {!!invalid.length && <span>{invalid.length === 1 ? '1 file is not valid. Its next start fails.' :
+        invalid.length + ' files are not valid. Their next start fails.'} <button className="druks-action-link" onClick={() => show('invalid')}>Show</button></span>}
+      {!!idle.length && <span>{idle.length === 1 ? '1 watcher does' : idle.length + ' watchers do'} not run. <button className="druks-action-link" onClick={() => show('idle')}>Show</button></span>}
+    </div>}
+    <div className="dui-filters">
+      <SearchField label="Search the map" value={search} onChange={value => show('', value)} />
+      {(filter || words) && <>
+        <span role="status">{matching.length ? matching.length + ' of ' + entries.length + ' match' : 'Nothing matches'}{words && ' “' + words + '”'}.</span>
+        <button className="druks-action-link" onClick={() => show('')}>Show all</button>
+      </>}
     </div>
+    {active && <section className="wf-pick" key={picked} aria-label={active.title} tabIndex={-1} ref={card}>
+      <header>
+        <div><h2 className="dui-section-title">{active.title}</h2><small>{active.kind === 'Step' ? 'Shared step' : active.kind}</small></div>
+        <button className="druks-button druks-button--quiet druks-button--icon-only" aria-label="Close" onClick={close}><X /></button>
+      </header>
+      <p data-bad={!!problem(active) || undefined}>{subtitle(picked, active)}</p>
+      {!!active.reasons?.length && <details><summary>Technical details</summary>{active.reasons.map((why, i) => <p key={i}>{why}</p>)}</details>}
+      {active.description && <p><ReactMarkdown allowedElements={[]} unwrapDisallowed>{active.description}</ReactMarkdown></p>}
+      <p>A change to it reaches {affected.length || 'nothing else'}.</p>
+      {kinds.map(kind => {
+        const users = affected.filter(([, part]) => part.kind === kind)
+        return !!users.length && <div key={kind}><h3>{sections[kind]} {users.length}</h3>
+          <div className="wf-map-chips">{users.map(([id, part]) => node(id, part, true))}</div></div>
+      })}
+      {live > 0 && <p className="wf-now">{live === 1 ? '1 task is' : live + ' tasks are'} running now.</p>}
+      {!!(affected.length || live) && <p>At its next start, Druks uses the change.</p>}
+      {!!active.uses.length && <div><h3>Uses</h3><div className="wf-map-chips">{active.uses.map(id => node(id, parts[id]!, true))}</div></div>}
+      {!!active.inputs.length && <p>Inputs · {fields(active.inputs)}</p>}
+      {!!active.outputs.length && <p>Outputs · {fields(active.outputs)}</p>}
+      {Object.entries(active.records).map(([name, names]) => <p key={name}>{[name, ...names].map(workflowLabel).join(' · ')}</p>)}
+      <Link className="druks-button druks-button--compact" href={partPath(active)}>Open</Link>
+    </section>}
+    {filter || words ? <>
+      {section('Matches', matching)}
+      {!!others.length && <details key={filter + words}><summary>Show the other {others.length}</summary>{rest}</details>}
+    </> : rest}
   </>
 }

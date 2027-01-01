@@ -18,7 +18,9 @@ class Timeline:
     items: list[TimelineItem] = []
 ```
 
-Give `when` a time zone offset. Druks sorts entries from oldest to newest at full timestamp precision. Entries with identical timestamps keep their input order. The reader sees local dates and times. Set `link` to open a page from the title. Reuse these items in a [calendar](/build/ui/calendar).
+Give `when` a time zone offset. Druks sorts the block from oldest to newest at full timestamp precision. Entries with identical timestamps keep their input order. Set `link` to open a page from the title. Reuse these items in a [calendar](/build/ui/calendar).
+
+The dashboard shows 20 items at a time. Upcoming items appear soonest first, then past items newest first. If two items share a local day, the dashboard groups the timeline by day. The days keep that order, and the times within a day run from earliest to latest. An item at midnight shows no time.
 
 ## Progress
 

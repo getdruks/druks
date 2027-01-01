@@ -12,7 +12,7 @@ Druks sends one Adaptive Card for a reply with blocks or an approval in a
 | `Facts`, `Metrics` | A fact set under the title. A value keeps its link. |
 | `Divider`, `Link` | A separator or a button that opens the link. |
 | `Table` | A header row and cells. Numbers align to the right. |
-| `Chart` | A line, bar, or pie chart. An area chart uses lines. Teams groups bars for more than one series. A client that cannot draw the chart can show its numbers in a table. |
+| `Chart` | A line, bar, or pie chart. An area chart uses lines. Teams groups bars for more than one series. A client that cannot draw the chart can show its numbers in a table. Druks sends the table for missing points or a pie with a zero or negative value. |
 | `Progress`, `Timeline` | A line for each step or event, with the status in words. |
 | `Image`, `ImageGallery` | Images in order, with alternative text and a caption below each image. |
 | `Video` | A link to the video, its [text form](/build/channels/text). Open the link to play the video. |

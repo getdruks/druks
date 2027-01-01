@@ -113,7 +113,7 @@ async def test_each_follow_up_has_the_title_and_link_of_its_lead(
     assert {item["title"]: item["link"]["subject"] for item in calendar["items"]} == leads
 
 
-async def test_a_lead_has_one_entry_per_distinct_visible_call_time(
+async def test_a_lead_has_one_entry_per_visible_call(
     manifests, declared_services, druks_db, monkeypatch
 ):
     """Only calls the person can see supply times for the lead."""
@@ -133,9 +133,10 @@ async def test_a_lead_has_one_entry_per_distinct_visible_call_time(
     async with asgi_client(mount_app_files()) as client:
         calendar = await get_december_calendar(client, "lead_calls")
 
-    assert [(item["title"], item["when"]) for item in calendar["items"]] == [
-        ("Acme", "2026-12-04T10:00:00Z"),
-        ("Acme", "2026-12-04T12:00:00Z"),
+    assert [(item["title"], item["description"], item["when"]) for item in calendar["items"]] == [
+        ("Acme", "B", "2026-12-04T10:00:00Z"),
+        ("Acme", "C", "2026-12-04T10:00:00Z"),
+        ("Acme", "A", "2026-12-04T12:00:00Z"),
     ]
 
 
@@ -202,7 +203,13 @@ async def test_only_a_question_for_the_caller_says_needs_you(
         await seed_question(druks_db, "lead_questions.follow_up", row, approver)
 
     async with call_as(ana) as client:
-        calendar = await get_december_calendar(client, "lead_questions")
+        page = (
+            await client.get("/api/lead_questions/pages/lead?view=calendar&month=2026-12-01")
+        ).json()
+
+    assert page["questionCount"] == 1
+    assert [block["block"] for block in page["blocks"]] == ["list", "metrics", "section"]
+    calendar = page["blocks"][-1]["blocks"][0]
 
     statuses = {item["title"]: item["status"] for item in calendar["items"]}
     assert (statuses["one"]["label"], statuses["one"]["tone"]) == ("Needs you", "warning")
@@ -245,3 +252,65 @@ async def test_a_calendar_alone_has_no_switch(manifests, declared_services, druk
 
     assert page["filters"] == []
     assert page["blocks"][-1]["blocks"][0]["block"] == "calendar"
+
+
+async def test_an_empty_month_offers_the_later_of_two_equally_near_months(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "lead_dates", LEAD_CALENDAR)
+    for code, when in [
+        ("before", FOLLOW_UP.replace(month=11)),
+        ("after", FOLLOW_UP.replace(year=2027, month=1)),
+        ("unknown", None),
+    ]:
+        await add_row(druks_db, records.Lead, {"code": code, "company": code, "follow_up_at": when})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (
+            await client.get("/api/lead_dates/pages/lead?view=calendar&month=2026-12-01")
+        ).json()
+
+    assert page["calendarOptions"]["nearest"] == "2027-01-01"
+    [note] = page["missingValues"]
+    assert note["message"] == "“Follow up time” is not set on 1 lead:"
+    assert note["rows"][0]["text"] == "unknown"
+
+
+async def test_a_calendar_names_the_owner_without_a_call(manifests, declared_services, druks_db):
+    app_file = LEAD_CALENDAR.replace("time: follow_up_at", "time: calls.called_at").replace(
+        ", editable: true", ""
+    )
+    records = await load_records(manifests, druks_db, "no_calls", app_file)
+    await add_row(druks_db, records.Lead, {"code": "empty", "company": "Empty"})
+    lead = await add_row(druks_db, records.Lead, {"code": "acme", "company": "Acme"})
+    await add_row(druks_db, records.Call, {"code": "A", "called_at": FOLLOW_UP, "_lead_id": lead})
+    async with asgi_client(mount_app_files()) as client:
+        response = await client.get("/api/no_calls/pages/lead?view=calendar&month=2026-12-01")
+    assert response.status_code == 200
+    [note] = response.json()["missingValues"]
+    assert note["rows"][0]["text"] == "Empty"
+
+
+async def test_a_choice_takes_its_colour_from_its_place_in_the_file(
+    manifests, declared_services, druks_db
+):
+    """A word such as "lost" or "won" gets no colour of its own."""
+    stage = "      - {name: stage, status: true, choices: [lost, new, won, open, paid]}\n"
+    app_file = LEAD_CALENDAR.replace(
+        "      - {name: company, title: true}\n", "      - {name: company, title: true}\n" + stage
+    )
+    records = await load_records(manifests, druks_db, "lead_stages", app_file)
+    await add_row(druks_db, records.Lead, {"code": "acme", "follow_up_at": FOLLOW_UP})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (
+            await client.get("/api/lead_stages/pages/lead?view=calendar&month=2026-12-01")
+        ).json()
+
+    assert page["calendarOptions"]["choices"] == {
+        "Lost": 1,
+        "New": 3,
+        "Won": 5,
+        "Open": 7,
+        "Paid": 1,
+    }

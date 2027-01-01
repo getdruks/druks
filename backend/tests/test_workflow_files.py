@@ -862,6 +862,8 @@ async def test_the_map_links_a_workflow_to_its_step_and_watcher(manifests, mailg
     watcher = parts["Watcher:mailgun-watch-bounces"]
     assert not watcher["isIdle"]
     assert watcher["uses"] == ["Service:mailgun"]
+    assert watcher["schedule"] and watcher["timezone"]
+    assert workflow["workflows"][0]["label"] == "Nightly sweep repos"
 
 
 async def test_the_map_links_a_workflow_to_the_service_whose_client_a_step_calls(
@@ -882,6 +884,35 @@ async def test_the_map_links_a_workflow_to_the_service_whose_client_a_step_calls
         parts = (await client.get("/api/workflows/map")).json()
 
     assert parts["Workflow:publish-a-post"]["uses"] == ["Service:postiz"]
+
+
+async def test_the_map_keeps_the_labels_of_a_scheduled_record_and_its_time(
+    manifests, declared_services, druks_db
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "invoices.yaml").write_text(
+        """\
+apiVersion: druks/v1
+kind: App
+name: invoices
+records:
+  - name: Bill
+    label: Invoice
+    fields:
+      - {name: reference, type: text, key: true}
+      - {name: due, type: time, label: Payment date, editable: true}
+workflows:
+  - name: remind
+    record: Bill
+    runs: {onSchedule: due}
+    steps: [{name: review, ask: [reference]}]
+"""
+    )
+    loader.load_installed_apps()
+    parts = await get_workflow_map(druks_db, admin)
+    [workflow] = parts["App:invoices"].workflows
+    assert workflow.record_labels == {"Bill": "invoice"}
+    assert workflow.schedule_label == "payment date"
 
 
 async def test_the_map_links_an_app_to_the_watcher_whose_event_its_subscriber_takes(

@@ -692,7 +692,7 @@ describe('Table', () => {
     desk.focus()
     expect(document.activeElement).toBe(desk)
     expect(desk.getAttribute('href')).toBe('/field_notes/notes/9')
-    fireEvent.click(screen.getByRole('button', { name: 'Less' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
     expect(screen.queryByRole('link', { name: 'Desk' })).toBeNull()
   })
 
@@ -1022,176 +1022,126 @@ describe('Chart', () => {
     ])
     expect(within(data).getByText('Answers per day — Answers')).toBeTruthy()
     expect(container.querySelector('.dui-chart-plot')?.getAttribute('aria-hidden')).toBe('true')
-    expect(container.querySelectorAll('.dui-chart-bar')).toHaveLength(4)
+    expect(container.querySelectorAll('.dui-chart-column .dui-chart-bar')).toHaveLength(4)
   })
 })
 
 describe('Chart kinds', () => {
   function chart(
     kind: 'line' | 'bar' | 'area' | 'pie',
-    points: number[],
-    categories = points.map((_point, index) => `c${index}`),
-  ): Block {
-    return {
-      block: 'chart',
-      kind,
-      title: '',
-      categories,
-      series: [{ label: 's', points }],
-      categoryLabel: '',
-      valueLabel: '',
-    }
+    points: (number | null)[],
+    categories = points.map((_point, index) => "c" + index),
+  ): Extract<Block, { block: 'chart' }> {
+    return { block: 'chart', kind, title: '', categories, series: [{ label: 'Count', points }], categoryLabel: '', valueLabel: '' }
   }
 
-  it('draws each kind as its own shape', () => {
-    const bars = renderBlocks([chart('bar', [1, 2])])
-    expect(bars.container.querySelectorAll('rect.dui-chart-bar')).toHaveLength(2)
-    cleanup()
-
-    const line = renderBlocks([chart('line', [1, 2])])
-    expect(line.container.querySelector('polyline.dui-chart-line')).toBeTruthy()
-    cleanup()
-
-    const area = renderBlocks([chart('area', [1, 2])])
-    expect(area.container.querySelector('polygon.dui-chart-area')).toBeTruthy()
-  })
-
-  it.each(['bar', 'line', 'pie'] as const)('gives each of two categories with one name its place in a %s', (kind) => {
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const { container } = renderBlocks([chart(kind, [1, 2], ['Acme', 'Acme'])])
-
-    expect(logged).not.toHaveBeenCalled()
-    expect(container.querySelectorAll('.dui-chart-data tbody tr')).toHaveLength(2)
-    logged.mockRestore()
-  })
-
-  it('writes the number above each bar of one series', () => {
-    const { container } = renderBlocks([chart('bar', [1200, 0])])
-    const numbers = container.querySelectorAll('.dui-chart-bar-values > span')
-    expect(Array.from(numbers, (number) => number.textContent)).toEqual(['1,200', '0'])
-  })
-
-  it('marks a series of one point, which no line could show', () => {
-    const { container } = renderBlocks([chart('line', [7])])
-
-    expect(container.querySelectorAll('circle.dui-chart-mark')).toHaveLength(1)
-  })
-
-  it('shows in full the marks at each edge of a chart of 100 rows', () => {
-    const { container } = renderBlocks([chart('line', Array.from({ length: 100 }, (_, index) => (index % 2 ? 10 : -10)))])
-
-    const [left = 0, top = 0, width = 0, height = 0] =
-      container.querySelector('svg.dui-chart-plot')?.getAttribute('viewBox')?.split(' ').map(Number) ?? []
-    const marks = Array.from(container.querySelectorAll('circle.dui-chart-mark'), (mark) => ({
-      cx: Number(mark.getAttribute('cx')),
-      cy: Number(mark.getAttribute('cy')),
-      r: Number(mark.getAttribute('r')),
-    }))
-    expect(marks).toHaveLength(100)
-    for (const { cx, cy, r } of marks) {
-      expect(cx - r).toBeGreaterThanOrEqual(left)
-      expect(cx + r).toBeLessThanOrEqual(left + width)
-      expect(cy - r).toBeGreaterThanOrEqual(top)
-      expect(cy + r).toBeLessThanOrEqual(top + height)
-    }
-  })
-
-  it('draws the zero line of a line chart from edge to edge', () => {
-    const { container } = renderBlocks([chart('line', [10, -10])])
-
-    const [left = 0, , width = 0] =
-      container.querySelector('svg.dui-chart-plot')?.getAttribute('viewBox')?.split(' ').map(Number) ?? []
-    const zero = container.querySelector('line.dui-chart-zero')
-    expect([Number(zero?.getAttribute('x1')), Number(zero?.getAttribute('x2'))]).toEqual([left, left + width])
-  })
-
-  it('puts a negative point below the zero line', () => {
-    const { container } = renderBlocks([chart('bar', [10, -10])])
-
-    const zero = container.querySelector('line.dui-chart-zero')
-    const baseline = Number(zero?.getAttribute('y1'))
-    const [above, below] = Array.from(container.querySelectorAll('rect.dui-chart-bar'))
-    expect(Number(above?.getAttribute('y')) + Number(above?.getAttribute('height'))).toBeCloseTo(
-      baseline,
-      5,
-    )
-    expect(Number(below?.getAttribute('y'))).toBeCloseTo(baseline, 5)
-  })
-
-  // A slice's path is M0 0 L start A1 1 0 large-arc 1 end Z. A turn starts at twelve o'clock.
-  function sliceOf(path: Element) {
-    const [, , startX = 0, startY = 0, , , , largeArc, , endX = 0, endY = 0] =
-      path.getAttribute('d')?.match(/[-\d.e]+/g)?.map(Number) ?? []
-    const turn = (x: number, y: number) => Math.atan2(x, -y) / (2 * Math.PI)
-    const start = turn(startX, startY)
-    return { start, share: (turn(endX, endY) - start + 1) % 1, largeArc }
-  }
-
-  it('draws each category as a slice of its share, on a circle with no axes', () => {
-    const { container } = renderBlocks([chart('pie', [1, 2, 5])])
-
-    expect(Array.from(container.querySelectorAll('path.dui-chart-slice'), sliceOf)).toEqual([
-      { start: expect.closeTo(0), share: expect.closeTo(1 / 8), largeArc: 0 },
-      { start: expect.closeTo(1 / 8), share: expect.closeTo(2 / 8), largeArc: 0 },
-      { start: expect.closeTo(3 / 8), share: expect.closeTo(5 / 8), largeArc: 1 },
-    ])
-    const circle = container.querySelector('svg.dui-chart-pie')
-    expect(circle?.getAttribute('aria-hidden')).toBe('true')
-    expect(circle?.hasAttribute('preserveAspectRatio')).toBe(false)
-    expect(container.querySelector('.dui-chart-zero, .dui-chart-categories')).toBeNull()
-  })
-
-  it('draws the one category of a pie as the whole circle', () => {
-    const { container } = renderBlocks([chart('pie', [7])])
-
-    const slices = container.querySelectorAll('.dui-chart-slice')
-    expect(slices).toHaveLength(1)
-    expect(slices[0]?.tagName).toBe('circle')
-    expect(slices[0]?.getAttribute('r')).toBe('1')
-  })
-
-  it('draws no slice for a pie with no categories', () => {
-    const { container } = renderBlocks([chart('pie', [])])
-
-    expect(container.querySelector('svg.dui-chart-pie')?.childElementCount).toBe(0)
-  })
-
-  it('colours the slices and legend keys in turn, and writes each value by its category', () => {
-    const { container } = renderBlocks([
-      {
-        block: 'chart',
-        kind: 'pie',
-        title: 'Answers by source',
-        categories: ['web', 'api', 'cli', 'mail', 'chat', 'phone'],
-        series: [{ label: 'answers', points: [6, 5, 4, 3, 2, 1] }],
-        categoryLabel: 'Source',
-        valueLabel: 'Answers',
+  it('links the category in the sentence above a single figure', () => {
+    const blocks = [chart('line', [12], ['Shop'])]
+    const snapshot = {
+      title: 'Notes', description: '', controls: [], blocks, follows: null,
+      chartOptions: {
+        axis: 'name' as const, label: 'Notes by shop', range: '', noun: 'shop', empty: '',
+        links: [{ block: 'link' as const, label: '', page: 'note', arguments: { note_id: '9' }, url: '', subject: null }],
       },
-    ])
+    }
+    render(<PagesContext.Provider value={{ app: 'field_notes', pages: PAGES, operations: [], snapshot }}>
+      <Blocks blocks={blocks} />
+    </PagesContext.Provider>)
+    expect(screen.getByRole('link', { name: 'Shop' }).getAttribute('href')).toBe('/field_notes/notes/9')
+  })
 
-    const colourOf = (mark: Element | null) =>
-      mark?.getAttribute('class')?.match(/dui-chart-bar-\d/)?.[0]
-    const slices = Array.from(container.querySelectorAll('.dui-chart-slice'), colourOf)
-    expect(slices).toEqual([
-      'dui-chart-bar-0',
-      'dui-chart-bar-1',
-      'dui-chart-bar-2',
-      'dui-chart-bar-3',
-      'dui-chart-bar-0',
-      'dui-chart-bar-1',
+  it('draws signed columns on a stepped axis and leaves zero and gaps empty', () => {
+    const { container } = renderBlocks([chart('bar', [10, -5, 0, null])])
+    const bars = container.querySelectorAll<HTMLElement>('.dui-chart-column i')
+    expect(Array.from(bars).map(bar => [bar.style.bottom, bar.style.height])).toEqual([
+      ['33.3333%', '66.6667%'], ['0%', '33.3333%'],
     ])
-    const keys = Array.from(container.querySelectorAll('.dui-chart-key'), (key) => [
-      colourOf(key.querySelector('.dui-chart-swatch')),
-      key.textContent,
-    ])
-    expect(keys).toEqual([
-      [slices[0], 'web6'],
-      [slices[1], 'api5'],
-      [slices[2], 'cli4'],
-      [slices[3], 'mail3'],
-      [slices[4], 'chat2'],
-      [slices[5], 'phone1'],
-    ])
+    expect(Array.from(container.querySelectorAll('.dui-chart-grid')).map(t => t.textContent)).toEqual(['−5', '0', '5', '10'])
+    expect(screen.getByRole('cell', { name: 'Not set' })).toBeTruthy()
+  })
+
+  it('draws named bars relative to the same zero and preserves identical display names', () => {
+    const { container } = renderBlocks([chart('bar', [-2, 6], ['Account removed', 'Account removed'])])
+    const bars = container.querySelectorAll<HTMLElement>('.dui-chart-track .dui-chart-bar')
+    expect(Array.from(bars).map(bar => [bar.style.left, bar.style.width])).toEqual([['0%', '25%'], ['25%', '75%']])
+    expect(screen.getAllByRole('rowheader', { name: 'Account removed' })).toHaveLength(2)
+  })
+
+  it.each(['line', 'area'] as const)('breaks a %s across an absent point', kind => {
+    const { container } = renderBlocks([chart(kind, [1, 2, null, 0, 2])])
+    expect(Array.from(container.querySelectorAll('polyline')).map(line => line.getAttribute('points'))).toEqual(['10,50 30,0', '70,100 90,0'])
+    expect(container.querySelectorAll('polygon')).toHaveLength(kind === 'area' ? 2 : 0)
+    expect(container.querySelectorAll('.dui-chart-dot')).toHaveLength(4)
+  })
+
+  it('uses the tight scale only for a line and preserves tiny and large values', () => {
+    const { container } = renderBlocks([chart('line', [99, 100]), chart('area', [1e-8, 1e12])])
+    expect(container.querySelector('polyline')?.getAttribute('points')).toBe('25,100 75,0')
+    expect(screen.getByRole('cell', { name: '0.00000001' })).toBeTruthy()
+    expect(screen.getByRole('cell', { name: '1,000,000,000,000.00' })).toBeTruthy()
+  })
+
+  it('writes a sum of fractions without the noise of its last digit', () => {
+    renderBlocks([chart('bar', [0.0375 + 0.0125 + 0.1, -0], ['09:00', '10:00'])])
+    expect(screen.getAllByRole('cell').map(cell => cell.textContent)).toEqual(['0.15', '0.00'])
+  })
+
+  it('writes every step of a crowded axis as a power of ten', () => {
+    const { container } = renderBlocks([chart('line', [-1e7, 150000000])])
+    expect(Array.from(container.querySelectorAll('.dui-chart-grid'), tick => tick.textContent))
+      .toEqual(['−5e+7', '0', '5e+7', '1e+8', '1.5e+8'])
+  })
+
+  it('gives no slice the whole beside another slice, and the total the decimals of its values', () => {
+    const { container } = renderBlocks([chart('pie', [99.6, 0.1, 0.3])])
+    expect(screen.getAllByRole('cell').map(cell => cell.textContent)).toEqual(['99.60', '>99%', '0.10', '<1%', '0.30', '<1%'])
+    expect(container.querySelector('.dui-chart-ring')?.textContent).toBe('100.00total')
+  })
+
+  it('aligns the grouped columns with their series rows and measures each against the same scale', () => {
+    const block = chart('bar', [1, 4], ['West', 'East'])
+    block.series.push({ label: 'Goal', points: [2, 0] })
+    const { container } = renderBlocks([block])
+    expect(Array.from(container.querySelectorAll<HTMLElement>('.dui-chart-group i'), bar => bar.style.height))
+      .toEqual(['25%', '50%', '100%'])
+    expect(screen.getByRole('table').hasAttribute('data-axis')).toBe(true)
+  })
+
+  it('shows seven plots with the same axis and the seven colours in order', () => {
+    const block = chart('line', [0, 1])
+    block.series = Array.from({ length: 7 }, (_, i) => ({ label: 'Series ' + i, points: [0, i + 1] }))
+    const { container } = renderBlocks([block])
+    const colours = ['1', '2', '3', '4', '5', '6', '7']
+    expect(Array.from(container.querySelectorAll('.dui-chart-plot polyline'), path => path.closest('div')?.dataset.series))
+      .toEqual(colours)
+    expect(Array.from(container.querySelectorAll('thead .dui-chart-key polyline'), path => path.closest('svg')?.dataset.series))
+      .toEqual(colours)
+    expect(container.querySelector('polyline')?.getAttribute('points')).toBe('25,100 75,87.5')
+  })
+
+  it('shows a ring with cumulative stops and exact shares including zero and below one percent', () => {
+    const { container } = renderBlocks([chart('pie', [750, 249, 1, 0])])
+    const ring = container.querySelector<HTMLElement>('.dui-chart-ring')!
+    expect(ring.textContent).toBe('1,000total')
+    expect(ring.style.getPropertyValue('--dui-share1')).toBe('75%')
+    expect(ring.style.getPropertyValue('--dui-share2')).toBe('99.9%')
+    expect(screen.getAllByRole('cell').map(cell => cell.textContent)).toEqual(['750', '75%', '249', '25%', '1', '<1%', '0', '0%'])
+  })
+
+  it('uses bars for negative or long pies and expands all remaining values', () => {
+    const { container } = renderBlocks([chart('pie', [-1, 2]), chart('pie', Array(15).fill(1))])
+    expect(container.querySelector('.dui-chart-ring')).toBeNull()
+    expect(screen.getAllByRole('rowheader')).toHaveLength(14)
+    fireEvent.click(screen.getByRole('button', { name: 'Show 3 more' }))
+    expect(screen.getAllByRole('rowheader')).toHaveLength(17)
+  })
+
+  it('gives a single value as a figure and names a missing or empty series', () => {
+    const { container } = renderBlocks([chart('pie', [7]), chart('bar', []), chart('line', [null, null])])
+    expect(container.querySelector('.dui-chart-plot, .dui-chart-ring')).toBeNull()
+    expect(screen.getByText('7')).toBeTruthy()
+    expect(screen.getByText('No values yet.')).toBeTruthy()
+    expect(screen.getByText('No values are set.')).toBeTruthy()
   })
 })
 

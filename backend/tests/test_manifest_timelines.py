@@ -82,8 +82,7 @@ async def test_the_timeline_shows_each_note_in_full_oldest_first(
 
 
 async def test_a_note_without_a_time_has_no_entry(manifests, declared_services, druks_db):
-    """A note needs a value in ``written_at`` to appear on the timeline. With no entry,
-    the page shows the empty state of the table."""
+    """The timeline names the undated note and the field that would put it on the line."""
     records = await load_records(manifests, druks_db, "note_times", NOTE_TIMELINE)
     await add_row(druks_db, records.LeadNote, {"code": "A", "text": "Call back."})
 
@@ -91,7 +90,10 @@ async def test_a_note_without_a_time_has_no_entry(manifests, declared_services, 
         page = (await client.get("/api/note_times/pages/lead_note")).json()
 
     [empty] = page["blocks"][0]["blocks"]
-    assert (empty["block"], empty["title"]) == ("empty_state", "No lead notes yet")
+    assert empty["block"] == "timeline" and not empty["items"]
+    [missing] = page["missingValues"]
+    assert missing["message"] == "“Written” is not set on any lead note yet."
+    assert missing["rows"][0]["text"] == "Call back."
 
 
 async def test_the_notes_tab_shows_only_the_notes_of_its_lead(
@@ -114,16 +116,20 @@ async def test_the_notes_tab_shows_only_the_notes_of_its_lead(
     assert [item["title"] for item in timeline["items"]] == ["Call back.", "Send prices."]
 
 
-async def test_a_list_shows_its_last_100_notes_and_a_tab_shows_each_note(
+async def test_a_list_keeps_the_newest_100_notes_and_a_tab_keeps_them_all(
     manifests, declared_services, druks_db
 ):
-    """The oldest note leaves the list first."""
+    """The list reads 100 dated notes and says how many there are. A tab reads each
+    note of its lead, as its table does."""
     records = await load_records(manifests, druks_db, "note_limit", NOTE_TIMELINE)
     lead = await add_row(druks_db, records.Lead, {"company": "Shop"})
     codes = [str(number) for number in range(101)]
     for number, code in enumerate(codes):
         written_at = WRITTEN_AT + timedelta(minutes=number)
         values = {"_lead_id": lead, "code": code, "text": code, "written_at": written_at}
+        await add_row(druks_db, records.LeadNote, values)
+    for number in range(9):
+        values = {"_lead_id": lead, "code": f"undated {number}", "text": f"undated {number}"}
         await add_row(druks_db, records.LeadNote, values)
 
     async with asgi_client(mount_app_files()) as client:
@@ -132,8 +138,14 @@ async def test_a_list_shows_its_last_100_notes_and_a_tab_shows_each_note(
 
     [timeline] = page["blocks"][0]["blocks"]
     assert [item["title"] for item in timeline["items"]] == codes[1:]
+    assert page["datedTotal"] == 101
+    [missing] = page["missingValues"]
+    assert missing["message"] == "“Written” is not set on 9 lead notes:"
+    assert [row["text"] for row in missing["rows"]] == [f"undated {n}" for n in range(8)]
+    assert missing["total"] == 9
     [timeline] = tab["blocks"][0]["blocks"]
     assert [item["title"] for item in timeline["items"]] == codes
+    assert "datedTotal" not in tab
 
 
 async def test_a_hidden_note_has_no_entry(manifests, declared_services, druks_db, monkeypatch):

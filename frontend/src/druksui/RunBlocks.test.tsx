@@ -9,11 +9,11 @@ import { PagesContext } from './pages'
 
 afterEach(cleanup)
 
-function renderBlocks(blocks: Block[]) {
+function renderBlocks(blocks: Block[], manifest = false) {
   const { hook } = memoryLocation({ path: '/field_notes' })
   return render(
     <Router hook={hook}>
-      <PagesContext.Provider value={{ app: 'field_notes', pages: [], operations: [] }}>
+      <PagesContext.Provider value={{ app: 'field_notes', manifest, pages: [], operations: [] }}>
         <Blocks blocks={blocks} />
       </PagesContext.Provider>
     </Router>,
@@ -52,6 +52,18 @@ describe('SubjectActivity', () => {
     expect(lines[2]?.querySelector('blockquote')?.textContent).toBe('Add a date.')
   })
 
+  it('leaves repeated times and a shared workflow out of a generated history', () => {
+    const { container } = renderBlocks([{
+      block: 'subject_activity', subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' }, limit: 100,
+      lines: ['Saved', 'Checked'].map(text => ({
+        text, mark: 'app', workflow: 'Print', when: '2026-12-17T09:04:00Z',
+      })),
+    }], true)
+    expect(container.querySelectorAll('time')).toHaveLength(1)
+    expect(screen.queryByText(/Print/)).toBeNull()
+    expect(screen.getByText('Checked')).toBeTruthy()
+  })
+
   it('says so when nothing happened yet', () => {
     renderBlocks([{
       block: 'subject_activity', subject: { subjectApp: 'field_notes', subjectType: 'note', subjectId: '7' }, limit: 100, lines: [],
@@ -76,11 +88,11 @@ describe('Timeline', () => {
         items: [
           { when: '2026-08-29T09:00:00Z', title: 'Run started', description: '', status: ACTIVE, link: null },
           {
-            when: '2026-08-29T10:00:00Z', title: 'Run finished', description: 'Report needs you', status: DONE, link: null,
-            descriptionLink: {
+            when: '2026-08-29T10:00:00Z', title: 'Run finished', description: 'Ready to read', status: DONE, link: null,
+            related: [{ value: 'status', tone: 'warning', label: 'Report needs you', link: {
               block: 'link', label: '', page: '', url: '', arguments: {},
               subject: { subjectApp: 'field_notes', subjectType: 'report', subjectId: '4' },
-            },
+            } }],
           },
         ],
       },
@@ -92,10 +104,56 @@ describe('Timeline', () => {
     )
     expect(titles).toEqual(['Run started', 'Run finished'])
     expect(screen.getByText('active')).toBeTruthy()
+    expect(screen.getByText('Ready to read')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /Sat 29 Aug/ })).toBeTruthy()
     expect(Array.from(container.querySelectorAll('time'), (time) => time.textContent)).toEqual([
-      'Sat 29 Aug, 09:00', 'Sat 29 Aug, 10:00',
+      '09:00', '10:00',
     ])
     expect(screen.getByRole('link', { name: 'Report needs you' }).getAttribute('href')).toBe('/field_notes/report/4')
+  })
+
+  it('puts upcoming dates first and pages through earlier items newest first', () => {
+    const items = Array.from({ length: 21 }, (_, i) => ({
+      title: 'Event ' + i, description: '', link: null, status: null,
+      when: new Date(Date.UTC(i === 20 ? 2200 : 2000, 0, i + 1)).toISOString(),
+    }))
+    const { container } = renderBlocks([{ block: 'timeline', title: '', items }])
+    expect(screen.getAllByRole('heading').map(h => h.textContent)).toEqual(['Coming up', 'Earlier'])
+    const titles = () => Array.from(container.querySelectorAll('.dui-timeline-title'), one => one.textContent)
+    expect(titles()).toEqual(items.map(item => item.title).reverse().slice(0, 20))
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(titles()).toEqual(['Event 0'])
+    expect(screen.queryByText('Coming up')).toBeNull()
+  })
+
+  it('keeps the newest day first when two earlier items share a day, and writes no midnight', () => {
+    const at = (day: number, hour: number) => new Date(Date.UTC(2000, 0, day, hour)).toISOString()
+    const items = [[1, 9], [2, 0], [2, 15], [3, 8]].map(([day, hour]) => ({
+      title: day + ' at ' + hour, description: '', link: null, status: null, when: at(day!, hour!),
+    }))
+    const { container } = renderBlocks([{ block: 'timeline', title: '', items }])
+    expect(Array.from(container.querySelectorAll('.dui-timeline-title'), one => one.textContent))
+      .toEqual(['3 at 8', '2 at 0', '2 at 15', '1 at 9'])
+    expect(Array.from(container.querySelectorAll('time'), one => one.textContent)).toEqual(['08:00', '', '15:00', '09:00'])
+  })
+
+  it('says how many dated rows exist when Druks hands fewer', () => {
+    const items = [{ title: 'Call', description: '', link: null, status: null, when: '2000-01-01T09:00:00Z' }]
+    const { hook } = memoryLocation({ path: '/field_notes' })
+    const snapshot = {
+      title: 'Calls', description: '', controls: [], blocks: [], follows: null, listPlural: 'calls', datedTotal: 1250,
+      missingValues: [{ message: '“Called” is not set on 11 calls:', total: 11, rows: [
+        { value: 'text' as const, text: 'Call 7', description: '', link: null, image: null },
+      ] }],
+    }
+    render(<Router hook={hook}>
+      <PagesContext.Provider value={{ app: 'field_notes', manifest: true, pages: [], operations: [], snapshot }}>
+        <Blocks blocks={[{ block: 'timeline', title: '', items }]} />
+      </PagesContext.Provider>
+    </Router>)
+    expect(screen.getByText('Only 1 of 1,250 calls are listed.')).toBeTruthy()
+    expect(screen.getByText('+10')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '+10' })).toBeNull()
   })
 
   it('opens a status link from a timeline item', () => {

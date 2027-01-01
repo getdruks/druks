@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
 
+import { PostFigure } from '../PreviewTabs'
 import { FacebookPost } from './FacebookPost'
 import { InstagramPost } from './InstagramPost'
 
@@ -43,4 +44,16 @@ it('shows the empty Instagram frame until the person adds a video with a cover',
   expect(video.getAttribute('src')).toBe(file.url)
   expect(video.getAttribute('poster')).toBe(picture.url)
   expect(screen.queryByText('No file yet')).toBeNull()
+  fireEvent.error(video)
+  expect(video.hidden).toBe(true)
+  expect(screen.getByRole('img', { name: 'clip.mp4' }).querySelector('img')?.src).toContain(picture.url)
+})
+
+it('names the network once for the group and keeps the first account in the head', () => {
+  const accounts = ['News', 'Studio'].map(account => ({ account, service: 'facebook_pages', fields: { text: 'caption' } }))
+  render(<PostFigure accounts={accounts} values={{ caption: '**Hello**' }} markdown />)
+  expect(screen.getByText('Facebook').tagName).toBe('FIGCAPTION')
+  expect(screen.getByText('Public')).toBeTruthy()
+  expect(screen.getByRole('article').textContent).toContain('News')
+  expect(screen.getByText('Hello')).toBeTruthy()
 })

@@ -17,7 +17,8 @@ import { PostFigure } from './PreviewTabs'
 import { workState } from '../lib/states'
 import { Calendar } from './Calendar'
 import { GateControls, WorkflowFailure } from './GateControls'
-import { Chart, Controls, Facts, ImageGallery, List, Metrics, PlainText, Table, WorkflowLine } from './DataBlocks'
+import { Chart } from './Chart'
+import { Controls, Facts, ImageGallery, List, Metrics, PlainText, Table, WorkflowLine } from './DataBlocks'
 import { FoldedText } from './FoldedText'
 import { ActionButton, Form, useAction } from './Form'
 import { LinkControl } from './LinkControl'
@@ -171,16 +172,7 @@ function BlockContent({ block }: { block: Block }) {
     case 'files':
       return <Files title={block.title} files={block.files} />
     case 'chart':
-      return (
-        <Chart
-          kind={block.kind}
-          title={block.title}
-          categories={block.categories}
-          series={block.series}
-          categoryLabel={block.categoryLabel}
-          valueLabel={block.valueLabel}
-        />
-      )
+      return <Chart {...block} />
     case 'image_gallery':
       return <ImageGallery title={block.title} images={block.images} />
     case 'metrics':
@@ -277,7 +269,7 @@ function BlockContent({ block }: { block: Block }) {
               </div>
             ) : null}
             {snapshot?.tabCounts && block.name === 'history' && <Finished />}
-            {block.name.startsWith('list_') && inlineFilters}
+            {block.name.startsWith('list_') && !snapshot?.calendarOptions && inlineFilters}
             <Blocks blocks={block.name === 'history' && block.controls.length ? block.blocks.map(child =>
               child.block === 'subject_activity' ? { ...child, lines: child.lines?.slice(0, 5) } : child) : block.blocks} />
           </RegionContext.Provider>
@@ -298,8 +290,8 @@ function BlockContent({ block }: { block: Block }) {
   }
 }
 
-// A manifest may name a mark for the empty page that the dock does not carry.
-const EMPTY_MARKS: Record<string, LucideIcon> = {
+// A manifest may name a mark for its pages that the dock does not carry.
+export const PAGE_MARKS: Record<string, LucideIcon> = {
   archive: Archive, banknote: Banknote, briefcase: Briefcase, 'chart-column': ChartColumn,
   'clipboard-list': ClipboardList, file: File, image: Picture, mail: Mail, megaphone: Megaphone,
   newspaper: Newspaper, phone: Phone, sprout: Sprout, truck: Truck, users: Users, video: VideoIcon,
@@ -313,7 +305,7 @@ export function EmptyPanel({ title, description, mark, failed, children }: {
   children?: ReactNode
 }) {
   const { icon = 'box' } = useContext(PagesContext)
-  const Icon = EMPTY_MARKS[icon]
+  const Icon = PAGE_MARKS[icon]
   return (
     <div className="dui-empty">
       <span className="dui-empty-mark" aria-hidden="true" data-failed={failed || undefined}>

@@ -7,6 +7,7 @@ from calendar import monthrange
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from types import ModuleType
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -15,10 +16,12 @@ import pydantic
 import pydantic_core
 from sqlalchemy import (
     CTE,
+    Numeric,
     Row,
     Select,
     Subquery,
     Text,
+    and_,
     case,
     cast,
     func,
@@ -678,23 +681,24 @@ async def list_calendar_sections(app: type[App], account: Account | None) -> lis
             continue
         calendar = record.get_view("calendar").calendar
         now = datetime.now(ZoneInfo(Account.get_local_timezone(account)))
+        events = model.select_calendar_rows(account, calendar)
         statement = (
-            model.select_calendar_rows(account, calendar, start=now)
+            events.where(events.selected_columns.moment >= now)
             .add_columns(func.count().over())
             .limit(5)
         )
         entries = (await session.execute(statement)).all()
         if not entries:
             continue
-        rows = {row.id: row for row, _, _ in entries}
+        rows = {row.id: row for row, _, _, _ in entries}
         cells = await get_list_title_cells(app, model, list(rows.values()), account)
         first, dot, last = calendar.time.partition(".")
         field = record.fields_by_name[first]
         if dot:
             field = model.records[field.type].fields_by_name[last]
         items = []
-        total = entries[0][2]
-        for row, moment, _ in entries:
+        total = entries[0][3]
+        for row, moment, listed, _ in entries:
             cell = cells[row.id]
             label = f"{field.get_label(record.name)} {get_time_text(moment, now.tzinfo)}"
             items.append(
@@ -702,7 +706,16 @@ async def list_calendar_sections(app: type[App], account: Account | None) -> lis
                     cell.text,
                     link=cell.link,
                     image=cell.image,
-                    meta=" · ".join(filter(None, [label, cell.description])),
+                    meta=" · ".join(
+                        filter(
+                            None,
+                            [
+                                label,
+                                listed.get_title(now.tzinfo) if listed else "",
+                                cell.description,
+                            ],
+                        )
+                    ),
                     detail=get_row_status(row).default,
                 )
             )
@@ -839,8 +852,6 @@ async def get_list_page(
     forms = {}
     add = await get_add_control(app, model, forms)
     page = {"forms": forms}
-    if shown.table:
-        page["list_plural"] = record.get_plural()
     section, refresh = await get_list_section(
         app,
         model,
@@ -927,7 +938,29 @@ async def get_list_section(
         select(func.count()).select_from(model.get_visible_rows(account, owner))
     )
     page["list_total"] = count
+    page["list_plural"] = record.get_plural()
     blocks = []
+    if count and not owner and not view.table and follows:
+        work = get_runs_needing_attention(app, [model.subject_type], account)
+        statement = (
+            select(model, work.c.run_id)
+            .join(work, work.c.subject_id == cast(model.id, Text))
+            .where(work.c.needs_answer, model.is_visible_to(account))
+            .order_by(work.c.input_requested_at, work.c.run_id)
+        )
+        waiting = (await db_session().execute(statement)).all()
+        if waiting:
+            page["question_count"] = len(waiting)
+            requests = await get_requests([run for _, run in waiting])
+            pictures = await model.get_pictures(db_session(), [row for row, _ in waiting])
+            zone = ZoneInfo(Account.get_local_timezone(account))
+            questions = [
+                question_item(
+                    requests[run], row, pictures.get(row.id), zone, short=len(waiting) <= 3
+                )
+                for row, run in waiting
+            ]
+            blocks.append(ui.List(questions))
     if not count:
         if inline:
             blocks.append(ui.Text(f"No {record.get_plural()} yet."))
@@ -935,15 +968,11 @@ async def get_list_section(
             blocks.append(get_empty_state(app, model, view, add, owner))
     elif view.calendar:
         month = month or datetime.now(ZoneInfo(Account.get_local_timezone(account))).date()
-        blocks.append(await get_calendar(app, model, view.calendar, month, account, owner))
+        blocks.append(await get_calendar(app, model, view.calendar, month, account, owner, page))
     elif view.chart:
-        chart = await get_chart(model, view.chart, account, owner)
-        blocks.append(chart if chart.categories else get_empty_state(app, model, view, None, owner))
+        blocks.append(await get_chart(app, model, view.chart, account, owner, page))
     elif view.timeline:
-        timeline = await get_timeline(app, model, view.timeline, account, owner)
-        blocks.append(
-            timeline if timeline.items else get_empty_state(app, model, view, None, owner)
-        )
+        blocks.append(await get_timeline(app, model, view.timeline, account, owner, page))
     else:
         work = get_runs_needing_attention(app, [name], account)
         capped = not owner and count > models.BOARD_LIMIT
@@ -1661,151 +1690,398 @@ async def get_table(
     return blocks
 
 
-async def get_timeline(
-    app: type[App],
-    model,
-    timeline: spec.Timeline,
-    account: Account | None,
-    owner: models.StoredSubject | None = None,
-) -> ui.Timeline:
-    """The rows of ``model`` that ``account`` sees and that have the time of
-    ``timeline``, oldest first. Each entry is the title of its row in full, its small
-    line and its time, and the title opens the page of the row when it has one. A tab
-    shows each row that ``owner`` lists, and a list its last 100 rows."""
+async def get_timeline(app, model, timeline, account, owner, page) -> ui.Timeline:
+    """Keep the original timestamp precision and row order for ties. The reader's
+    local day determines the groups and the direction on the screen."""
+    record = model.record
+    zone = ZoneInfo(Account.get_local_timezone(account))
+    session = db_session()
     visible = model.get_visible_rows(account, owner)
     moment = visible.c[timeline.time]
-    statement = select(aliased(model, visible), moment).where(moment.is_not(None))
+    statement = select(aliased(model, visible))
+    undated = statement.where(moment.is_(None)).order_by(visible.c.id)
+    dated, left_out = (
+        await session.execute(
+            select(func.count(moment), func.count().filter(moment.is_(None))).select_from(visible)
+        )
+    ).one()
+    fields = record.fields_by_name
+    missing_values(
+        page,
+        record,
+        list(await session.scalars(undated.limit(constants.MISSING_VALUES_ROWS))),
+        left_out,
+        zone,
+        fields[timeline.time].get_label(record.name),
+        undated=True,
+    )
+    newest = statement.where(moment.is_not(None)).order_by(moment.desc(), visible.c.id.desc())
     if not owner:
-        newest = [moment.desc(), visible.c.id.desc()]
-        statement = statement.order_by(*newest).limit(models.BOARD_LIMIT)
-    entries = (await db_session().execute(statement)).all()
-    if not entries:
-        return ui.Timeline()
-    cells = await get_list_title_cells(app, model, [row for row, _ in entries], account)
-    related = await get_listed_row_facts(app, model, [row for row, _ in entries], account)
-    statuses = await get_statuses_for_rows(app, model, [row for row, _ in entries], account)
-    items = []
+        # A tab shows each row that its owner lists, as its table does.
+        newest = newest.limit(models.BOARD_LIMIT)
     # Two rows with the same time keep the order of their ids.
-    for row, when in sorted(entries, key=lambda entry: (entry[1], entry[0].id)):
-        cell = cells[row.id]
-        link = None
-        if (status := statuses.get(row.id)) and status.state in STOPPED_STATES and status.failure:
-            cell.description = status.failure
-        elif links := related.get(row.id):
-            cell.description = links[0].label
-            link = links[0].link
+    rows = list(await session.scalars(newest))[::-1]
+    if not rows:
+        return ui.Timeline()
+    if dated > len(rows):
+        page["dated_total"] = dated
+    omit = {"key", "status", timeline.time, *template_fields(record.title_description)}
+    if record.naming_field:
+        omit.add(record.naming_field.name)
+    names = [name for name in list_columns(model, rows, owner, spec.Table()) if name not in omit]
+    labels = {column.field: column.label for column in record.columns if column.label}
+    values = await model.get_row_values(db_session(), rows, account, record.counted_fields)
+    lookups = await get_lookups(model, names, rows, account)
+    related = await get_listed_row_facts(app, model, rows, account)
+    statuses = await get_statuses_for_rows(app, model, rows, account)
+    decimals = {
+        name
+        for name in names
+        if name in fields
+        and fields[name].type == "number"
+        and not fields[name].many
+        and any(
+            value.get(name) and not float(value[name]).is_integer() for value in values.values()
+        )
+    }
+    paths = {}
+    accounts = {}
+    services = registry.service_registry.list_granted_account_services()
+    for name in names:
+        first, dot, last = name.partition(".")
+        if dot:
+            paths[name] = model.records[fields[first].type].fields_by_name[last]
+            if service := services.get(paths[name].type):
+                accounts[name] = await service.list_granted_accounts()
+    items = []
+    for row in rows:
+        work = statuses.get(row.id)
+        status = view_status(row, work)
+        if (
+            not status
+            and record.status_field
+            and (choice := row.read_value(record.status_field.name))
+        ):
+            status = ui.StatusValue(spec.choice_label(choice))
+        cells = get_cells(row, names, lookups, values[row.id], zone)
+        meta = []
+        for name in names:
+            if name in paths:
+                field = paths[name]
+                value = ", ".join(
+                    get_account_names(accounts[name], field, part)
+                    if name in accounts
+                    else get_cell_text(get_value_cell(field, part, zone), zone)
+                    for part in lookups[name].get(row.id, [])
+                )
+            else:
+                field = fields[name]
+                value = get_cell_text(cells[name], zone, decimals=name in decimals)
+            if value:
+                meta.append(f"{labels.get(name) or field.get_label(record.name)} {value}")
+        if work and work.state in STOPPED_STATES and work.failure:
+            meta.append(work.failure)
         items.append(
             schemas.RowItem(
-                when=when,
-                title=cell.text,
-                description=cell.description,
-                link=cell.link,
-                description_link=link,
+                when=row.read_value(timeline.time),
+                title=row.get_title(zone),
+                description=await get_title_line(row, values[row.id], account),
+                link=get_title_link(row),
+                status=status,
+                meta=" · ".join(meta),
+                related=related.get(row.id, []),
+                stopped=bool(work and work.state in (RunState.CANCELLED, RunState.ORPHANED)),
             )
         )
     return ui.Timeline(items)
 
 
-async def get_chart(
-    model, chart: spec.Chart, account: Account | None, owner: models.StoredSubject | None = None
-) -> ui.Chart:
-    """The chart of the rows of ``model`` that ``account`` sees, or of the ones that
-    ``owner`` lists: one point for each row, in the order of the category. With more than
-    100 rows it shows the last 100, so a chart over time keeps the newest. A time is a
-    category as its day and hour for ``account``, and an account of a service as its
-    name. A row with no number for a series gives no point, and a pie takes only a row
-    with a number above zero. The title names the one series. The legend names more than one."""
-    fields = model.record.fields_by_name
-    visible = model.get_visible_rows(account, owner)
-    category = fields[chart.categories]
-    category_value = model.get_field_value(category, visible, account)
-    series_fields = [fields[name] for name in chart.series]
-    numbers = [model.get_field_value(field, visible, account) for field in series_fields]
-    statement = (
-        select(category_value, *numbers)
-        .select_from(visible)
-        .order_by(category_value.desc().nulls_first(), visible.c.id.desc())
-        .limit(models.BOARD_LIMIT)
+def missing_values(page, record, rows, total: int, zone, label: str = "", *, undated=False):
+    """Say how many rows a plot or dated view leaves out, and keep the titles and
+    destinations of ``rows``, the first of them."""
+    if not total:
+        return
+    subject = f"“{label}” is not set" if label else "No value is set"
+    message = f"{subject} on {record.get_count(total)}:"
+    if undated and total == page["list_total"]:
+        message = f"{subject} on any {record.get_singular()} yet."
+    page.setdefault("missing_values", []).append(
+        schemas.MissingValues(
+            message=message,
+            rows=[ui.TextValue(row.get_title(zone), link=get_title_link(row)) for row in rows],
+            total=total,
+        )
     )
-    if chart.kind == "pie":
-        statement = statement.where(numbers[0] > 0)
-    else:
-        statement = statement.where(*(number.is_not(None) for number in numbers))
-    rows = (await db_session().execute(statement)).all()[::-1]
+
+
+async def get_chart(app, model, chart: spec.Chart, account, owner, page) -> ui.Chart:
+    """The database adds up the rows of each stored category, and the page reads the
+    categories that the chart keeps. Different accounts can have the same name,
+    including after removal."""
+    session = db_session()
+    record = model.record
+    fields = record.fields_by_name
+    category = fields[chart.categories]
+    label = category.get_label(record.name)
+    noun = spec.in_sentence(label)
     zone = ZoneInfo(Account.get_local_timezone(account))
-    service = registry.service_registry.list_granted_account_services().get(category.type)
-    accounts = await service.list_granted_accounts() if service and rows else {}
+    table = next((view.table for view in record.views if view.table), spec.Table())
+    work = get_runs_needing_attention(app, [models.snake_name(record.name)], account)
+    values = model.select_chart_rows(account, chart, work, table, owner)
+    numbers = [values.c[f"n{index}"] for index in range(len(chart.series))]
+    groups = (
+        select(
+            values.c.key,
+            func.count().label("rows"),
+            func.min(values.c.place).label("place"),
+            func.min(values.c.id).label("row"),
+            # A sum of no number is no number: it is different from zero.
+            *(func.sum(number).label(number.name) for number in numbers),
+        )
+        .group_by(values.c.key)
+        .subquery()
+    )
+    named = groups.c.key.is_not(None)
+    timed = category.type == "time"
+    start = func.regexp_replace(groups.c.key, "[0-9]+$", "")
+    coded = []
+    if category.type in ("text", "slug", None) and not category.choices:
+        coded = [
+            func.bool_and(groups.c.key.regexp_match("[0-9]$") & (func.char_length(start) <= 5)),
+            func.count(start.distinct()),
+        ]
+    counts = select(
+        func.count().filter(named),
+        func.coalesce(func.sum(groups.c.rows).filter(named), 0),
+        func.count(),
+        func.coalesce(func.sum(groups.c.rows), 0),
+        *coded,
+    )
+    total, included, all_groups, all_rows, *code = (await session.execute(counts)).one()
+    code = code == [True, 1]
+    ordered = timed or category.type == "number" or code
+    if ordered:
+        # An ordered axis keeps its last points, so a chart over time keeps the newest.
+        last = [groups.c.key.desc()]
+        if code:
+            number = cast(func.substring(groups.c.key, "[0-9]+$"), Numeric)
+            last = [number.desc(), groups.c.place.desc()]
+        kept = select(groups).where(named).order_by(*last).limit(models.BOARD_LIMIT)
+        points = (await session.execute(kept)).mappings().all()[::-1]
+    else:
+        total, included = all_groups, all_rows
+        first = [groups.c.place]
+        if chart.kind == "pie" or (
+            chart.kind == "bar"
+            and not category.choices
+            and not (table.sort and table.sort[0].removeprefix("-") == category.name)
+        ):
+            first = [groups.c.n0.desc().nulls_last(), groups.c.place]
+        elif category.choices:
+            places = {choice: index for index, choice in enumerate(category.choices)}
+            first = [case(places, value=groups.c.key), groups.c.place]
+        # The rows with no category are the last category.
+        kept = select(groups).order_by(named.desc(), *first).limit(models.BOARD_LIMIT)
+        points = (await session.execute(kept)).mappings().all()
+    keys = [point["key"] for point in points]
+    rows = list(
+        await session.scalars(select(model).where(model.id.in_([point["row"] for point in points])))
+    )
+    lookups = await get_lookups(model, [category.name], rows, account)
+
+    # What the plot leaves out: a row with no place on an ordered axis, a row with no
+    # number at all, and a row with no number for one series.
+    left_out = []
+    if ordered:
+        left_out.append((label, values.c.key.is_(None)))
+    no_number = and_(*(number.is_(None) for number in numbers))
+    if len(numbers) > 1:
+        left_out.append(("", no_number))
+        left_out.extend(
+            (fields[name].get_label(), number.is_(None) & ~no_number)
+            for name, number in zip(chart.series, numbers, strict=True)
+        )
+    else:
+        left_out.append((fields[chart.series[0]].get_label(), no_number))
+    totals = (
+        await session.execute(
+            select(*(func.count().filter(condition) for _, condition in left_out))
+        )
+    ).one()
+    for (name, condition), count in zip(left_out, totals, strict=True):
+        if count:
+            first_ids = list(
+                await session.scalars(
+                    select(values.c.id)
+                    .where(condition)
+                    .order_by(values.c.place)
+                    .limit(constants.MISSING_VALUES_ROWS)
+                )
+            )
+            by_id = {
+                row.id: row
+                for row in await session.scalars(select(model).where(model.id.in_(first_ids)))
+            }
+            missing_values(page, record, [by_id[row] for row in first_ids], count, zone, name)
     categories = []
-    for value, *_ in rows:
-        if value and category.type == "time":
-            value = get_time_text(value, zone)
-        elif service:
-            value = get_account_names(accounts, category, value)
-        elif category.choices and value:
-            value = spec.choice_label(value)
-        # Zero is a category.
-        # ast-grep-ignore: rule-2
-        if value is None or value == "":
-            value = f"No {spec.in_sentence(category.get_label(model.record.name))}"
-        categories.append(str(value))
-    series = []
-    for index, field in enumerate(series_fields, start=1):
-        points = [row[index] for row in rows]
-        series.append(ui.ChartSeries(label=field.get_label(), points=points))
-    title = ""
-    if len(series) == 1:
-        title = series[0].label
+    links = []
+    common = ""
+    if timed and keys:
+        times = [value.astimezone(zone) for value in keys]
+        days = Counter(value.date() for value in times)
+        same_hour = len(times) > 1 and len({value.strftime("%H:%M") for value in times}) == 1
+        if same_hour and times[0].strftime("%H:%M") != "00:00":
+            common = f"All at {times[0]:%H:%M}"
+        for value in times:
+            day = value.strftime("%-d %b" if times[0].year == times[-1].year else "%-d %b %Y")
+            clock = value.strftime("%H:%M")
+            if len(days) == 1 and len(times) > 1:
+                categories.append(clock)
+            elif days[value.date()] > 1 or not same_hour and clock != "00:00":
+                categories.append(f"{day}, {clock}")
+            else:
+                categories.append(day)
+    else:
+        lookup = lookups.get(category.name, {})
+        decimals = category.type == "number" and any(
+            key and not float(key).is_integer() for key in keys
+        )
+        for key in keys:
+            # ast-grep-ignore: rule-2 -- Zero is a category.
+            if key is None:
+                name = f"No {noun}"
+                if category.type in model.records:
+                    links.append(None)
+            elif category.type == "number" and round(key, 2) != key:
+                # A rounded category can give two different points the same name.
+                name = format(Decimal(str(key)), ",f").replace("-", "−")
+            elif category.type in model.records:
+                linked = lookup.get(key)
+                name = linked.get_title(zone) if linked else f"No {noun}"
+                links.append(get_title_link(linked) if linked else None)
+            elif category.type == "user":
+                name = lookup.get(key, "Account removed").partition("@")[0]
+            elif category.type == "agent":
+                name = lookup.get(key, "Agent removed")
+            elif category.name in lookups:
+                name = get_account_names(lookup, category, key)
+            else:
+                name = get_cell_text(get_value_cell(category, key, zone), zone, decimals=decimals)
+            categories.append(name)
+
+    series = [
+        ui.ChartSeries(
+            label=fields[name].get_label(), points=[point[number.name] for point in points]
+        )
+        for name, number in zip(chart.series, numbers, strict=True)
+    ]
+    over = "over time" if timed else f"by {noun}"
+    names = [series[0].label, *(spec.in_sentence(one.label) for one in series[1:])]
+    heading = ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1]
+    notes = []
+    if (timed or code) and len(categories) > 1:
+        notes.append(f"{categories[0]} to {categories[-1]}")
+    if common:
+        notes.append(common)
+    if included > total:
+        notes.append(f"{record.get_count(included)} added up")
+    if total > len(keys):
+        # A chart in another order keeps its first points, as the list keeps its first rows.
+        kept = f"{'Last' if ordered else 'First'} {len(keys)}"
+        notes.append(
+            f"{kept} of {record.get_count(total)}"
+            if total == included
+            else f"{kept} of {total:,} categories"
+        )
+    empty = ""
+    # ast-grep-ignore: rule-2 -- A series of zeroes still has numbers.
+    if categories and not any(point is not None for one in series for point in one.points):
+        subject = f"“{series[0].label}” is not set" if len(series) == 1 else "No value is set"
+        which = "the" if all_rows == 1 else "any of the"
+        empty = f"{subject} on {which} {record.get_count(all_rows)}."
+    page["chart_options"] = schemas.ChartOptions(
+        axis="time" if timed else "ordered" if ordered else "name",
+        label=f"{record.get_list_label()} {over}",
+        range=" · ".join(notes),
+        noun="date" if timed else noun,
+        empty=empty,
+        links=links,
+    )
     return ui.Chart(
         kind=chart.kind,
-        title=title,
+        title=f"{heading} {over}" if len(names) <= 3 else "",
         categories=categories,
-        category_label=category.get_label(model.record.name),
+        category_label=label,
         series=series,
     )
 
 
-async def get_calendar(
-    app: type[App],
-    model,
-    calendar: spec.Calendar,
-    month: date,
-    account: Account | None,
-    owner: models.StoredSubject | None = None,
-) -> ui.Calendar:
-    """The weeks of ``month`` with one entry for each row of ``model`` that ``account``
-    sees and each time that ``calendar`` gives it. A tab shows only the rows that
-    ``owner`` lists. The title of an entry opens the page of the row
-    when it has one. An entry of a row that waits for the caller says "Needs you",
-    and one of a failed row says "Failed"."""
+async def get_calendar(app, model, calendar, month, account, owner, page) -> ui.Calendar:
+    """Read the complete weeks of the month, plus the names of undated rows."""
     session = db_session()
     zone = ZoneInfo(Account.get_local_timezone(account))
-    # The block shows whole weeks from Monday, with the days around the month.
     first = month.replace(day=1)
     last = month.replace(day=monthrange(month.year, month.month)[1])
     days = [first - timedelta(days=first.weekday()), last + timedelta(days=7 - last.weekday())]
     start, end = (datetime(day.year, day.month, day.day, tzinfo=zone) for day in days)
-    statement = model.select_calendar_rows(account, calendar, start, end, owner)
-    entries = (await session.execute(statement)).all()
-    statuses = await get_statuses_for_rows(app, model, [row for row, _ in entries], account)
-    words = {}
-    for row, _ in entries:
-        status = statuses.get(row.id)
-        word = row_status_word(row, status)
-        if word:
-            tone = "neutral"
-            if status and status.state and status.state != RunState.FINISHED:
-                _, tone = constants.RECENT_STATES[status.state]
-            words[row.id] = ui.StatusValue(word, tone=tone)
+    events = model.select_calendar_rows(account, calendar, owner)
+    moment = events.selected_columns.moment
+    entries = (await session.execute(events.where(moment >= start, moment < end))).all()
+    undated = events.where(moment.is_(None))
+    left_out = await session.scalar(
+        select(func.count()).select_from(undated.order_by(None).subquery())
+    )
+    named = await session.execute(undated.limit(constants.MISSING_VALUES_ROWS))
+    record = model.record
+    field, dot, last_name = calendar.time.partition(".")
+    source = record.fields_by_name[field]
+    if dot:
+        source = model.records[source.type].fields_by_name[last_name]
+    missing_values(
+        page, record, [row for row, _, _ in named], left_out, zone, source.get_label(record.name)
+    )
+    options = schemas.CalendarOptions()
+    if not any(first <= when.astimezone(zone).date() <= last for _, when, _ in entries):
+        dates = events.order_by(None).subquery()
+        month_start = func.date_trunc("month", func.timezone(zone.key, dates.c.moment))
+        months = await session.scalars(
+            select(month_start).distinct().where(dates.c.moment.is_not(None))
+        )
+        options.nearest = min(
+            (value.date() for value in months),
+            key=lambda day: (
+                abs((day.year - first.year) * 12 + day.month - first.month),
+                day < first,
+            ),
+            default=None,
+        )
+    if status_field := record.status_field:
+        options.label = status_field.get_label(record.name)
+        # A colour tells two choices apart. It says nothing about what a choice means.
+        for index, choice in enumerate(status_field.choices):
+            options.choices[spec.choice_label(choice)] = [1, 3, 5, 7][index % 4]
+    page["calendar_options"] = options
+    statuses = await get_statuses_for_rows(app, model, [row for row, _, _ in entries], account)
     items = [
-        ui.TimelineItem(
+        schemas.RowItem(
             when=when,
             title=row.get_title(zone),
+            description=listed.get_title(zone) if listed else "",
             link=get_title_link(row),
-            status=words.get(row.id),
+            choice=get_row_status(row).default if status_field else "",
+            status=view_status(row, statuses.get(row.id)),
         )
-        for row, when in entries
+        for row, when, listed in entries
     ]
     return ui.Calendar(month, items)
+
+
+def view_status(row, status: SubjectStatus | None) -> ui.StatusValue | None:
+    if status and status.state and status.state != RunState.FINISHED:
+        return ui.StatusValue(
+            row_status_word(row, status), tone=constants.RECENT_STATES[status.state][1]
+        )
+    return None
 
 
 def row_status_word(row, status: SubjectStatus | None) -> str:
@@ -3285,8 +3561,6 @@ async def get_record_page(
             add = await get_add_control(app, listed, forms, owner=row, owner_link=link)
         if count and (switch := get_view_switch(listed.record, view)):
             head["filters"] = [switch]
-        if view.table:
-            head["list_plural"] = listed.record.get_plural()
         section, refresh = await get_list_section(
             app,
             listed,

@@ -411,8 +411,9 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     <summary className="druks-button druks-button--quiet" aria-label={inPath ? label : 'App menu'}>{inPath && label}<Ellipsis aria-hidden="true" /></summary>
     <div className="dui-menu">{!inPath && solo.home}{solo.controls}</div>
   </details>
-  const filterBar = pageFilters?.length ? <PageFilters fields={pageFilters} /> : null
-  const inlineView = counts && tabs.length === 0
+  const range = snapshot.data.chartOptions?.range
+  const filterBar = pageFilters?.length || range ? <PageFilters fields={pageFilters ?? []} range={range} /> : null
+  const inlineView = snapshot.data.calendarOptions || counts && tabs.length === 0
   const { questionLinks = [], status } = snapshot.data
   const statusRun = status?.status
   let selectedDetail: RunDetail | undefined
@@ -759,7 +760,7 @@ function PageChrome({
 }
 
 /** Page filters keep their values in the address. Radio groups form switches. */
-function PageFilters({ fields }: { fields: Field[] }) {
+function PageFilters({ fields, range }: { fields: Field[]; range?: string }) {
   const { path: rawPath, search, base } = useRawLocation()
   const location = rawPath.slice(base.length)
   const [, navigate] = useLocation()
@@ -768,7 +769,7 @@ function PageFilters({ fields }: { fields: Field[] }) {
   )
   return (
     <div className="dui-filters" aria-label="Filters">
-      <Fields
+      {!!fields.length && <Fields
         fields={fields}
         values={values}
         errors={{}}
@@ -780,7 +781,8 @@ function PageFilters({ fields }: { fields: Field[] }) {
           else query.delete(name)
           navigate(query.size ? `${location}?${query}` : location, { replace: true })
         }}
-      />
+      />}
+      {range && <span className="dui-chart-range">{range}</span>}
     </div>
   )
 }
