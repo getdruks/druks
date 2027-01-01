@@ -458,10 +458,10 @@ function stubFetch(
         [
           '/api/inbox/needs-you',
           '/api/oauth/connections',
-          '/api/skills',
+          '/api/apps/skills',
           '/api/mcp-servers',
           '/api/agents',
-          '/api/chat/services/waha/sessions',
+          '/api/apps/chat/services/waha/sessions',
         ].includes(path)
       ) {
         return new Response('[]', { status: 200 })

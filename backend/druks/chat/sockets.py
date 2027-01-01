@@ -18,7 +18,7 @@ from .service import deliver
 
 # The server mounts this router itself: the app loader's identity gate reads an HTTP
 # request, and a WebSocket upgrade has none.
-router = APIRouter(prefix="/api/chat", tags=["chat"])
+router = APIRouter(prefix="/api/apps/chat", tags=["chat"])
 
 
 @router.websocket("/conversations/{conversation_id}/ws")

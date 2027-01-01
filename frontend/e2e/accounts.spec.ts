@@ -73,7 +73,7 @@ async function expectAppOpen(page: Page) {
 async function expectAppRefused(page: Page) {
   await expect(page.getByText("No page matches this address, or you can't use its app.")).toBeVisible()
   await expect(getDockLink(page, 'Software Factory')).toBeHidden()
-  const response = await page.request.get('/api/software_factory/work-items/history')
+  const response = await page.request.get('/api/apps/software_factory/work-items/history')
   expect(response.status()).toBe(403)
 }
 

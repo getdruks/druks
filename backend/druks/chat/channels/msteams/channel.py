@@ -315,7 +315,9 @@ class MsteamsChannel(Channel):
         endpoint = get_settings().urls.endpoint.rstrip("/")
         await delivery.post(
             chat_id,
-            constants.LINK_MESSAGE.format(url=f"{endpoint}/api/chat/services/msteams/link/{token}"),
+            constants.LINK_MESSAGE.format(
+                url=f"{endpoint}/api/apps/chat/services/msteams/link/{token}"
+            ),
         )
 
     @classmethod

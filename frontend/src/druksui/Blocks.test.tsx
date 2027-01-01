@@ -48,7 +48,7 @@ const PAGES: PageEntry[] = [
 ]
 
 const OPERATIONS: Operation[] = [
-  { id: 'set_status', method: 'POST', path: '/api/software_factory/tickets/{identifier}/status' },
+  { id: 'set_status', method: 'POST', path: '/api/apps/software_factory/tickets/{identifier}/status' },
 ]
 
 // ``path`` is set for a page that a chat message shows.
@@ -640,7 +640,7 @@ describe('Cards', () => {
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
     expect(callOperation).toHaveBeenCalledWith(
       'POST',
-      '/api/software_factory/tickets/BOX-1/status',
+      '/api/apps/software_factory/tickets/BOX-1/status',
       { status: 'done' },
     )
   })
@@ -849,7 +849,7 @@ describe('Cards', () => {
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
     expect(callOperation).toHaveBeenCalledWith(
       'POST',
-      '/api/software_factory/tickets/BOX-1/status',
+      '/api/apps/software_factory/tickets/BOX-1/status',
       { status: 'ready_for_agent' },
     )
   })

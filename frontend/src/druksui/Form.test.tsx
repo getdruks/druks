@@ -41,10 +41,10 @@ const PAGES: PageEntry[] = [
   },
 ]
 const OPERATIONS: Operation[] = [
-  { id: 'write_note', method: 'POST', path: '/api/field_notes/notes' },
-  { id: 'edit_note', method: 'PATCH', path: '/api/field_notes/actions/records/note/{row_id}/edit' },
-  { id: 'clear_gist', method: 'POST', path: '/api/field_notes/notes/{note_id}/gist' },
-  { id: 'summarize', method: 'POST', path: '/api/field_notes/notes/{note_id}/summary' },
+  { id: 'write_note', method: 'POST', path: '/api/apps/field_notes/notes' },
+  { id: 'edit_note', method: 'PATCH', path: '/api/apps/field_notes/actions/records/note/{row_id}/edit' },
+  { id: 'clear_gist', method: 'POST', path: '/api/apps/field_notes/notes/{note_id}/gist' },
+  { id: 'summarize', method: 'POST', path: '/api/apps/field_notes/notes/{note_id}/summary' },
 ]
 
 beforeEach(() => {
@@ -300,7 +300,7 @@ describe('the page menu', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Start' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Clear gist' }))
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
-      'POST', '/api/field_notes/notes/7/gist', {},
+      'POST', '/api/apps/field_notes/notes/7/gist', {},
     ))
     expect(screen.queryByRole('menu')).toBeNull()
   })
@@ -343,7 +343,7 @@ describe('the page menu', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Summarize' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(callOperation).toHaveBeenCalledWith(
-      'POST', '/api/field_notes/notes/7/summary', { body: 'Fan noise' },
+      'POST', '/api/apps/field_notes/notes/7/summary', { body: 'Fan noise' },
     )
     expect(document.activeElement).toBe(start)
   })
@@ -657,7 +657,7 @@ describe('one in-place form for reading and editing', () => {
     await screen.findByText('Bo')
     expect(memory.history.at(-1)).toBe('/field_notes/notes/new?tag=a%26b')
     expect(screen.getByRole('status').textContent).toBe('Note saved.')
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { author: 'Bo' })
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', { author: 'Bo' })
   })
 
   it('keeps what the person typed in another form of the page after Save', async () => {
@@ -707,7 +707,7 @@ describe('one in-place form for reading and editing', () => {
       .toEqual(['Source', 'Author'])
     expect(within(shared as HTMLElement).getByText('Inbox')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { author: 'Ana' }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', { author: 'Ana' }))
   })
 
   it('shows the chosen option as its link while nobody edits', async () => {
@@ -760,7 +760,7 @@ describe('one in-place form for reading and editing', () => {
     renderBlocks([form([{ ...PHOTO, value: heldFile, isRequired: true }, AUTHOR], action(), { layout: 'inplace' })])
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { author: 'Ana' }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', { author: 'Ana' }))
     expect(upload).not.toHaveBeenCalled()
   })
 
@@ -771,7 +771,7 @@ describe('one in-place form for reading and editing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
-      'POST', '/api/field_notes/notes', { author: 'Ana', photo: null },
+      'POST', '/api/apps/field_notes/notes', { author: 'Ana', photo: null },
     ))
   })
 
@@ -782,7 +782,7 @@ describe('one in-place form for reading and editing', () => {
     expect(screen.queryByRole('link', { name: 'rack.png' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { photo: '8' }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', { photo: '8' }))
   })
 
   it('clears the stored file when the person removes its replacement', async () => {
@@ -792,7 +792,7 @@ describe('one in-place form for reading and editing', () => {
 
     expect(screen.getByText('No file')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { photo: null }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', { photo: null }))
     expect(upload).not.toHaveBeenCalled()
   })
 
@@ -805,7 +805,7 @@ describe('one in-place form for reading and editing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
-      'POST', '/api/field_notes/notes', { photos: ['8', '9'] },
+      'POST', '/api/apps/field_notes/notes', { photos: ['8', '9'] },
     ))
   })
 })
@@ -873,7 +873,7 @@ describe('in-place editing of a generated row', () => {
     expect(save.closest('.dui-page-head')).toBeTruthy()
     fireEvent.click(save)
     await screen.findByText('Fan fixed')
-    expect(callOperation).toHaveBeenCalledWith('PATCH', '/api/field_notes/actions/records/note/7/edit', {
+    expect(callOperation).toHaveBeenCalledWith('PATCH', '/api/apps/field_notes/actions/records/note/7/edit', {
       body: 'Fan fixed',
     })
     expect(memory.history.at(-1)).toBe('/field_notes/notes/new')
@@ -893,7 +893,7 @@ describe('in-place editing of a generated row', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
-      'PATCH', '/api/field_notes/actions/records/note/7/edit', { body: '' },
+      'PATCH', '/api/apps/field_notes/actions/records/note/7/edit', { body: '' },
     ))
   })
 
@@ -905,7 +905,7 @@ describe('in-place editing of a generated row', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
 
     await screen.findByRole('link', { name: 'Edit' })
-    expect(callOperation).toHaveBeenCalledWith('PATCH', '/api/field_notes/actions/records/note/7/edit', {})
+    expect(callOperation).toHaveBeenCalledWith('PATCH', '/api/apps/field_notes/actions/records/note/7/edit', {})
     expect(memory.history.at(-1)).toBe('/field_notes/notes/new')
     expect(screen.getByRole('status').textContent).toBe('Rack 3 saved.')
   })
@@ -921,7 +921,7 @@ describe('in-place editing of a generated row', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
-      'PATCH', '/api/field_notes/actions/records/note/7/edit', {},
+      'PATCH', '/api/apps/field_notes/actions/records/note/7/edit', {},
     ))
   })
 
@@ -932,7 +932,7 @@ describe('in-place editing of a generated row', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
-      'POST', '/api/field_notes/notes/7/summary', { body: 'Fan noise', author: 'Ana' },
+      'POST', '/api/apps/field_notes/notes/7/summary', { body: 'Fan noise', author: 'Ana' },
     ))
   })
 
@@ -942,7 +942,7 @@ describe('in-place editing of a generated row', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Summarize' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
-      'POST', '/api/field_notes/notes/7/summary', { body: '', author: 'Ana' },
+      'POST', '/api/apps/field_notes/notes/7/summary', { body: '', author: 'Ana' },
     ))
   })
 
@@ -995,7 +995,7 @@ describe('in-place editing of a generated row', () => {
     expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
     fireEvent.click(startButton)
     await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(1))
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes/7/summary', {})
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes/7/summary', {})
   })
 
   it('closes the refusal of Save on Cancel', async () => {
@@ -1081,7 +1081,7 @@ describe('in-place editing of a generated row', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
-      'PATCH', '/api/field_notes/actions/records/note/7/edit', {},
+      'PATCH', '/api/apps/field_notes/actions/records/note/7/edit', {},
     ))
   })
 
@@ -1115,7 +1115,7 @@ describe('in-place editing of a generated row', () => {
     fireEvent.change(note, { target: { value: 'Fan noise' } })
     fireEvent.click(copy)
     await waitFor(() => expect(callOperation).toHaveBeenCalledWith(
-      'POST', '/api/field_notes/notes', { body: 'Fan noise' },
+      'POST', '/api/apps/field_notes/notes', { body: 'Fan noise' },
     ))
   })
 })
@@ -1277,7 +1277,7 @@ describe('submitting a form', () => {
     fireEvent.click(dialogAction('Write a note'))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       source: 'dashboard',
       body: 'Fan noise.',
     })
@@ -1355,7 +1355,7 @@ describe('submitting a form', () => {
     fireEvent.click(screen.getByText('Save'))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       source: 'dashboard',
       body: 'Fan noise.',
       author: 'Ana',
@@ -1380,7 +1380,7 @@ describe('submitting a form', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear the gist' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes/7/gist', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes/7/gist', {
       body: 'Fan noise.',
     })
     expect(await screen.findByText('Clear the gist done.')).toBeTruthy()
@@ -1447,7 +1447,7 @@ describe('submitting a form', () => {
     fireEvent.blur(screen.getByLabelText(/Note/))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       body: 'Fan noise.',
     })
   })
@@ -1461,7 +1461,7 @@ describe('submitting a form', () => {
       await act(async () => { fireEvent.blur(author) })
     }
 
-    const path = '/api/field_notes/actions/records/note/7/edit'
+    const path = '/api/apps/field_notes/actions/records/note/7/edit'
     expect(callOperation.mock.calls).toEqual([['PATCH', path, { author: 'Sam' }], ['PATCH', path, { author: 'Ana' }]])
   })
 
@@ -1504,7 +1504,7 @@ describe('submitting a form', () => {
     fireEvent.blur(title)
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       body: 'Fan noise.',
     })
   })
@@ -1518,7 +1518,7 @@ describe('submitting a form', () => {
 
     expect(added).toBe(false)
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       body: 'Fan noise.',
     })
   })
@@ -1546,7 +1546,7 @@ describe('submitting a form', () => {
     fireEvent.blur(note)
 
     await waitFor(() => expect(callOperation).toHaveBeenCalledTimes(2))
-    expect(callOperation).toHaveBeenLastCalledWith('POST', '/api/field_notes/notes', { body: '' })
+    expect(callOperation).toHaveBeenLastCalledWith('POST', '/api/apps/field_notes/notes', { body: '' })
   })
 
   it('sends a live select as soon as it changes', async () => {
@@ -1574,7 +1574,7 @@ describe('submitting a form', () => {
     fireEvent.change(screen.getByLabelText(/Severity/), { target: { value: 'high' } })
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       severity: 'high',
     })
   })
@@ -1633,7 +1633,7 @@ describe('submitting a form', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       repo_id: '12',
     })
   })
@@ -1650,7 +1650,7 @@ describe('submitting a form', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       repos: ['acme/web', 'beta/docs'],
     })
   })
@@ -1864,7 +1864,7 @@ describe('submitting a form', () => {
     fireEvent.click(screen.getByText('Save'))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes/7/gist', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes/7/gist', {
       body: '',
     })
   })
@@ -2131,7 +2131,7 @@ describe('what an action does next', () => {
     fireEvent.click(screen.getByText('Save'))
 
     await screen.findByRole('heading', { name: 'Notes' })
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       body: 'New entry',
       author: 'Ana',
     })
@@ -2460,7 +2460,7 @@ describe('a secret field', () => {
     fireEvent.click(screen.getByText('Save'))
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       token: 'sk-live-abc123',
     })
     await waitFor(() =>
@@ -2619,7 +2619,7 @@ describe('an upload field', () => {
     expect(screen.getByText(file.name)).toBeTruthy()
     expect(screen.queryByRole('img')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', { photo: 'report' }))
+    await waitFor(() => expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', { photo: 'report' }))
     expect(upload).toHaveBeenCalledWith('field_notes', file)
   })
 
@@ -2639,7 +2639,7 @@ describe('an upload field', () => {
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
     expect(upload).toHaveBeenCalledWith('field_notes', chosen)
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       photo: 'file-7',
     })
   })
@@ -2652,7 +2652,7 @@ describe('an upload field', () => {
 
     await waitFor(() => expect(callOperation).toHaveBeenCalled())
     expect(upload).not.toHaveBeenCalled()
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
       body: 'Fan noise.',
     })
   })
@@ -2725,7 +2725,7 @@ describe('a multi-upload field', () => {
     fireEvent.submit(container.querySelector('form')!)
 
     await waitFor(() =>
-      expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+      expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
         photos: ['id-shopfront.jpg', 'id-interior.jpg'],
       }),
     )
@@ -2749,7 +2749,7 @@ describe('a multi-upload field', () => {
     fireEvent.submit(container.querySelector('form')!)
 
     await waitFor(() =>
-      expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+      expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
         photos: ['id-interior.jpg'],
       }),
     )
@@ -2763,7 +2763,7 @@ describe('a multi-upload field', () => {
     fireEvent.submit(container.querySelector('form')!)
 
     await waitFor(() =>
-      expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+      expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
         photos: [],
       }),
     )
@@ -2835,7 +2835,7 @@ describe('a multi-upload field', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove interior.jpg' }))
     fireEvent.submit(formElement)
     await waitFor(() =>
-      expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+      expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
         photos: ['id-shopfront.jpg'],
       }),
     )
@@ -2872,7 +2872,7 @@ describe('a multi-upload field', () => {
     finish()
 
     await waitFor(() =>
-      expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes', {
+      expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes', {
         photos: ['file-1', 'file-2'],
       }),
     )

@@ -6,7 +6,7 @@ Give each YAML manifest a `name` that is unique across the installation. Druks l
 
 | Object | Reserved names and limits |
 | --- | --- |
-| App | `workflows`, `transcripts` and installed app names |
+| App | `workflows` and installed app names |
 | Record | Start with a letter. Use letters, digits and underscores. Exclude type names (including `guest`), service names, `User`, `pages`, `uploads` and `actions`. Druks compares the names within one App file in snake case. Another app can use the same name. |
 | Field | `id`, `key`, `status`, `created_at`, `updated_at`, `started_at`, `since`, `answers`. A workflow with [revision requests](/build/yaml/revisions) also reserves `note`. |
 | Service | Names of built-in services |

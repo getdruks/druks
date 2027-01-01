@@ -19,7 +19,7 @@ function collection(overrides: Partial<SkillCollection> = {}): SkillCollection {
 
 function stubFetch(collections: SkillCollection[]) {
   const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async (url) => {
-    if (url === '/api/skills') {
+    if (url === '/api/apps/skills') {
       return new Response(JSON.stringify(collections), { status: 200 })
     }
     if (url.endsWith('/upload')) {
@@ -70,7 +70,7 @@ describe('SkillsPane', () => {
     ])
     await waitFor(() => expect(uploadCall(fetchMock)).toBeTruthy())
     const [url, init] = uploadCall(fetchMock)!
-    expect(url).toBe('/api/skills/upload')
+    expect(url).toBe('/api/apps/skills/upload')
     const sent = (init!.body as FormData).getAll('files') as File[]
     expect(sent.map((file) => file.name)).toEqual([
       'my-skills/pdf/SKILL.md',
@@ -103,7 +103,7 @@ describe('SkillsPane', () => {
     expect(await screen.findByText(/Uploaded folder/)).toBeTruthy()
     expect(screen.queryByText('Sync now')).toBeNull()
     pick(screen.getByLabelText('Upload again'), [folderFile('my-skills/pdf/SKILL.md')])
-    await waitFor(() => expect(uploadCall(fetchMock)?.[0]).toBe('/api/skills/up-1/upload'))
+    await waitFor(() => expect(uploadCall(fetchMock)?.[0]).toBe('/api/apps/skills/up-1/upload'))
   })
 })
 

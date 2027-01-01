@@ -17,7 +17,7 @@ from .service import get_browser_card
 # What the card calls a subscription at each provider.
 PLANS = {providers.AnthropicProvider.id: "Claude", providers.OpenAiProvider.id: "ChatGPT"}
 # The route that starts a Claude sign-in and opens claude.ai.
-CLAUDE_SIGN_IN_URL = "/api/chat/onboarding/model/sign-ins/anthropic"
+CLAUDE_SIGN_IN_URL = "/api/apps/chat/onboarding/model/sign-ins/anthropic"
 SERVICES_SETTINGS_URL = "/settings/connections?service={slug}"
 
 

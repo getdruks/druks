@@ -354,7 +354,7 @@ class SlackChannel(Channel):
         # that client. The link goes to their DM, which keeps it.
         await client.post_markdown(
             message["user"],
-            LINK_MESSAGE.format(url=f"{endpoint}/api/chat/services/slack/link/{token}"),
+            LINK_MESSAGE.format(url=f"{endpoint}/api/apps/chat/services/slack/link/{token}"),
         )
         if thread_id := get_thread_id(message):
             room, _, thread_ts = thread_id.partition(":")

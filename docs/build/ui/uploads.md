@@ -21,7 +21,7 @@ Pass a stored `druks.files.File` as `value` to satisfy `is_required=True`. An un
 
 `accept` filters the file picker, for example `"image/*"` or `".csv,.tsv"`. Check the file contents in the operation if your app depends on the format.
 
-On submit the shell sends the bytes to `POST /api/<app>/uploads`, which stores
+On submit the shell sends the bytes to `POST /api/apps/<app>/uploads`, which stores
 them and answers with a `FileSummary`. The shell then submits `id` as the
 field's value. The operation takes a plain string. In this example `Photo.image` is a [file field](/build/python/files).
 
@@ -66,7 +66,7 @@ ui.Action(
 )
 ```
 
-On submit, the shell uploads each new file through `POST /api/<app>/uploads`.
+On submit, the shell uploads each new file through `POST /api/apps/<app>/uploads`.
 The same limit applies to each file. After all uploads
 succeed, the shell sends `{"photos": ["file-id-1", "file-id-2"]}` to the
 operation. Its parameter is `photos: Annotated[list[str], Body(embed=True)]`.

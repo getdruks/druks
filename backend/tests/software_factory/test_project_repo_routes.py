@@ -42,21 +42,25 @@ def _stub_profile_dispatch(monkeypatch):
 
 
 async def test_get_project_returns_the_summary_or_404(client: TestClient):
-    created = (await client.post("/api/software_factory/projects", json={"name": "Acme"})).json()
+    created = (
+        await client.post("/api/apps/software_factory/projects", json={"name": "Acme"})
+    ).json()
 
-    fetched = await client.get(f"/api/software_factory/projects/{created['id']}")
+    fetched = await client.get(f"/api/apps/software_factory/projects/{created['id']}")
     assert fetched.status_code == 200
     assert fetched.json() == created
-    assert (await client.get("/api/software_factory/projects/999999")).status_code == 404
+    assert (await client.get("/api/apps/software_factory/projects/999999")).status_code == 404
 
 
 async def test_adding_a_repo_dispatches_a_profile_run(client: TestClient, monkeypatch):
     calls = _stub_profile_dispatch(monkeypatch)
 
-    project = (await client.post("/api/software_factory/projects", json={"name": "Acme"})).json()
+    project = (
+        await client.post("/api/apps/software_factory/projects", json={"name": "Acme"})
+    ).json()
     repo = (
         await client.post(
-            f"/api/software_factory/projects/{project['id']}/repos",
+            f"/api/apps/software_factory/projects/{project['id']}/repos",
             json={"fullName": "acme/widget"},
         )
     ).json()
@@ -73,9 +77,11 @@ async def test_adding_a_repo_dispatches_a_profile_run(client: TestClient, monkey
 async def test_adding_a_repo_survives_when_github_is_not_connected(client: TestClient):
     # Registering a repo is metadata; a missing GitHub identity defers profiling
     # but must not discard the repo — a rollback would 500 and lose it.
-    project = (await client.post("/api/software_factory/projects", json={"name": "Acme"})).json()
+    project = (
+        await client.post("/api/apps/software_factory/projects", json={"name": "Acme"})
+    ).json()
     response = await client.post(
-        f"/api/software_factory/projects/{project['id']}/repos",
+        f"/api/apps/software_factory/projects/{project['id']}/repos",
         json={"fullName": "acme/widget"},
     )
 
@@ -99,7 +105,7 @@ async def test_adding_a_repo_another_project_holds_answers_a_409(
     owner_id, repo_id, work_item_id = owner.id, repo.id, work_item.id
 
     response = await client.post(
-        f"/api/software_factory/projects/{other.id}/repos", json={"fullName": full_name}
+        f"/api/apps/software_factory/projects/{other.id}/repos", json={"fullName": full_name}
     )
 
     assert response.status_code == 409
@@ -124,7 +130,7 @@ async def test_profile_endpoint_dispatches(client: TestClient, monkeypatch):
     repo = await ProjectRepo.create(project_id=project.id, full_name="acme/widget")
 
     response = await client.post(
-        f"/api/software_factory/projects/{project.id}/repos/{repo.id}/profile"
+        f"/api/apps/software_factory/projects/{project.id}/repos/{repo.id}/profile"
     )
 
     assert response.status_code == 200
@@ -146,7 +152,7 @@ async def test_nested_repo_routes_are_scoped_to_their_project(client: TestClient
     other = await Project.create(name="Other")
     repo_id = (await ProjectRepo.create(project_id=owner.id, full_name="acme/widget")).id
 
-    wrong = f"/api/software_factory/projects/{other.id}/repos/{repo_id}"
+    wrong = f"/api/apps/software_factory/projects/{other.id}/repos/{repo_id}"
     assert (await client.patch(wrong, json={"purpose": "infra"})).status_code == 404
     assert (await client.post(f"{wrong}/profile")).status_code == 404
     assert (await client.delete(wrong)).status_code == 404
@@ -155,7 +161,7 @@ async def test_nested_repo_routes_are_scoped_to_their_project(client: TestClient
     assert profile_calls == []
 
     # Through its own project the repo mutates and deletes as normal.
-    right = f"/api/software_factory/projects/{owner.id}/repos/{repo_id}"
+    right = f"/api/apps/software_factory/projects/{owner.id}/repos/{repo_id}"
     patched = await client.patch(right, json={"purpose": "infra"})
     assert patched.status_code == 200
     assert patched.json()["purpose"] == "infra"
@@ -195,7 +201,7 @@ async def test_deleting_a_project_cascades_its_work_items_and_spares_others(
     target_id, control_id = target.id, control.id
     doomed_id, doomed_resolved_id, survivor_id = doomed.id, doomed_resolved.id, survivor.id
 
-    response = await client.delete(f"/api/software_factory/projects/{target_id}")
+    response = await client.delete(f"/api/apps/software_factory/projects/{target_id}")
 
     assert response.status_code == 204
     # The route committed on its own session; drop the ambient session's identity
@@ -220,12 +226,12 @@ async def test_the_repo_subject_read_side_mounts(client: TestClient, druks_db):
     repo = await ProjectRepo.create(project_id=project.id, full_name="acme/widget")
     await seed_run(druks_db, kind=Profile.kind, subject=repo, state="running")
 
-    (row,) = (await client.get("/api/software_factory/project_repo")).json()["rows"]
+    (row,) = (await client.get("/api/apps/software_factory/project_repo")).json()["rows"]
     assert row["summary"]["id"] == str(repo.id)
     assert row["summary"]["fullName"] == "acme/widget"
     assert row["status"]["state"] == "running"
 
-    detail = (await client.get(f"/api/software_factory/project_repo/{repo.id}")).json()
+    detail = (await client.get(f"/api/apps/software_factory/project_repo/{repo.id}")).json()
     assert detail["summary"]["fullName"] == "acme/widget"
     assert [entry["kind"] for entry in detail["timeline"]] == [Profile.kind]
 
@@ -258,11 +264,11 @@ async def test_a_first_review_registers_the_repo_and_dispatches_its_profile(
     monkeypatch.setattr(PullRequestReview, "start", classmethod(start))
 
     response = await client.post(
-        "/api/software_factory/reviews", json={"repo": "acme/widget", "prNumber": 7}
+        "/api/apps/software_factory/reviews", json={"repo": "acme/widget", "prNumber": 7}
     )
 
     assert response.status_code == 202
-    (project,) = (await client.get("/api/software_factory/projects")).json()["projects"]
+    (project,) = (await client.get("/api/apps/software_factory/projects")).json()["projects"]
     assert project["name"] == "widget"
     (repo,) = project["repos"]
     assert repo["fullName"] == "acme/widget"
@@ -308,7 +314,7 @@ async def test_a_first_build_registers_the_repo_and_opens_there(client: TestClie
     monkeypatch.setattr(Build, "start", classmethod(start))
 
     response = await client.post(
-        "/api/software_factory/work-items/ENG-831/start", json={"repo": "acme/widget"}
+        "/api/apps/software_factory/work-items/ENG-831/start", json={"repo": "acme/widget"}
     )
 
     assert response.status_code == 202
@@ -320,12 +326,12 @@ async def test_a_repo_that_the_app_cannot_reach_is_refused(client: TestClient, m
     await _connect_github(monkeypatch, reaches=False)
 
     response = await client.post(
-        "/api/software_factory/reviews", json={"repo": "acme/nowhere", "prNumber": 7}
+        "/api/apps/software_factory/reviews", json={"repo": "acme/nowhere", "prNumber": 7}
     )
 
     assert response.status_code == 404
     assert response.json()["code"] == "REPO_UNREACHABLE"
-    assert not (await client.get("/api/software_factory/projects")).json()["projects"]
+    assert not (await client.get("/api/apps/software_factory/projects")).json()["projects"]
 
 
 @pytest.mark.parametrize(
@@ -359,9 +365,9 @@ async def test_a_ticket_for_a_new_repo_is_a_502_when_github_fails(
     monkeypatch.setattr(GitHubAppClient, "get_installation", get_installation)
 
     response = await client.post(
-        "/api/software_factory/tickets", json={"title": "Fix it", "repo": "acme/widget"}
+        "/api/apps/software_factory/tickets", json={"title": "Fix it", "repo": "acme/widget"}
     )
 
     assert response.status_code == 502
     assert response.json()["message"] == message
-    assert not (await client.get("/api/software_factory/projects")).json()["projects"]
+    assert not (await client.get("/api/apps/software_factory/projects")).json()["projects"]

@@ -7,6 +7,12 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Breaking changes
 
+- **An app answers under `/api/apps/<app>/`.** The old path `/api/<app>/` answers
+  404. This also moves the built-in apps, such as `/api/apps/chat/`. A frontend in an
+  app package that reads `ctx.apiBase` needs no change. Change each other
+  address: a script, a link in an app, and a test of an app that calls its routes.
+  The paths of Druks itself, such as `/api/runs` and `/api/workflows`, and the
+  static files at `/app/<app>/` do not move.
 - **An App file with a record named `guest` does not load.** `guest` is now a
   type of a field, and a type is a reserved name for a record. Give the record
   another name.

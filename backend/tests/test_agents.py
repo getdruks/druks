@@ -499,7 +499,7 @@ async def test_a_file_answers_publicly_only_while_it_is_an_agents_picture(tmp_pa
     with header_client(tmp_path) as client:
         agent = client.post("/api/agents", json=AGENT, headers=headers).json()
         uploaded = client.post(
-            "/api/core/uploads", files={"file": ("face.png", b"png bytes")}, headers=headers
+            "/api/apps/core/uploads", files={"file": ("face.png", b"png bytes")}, headers=headers
         ).json()
         url = f"/media/{uploaded['id']}"
         before = client.get(url)
@@ -521,7 +521,7 @@ async def test_a_picture_must_be_a_png_jpg_or_gif(tmp_path: Path, druks_db):
     with header_client(tmp_path) as client:
         agent = client.post("/api/agents", json=AGENT, headers=headers).json()
         uploaded = client.post(
-            "/api/core/uploads", files={"file": ("face.svg", b"<svg/>")}, headers=headers
+            "/api/apps/core/uploads", files={"file": ("face.svg", b"<svg/>")}, headers=headers
         ).json()
         refused = client.patch(
             f"/api/agents/{agent['id']}", json={"picture": uploaded["id"]}, headers=headers
@@ -538,7 +538,7 @@ async def test_a_picture_must_be_a_file_the_editor_uploaded(tmp_path: Path, druk
     with header_client(tmp_path) as client:
         agent = client.post("/api/agents", json=AGENT, headers=headers).json()
         uploaded = client.post(
-            "/api/core/uploads",
+            "/api/apps/core/uploads",
             files={"file": ("face.png", b"png bytes")},
             headers={IDENTITY_HEADER: admin.username},
         ).json()
@@ -557,7 +557,7 @@ async def test_an_admin_saves_a_members_agent_and_keeps_its_picture(tmp_path: Pa
     with header_client(tmp_path) as client:
         agent = client.post("/api/agents", json=AGENT, headers=headers).json()
         uploaded = client.post(
-            "/api/core/uploads", files={"file": ("face.png", b"png bytes")}, headers=headers
+            "/api/apps/core/uploads", files={"file": ("face.png", b"png bytes")}, headers=headers
         ).json()
         url = f"/api/agents/{agent['id']}"
         client.patch(url, json={"picture": uploaded["id"]}, headers=headers)

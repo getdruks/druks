@@ -40,7 +40,7 @@ async def test_a_disabled_app_is_not_installed(configuration, druks_db, tmp_path
     api = FastAPI()
     loader.load(api)
     async with asgi_client(api) as client:
-        assert (await client.get("/api/software_factory/pages")).status_code == 404
+        assert (await client.get("/api/apps/software_factory/pages")).status_code == 404
 
 
 def test_a_disabled_app_never_loads(configuration, monkeypatch, registered_apps):

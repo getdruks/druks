@@ -4,7 +4,7 @@ title: "List rows and start runs"
 
 ## List rows
 
-Use `GET /api/<app>/actions/records/<record>` or `<app>_list_<record>`. The newest IDs come first. Results omit [calculated numbers](/build/yaml/metrics). Use the row ID to edit, remove or start work.
+Use `GET /api/apps/<app>/actions/records/<record>` or `<app>_list_<record>`. The newest IDs come first. Results omit [calculated numbers](/build/yaml/metrics). Use the row ID to edit, remove or start work.
 
 ```json
 {
@@ -33,8 +33,8 @@ Records without keys and [sign-in records](/build/yaml/sign-ins) reject `key` an
 
 An authorized caller can start an App file’s `onDemand` workflow with `<app>_start_<workflow>` or one of these routes.
 
-- Row — `POST /api/<app>/actions/records/<record>/<row_id>/workflows/<workflow>/start`
-- No row — `POST /api/<app>/actions/workflows/<workflow>/start`
+- Row — `POST /api/apps/<app>/actions/records/<record>/<row_id>/workflows/<workflow>/start`
+- No row — `POST /api/apps/<app>/actions/workflows/<workflow>/start`
 
 Send inputs in the body. Omit the body for a workflow without inputs. Omitted values use defaults. An input named after a field falls back to the row instead. The workflow writes changes at its first checkpoint. GitHub resolves repository names.
 

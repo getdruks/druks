@@ -9,7 +9,7 @@ const helpdesk: AppSettings = {
   name: 'helpdesk', description: 'Helpdesk.', icon: 'messages-square',
   builtin: false, bot: 'helpdesk.bot', botAccess: 'public', instructions: [], workflows: [], settings: [],
 }
-const connectionsPath = '/api/chat/services/mcp/connections'
+const connectionsPath = '/api/apps/chat/services/mcp/connections'
 
 function mount() {
   render(

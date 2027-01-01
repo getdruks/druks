@@ -1477,7 +1477,7 @@ async def finish(druks_db, monkeypatch, turn, calls, *, harness="claude", status
 
 
 async def read_card(chat, email, reply) -> dict:
-    page = await chat.get(f"/api/chat/pages/browser/{reply.id}", headers={"X-User": email})
+    page = await chat.get(f"/api/apps/chat/pages/browser/{reply.id}", headers={"X-User": email})
     assert page.status_code == 200, page.text
     [card] = page.json()["blocks"]
     return {
@@ -1487,7 +1487,9 @@ async def read_card(chat, email, reply) -> dict:
 
 
 async def click(chat, email, reply):
-    return await chat.post(f"/api/chat/messages/{reply.id}/browser-card", headers={"X-User": email})
+    return await chat.post(
+        f"/api/apps/chat/messages/{reply.id}/browser-card", headers={"X-User": email}
+    )
 
 
 @pytest.fixture
@@ -1742,7 +1744,7 @@ async def test_sign_in_opens_the_window_at_the_host_of_the_click_when_druks_has_
     monkeypatch.setattr(get_settings().urls, "endpoint", "")
 
     answer = await chat.post(
-        f"/api/chat/messages/{reply.id}/browser-card",
+        f"/api/apps/chat/messages/{reply.id}/browser-card",
         headers={"X-User": account.username, "Host": "druks.test:8001"},
     )
 
@@ -1761,7 +1763,7 @@ async def test_only_the_person_of_the_chat_answers_a_card_that_the_chat_shows(
     )
 
     by_key = await chat.post(
-        f"/api/chat/messages/{reply.id}/browser-card",
+        f"/api/apps/chat/messages/{reply.id}/browser-card",
         headers={"Authorization": turn.headers["Authorization"]},
     )
     by_other = await click(chat, "other@example.com", reply)

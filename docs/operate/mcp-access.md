@@ -30,7 +30,7 @@ Each app gets a connection and bot account. Each person gets a conversation on t
 
 ## Check costs
 
-A signed-in admin can request `GET /api/chat/services/mcp/costs`. The route rejects requests with an `Authorization` header.
+A signed-in admin can request `GET /api/apps/chat/services/mcp/costs`. The route rejects requests with an `Authorization` header.
 
 ```json
 [{"app": "field_notes", "userId": "0193...", "costUsd": "1.2400"}]

@@ -39,7 +39,7 @@ async def test_the_add_page_names_the_fields_that_fill_the_drawing_of_each_accou
 ):
     await load_records(manifests, druks_db, "planned_posts", POSTS)
     async with asgi_client(mount_app_files()) as client:
-        page = await client.get("/api/planned_posts/pages/post/add")
+        page = await client.get("/api/apps/planned_posts/pages/post/add")
 
     assert page.raise_for_status().json()["previews"] == [
         {
@@ -76,7 +76,7 @@ async def test_a_short_add_form_keeps_its_page_when_the_shell_draws_its_accounts
 ):
     await load_records(manifests, druks_db, "drawn_notices", NOTICES)
     async with asgi_client(mount_app_files()) as client:
-        listing = (await client.get("/api/drawn_notices/pages/notice")).json()
+        listing = (await client.get("/api/apps/drawn_notices/pages/notice")).json()
 
     # Without ``preview``, a form of an account and a text opens in a dialog on the list.
     assert listing["controls"][0]["page"] == "add:notice"
@@ -88,7 +88,7 @@ async def test_an_add_form_without_the_account_opens_in_a_dialog(
     notices = NOTICES.replace("{name: page}, {name: message}", "{name: message}")
     await load_records(manifests, druks_db, "plain_notices", notices)
     async with asgi_client(mount_app_files()) as client:
-        listing = (await client.get("/api/plain_notices/pages/notice")).json()
+        listing = (await client.get("/api/apps/plain_notices/pages/notice")).json()
 
     assert listing["controls"][0]["operation"] == "add_notice"
 

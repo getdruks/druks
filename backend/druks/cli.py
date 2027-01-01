@@ -94,7 +94,7 @@ def main() -> None:
         "app",
         help=(
             "Scaffold a standalone app package in the current directory: a "
-            "registered App subclass, an /api/<name> router, and its own "
+            "registered App subclass, an /api/apps/<name> router, and its own "
             "Alembic history — bootable once installed."
         ),
     )
@@ -102,7 +102,7 @@ def main() -> None:
         "name",
         help=(
             "Lowercase identifier ([a-z][a-z0-9_]*) or its hyphenated spelling "
-            "— keys /api/<name> and more."
+            "— keys /api/apps/<name> and more."
         ),
     )
     check_parser = subparsers.add_parser("check", help="Check a druks artifact.")

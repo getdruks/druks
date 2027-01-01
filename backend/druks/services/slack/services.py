@@ -115,7 +115,7 @@ class Slack(Service):
 
     @classmethod
     def get_create_url(cls) -> str:
-        return f"/api/core/services/{cls.slug}/manifest"
+        return f"/api/apps/core/services/{cls.slug}/manifest"
 
     @classmethod
     def get_manifest(cls) -> dict[str, Any]:

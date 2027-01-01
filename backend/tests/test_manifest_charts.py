@@ -42,7 +42,7 @@ async def test_a_list_chart_orders_each_point_by_category(manifests, declared_se
         await add_row(druks_db, records.Reading, values)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/reading_points/pages/reading?view=chart")).json()
+        page = (await client.get("/api/apps/reading_points/pages/reading?view=chart")).json()
 
     [chart] = page["blocks"][0]["blocks"]
     assert page["filters"][0]["value"] == "chart"
@@ -69,7 +69,7 @@ async def test_a_counted_field_gives_one_point_per_lead(manifests, declared_serv
             await add_row(druks_db, records.Contact, values)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/lead_minutes/pages/lead")).json()
+        page = (await client.get("/api/apps/lead_minutes/pages/lead")).json()
 
     [chart] = page["blocks"][-1]["blocks"]
     assert chart["categories"] == ["Acme", "Shop"]
@@ -82,7 +82,7 @@ async def test_a_chart_of_one_series_has_the_label_of_the_series_as_its_title(
     """The legend names the series of a chart with two."""
     records = await load_records(manifests, druks_db, "reading_title", READINGS)
     await add_row(druks_db, records.Reading, {"code": "A", "hour": 1, "stars": 4, "forks": 2})
-    path = "/api/reading_title/pages/reading"
+    path = "/api/apps/reading_title/pages/reading"
     async with asgi_client(mount_app_files()) as client:
         [two_series] = (await client.get(path)).json()["blocks"][0]["blocks"]
 
@@ -102,7 +102,7 @@ async def test_a_list_chart_shows_the_last_100_readings(manifests, declared_serv
         await add_row(druks_db, records.Reading, values)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/reading_limit/pages/reading")).json()
+        page = (await client.get("/api/apps/reading_limit/pages/reading")).json()
 
     [chart] = page["blocks"][0]["blocks"]
     assert chart["categories"] == [str(hour) for hour in range(1, 101)]
@@ -119,7 +119,7 @@ async def test_a_pie_has_no_share_for_a_reading_at_zero(manifests, declared_serv
         await add_row(druks_db, records.Reading, {"code": code, "stars": stars})
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/reading_shares/pages/reading")).json()
+        page = (await client.get("/api/apps/reading_shares/pages/reading")).json()
 
     [chart] = page["blocks"][0]["blocks"]
     assert chart["categories"] == ["A"]
@@ -143,7 +143,7 @@ async def test_a_time_category_shows_the_callers_day_and_time(
     await add_row(druks_db, records.Reading, values)
 
     async with call_as(ana) as client:
-        page = (await client.get("/api/reading_times/pages/reading")).json()
+        page = (await client.get("/api/apps/reading_times/pages/reading")).json()
 
     assert page["blocks"][0]["blocks"][0]["categories"] == ["Fri 1 Jan, 01:05"]
 
@@ -157,7 +157,7 @@ async def test_a_hidden_reading_gives_no_point(manifests, declared_services, dru
     hide_row(monkeypatch, records.Reading, hidden)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/reading_access/pages/reading")).json()
+        page = (await client.get("/api/apps/reading_access/pages/reading")).json()
 
     [chart] = page["blocks"][0]["blocks"]
     assert chart["categories"] == ["1"]
@@ -176,7 +176,9 @@ async def test_a_tab_charts_only_the_readings_of_its_product(
         await add_row(druks_db, records.Reading, values)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/product_chart/pages/product/{product}/readings")).json()
+        page = (
+            await client.get(f"/api/apps/product_chart/pages/product/{product}/readings")
+        ).json()
 
     [chart] = page["blocks"][0]["blocks"]
     assert chart["categories"] == ["3"]
@@ -192,7 +194,7 @@ async def test_a_tab_with_no_point_shows_the_empty_state_of_its_table(
     product = await add_row(druks_db, records.Product, {"name": "Desk"})
 
     async with asgi_client(mount_app_files()) as client:
-        path = f"/api/product_no_chart/pages/product/{product}/readings"
+        path = f"/api/apps/product_no_chart/pages/product/{product}/readings"
         empty = (await client.get(path)).json()["blocks"][0]["blocks"][0]
         table = (await client.get(f"{path}?view=table")).json()["blocks"][0]["blocks"][0]
 
@@ -217,7 +219,7 @@ async def test_the_tab_switch_opens_the_grouped_and_sorted_table(
         await add_row(druks_db, records.Reading, values)
 
     async with asgi_client(mount_app_files()) as client:
-        path = f"/api/product_views/pages/product/{product}/readings?view=table"
+        path = f"/api/apps/product_views/pages/product/{product}/readings?view=table"
         page = (await client.get(path)).json()
 
     [switch] = page["filters"]
@@ -245,7 +247,7 @@ async def test_a_tab_without_views_lists_visible_rows_in_id_order(
     hide_row(monkeypatch, records.Contact, hidden)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/lead_calls_tab/pages/lead/{lead}/calls")).json()
+        page = (await client.get(f"/api/apps/lead_calls_tab/pages/lead/{lead}/calls")).json()
 
     [table] = page["blocks"][0]["blocks"]
     assert page["filters"] == []

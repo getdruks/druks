@@ -17,7 +17,7 @@ from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workflows import Instruction
 from sqlalchemy import func, select
 
-CONNECTIONS = "/api/chat/services/mcp/connections"
+CONNECTIONS = "/api/apps/chat/services/mcp/connections"
 
 
 @pytest.fixture

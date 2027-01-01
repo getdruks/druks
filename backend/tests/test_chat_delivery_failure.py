@@ -227,7 +227,7 @@ async def test_retry_keeps_the_attachment_and_the_failed_history(druks_db, monke
 
     async with asgi_client(app) as client:
         response = await client.post(
-            f"/api/chat/conversations/{conversation.id}/messages/{message.id}/retry"
+            f"/api/apps/chat/conversations/{conversation.id}/messages/{message.id}/retry"
         )
 
     assert response.status_code == 202
@@ -260,7 +260,7 @@ async def test_retry_requires_ownership_and_a_retryable_message(
 
     async with asgi_client(app) as client:
         response = await client.post(
-            f"/api/chat/conversations/{conversation.id}/messages/{message.id}/retry"
+            f"/api/apps/chat/conversations/{conversation.id}/messages/{message.id}/retry"
         )
 
     assert response.status_code == status

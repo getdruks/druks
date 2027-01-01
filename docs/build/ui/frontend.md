@@ -9,7 +9,7 @@ Druks provides [Python pages](/druks-ui) and a board for each subject. If you ne
 Leave `App.navigation` empty. Build your own navigation inside the module. For Night Watch, put the output in `druks_night_watch/dist/`.
 
 - `entry.js` must export `shellApi = 1` and `mount(el, ctx)`. Render into `el` and return a cleanup function. A missing `mount` or incompatible version displays an error panel.
-- `ctx` supplies `apiBase` (`/api/<name>`), `navigate(path)`, `theme.accent` and `markdown(source)`.
+- `ctx` supplies `apiBase` (`/api/apps/<name>`), `navigate(path)`, `theme.accent` and `markdown(source)`.
 - The dashboard loads `dist/style.css` when present. Its CSS variables also apply to your module. Each location change emits a `popstate` event while the module is mounted.
 
 ## Build the bundle

@@ -77,7 +77,7 @@ async def test_the_app_metrics_come_first_and_the_rest_of_the_list_page_stays(
     records = await load_records(manifests, druks_db, "plain_list", RECORDS)
     await add_row(druks_db, records.Peer, {"repo": "team/desk"})
     async with asgi_client(mount_app_files()) as client:
-        plain = (await client.get("/api/plain_list/pages/peer")).json()
+        plain = (await client.get("/api/apps/plain_list/pages/peer")).json()
 
     metrics = """
 fields: [{name: peers, type: number, count: Peer}]
@@ -85,7 +85,7 @@ metrics: [peers]
 """
     await load_records(manifests, druks_db, "plain_list", RECORDS + metrics)
     async with asgi_client(mount_app_files()) as client:
-        counted = (await client.get("/api/plain_list/pages/peer")).json()
+        counted = (await client.get("/api/apps/plain_list/pages/peer")).json()
 
     assert counted["blocks"].pop(0)["block"] == "metrics"
     # No stream reports a number of the app, so the shell reads this page with the dock.
@@ -103,7 +103,7 @@ async def test_the_list_counts_each_roadmap_and_its_open_items(
         await add_row(druks_db, records.Item, {"code": code, "state": state, "_product_id": first})
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/roadmap_counts/pages/product")).json()
+        page = (await client.get("/api/apps/roadmap_counts/pages/product")).json()
 
     assert read_table(page, "product") == (
         ["Name", "Items", "Open items"],
@@ -121,7 +121,7 @@ async def test_one_query_counts_both_columns_for_all_rows(manifests, declared_se
         await add_row(druks_db, records.Item, {"_product_id": owner, "code": "a", "state": "open"})
 
     async with asgi_client(mount_app_files()) as client, record_queries(druks_db) as queries:
-        page = (await client.get("/api/count_queries/pages/product")).json()
+        page = (await client.get("/api/apps/count_queries/pages/product")).json()
 
     _, rows = read_table(page, "product")
     assert [row[1:] for row in rows] == [[1, 1], [1, 1], [1, 1]]
@@ -164,7 +164,7 @@ async def test_numbers_follow_two_lists_and_count_over_another_count(
                 )
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/estimates/pages/product")).json()
+        page = (await client.get("/api/apps/estimates/pages/product")).json()
 
     _, rows = read_table(page, "product")
     assert {key[0]: numbers for key, *numbers in rows} == {
@@ -193,7 +193,7 @@ async def test_a_filter_reads_a_counted_field_of_the_row(manifests, declared_ser
         await add_row(druks_db, records.Estimate, {"day": day, "points": points, "_item_id": item})
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/count_text/pages/product")).json()
+        page = (await client.get("/api/apps/count_text/pages/product")).json()
 
     _, [row] = read_table(page, "product")
     assert row[1] == 2
@@ -228,7 +228,7 @@ async def test_a_link_matches_one_row_or_any_row_in_the_list(
     await add_row(druks_db, records.Vote, {"item": first})
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/item_votes/pages/product")).json()
+        page = (await client.get("/api/apps/item_votes/pages/product")).json()
 
     _, [row] = read_table(page, "product")
     assert row[1:] == [2, 1, 0]
@@ -260,11 +260,11 @@ navigation: [Product, Item]
 
     async with asgi_client(mount_app_files()) as client:
         for path in ("item", f"item/{item}", f"product/{product}/roadmap"):
-            page = (await client.get(f"/api/vote_changes/pages/{path}")).json()
+            page = (await client.get(f"/api/apps/vote_changes/pages/{path}")).json()
             assert page["isRefreshedWithDock"] is True
         # A product shows no number, so its list and its Overview show no vote.
         for path in ("product", f"product/{product}"):
-            page = (await client.get(f"/api/vote_changes/pages/{path}")).json()
+            page = (await client.get(f"/api/apps/vote_changes/pages/{path}")).json()
             assert "isRefreshedWithDock" not in page
 
 
@@ -289,7 +289,7 @@ async def test_days_uses_the_save_time_of_the_last_record_even_without_a_page(
         )
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/recent_calls/pages/lead")).json()
+        page = (await client.get("/api/apps/recent_calls/pages/lead")).json()
 
     _, listing = page["blocks"]
     [table] = listing["blocks"]
@@ -319,7 +319,7 @@ async def test_overview_and_each_list_start_with_the_app_numbers(
 
     async with asgi_client(mount_app_files()) as client:
         for path in ("", "/lead", "/contact"):
-            page = (await client.get(f"/api/desk_numbers/pages{path}")).json()
+            page = (await client.get(f"/api/apps/desk_numbers/pages{path}")).json()
             metrics, *_ = page["blocks"]
             assert metrics["block"] == "metrics"
             assert [
@@ -341,7 +341,7 @@ records:
 """ + COUNTED_LEADS.partition("records:\n")[2]
     records = await load_records(manifests, druks_db, "call_totals", app_file)
     async with asgi_client(mount_app_files()) as client:
-        empty = (await client.get("/api/call_totals/pages")).json()
+        empty = (await client.get("/api/apps/call_totals/pages")).json()
         for company, calls in [("One", [7, 9]), ("Two", [1]), ("Three", [])]:
             lead = await add_row(druks_db, records.Lead, {"company": company})
             for minutes in calls:
@@ -350,7 +350,7 @@ records:
                     records.Contact,
                     {"_lead_id": lead, "code": str(minutes), "minutes": minutes},
                 )
-        page = (await client.get("/api/call_totals/pages")).json()
+        page = (await client.get("/api/apps/call_totals/pages")).json()
 
     assert [entry["value"]["text"] for entry in empty["blocks"][0]["metrics"]] == ["", "", ""]
     assert [entry["value"]["number"] for entry in page["blocks"][0]["metrics"]] == [17, 16, 8.5]
@@ -370,7 +370,7 @@ records:
 """ + COUNTED_LEADS.partition("records:\n")[2]
     records = await load_records(manifests, druks_db, "call_lines", app_file)
     async with asgi_client(mount_app_files()) as client:
-        empty = (await client.get("/api/call_lines/pages")).json()
+        empty = (await client.get("/api/apps/call_lines/pages")).json()
         lead = await add_row(druks_db, records.Lead, {"company": "One"})
         for minutes in (6, 4):
             await add_row(
@@ -378,7 +378,7 @@ records:
                 records.Contact,
                 {"_lead_id": lead, "code": str(minutes), "minutes": minutes},
             )
-        page = (await client.get("/api/call_lines/pages")).json()
+        page = (await client.get("/api/apps/call_lines/pages")).json()
 
     [number] = empty["blocks"][0]["metrics"]
     assert (number["value"]["text"], number["description"]) == ("", "")
@@ -394,8 +394,8 @@ async def test_the_row_shows_the_number_as_a_fact_and_the_add_omits_it(
     await add_row(druks_db, records.Contact, {"_lead_id": lead, "code": "a", "minutes": 12})
 
     async with asgi_client(mount_app_files()) as client:
-        row = (await client.get(f"/api/desk_facts/pages/lead/{lead}")).json()
-        listing = (await client.get("/api/desk_facts/pages/lead")).json()
+        row = (await client.get(f"/api/apps/desk_facts/pages/lead/{lead}")).json()
+        listing = (await client.get("/api/apps/desk_facts/pages/lead")).json()
 
     details, inputs = read_row_form(row)
     minutes = next(entry for entry in details["fields"] if entry["label"] == "Minutes")
@@ -413,10 +413,10 @@ async def test_the_metrics_of_a_row_are_first_and_details_does_not_repeat_the_nu
     records = await load_records(manifests, druks_db, "lead_metrics", app_file)
     lead = await add_row(druks_db, records.Lead, {"company": "One", "stage": "new"})
     await add_row(druks_db, records.Contact, {"_lead_id": lead, "code": "a", "minutes": 12})
-    path = f"/api/lead_metrics/pages/lead/{lead}"
+    path = f"/api/apps/lead_metrics/pages/lead/{lead}"
     async with asgi_client(mount_app_files()) as client:
         plain = (await client.get(path)).json()
-        plain_list = (await client.get("/api/lead_metrics/pages/lead")).json()
+        plain_list = (await client.get("/api/apps/lead_metrics/pages/lead")).json()
 
     app_file = app_file.replace(
         "  - name: Lead",
@@ -428,7 +428,7 @@ async def test_the_metrics_of_a_row_are_first_and_details_does_not_repeat_the_nu
     await load_records(manifests, druks_db, "lead_metrics", app_file)
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get(path)).json()
-        listing = (await client.get("/api/lead_metrics/pages/lead")).json()
+        listing = (await client.get("/api/apps/lead_metrics/pages/lead")).json()
 
     metrics = page["blocks"].pop(0)
     assert metrics["block"] == "metrics"
@@ -466,7 +466,7 @@ async def test_the_row_description_reads_both_counts_of_each_product(
     expected = [(first, 1, "2 closed by Support"), (second, 0, "0 closed by Sales")]
     async with asgi_client(mount_app_files()) as client:
         for product, count, line in expected:
-            page = (await client.get(f"/api/product_lines/pages/product/{product}")).json()
+            page = (await client.get(f"/api/apps/product_lines/pages/product/{product}")).json()
             [number] = page["blocks"][0]["metrics"]
             assert (number["value"]["number"], number["description"]) == (count, line)
 
@@ -495,7 +495,7 @@ async def test_a_roadmap_metric_shows_the_list_size_and_reads_the_product_deadli
     await add_row(druks_db, records.Item, {"_product_id": product, "code": "a"})
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/roadmap_metric/pages/product/{product}")).json()
+        page = (await client.get(f"/api/apps/roadmap_metric/pages/product/{product}")).json()
 
     [roadmap] = page["blocks"][0]["metrics"]
     assert (roadmap["value"]["number"], roadmap["description"]) == (1, "5 points due")
@@ -524,7 +524,7 @@ async def test_the_table_and_the_list_action_leave_a_counted_field_out(
     columns = await connection.run_sync(read_columns, "desk_storage_lead")
 
     async with asgi_client(mount_app_files()) as client:
-        response = await client.get("/api/desk_storage/actions/records/lead")
+        response = await client.get("/api/apps/desk_storage/actions/records/lead")
 
     assert "minutes" not in columns
     [row] = response.json()["rows"]
@@ -572,8 +572,8 @@ metrics: [inboxes]
         await add_row(druks_db, records.Inbox, {"account": sign_in.id})
 
     async with call_as(ana) as client:
-        page = (await client.get(f"/api/{name}/pages/peer")).json()
-        row = (await client.get(f"/api/{name}/pages/peer/{peer}")).json()
+        page = (await client.get(f"/api/apps/{name}/pages/peer")).json()
+        row = (await client.get(f"/api/apps/{name}/pages/peer/{peer}")).json()
 
     [number] = page["blocks"][0]["metrics"]
     assert (number["label"], number["value"]["number"]) == ("Inboxes", 1)

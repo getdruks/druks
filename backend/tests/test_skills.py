@@ -73,7 +73,7 @@ def _install_collection(
     files: dict[str, bytes],
 ) -> str:
     _patch_download(monkeypatch, _tarball("owner-repo-abc", files))
-    response = client.post("/api/skills", json={"url": "https://github.com/owner/repo"})
+    response = client.post("/api/apps/skills", json={"url": "https://github.com/owner/repo"})
     assert response.status_code == 200
     return response.json()["id"]
 
@@ -239,7 +239,7 @@ def test_collection_routes_install_list_remove(tmp_path, monkeypatch):
 
     monkeypatch.setattr(install_mod, "fetch_collection", fake_fetch)
     with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
-        created = client.post("/api/skills", json={"url": "https://github.com/o/r"})
+        created = client.post("/api/apps/skills", json={"url": "https://github.com/o/r"})
         assert created.status_code == 200
         body = created.json()
         assert body["name"] == "o/r"
@@ -250,18 +250,25 @@ def test_collection_routes_install_list_remove(tmp_path, monkeypatch):
         assert "updatedAt" in skill
         collection_id = body["id"]
 
-        toggled = client.patch(f"/api/skills/{collection_id}/skills/alpha", json={"enabled": False})
+        toggled = client.patch(
+            f"/api/apps/skills/{collection_id}/skills/alpha", json={"enabled": False}
+        )
         assert toggled.status_code == 200
         assert toggled.json()["enabled"] is False
-        listed_skill = client.get("/api/skills").json()[0]["skills"][0]
+        listed_skill = client.get("/api/apps/skills").json()[0]["skills"][0]
         assert listed_skill["enabled"] is False
 
-        assert client.post("/api/skills", json={"url": "https://github.com/o/r"}).status_code == 409
+        assert (
+            client.post("/api/apps/skills", json={"url": "https://github.com/o/r"}).status_code
+            == 409
+        )
 
-        assert [collection["name"] for collection in client.get("/api/skills").json()] == ["o/r"]
+        assert [collection["name"] for collection in client.get("/api/apps/skills").json()] == [
+            "o/r"
+        ]
 
-        assert client.delete(f"/api/skills/{collection_id}").status_code == 204
-        assert client.get("/api/skills").json() == []
+        assert client.delete(f"/api/apps/skills/{collection_id}").status_code == 204
+        assert client.get("/api/apps/skills").json() == []
 
 
 async def test_sync_updates_changed_skill_and_timestamps(tmp_path, monkeypatch, druks_db):
@@ -287,7 +294,7 @@ async def test_sync_updates_changed_skill_and_timestamps(tmp_path, monkeypatch, 
             monkeypatch,
             _tarball("owner-repo-abc", {"alpha/SKILL.md": updated_skill}),
         )
-        response = client.post(f"/api/skills/{collection_id}/sync")
+        response = client.post(f"/api/apps/skills/{collection_id}/sync")
         assert response.status_code == 200
         assert response.json()["skills"][0]["description"] == "updated description"
 
@@ -302,7 +309,7 @@ async def test_sync_updates_changed_skill_and_timestamps(tmp_path, monkeypatch, 
         skill_timestamp = skill.updated_at
         collection.updated_at = old_timestamp
         await db_session().flush()
-        response = client.post(f"/api/skills/{collection_id}/sync")
+        response = client.post(f"/api/apps/skills/{collection_id}/sync")
         assert response.status_code == 200
 
         await db_session().refresh(skill)
@@ -333,7 +340,7 @@ async def test_sync_adds_new_skill(tmp_path, monkeypatch, druks_db):
             ),
         )
 
-        response = client.post(f"/api/skills/{collection_id}/sync")
+        response = client.post(f"/api/apps/skills/{collection_id}/sync")
         assert response.status_code == 200
         assert [skill["name"] for skill in response.json()["skills"]] == ["alpha", "beta"]
 
@@ -363,7 +370,7 @@ async def test_sync_removes_missing_skill_and_files(tmp_path, monkeypatch, druks
             _tarball("owner-repo-abc", {"alpha/SKILL.md": alpha_skill}),
         )
 
-        response = client.post(f"/api/skills/{collection_id}/sync")
+        response = client.post(f"/api/apps/skills/{collection_id}/sync")
         assert response.status_code == 200
         assert [skill["name"] for skill in response.json()["skills"]] == ["alpha"]
 
@@ -389,7 +396,7 @@ async def test_sync_preserves_disabled_skill(tmp_path, monkeypatch, druks_db):
             _tarball("owner-repo-abc", {"alpha/SKILL.md": alpha_skill}),
         )
 
-        response = client.post(f"/api/skills/{collection_id}/sync")
+        response = client.post(f"/api/apps/skills/{collection_id}/sync")
         assert response.status_code == 200
         assert response.json()["skills"][0]["enabled"] is False
 
@@ -399,7 +406,7 @@ async def test_sync_preserves_disabled_skill(tmp_path, monkeypatch, druks_db):
 
 def test_sync_nonexistent_collection_returns_404(tmp_path):
     with TestClient(configure_app_for_test(settings=make_settings(tmp_path))) as client:
-        response = client.post("/api/skills/unknown/sync")
+        response = client.post("/api/apps/skills/unknown/sync")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Collection 'unknown' not found"
@@ -419,13 +426,13 @@ def test_sync_allows_collection_own_existing_skill_name(tmp_path, monkeypatch):
             _tarball("owner-repo-abc", {"alpha/SKILL.md": alpha_skill}),
         )
 
-        response = client.post(f"/api/skills/{collection_id}/sync")
+        response = client.post(f"/api/apps/skills/{collection_id}/sync")
 
     assert response.status_code == 200
     assert [skill["name"] for skill in response.json()["skills"]] == ["alpha"]
 
 
-def _upload(client: TestClient, files: dict[str, bytes], path: str = "/api/skills/upload"):
+def _upload(client: TestClient, files: dict[str, bytes], path: str = "/api/apps/skills/upload"):
     return client.post(path, files=[("files", (name, content)) for name, content in files.items()])
 
 
@@ -552,7 +559,7 @@ async def test_upload_again_replaces_the_skills(tmp_path, druks_db):
                 "renamed/alpha/SKILL.md": _skill_md("alpha", "changed"),
                 "renamed/gamma/SKILL.md": _skill_md("gamma"),
             },
-            path=f"/api/skills/{created['id']}/upload",
+            path=f"/api/apps/skills/{created['id']}/upload",
         )
 
     assert response.status_code == 200
@@ -573,13 +580,15 @@ def test_sync_and_upload_again_name_the_other_button(tmp_path, monkeypatch):
         github_id = _install_collection(client, monkeypatch, {"alpha/SKILL.md": _skill_md("alpha")})
         upload_id = _upload(client, {"my-skills/beta/SKILL.md": _skill_md("beta")}).json()["id"]
 
-        sync = client.post(f"/api/skills/{upload_id}/sync")
+        sync = client.post(f"/api/apps/skills/{upload_id}/sync")
         upload = _upload(
-            client, {"x/alpha/SKILL.md": _skill_md("alpha")}, path=f"/api/skills/{github_id}/upload"
+            client,
+            {"x/alpha/SKILL.md": _skill_md("alpha")},
+            path=f"/api/apps/skills/{github_id}/upload",
         )
         listed = {
             collection["id"]: collection["isUpload"]
-            for collection in client.get("/api/skills").json()
+            for collection in client.get("/api/apps/skills").json()
         }
 
     assert (sync.status_code, sync.json()["detail"]) == (
@@ -939,7 +948,7 @@ async def test_a_removal_waits_for_a_sync_of_the_collection(
     collection = await _add_collection(monkeypatch, get_settings().skills_dir)
 
     async with lock(f"{skills.COLLECTION_LOCK_PREFIX}{collection.id}"):
-        removal = asyncio.create_task(druks_client.delete(f"/api/skills/{collection.id}"))
+        removal = asyncio.create_task(druks_client.delete(f"/api/apps/skills/{collection.id}"))
         await asyncio.sleep(0.5)
         assert not removal.done()
 
@@ -954,7 +963,7 @@ async def test_a_sync_now_that_waits_for_a_removal_answers_not_found(
     collection_id = collection.id
 
     async with lock(f"{skills.COLLECTION_LOCK_PREFIX}{collection_id}"):
-        sync = asyncio.create_task(druks_client.post(f"/api/skills/{collection_id}/sync"))
+        sync = asyncio.create_task(druks_client.post(f"/api/apps/skills/{collection_id}/sync"))
         await asyncio.sleep(0.5)
         assert not sync.done()
         for skill in collection.skills:

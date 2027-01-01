@@ -178,7 +178,7 @@ async def test_installation_usage_totals_what_ended_on_each_day(druks_db, druks_
     await druks_db.flush()
 
     response = await druks_client.get(
-        "/api/usage/installation",
+        "/api/apps/usage/installation",
         params={"since": empty.isoformat(), "until": second.isoformat()},
     )
 
@@ -270,7 +270,7 @@ async def test_installation_usage_ends_at_today(druks_client, drukbox):
 
     async def read(since, until) -> list[str]:
         response = await druks_client.get(
-            "/api/usage/installation",
+            "/api/apps/usage/installation",
             params={"since": since.isoformat(), "until": until.isoformat()},
         )
         assert response.status_code == 200
@@ -282,7 +282,7 @@ async def test_installation_usage_ends_at_today(druks_client, drukbox):
     ]
     assert await read(today + timedelta(days=1), today + timedelta(days=3)) == []
     inverted = await druks_client.get(
-        "/api/usage/installation",
+        "/api/apps/usage/installation",
         params={"since": today.isoformat(), "until": (today - timedelta(days=1)).isoformat()},
     )
     assert inverted.status_code == 422
@@ -293,7 +293,7 @@ async def test_installation_usage_fails_when_drukbox_does_not_list_the_boxes(dru
     drukbox.list_deleted_hosts = AsyncMock(side_effect=SandboxUnavailableError("no route"))
 
     response = await druks_client.get(
-        "/api/usage/installation", params={"since": Base.utc_now().date().isoformat()}
+        "/api/apps/usage/installation", params={"since": Base.utc_now().date().isoformat()}
     )
 
     assert response.status_code == 502
@@ -368,7 +368,7 @@ async def test_installation_usage_loads_no_secret_and_no_account_of_a_call(druks
     event.listen(connection, "before_cursor_execute", record)
     try:
         response = await druks_client.get(
-            "/api/usage/installation", params={"since": Base.utc_now().date().isoformat()}
+            "/api/apps/usage/installation", params={"since": Base.utc_now().date().isoformat()}
         )
     finally:
         event.remove(connection, "before_cursor_execute", record)

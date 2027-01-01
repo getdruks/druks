@@ -111,7 +111,7 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
     headers = {IDENTITY_HEADER: owner.username}
     with header_client(tmp_path) as client:
         uploaded = client.post(
-            "/api/core/uploads",
+            "/api/apps/core/uploads",
             files={"file": ("notes.txt", b"Private notes", "text/plain")},
             headers=headers,
         ).json()
@@ -127,16 +127,18 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
             account_headers = {IDENTITY_HEADER: account.username}
             assert all(
                 row["id"] != conversation.id
-                for row in client.get("/api/chat/conversations", headers=account_headers).json()
+                for row in client.get(
+                    "/api/apps/chat/conversations", headers=account_headers
+                ).json()
             )
             assert client.get("/api/schedules", headers=account_headers).json() == []
             detail = client.get(
-                f"/api/chat/conversations/{conversation.id}", headers=account_headers
+                f"/api/apps/chat/conversations/{conversation.id}", headers=account_headers
             )
             assert detail.json()["deletedAt"]
             assert (
                 client.post(
-                    f"/api/chat/conversations/{conversation.id}/messages",
+                    f"/api/apps/chat/conversations/{conversation.id}/messages",
                     json={"body": "Again"},
                     headers=account_headers,
                 ).status_code
@@ -154,7 +156,8 @@ async def test_delete_keeps_links_and_stops_runs_turns_schedules_and_reports(
         assert client.get(f"/api/agents/{agent.id}", headers=headers).status_code == 404
         assert (
             client.get(
-                "/api/chat/thread", headers={**headers, CONVERSATION_HEADER: conversations[0].id}
+                "/api/apps/chat/thread",
+                headers={**headers, CONVERSATION_HEADER: conversations[0].id},
             ).status_code
             == 404
         )

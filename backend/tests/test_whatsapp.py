@@ -252,7 +252,9 @@ async def test_adding_a_number_creates_its_accounts_and_session(
         "waha", identity={"url": "http://waha.test"}, secrets={"api_key": "admin"}
     )
 
-    response = await druks_client.post("/api/chat/services/waha/sessions", json={"app": "helpdesk"})
+    response = await druks_client.post(
+        "/api/apps/chat/services/waha/sessions", json={"app": "helpdesk"}
+    )
 
     assert response.status_code == 201
     connection = await druks_db.get(VaultSecret, response.json()["id"])
@@ -311,7 +313,9 @@ async def test_chat_links_a_number_without_an_admin_account(
         "waha", identity={"url": "http://waha.test"}, secrets={"api_key": "admin"}
     )
 
-    response = await druks_client.post("/api/chat/services/waha/sessions", json={"app": "chat"})
+    response = await druks_client.post(
+        "/api/apps/chat/services/waha/sessions", json={"app": "chat"}
+    )
 
     assert response.status_code == 201
     connection = await druks_db.get(VaultSecret, response.json()["id"])
@@ -650,7 +654,7 @@ async def test_a_closed_number_answers_only_its_admin_and_test_phones_until_open
     connection = await link(druks_db, await bot_account(druks_db))
     make_admin(connection, ANA)
     await druks_db.commit()
-    path = f"/api/chat/services/waha/sessions/{connection.id}"
+    path = f"/api/apps/chat/services/waha/sessions/{connection.id}"
     phones = ["+41700000002"]
     await druks_client.patch(path, json={"isOpen": False, "testPhones": phones})
     await druks_db.refresh(connection)
@@ -975,7 +979,7 @@ async def test_member_cannot_open_a_public_number_code(druks_db, tmp_path, helpd
 
     async with asgi_client(api) as client:
         response = await client.post(
-            f"/api/chat/connections/{connection.id}/one-time-code",
+            f"/api/apps/chat/connections/{connection.id}/one-time-code",
             headers={IDENTITY_HEADER: member.username},
         )
 
@@ -1000,7 +1004,7 @@ async def test_pairing_refuses_a_member_outside_the_apps_team(druks_db, tmp_path
 
     async with asgi_client(api) as client:
         response = await client.post(
-            f"/api/chat/connections/{connection.id}/pairing",
+            f"/api/apps/chat/connections/{connection.id}/pairing",
             headers={IDENTITY_HEADER: member.username},
         )
 
@@ -1020,7 +1024,7 @@ async def test_numbers_refuse_a_member_outside_the_apps_team(druks_db, tmp_path,
 
     async with asgi_client(api) as client:
         response = await client.get(
-            "/api/chat/services/waha/sessions?app=helpdesk",
+            "/api/apps/chat/services/waha/sessions?app=helpdesk",
             headers={IDENTITY_HEADER: member.username},
         )
 
@@ -1055,16 +1059,20 @@ async def test_two_operators_pair_to_one_number_under_their_own_accounts(
     async with asgi_client(api) as client:
         for operator, sender in zip(operators, (ANA, BEN), strict=True):
             headers = {"X-User": operator.username}
-            before = await client.get("/api/chat/services/waha/sessions?app=chat", headers=headers)
+            before = await client.get(
+                "/api/apps/chat/services/waha/sessions?app=chat", headers=headers
+            )
             assert not before.json()[0]["isPhonePaired"]
             response = await client.post(
-                f"/api/chat/connections/{connection.id}/pairing",
+                f"/api/apps/chat/connections/{connection.id}/pairing",
                 headers=headers,
             )
             assert response.status_code == 200
             code = response.json()["code"]
             await receive(connection, message_event(sender, code, key=f"proof-{operator.id}"))
-            after = await client.get("/api/chat/services/waha/sessions?app=chat", headers=headers)
+            after = await client.get(
+                "/api/apps/chat/services/waha/sessions?app=chat", headers=headers
+            )
             assert after.json()[0]["isPhonePaired"]
             conversations = await Conversation.list_for_connection(druks_db, connection.id)
             [conversation] = [chat for chat in conversations if chat.account_id == operator.id]
@@ -1127,12 +1135,13 @@ async def test_unpair_removes_only_the_signed_in_operators_phones(druks_db, tmp_
 
     async with asgi_client(api) as client:
         response = await client.delete(
-            f"/api/chat/connections/{connection.id}/pairing", headers={"X-User": ana.username}
+            f"/api/apps/chat/connections/{connection.id}/pairing", headers={"X-User": ana.username}
         )
         assert response.status_code == 204
         for operator, is_paired in ((ana, False), (ben, True)):
             response = await client.get(
-                "/api/chat/services/waha/sessions?app=chat", headers={"X-User": operator.username}
+                "/api/apps/chat/services/waha/sessions?app=chat",
+                headers={"X-User": operator.username},
             )
             assert response.json()[0]["isPhonePaired"] == is_paired
     await druks_db.refresh(connection)
@@ -1150,7 +1159,7 @@ async def test_unpair_refuses_a_public_number(druks_db, druks_client, helpdesk):
     connection = await link(druks_db, await bot_account(druks_db))
     identity = dict(connection.identity)
 
-    response = await druks_client.delete(f"/api/chat/connections/{connection.id}/pairing")
+    response = await druks_client.delete(f"/api/apps/chat/connections/{connection.id}/pairing")
 
     assert response.status_code == 404
     await druks_db.refresh(connection)
@@ -1525,7 +1534,7 @@ async def test_removing_a_number_holds_its_chats_and_relinking_keeps_its_history
     resume = AsyncMock()
     monkeypatch.setattr("druks.chat.channels.whatsapp.services.resume", resume)
 
-    response = await druks_client.delete(f"/api/chat/services/waha/sessions/{first.id}")
+    response = await druks_client.delete(f"/api/apps/chat/services/waha/sessions/{first.id}")
     identity = {"app": "helpdesk", "admin": first.identity["admin"]}
     second = await Waha.link(druks_db, owner, identity=identity)
 
@@ -1560,7 +1569,9 @@ async def test_a_number_that_lost_its_link_takes_a_new_scan_and_keeps_its_chats(
     await receive(connection, message_event(ANA, "Hello", key="M1"))
     [chat] = await Conversation.list_for_connection(druks_db, connection.id)
 
-    response = await druks_client.post(f"/api/chat/services/waha/sessions/{connection.id}/relink")
+    response = await druks_client.post(
+        f"/api/apps/chat/services/waha/sessions/{connection.id}/relink"
+    )
 
     assert response.status_code == 200
     assert response.json()["number"] is None
@@ -1705,7 +1716,7 @@ async def test_a_person_moves_a_reminder_to_another_time(druks_db, tmp_path):
     reminder = Reminder.create(druks_db, chat, operator, body="Trash", delay_seconds=300)
     await druks_db.commit()
     later = datetime(2099, 1, 1, 9, tzinfo=UTC)
-    address = f"/api/chat/reminders/{reminder.id}"
+    address = f"/api/apps/chat/reminders/{reminder.id}"
 
     async with asgi_client(api) as client:
         on_cron = await client.patch(address, json={"cron": "0 9 * * 1"})

@@ -1,6 +1,6 @@
 """The actions that Druks makes for the records and the workflows of an App file, and
 for each Workflow file. Each action is a route and a tool for agents. The actions of an
-App file are under ``/api/<app>/actions``, and the start of a Workflow file is under
+App file are under ``/api/apps/<app>/actions``, and the start of a Workflow file is under
 ``/api/workflows``."""
 
 import json

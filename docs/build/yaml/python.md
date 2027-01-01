@@ -71,7 +71,7 @@ async def request_review(refund_id: int) -> str:
 
 1. From `refund-reviews/`, [build the image](/operate/overrides#package-the-app) and [install the App file](/operate/install-files#on-your-computer-or-server).
 2. Add a refund. With [Zendesk intake](/recipes/zendesk-watch-new-tickets), create a test ticket after the first poll instead. Wait for the draft.
-3. Look up the [refund row ID](/build/yaml/queries#list-rows). For row `7`, send `POST /api/refunds/reviews/7` with [your token](/connect/tokens). Expect a run ID.
+3. Look up the [refund row ID](/build/yaml/queries#list-rows). For row `7`, send `POST /api/apps/refunds/reviews/7` with [your token](/connect/tokens). Expect a run ID.
 4. As the reviewer, open the refund. Select **Approve** and look for “Refund reply approved.” in **Activity**. **Request changes** ends the run without approval.
 
 **Changed the draft?** A [second request](/build/python/start) returns the active review’s ID. Have the reviewer request changes first. Submit the new draft and check for a new run ID.

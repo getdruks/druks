@@ -53,7 +53,7 @@ describe('RunTranscript', () => {
       .mockReturnValueOnce(secondResponse.promise)
     vi.stubGlobal('fetch', fetchMock)
 
-    render(<RunTranscript basePath="/api/software_factory/transcripts/call-1" isLive={false} />)
+    render(<RunTranscript basePath="/api/apps/software_factory/transcripts/call-1" isLive={false} />)
 
     expect(await screen.findByText('first row')).toBeTruthy()
     expect(fetchMock).toHaveBeenCalledTimes(2)
@@ -73,16 +73,16 @@ describe('RunTranscript', () => {
     )
     vi.stubGlobal('fetch', fetchMock)
 
-    render(<RunTranscript basePath="/api/software_factory/transcripts/call-2" isLive />)
+    render(<RunTranscript basePath="/api/apps/software_factory/transcripts/call-2" isLive />)
 
     expect(await screen.findByText('initial row')).toBeTruthy()
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/software_factory/transcripts/call-2?stream=stdout&offset=0&limit=262144',
+      '/api/apps/software_factory/transcripts/call-2?stream=stdout&offset=0&limit=262144',
       { headers: { Accept: 'application/json' } },
     )
     expect(useSSEMock).toHaveBeenLastCalledWith(
-      '/api/software_factory/transcripts/call-2/stream?stream=stdout&offset=12',
+      '/api/apps/software_factory/transcripts/call-2/stream?stream=stdout&offset=12',
       expect.objectContaining({ enabled: true }),
     )
 
@@ -105,7 +105,7 @@ describe('RunTranscript', () => {
       handlers?.['agent_call.finished']?.({})
     })
     expect(useSSEMock).toHaveBeenLastCalledWith(
-      '/api/software_factory/transcripts/call-2/stream?stream=stdout&offset=12',
+      '/api/apps/software_factory/transcripts/call-2/stream?stream=stdout&offset=12',
       expect.objectContaining({ enabled: false }),
     )
   })
@@ -119,7 +119,7 @@ describe('RunTranscript', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const { container, rerender } = render(
-      <RunTranscript basePath="/api/software_factory/transcripts/call-3" isLive />,
+      <RunTranscript basePath="/api/apps/software_factory/transcripts/call-3" isLive />,
     )
     expect(await screen.findByText('initial row')).toBeTruthy()
     act(() => {
@@ -129,7 +129,7 @@ describe('RunTranscript', () => {
     expect(await screen.findByText('streamed row')).toBeTruthy()
     const transcript = container.querySelector('.stream-transcript')
 
-    rerender(<RunTranscript basePath="/api/software_factory/transcripts/call-3" isLive={false} />)
+    rerender(<RunTranscript basePath="/api/apps/software_factory/transcripts/call-3" isLive={false} />)
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(screen.getByText('streamed row')).toBeTruthy()
@@ -152,7 +152,7 @@ describe('RunTranscript', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const { rerender } = render(
-      <RunTranscript basePath="/api/software_factory/transcripts/call-4" isLive />,
+      <RunTranscript basePath="/api/apps/software_factory/transcripts/call-4" isLive />,
     )
     await screen.findByText('initial row')
     act(() => {
@@ -162,7 +162,7 @@ describe('RunTranscript', () => {
     })
     expect(await screen.findByText('caf\uFFFD\uFFFD')).toBeTruthy()
 
-    rerender(<RunTranscript basePath="/api/software_factory/transcripts/call-4" isLive={false} />)
+    rerender(<RunTranscript basePath="/api/apps/software_factory/transcripts/call-4" isLive={false} />)
 
     expect(await screen.findByText('café')).toBeTruthy()
     expect(screen.queryByText('caf\uFFFD\uFFFD')).toBeNull()

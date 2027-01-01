@@ -261,16 +261,16 @@ export const identityApi = {
 }
 
 // The generic subject read-side every app gets for free at
-// ``/api/<app>/<subjectType>/...`` (the platform serves status + timeline;
+// ``/api/apps/<app>/<subjectType>/...`` (the platform serves status + timeline;
 // the app supplies only its domain summary). Generic over the summary shape,
 // so an app keys these on its own subject type.
 export const subjectApi = {
   base: (app: string, subjectType: string, id: string | number) =>
-    `/api/${encodeURIComponent(app)}/${encodeURIComponent(subjectType)}/${encodeURIComponent(id)}`,
+    `/api/apps/${encodeURIComponent(app)}/${encodeURIComponent(subjectType)}/${encodeURIComponent(id)}`,
   read: <S extends SubjectSummary>(app: string, subjectType: string, id: string | number) =>
     getJSON<SubjectResponse<S>>(subjectApi.base(app, subjectType, id)),
   boardStream: (app: string, subjectType: string) =>
-    `/api/${app}/${subjectType}/stream`,
+    `/api/apps/${app}/${subjectType}/stream`,
   stream: (app: string, subjectType: string, id: string | number) =>
     `${subjectApi.base(app, subjectType, id)}/stream`,
   transcriptBase: (callId: string) => `/api/transcripts/${callId}`,
@@ -333,7 +333,7 @@ export const api = {
   // ``path`` is the location under the app's own root: "" for the landing
   // page, "/notes/7" for a detail page.
   readPage: (app: string, path: string, search?: string) =>
-    getJSON<PageSnapshot>(`/api/${app}/pages${path}${search ? `?${search}` : ''}`),
+    getJSON<PageSnapshot>(`/api/apps/${app}/pages${path}${search ? `?${search}` : ''}`),
   // A parked run's gate. The answer echoes ``parkedAt`` unchanged to name the exact
   // question that it answers. A run that re-parked rejects the stale one.
   getGate: (run: string) => getJSON<Gate>(`/api/gates/${run}`),
@@ -344,7 +344,7 @@ export const api = {
     sendOperation(method, path, body),
   // An UploadField's file, stored under the app whose page holds the form. The
   // form then submits the id it answers with.
-  upload: (app: string, file: File) => postFiles<FileSummary>(`/api/${app}/uploads`, 'file', [file]),
+  upload: (app: string, file: File) => postFiles<FileSummary>(`/api/apps/${app}/uploads`, 'file', [file]),
   answerGate: (run: string, answer: GateAnswer) =>
     postJSON<{ run: string; parkedAt: string; result: string; message: string }>(
       `/api/gates/${run}/answer`,
@@ -429,9 +429,9 @@ export const api = {
     postJSON<unknown>(`/api/schedules/${encodeURIComponent(scheduleId)}`, change, 'PUT'),
   // A reminder sends once at sendAt, or again and again on cron.
   changeReminder: (reminderId: string, change: { sendAt: string } | { cron: string }) =>
-    postJSON<unknown>(`/api/chat/reminders/${encodeURIComponent(reminderId)}`, change, 'PATCH'),
+    postJSON<unknown>(`/api/apps/chat/reminders/${encodeURIComponent(reminderId)}`, change, 'PATCH'),
   deleteReminder: (reminderId: string) =>
-    deleteRequest(`/api/chat/reminders/${encodeURIComponent(reminderId)}`),
+    deleteRequest(`/api/apps/chat/reminders/${encodeURIComponent(reminderId)}`),
   agentSchedules: (agentId: string) =>
     getJSON<AgentSchedule[]>(`/api/agents/${encodeURIComponent(agentId)}/schedules`),
   stopSchedule: (scheduleId: string) =>
@@ -480,60 +480,60 @@ export const api = {
   disconnectConnection: (connectionId: string) =>
     deleteRequest(`/api/oauth/connections/${encodeURIComponent(connectionId)}`),
   // The automations that tagged the Slack bot in a room.
-  slackAutomations: () => getJSON<Automation[]>('/api/chat/services/slack/automations'),
+  slackAutomations: () => getJSON<Automation[]>('/api/apps/chat/services/slack/automations'),
   acceptSlackAutomation: (id: string) =>
     postJSON<Automation>(
-      `/api/chat/services/slack/automations/${encodeURIComponent(id)}/accept`,
+      `/api/apps/chat/services/slack/automations/${encodeURIComponent(id)}/accept`,
       {},
     ),
   removeSlackAutomation: (id: string) =>
-    deleteRequest(`/api/chat/services/slack/automations/${encodeURIComponent(id)}`),
+    deleteRequest(`/api/apps/chat/services/slack/automations/${encodeURIComponent(id)}`),
   // An app's linked WhatsApp numbers.
   wahaSessions: (app: string) =>
-    getJSON<WahaSession[]>(`/api/chat/services/waha/sessions?app=${encodeURIComponent(app)}`),
+    getJSON<WahaSession[]>(`/api/apps/chat/services/waha/sessions?app=${encodeURIComponent(app)}`),
   linkWahaSession: (app: string) =>
-    postJSON<WahaSession>('/api/chat/services/waha/sessions', { app }),
+    postJSON<WahaSession>('/api/apps/chat/services/waha/sessions', { app }),
   wahaSessionQr: (id: string) =>
     getJSON<{ mimetype: string; data: string }>(
-      `/api/chat/services/waha/sessions/${encodeURIComponent(id)}/qr`,
+      `/api/apps/chat/services/waha/sessions/${encodeURIComponent(id)}/qr`,
     ),
   relinkWahaSession: (id: string) =>
-    postJSON<WahaSession>(`/api/chat/services/waha/sessions/${encodeURIComponent(id)}/relink`, {}),
+    postJSON<WahaSession>(`/api/apps/chat/services/waha/sessions/${encodeURIComponent(id)}/relink`, {}),
   removeWahaSession: (id: string) =>
-    deleteRequest(`/api/chat/services/waha/sessions/${encodeURIComponent(id)}`),
+    deleteRequest(`/api/apps/chat/services/waha/sessions/${encodeURIComponent(id)}`),
   updateWahaSession: (id: string, update: Pick<WahaSession, 'isOpen' | 'testPhones'>) =>
-    patchJSON<WahaSession>(`/api/chat/services/waha/sessions/${encodeURIComponent(id)}`, update),
+    patchJSON<WahaSession>(`/api/apps/chat/services/waha/sessions/${encodeURIComponent(id)}`, update),
   openOneTimeCode: (connectionId: string) =>
     postJSON<{ code: string; expiresIn: number }>(
-      `/api/chat/connections/${encodeURIComponent(connectionId)}/one-time-code`,
+      `/api/apps/chat/connections/${encodeURIComponent(connectionId)}/one-time-code`,
       {},
     ),
   pair: (connectionId: string) =>
     postJSON<{ code: string; expiresIn: number }>(
-      `/api/chat/connections/${encodeURIComponent(connectionId)}/pairing`,
+      `/api/apps/chat/connections/${encodeURIComponent(connectionId)}/pairing`,
       {},
     ),
   unpair: (connectionId: string) =>
-    deleteRequest(`/api/chat/connections/${encodeURIComponent(connectionId)}/pairing`),
+    deleteRequest(`/api/apps/chat/connections/${encodeURIComponent(connectionId)}/pairing`),
   linkedNumbers: (app: string) =>
-    getJSON<LinkedNumber[]>(`/api/chat/services/twilio/numbers?app=${encodeURIComponent(app)}`),
+    getJSON<LinkedNumber[]>(`/api/apps/chat/services/twilio/numbers?app=${encodeURIComponent(app)}`),
   mcpConnections: (app: string) =>
-    getJSON<McpConnection[]>(`/api/chat/services/mcp/connections?app=${encodeURIComponent(app)}`),
+    getJSON<McpConnection[]>(`/api/apps/chat/services/mcp/connections?app=${encodeURIComponent(app)}`),
   connectMcp: (app: string) =>
-    postJSON<McpConnection>('/api/chat/services/mcp/connections', { app }),
+    postJSON<McpConnection>('/api/apps/chat/services/mcp/connections', { app }),
   removeMcpConnection: (id: string) =>
-    deleteRequest(`/api/chat/services/mcp/connections/${encodeURIComponent(id)}`),
+    deleteRequest(`/api/apps/chat/services/mcp/connections/${encodeURIComponent(id)}`),
   unlinkedNumbers: () =>
-    getJSON<UnlinkedNumber[]>('/api/chat/services/twilio/numbers/unlinked'),
+    getJSON<UnlinkedNumber[]>('/api/apps/chat/services/twilio/numbers/unlinked'),
   linkNumber: (app: string, sid: string) =>
-    postJSON<LinkedNumber>('/api/chat/services/twilio/numbers', { app, sid }),
+    postJSON<LinkedNumber>('/api/apps/chat/services/twilio/numbers', { app, sid }),
   removeNumber: (id: string) =>
-    deleteRequest(`/api/chat/services/twilio/numbers/${encodeURIComponent(id)}`),
+    deleteRequest(`/api/apps/chat/services/twilio/numbers/${encodeURIComponent(id)}`),
   calls: (numberId: string) =>
-    getJSON<Call[]>(`/api/chat/services/twilio/numbers/${encodeURIComponent(numberId)}/calls`),
+    getJSON<Call[]>(`/api/apps/chat/services/twilio/numbers/${encodeURIComponent(numberId)}/calls`),
   callLines: (numberId: string, callId: string) =>
     getJSON<CallLine[]>(
-      `/api/chat/services/twilio/numbers/${encodeURIComponent(numberId)}/calls/${encodeURIComponent(callId)}`,
+      `/api/apps/chat/services/twilio/numbers/${encodeURIComponent(numberId)}/calls/${encodeURIComponent(callId)}`,
     ),
   browserRecordings: (filters: { site?: string; conversationId?: string; agentCallId?: string }) => {
     const query = new URLSearchParams(filters).toString()
@@ -570,26 +570,26 @@ export const api = {
   listNotificationChannels: () =>
     getJSON<NotificationChannel[]>('/api/notifications/channels'),
   markNotificationRead: (id: string) => postNoContent(`/api/notifications/${id}/read`, undefined),
-  usage: () => getJSON<UsageResponse>('/api/usage'),
-  refreshUsage: () => postJSON<void>('/api/usage/refresh', {}),
-  usageHistory: () => getJSON<UsageHistoryResponse>('/api/usage/history'),
-  usageToday: () => getJSON<UsageTodayResponse>('/api/usage/today'),
+  usage: () => getJSON<UsageResponse>('/api/apps/usage'),
+  refreshUsage: () => postJSON<void>('/api/apps/usage/refresh', {}),
+  usageHistory: () => getJSON<UsageHistoryResponse>('/api/apps/usage/history'),
+  usageToday: () => getJSON<UsageTodayResponse>('/api/apps/usage/today'),
 
   // Skills — a collection is a GitHub repo or an uploaded folder of one-or-more
   // skills, projected onto the sandbox VMs.
-  skillCollections: () => getJSON<SkillCollection[]>('/api/skills'),
-  installSkillCollection: (url: string) => postJSON<SkillCollection>('/api/skills', { url }),
+  skillCollections: () => getJSON<SkillCollection[]>('/api/apps/skills'),
+  installSkillCollection: (url: string) => postJSON<SkillCollection>('/api/apps/skills', { url }),
   uploadSkillFolder: (files: readonly File[]) =>
-    postFiles<SkillCollection>('/api/skills/upload', 'files', files),
+    postFiles<SkillCollection>('/api/apps/skills/upload', 'files', files),
   uploadSkillFolderAgain: (id: string, files: readonly File[]) =>
-    postFiles<SkillCollection>(`/api/skills/${encodeURIComponent(id)}/upload`, 'files', files),
+    postFiles<SkillCollection>(`/api/apps/skills/${encodeURIComponent(id)}/upload`, 'files', files),
   syncSkillCollection: (id: string) =>
-    postJSON<SkillCollection>(`/api/skills/${encodeURIComponent(id)}/sync`, undefined),
+    postJSON<SkillCollection>(`/api/apps/skills/${encodeURIComponent(id)}/sync`, undefined),
   removeSkillCollection: (id: string) =>
-    deleteRequest(`/api/skills/${encodeURIComponent(id)}`),
+    deleteRequest(`/api/apps/skills/${encodeURIComponent(id)}`),
   setSkillEnabled: (collectionId: string, name: string, enabled: boolean) =>
     patchJSON<Skill>(
-      `/api/skills/${encodeURIComponent(collectionId)}/skills/${encodeURIComponent(name)}`,
+      `/api/apps/skills/${encodeURIComponent(collectionId)}/skills/${encodeURIComponent(name)}`,
       { enabled },
     ),
 

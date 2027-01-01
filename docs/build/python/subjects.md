@@ -65,7 +65,7 @@ A workflow’s external subject must implement `list_summaries()` or the app fai
 
 ## Start a run for a subject
 
-Druks serves a board, detail pages and a live stream under `/api/<app>/<subject_type>`. For example, `Repository` uses `/api/night_watch/repository`. A detail page shows the summary, run status, timeline, agent calls, artifacts and active question. The status includes the phase while a run starts or waits.
+Druks serves a board, detail pages and a live stream under `/api/apps/<app>/<subject_type>`. For example, `Repository` uses `/api/apps/night_watch/repository`. A detail page shows the summary, run status, timeline, agent calls, artifacts and active question. The status includes the phase while a run starts or waits.
 
 A workflow can declare a subject from another app, such as Software Factory's
 `PullRequest`. Your board then lists the subjects that your workflows keep open.

@@ -33,7 +33,7 @@ const PAGES: PageEntry[] = [
   },
 ]
 const OPERATIONS: Operation[] = [
-  { id: 'write_note', method: 'POST', path: '/api/field_notes/notes' },
+  { id: 'write_note', method: 'POST', path: '/api/apps/field_notes/notes' },
 ]
 
 const SAVE_NOTE: Extract<Block, { block: 'action' }> = {

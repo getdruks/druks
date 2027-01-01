@@ -668,7 +668,7 @@ async def test_connect_slack_asks_for_user_scopes_and_keeps_the_token_from_authe
 def test_create_slack_app_opens_slack_with_the_whole_manifest(tmp_path):
     settings = make_settings(tmp_path, urls={"endpoint": "https://druks.example"})
     with TestClient(configure_app_for_test(settings=settings)) as client:
-        response = client.get("/api/core/services/slack/manifest", follow_redirects=False)
+        response = client.get("/api/apps/core/services/slack/manifest", follow_redirects=False)
         manifest = Slack.get_manifest()
 
     location = urlparse(response.headers["location"])
@@ -1388,7 +1388,7 @@ async def test_an_unlinked_person_who_tags_the_bot_gets_the_link_by_direct_messa
 
     [(_, welcome), (_, direct_message), (_, reply)] = slack
     assert welcome["channel"] == direct_message["channel"] == ANA
-    assert "/api/chat/services/slack/link/" in direct_message["text"]
+    assert "/api/apps/chat/services/slack/link/" in direct_message["text"]
     assert (reply["channel"], reply["thread_ts"]) == ("C1", "10.0")
     assert f"<@{ANA}>" in reply["text"] and "/link/" not in reply["text"]
     delivery.assert_not_awaited()
@@ -1436,7 +1436,7 @@ async def test_an_admin_accepts_an_automation_and_its_tags_reach_the_default_acc
     [automation] = await Automation.list_for_connection(druks_db, card.id)
 
     accepted = await druks_client.post(
-        f"/api/chat/services/slack/automations/{automation.id}/accept"
+        f"/api/apps/chat/services/slack/automations/{automation.id}/accept"
     )
     await receive(bot_event(user, ts="11.0"))
 
@@ -1514,7 +1514,7 @@ async def test_an_automations_tags_reach_the_agent_that_they_name(
     await receive(bot_event(None, text=tag))
     [automation] = await Automation.list_for_connection(druks_db, card.id)
 
-    await druks_client.post(f"/api/chat/services/slack/automations/{automation.id}/accept")
+    await druks_client.post(f"/api/apps/chat/services/slack/automations/{automation.id}/accept")
     await receive(bot_event(None, text=tag, ts="11.0"))
 
     conversations = await Conversation.list_for_account(druks_db, admin)
@@ -1981,7 +1981,7 @@ async def test_a_schedule_accepts_a_slack_channel_name_mention_or_id(
             },
             headers=session_headers,
         )
-        listed = await client.get("/api/chat/conversations", headers=headers)
+        listed = await client.get("/api/apps/chat/conversations", headers=headers)
 
     assert (made.status_code, again.status_code, on_page.status_code) == (201, 201, 201)
     assert made.json()["conversationId"] is None and again.json()["conversationId"] is None

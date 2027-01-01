@@ -55,22 +55,21 @@ if TYPE_CHECKING:
     Check = Callable[[], "CheckResult | Coroutine"]
 
 
-# An app name keys the ``/api/<name>`` namespace and the ``alembic_version_<name>``
+# An app name keys the ``/api/apps/<name>`` namespace and the ``alembic_version_<name>``
 # table. It also keys the ``<name>_`` table prefix and the ``app:<name>:`` settings.
 # It must thus be a lowercase identifier that is safe in SQL and in a URL. The
 # scaffolder validates a name against the same rule, so that ``druks create app``
 # cannot emit a package that fails this check.
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
-# The platform serves these segments under ``/api/<name>`` for every app: the page
+# The platform serves these segments under ``/api/apps/<name>`` for every app: the page
 # snapshots, the upload route, and the actions of an App file. Neither a subject type
 # nor an app router can take one. An app thus never shadows a platform read.
 RESERVED_SEGMENTS = frozenset({"pages", "uploads", "actions"})
 
-# The platform serves ``/api/<name>`` for each of these names: the start of each
-# Workflow file is under ``/api/workflows``, and the reads of each agent call under
-# ``/api/transcripts``. No app can take one.
-RESERVED_NAMES = frozenset({"workflows", "transcripts"})
+# The dashboard has its own pages at ``/<name>`` for each of these names, and its routes
+# come before the routes of an app. Nobody could thus open a page of such an app.
+RESERVED_NAMES = frozenset({"workflows"})
 
 
 # A settings field of the secret kind. An unset field is an empty ``SecretStr``, which
@@ -184,14 +183,14 @@ class App:
             )
         if not NAME_RE.match(name):
             raise TypeError(
-                f"app name {name!r} must match {NAME_RE.pattern!r}. It keys the /api/<name> "
-                "namespace, the version table, and the settings keys. Rename the app to "
-                "match the pattern."
+                f"app name {name!r} must match {NAME_RE.pattern!r}. It keys the "
+                "/api/apps/<name> namespace, the version table, and the settings keys. "
+                "Rename the app to match the pattern."
             )
         if name in RESERVED_NAMES:
             raise TypeError(
-                f"app name {name!r} is a name of Druks. Druks serves /api/{name} itself. "
-                "Give the app another name."
+                f"app name {name!r} is a name of Druks. The dashboard has its own page at "
+                f"/{name}. Give the app another name."
             )
         if "subject_type" in cls.__dict__:
             raise TypeError(
@@ -595,7 +594,7 @@ class App:
                         f"{name.removeprefix(f'{cls.name}_')!r}."
                     )
                 # An APIRoute's own path already carries its router's prefix.
-                path = f"/api/{cls.name}{getattr(route, 'path', '')}"
+                path = f"/api/apps/{cls.name}{getattr(route, 'path', '')}"
                 if name in found:
                     raise AppRouteConflict(
                         f"app {cls.name!r} declares operation {name!r} twice, on "
@@ -836,7 +835,7 @@ class App:
     ) -> "APIRouter":
         """The board and one subject (header, status, timeline and phase). Each has a
         point-in-time read and a ``/stream`` that pushes the whole snapshot on a change.
-        Druks mounts them at ``/api/<name>/<subject_type>`` for every subject that the
+        Druks mounts them at ``/api/apps/<name>/<subject_type>`` for every subject that the
         app's workflows declare. Identity keys every read here. An app that keeps no row
         for its subject thus gets the same surface as one that does. The board reads pass
         the caller to ``list_summaries``."""

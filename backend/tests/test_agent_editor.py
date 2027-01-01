@@ -193,7 +193,7 @@ async def test_create_accepts_a_picture_and_an_admin_channel(tmp_path: Path, dru
     )
     with header_client(tmp_path) as client:
         picture = client.post(
-            "/api/core/uploads", files={"file": ("face.png", b"png")}, headers=headers
+            "/api/apps/core/uploads", files={"file": ("face.png", b"png")}, headers=headers
         ).json()
         created = client.post(
             "/api/agents",

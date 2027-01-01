@@ -209,7 +209,7 @@ describe('values', () => {
           actions: [],
         },
       ],
-      [{ id: 'write_note', method: 'POST', path: '/api/field_notes/notes' }],
+      [{ id: 'write_note', method: 'POST', path: '/api/apps/field_notes/notes' }],
     )
 
     const button = screen.getByRole('button', { name: 'Post' })
@@ -254,7 +254,7 @@ describe('values', () => {
           actions: [action],
         },
       ],
-      [{ id: 'write_note', method: 'POST', path: '/api/field_notes/notes' }],
+      [{ id: 'write_note', method: 'POST', path: '/api/apps/field_notes/notes' }],
     )
 
     const park = screen.getByRole('button', { name: 'Park' })

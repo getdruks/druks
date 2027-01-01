@@ -1587,12 +1587,12 @@ _SENT = {
 @pytest.mark.parametrize(
     ("position", "answers", "path", "body"),
     [
-        ([1, 0], {}, "/api/field_notes/notes", {"to": "rack 3", **_SENT}),
-        ([1, 1], {}, "/api/field_notes/notes/7/archive", _SENT),
+        ([1, 0], {}, "/api/apps/field_notes/notes", {"to": "rack 3", **_SENT}),
+        ([1, 1], {}, "/api/apps/field_notes/notes/7/archive", _SENT),
         (
             [1, 0],
             {"budget": " "},
-            "/api/field_notes/notes",
+            "/api/apps/field_notes/notes",
             {"to": "rack 3", **_SENT, "budget": None},
         ),
     ],
@@ -1625,10 +1625,18 @@ async def test_a_form_sends_its_arguments_then_its_answers_as_the_dashboard_does
         (
             ui.TextField(name="note_id", label="Note"),
             "7?draft",
-            "/api/field_notes/notes/7%3Fdraft/archive",
+            "/api/apps/field_notes/notes/7%3Fdraft/archive",
         ),
-        (ui.NumberField(name="note_id", label="Note"), "0", "/api/field_notes/notes/0/archive"),
-        (ui.NumberField(name="note_id", label="Note"), "7.5", "/api/field_notes/notes/7.5/archive"),
+        (
+            ui.NumberField(name="note_id", label="Note"),
+            "0",
+            "/api/apps/field_notes/notes/0/archive",
+        ),
+        (
+            ui.NumberField(name="note_id", label="Note"),
+            "7.5",
+            "/api/apps/field_notes/notes/7.5/archive",
+        ),
     ],
     ids=["encoded", "zero", "decimal"],
 )

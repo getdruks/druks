@@ -3285,10 +3285,10 @@ async def test_only_a_line_of_the_event_can_choose_the_reviewer(runtime, box, sc
 async def test_the_project_form_saves_only_public_reviewers(runtime, scout, reviewer):
     model = get_workflow("run_peers.summarize").subject
     project = await add_row(runtime.engine, model, repo="form")
-    edit = f"/api/run_peers/actions/records/project/{project.id}/edit"
+    edit = f"/api/apps/run_peers/actions/records/project/{project.id}/edit"
 
     async with session_scope(runtime.engine), asgi_client(admin_api()) as client:
-        page = (await client.get(f"/api/run_peers/pages/project/{project.id}")).json()
+        page = (await client.get(f"/api/apps/run_peers/pages/project/{project.id}")).json()
         _, fields = read_row_form(page)
         assert fields["coordinator"]["field"] == "select"
         assert fields["reviewers"]["field"] == "multi_select"
@@ -3492,7 +3492,9 @@ async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_
         assert (run.state, run.failure) == (RunState.FINISHED, None)
     else:
         async with asgi_client(admin_api()) as client:
-            removed = await client.delete(f"/api/run_peers/actions/records/product/{product.id}")
+            removed = await client.delete(
+                f"/api/apps/run_peers/actions/records/product/{product.id}"
+            )
         assert removed.status_code == 200
 
     runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
@@ -3524,7 +3526,7 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
         await session.commit()
     api = FastAPI()
     loader.load(api)
-    path = f"/api/run_peers/actions/records/peer/{peer_id}/workflows/research_peer/start"
+    path = f"/api/apps/run_peers/actions/records/peer/{peer_id}/workflows/research_peer/start"
 
     async with asgi_client(api) as client:
         first = await client.post(path, headers={"Authorization": f"Bearer {token}"})
@@ -3540,7 +3542,8 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
             headers={"Authorization": f"Bearer {token}"},
         )
         overview = await client.get(
-            f"/api/run_peers/pages/peer/{peer_id}", headers={"Authorization": f"Bearer {token}"}
+            f"/api/apps/run_peers/pages/peer/{peer_id}",
+            headers={"Authorization": f"Bearer {token}"},
         )
 
     first_start = first.json()
@@ -3569,7 +3572,7 @@ async def add_lead(runtime, **lead):
     """Add a Lead with the add action, wait for the end of each run that the add
     started, and give the answer of the add."""
     async with asgi_client(admin_api()) as client:
-        added = await client.post("/api/run_peers/actions/records/lead/add", json=lead)
+        added = await client.post("/api/apps/run_peers/actions/records/lead/add", json=lead)
     for each in added.json().get("started", []):
         await wait_for_the_end(runtime.engine, each["run"])
     return added
@@ -3611,7 +3614,7 @@ async def test_a_start_by_a_listener_of_an_add_names_no_person(runtime, box):
 
     async with asgi_client(api) as client:
         added = await client.post(
-            "/api/run_peers/actions/records/lead/add",
+            "/api/apps/run_peers/actions/records/lead/add",
             json={"email": "listened@example.com", "note": "hello"},
             headers={"Authorization": f"Bearer {token}"},
         )
@@ -3983,7 +3986,7 @@ async def answer_gate(run, control, **fields):
 
 async def list_activity(row, *, app="run_peers"):
     async with session_scope(), asgi_client(admin_api()) as client:
-        page = await client.get(f"/api/{app}/pages/{row.subject_type}/{row.id}/activity")
+        page = await client.get(f"/api/apps/{app}/pages/{row.subject_type}/{row.id}/activity")
     assert page.status_code == 200
     [card] = page.json()["blocks"]
     [activity] = card["blocks"]
@@ -4040,7 +4043,7 @@ async def test_only_the_records_own_questions_and_announcements_add_a_last_tab(r
         product = await add_row(
             runtime.engine, get_workflow("run_peers.read_product").subject, repo="tabs"
         )
-        page = await client.get(f"/api/run_peers/pages/product/{product.id}/activity")
+        page = await client.get(f"/api/apps/run_peers/pages/product/{product.id}/activity")
         assert page.json()["tabCounts"] == {"product.peers": 0, "product.sightings": 0}
 
 
@@ -4105,7 +4108,7 @@ async def test_a_failure_leaves_the_three_newest_lines_under_the_failure_card(ru
     await answer_the_ask(runtime.engine, run.id, "continue", {})
     failed = await wait_for_the_end(runtime.engine, run.id)
     async with session_scope(runtime.engine), asgi_client(admin_api()) as client:
-        page = await client.get(f"/api/run_peers/pages/memo/{memo.id}")
+        page = await client.get(f"/api/apps/run_peers/pages/memo/{memo.id}")
 
     gate, card, form = page.json()["blocks"][0]["blocks"]
     assert gate["status"]["state"] == "failed"
@@ -4739,7 +4742,7 @@ async def test_an_edit_that_moves_a_rival_starts_the_listeners_of_both_brands_an
 
     async with asgi_client(admin_api()) as client:
         edited = await client.patch(
-            f"/api/track_brands/actions/records/rival/{rival.id}/edit",
+            f"/api/apps/track_brands/actions/records/rival/{rival.id}/edit",
             json={"brand": "move-new"},
         )
 
@@ -4843,7 +4846,7 @@ async def test_a_replay_finishes_after_a_row_that_the_run_started_a_run_on_was_r
         assert asyncio.get_event_loop().time() < deadline
         await asyncio.sleep(0.1)
     async with asgi_client(admin_api()) as client:
-        await client.delete(f"/api/track_brands/actions/records/rival/{rival.id}")
+        await client.delete(f"/api/apps/track_brands/actions/records/rival/{rival.id}")
 
     await replay(run_id)
     release.set()
@@ -4864,7 +4867,7 @@ async def test_changes_while_a_run_goes_join_the_run_that_waits(runtime, box):
     await add_brand(runtime, "line-owner")
     rival = await add_rival(runtime, "getdruks/line")
     async with asgi_client(admin_api()) as client:
-        path = f"/api/track_brands/actions/records/rival/{rival.id}/edit"
+        path = f"/api/apps/track_brands/actions/records/rival/{rival.id}/edit"
         [going] = (await client.patch(path, json={"profile": "First"})).json()["started"]
         await wait_for_the_state(runtime.engine, going["run"], RunState.RUNNING)
         [second] = (await client.patch(path, json={"profile": "Second"})).json()["started"]
@@ -4957,7 +4960,7 @@ async def test_an_edit_to_a_new_time_starts_one_run_at_the_new_time_and_none_at_
     old, new = get_time_ahead(1), get_time_ahead(2)
 
     async with asgi_client(admin_api()) as client:
-        path = f"/api/watch_contenders/actions/records/contender/{contender.id}/edit"
+        path = f"/api/apps/watch_contenders/actions/records/contender/{contender.id}/edit"
         for due in (old, new):
             await client.patch(path, json={"due": due.isoformat()})
 
@@ -6926,7 +6929,7 @@ async def answer_lead(runtime, box, company, owner=None):
     box.script = AsyncMock(return_value=printing({}))
     lead = {"company": company} | ({"owner": owner} if owner else {})
     async with asgi_client(admin_api()) as client:
-        added = await client.post("/api/lead_desk/actions/records/desk_lead/add", json=lead)
+        added = await client.post("/api/apps/lead_desk/actions/records/desk_lead/add", json=lead)
     [started] = added.json()["started"]
     review, _ = await wait_for_the_ask(runtime.engine, started["run"])
     await answer_the_ask(runtime.engine, started["run"], "continue", {})
@@ -8458,7 +8461,7 @@ async def test_continue_approves_the_values_of_the_ask_and_lets_the_workflow_sta
     assert ask["context"][-1] == ui.Facts([ui.Fact("Public", "No")]).model_dump(by_alias=True)
     async with asgi_client(admin_api()) as client:
         published = await client.post(
-            f"/api/post_creatives/actions/records/placement/{post.id}/workflows/publish_post/start"
+            f"/api/apps/post_creatives/actions/records/placement/{post.id}/workflows/publish_post/start"
         )
     assert published.status_code == 202
     await wait_for_the_end(runtime.engine, published.json()["id"])
@@ -8632,7 +8635,7 @@ async def test_a_start_cannot_use_an_approval_for_another_cover(runtime, box):
 
     async with asgi_client(admin_api()) as client:
         refused = await client.post(
-            f"/api/post_creatives/actions/records/placement/{post.id}/workflows/publish_post/start",
+            f"/api/apps/post_creatives/actions/records/placement/{post.id}/workflows/publish_post/start",
             json={"cover": cover.id},
         )
 
@@ -8648,7 +8651,7 @@ async def test_another_cover_with_the_same_name_empties_the_approval_and_starts_
     await wait_for_the_end(runtime.engine, run_id)
     await list_ended_runs(runtime, "post_creatives.check_post", post)
     cover = await store_file(runtime, "cover.png")
-    path = f"/api/post_creatives/actions/records/placement/{post.id}"
+    path = f"/api/apps/post_creatives/actions/records/placement/{post.id}"
 
     async with asgi_client(admin_api()) as client:
         edit = await client.patch(f"{path}/edit", json={"cover": cover.id})
@@ -8666,7 +8669,8 @@ async def test_an_edit_while_the_run_waits_leaves_the_approval_empty(runtime, bo
     post, run_id, _ = await review_post(runtime, box, "changed")
     async with asgi_client(admin_api()) as client:
         await client.patch(
-            f"/api/post_creatives/actions/records/placement/{post.id}/edit", json={"body": "Second"}
+            f"/api/apps/post_creatives/actions/records/placement/{post.id}/edit",
+            json={"body": "Second"},
         )
 
     await answer_the_ask(runtime.engine, run_id, "continue", {}, edits={"body": "First"})
@@ -8707,7 +8711,7 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
         return next(fact.value for fact in page.iter_parts(ui.Fact) if fact.label == "Approval")
 
     async with asgi_client(admin_api()) as client:
-        path = "/api/post_creatives/actions/records/placement"
+        path = "/api/apps/post_creatives/actions/records/placement"
         row = (await client.get(path, params={"key": post.key})).json()["rows"][0]
         assert row["fields"]["approval"] == approval
         approved_at = datetime.fromisoformat(approval["at"])

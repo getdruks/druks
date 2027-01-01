@@ -375,7 +375,7 @@ async def _unhandled_exception_handler(
 
 
 # Platform-core routers, mounted by hand at their own prefixes. load() finds the app
-# routers (core, software_factory, usage, …) and mounts them under /api/<app>. /api
+# routers (core, software_factory, usage, …) and mounts them under /api/apps/<app>. /api
 # sits behind the identity gate, except the identity and connection surface and the
 # health probe. /_external routes carry their own authentication. /media serves agent
 # pictures at a public address. The boundary test pins the split. The auth and

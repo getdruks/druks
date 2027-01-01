@@ -472,7 +472,7 @@ class Service:
         """The page that creates the provider's app from ``manifest`` and connects it. Empty
         for a service with no ``manifest``."""
         if cls.manifest:
-            return f"/api/core/services/{cls.slug}/manifest"
+            return f"/api/apps/core/services/{cls.slug}/manifest"
         return ""
 
     @classmethod

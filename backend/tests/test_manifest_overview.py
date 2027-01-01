@@ -27,7 +27,7 @@ async def read_overview(client, name):
     next, at a fixed time."""
     with patch("druks.manifests.pages.datetime", wraps=datetime) as clock:
         clock.now.side_effect = NOW.astimezone
-        page = (await client.get(f"/api/{name}/pages")).json()
+        page = (await client.get(f"/api/apps/{name}/pages")).json()
     sections = [block for block in page["blocks"] if block["block"] == "section"]
     return sections[0]["blocks"], [
         section for section in sections if section["name"].startswith("next_")

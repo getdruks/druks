@@ -264,11 +264,13 @@ async def test_sign_in_with_claude_connects_with_the_code_that_claude_ai_shows(
     start_workflow = AsyncMock()
     monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
     headers = {IDENTITY_HEADER: "me@example.com"}
-    code_path = "/api/chat/onboarding/model/sign-ins/anthropic/code"
+    code_path = "/api/apps/chat/onboarding/model/sign-ins/anthropic/code"
     async with asgi_client(header_app(tmp_path)) as client:
         # A member's connect leaves the shared defaults as they are.
         await client.get("/api/auth/me", headers={IDENTITY_HEADER: "admin@example.com"})
-        opened = await client.get("/api/chat/onboarding/model/sign-ins/anthropic", headers=headers)
+        opened = await client.get(
+            "/api/apps/chat/onboarding/model/sign-ins/anthropic", headers=headers
+        )
         account = await Account.get_for_username(druks_db, "me@example.com")
         sign_in = await AnthropicProvider.get_sign_in(account.id)
         waiting = await read_model_card(client, "me@example.com")
@@ -321,7 +323,7 @@ async def test_an_installation_on_setup_tokens_takes_a_pasted_token_in_the_card(
         await client.get("/api/auth/me", headers={IDENTITY_HEADER: "admin@example.com"})
         card = await read_model_card(client, "me@example.com")
         pasted = await client.post(
-            "/api/chat/onboarding/model/sign-ins/anthropic/token",
+            "/api/apps/chat/onboarding/model/sign-ins/anthropic/token",
             json={"token": "sk-ant-oat01-pasted"},
             headers={IDENTITY_HEADER: "me@example.com"},
         )
@@ -347,7 +349,7 @@ async def test_sign_in_with_chatgpt_shows_the_code_and_starts_the_workflow_that_
     monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
     async with asgi_client(header_app(tmp_path)) as client:
         started = await client.post(
-            "/api/chat/onboarding/model/sign-ins/openai",
+            "/api/apps/chat/onboarding/model/sign-ins/openai",
             headers={IDENTITY_HEADER: "me@example.com"},
         )
         card = await read_model_card(client, "me@example.com")
@@ -482,7 +484,7 @@ async def test_a_refused_key_makes_one_call_and_stores_nothing(
     calls = _mock_get(monkeypatch, _resp(401, "invalid key"))
     async with asgi_client(header_app(tmp_path)) as client:
         response = await client.post(
-            "/api/chat/onboarding/model/keys",
+            "/api/apps/chat/onboarding/model/keys",
             json={"provider": provider, "key": "the-key"},
             headers={IDENTITY_HEADER: "admin@example.com"},
         )
@@ -509,15 +511,17 @@ async def test_a_key_that_passes_its_check_joins_the_installation_for_an_admin(
     body = {"provider": "anthropic", "key": " sk-ant-1 "}
     headers = {IDENTITY_HEADER: "admin@example.com"}
     async with asgi_client(header_app(tmp_path)) as client:
-        added = await client.post("/api/chat/onboarding/model/keys", json=body, headers=headers)
+        added = await client.post(
+            "/api/apps/chat/onboarding/model/keys", json=body, headers=headers
+        )
         refused = await client.post(
-            "/api/chat/onboarding/model/keys",
+            "/api/apps/chat/onboarding/model/keys",
             json=body,
             headers={IDENTITY_HEADER: "member@example.com"},
         )
         # The card checks only an Anthropic or OpenAI key.
         other = await client.post(
-            "/api/chat/onboarding/model/keys",
+            "/api/apps/chat/onboarding/model/keys",
             json={"provider": "openrouter", "key": "sk-or-1"},
             headers=headers,
         )

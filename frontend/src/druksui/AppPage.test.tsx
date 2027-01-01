@@ -32,7 +32,7 @@ const ROSTER = [
     hasFrontend: false,
     hasAppFile: false,
     navigation: [['/field_notes', 'notes']],
-    operations: [{ id: 'write_note', method: 'POST', path: '/api/field_notes/notes' }],
+    operations: [{ id: 'write_note', method: 'POST', path: '/api/apps/field_notes/notes' }],
     pages: [
       {
         name: 'notes',

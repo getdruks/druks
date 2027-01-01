@@ -8,7 +8,7 @@ interface Person {
 
 // The identity of playwright.config.ts, the admin of the stack.
 const ADMIN = 'e2e@druks.test'
-const API = '/api/software_factory'
+const API = '/api/apps/software_factory'
 
 const test = base.extend<{ enroll: () => Promise<Person> }>({
   // Druks creates the account of a new identity at its first request.

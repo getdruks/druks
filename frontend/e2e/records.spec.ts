@@ -4,7 +4,7 @@ import { expect, test as base, type APIRequestContext, type Route } from '@playw
 
 import { compose } from './fixtures'
 
-const ACTIONS = '/api/e2e_records/actions/records'
+const ACTIONS = '/api/apps/e2e_records/actions/records'
 const KEY_FIELDS: Record<string, string> = { topic: 'name', post: 'title', parcel: 'code' }
 // The version of the shell decides which name the button of an approval has.
 const APPROVE = /^(Continue|Approve)$/
@@ -82,7 +82,7 @@ async function getRunState(request: APIRequestContext, run: string) {
 
 async function upload(request: APIRequestContext, name: string, buffer: Buffer): Promise<string> {
   // Druks takes the type of a file from its name.
-  const response = await request.post('/api/e2e_records/uploads', { multipart: { file: { name, mimeType: 'application/octet-stream', buffer } } })
+  const response = await request.post('/api/apps/e2e_records/uploads', { multipart: { file: { name, mimeType: 'application/octet-stream', buffer } } })
   expect(response.status(), await response.text()).toBe(200)
   return (await response.json()).id
 }

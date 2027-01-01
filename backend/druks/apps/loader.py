@@ -212,7 +212,7 @@ def import_app_models(only: type[App] | None = None) -> None:
 
 
 def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
-    """Mount one discovered app under ``/api/<name>`` and ``/app/<name>``.
+    """Mount one discovered app under ``/api/apps/<name>`` and ``/app/<name>``.
     The prefix and the identity gate are the loader's — no app hook can
     override them."""
     # Local, matching get_routers: the loader stays importable headlessly.
@@ -222,7 +222,7 @@ def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
     from druks.chat.dependencies import current_conversation
     from druks.teams.dependencies import require_app_access
 
-    prefix = f"/api/{app.name}"
+    prefix = f"/api/apps/{app.name}"
     for router in app.get_routers(modules):
         api.include_router(
             router,

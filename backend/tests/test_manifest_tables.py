@@ -106,7 +106,7 @@ async def test_an_app_view_shows_the_numbers_of_the_app_and_the_columns_of_the_r
     call = await add_row(druks_db, records.Call, {"code": "First", "minutes": 5})
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/desk_view/pages/calls_by_lead")).json()
+        page = (await client.get("/api/apps/desk_view/pages/calls_by_lead")).json()
 
     assert (page["title"], page["description"]) == ("Calls by lead", "Each call, under its lead.")
     assert not page["controls"]
@@ -129,7 +129,7 @@ async def test_an_app_view_without_a_label_takes_it_from_its_name(
     await load_records(manifests, druks_db, "short_view", app_file)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/short_view/pages/calls_by_lead")).json()
+        page = (await client.get("/api/apps/short_view/pages/calls_by_lead")).json()
 
     assert (page["title"], page["description"]) == ("Calls by lead", "")
     labels = [route.label for route in get_app("short_view").navigation_pages()]
@@ -163,7 +163,7 @@ views:
             await add_row(druks_db, records.Estimate, {"_item_id": item, "day": str(day)})
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/item_estimates/pages/by_estimates")).json()
+        page = (await client.get("/api/apps/item_estimates/pages/by_estimates")).json()
 
     _, rows = read_table(page, "item")
     assert rows == [["B", 2], ["C", 1], ["A", 0]]
@@ -183,7 +183,7 @@ async def test_calls_group_by_lead_title_then_sort_by_minutes(
         )
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/call_groups/pages/calls_by_lead")).json()
+        page = (await client.get("/api/apps/call_groups/pages/calls_by_lead")).json()
 
     _, section = page["blocks"]
     [table] = section["blocks"]
@@ -210,7 +210,7 @@ async def test_a_view_shows_only_visible_calls_and_lead_titles(
     hide_row(monkeypatch, records.Lead, lead)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/call_access/pages/calls_by_lead")).json()
+        page = (await client.get("/api/apps/call_access/pages/calls_by_lead")).json()
 
     metrics, section = page["blocks"]
     assert metrics["metrics"][0]["value"]["number"] == 1
@@ -239,7 +239,7 @@ async def test_a_record_groups_by_link_without_app_views(manifests, declared_ser
         "/contact/{row_id}",
     }
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/contact_groups/pages/contact")).json()
+        page = (await client.get("/api/apps/contact_groups/pages/contact")).json()
 
     [row] = page["blocks"][0]["blocks"][0]["rows"]
     assert row["group"] == row["cells"][1]
@@ -253,7 +253,7 @@ GROUPED_LEADS = LEADS_AND_REPLIES.replace(
 
 
 async def get_lead_table(client, name):
-    page = (await client.get(f"/api/{name}/pages/lead")).json()
+    page = (await client.get(f"/api/apps/{name}/pages/lead")).json()
     return page["blocks"][0]["blocks"][0]
 
 
@@ -474,7 +474,7 @@ async def test_sort_by_a_count_then_a_name(manifests, declared_services, druks_d
             await add_row(druks_db, records.Item, {"_product_id": product, "code": "A"})
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/by_size/pages/product")).json()
+        page = (await client.get("/api/apps/by_size/pages/product")).json()
 
     _, rows = read_table(page, "product")
     assert [row[0][0] for row in rows] == ["Alpha", "Beta", "Absent"]
@@ -530,9 +530,9 @@ views:
     contact = await add_row(druks_db, records.Contact, call)
 
     async with call_as(ana) as client:
-        listing = (await client.get("/api/call_times/pages/contact")).json()
-        by_day = (await client.get("/api/call_times/pages/by_day")).json()
-        page = (await client.get(f"/api/call_times/pages/contact/{contact}")).json()
+        listing = (await client.get("/api/apps/call_times/pages/contact")).json()
+        by_day = (await client.get("/api/apps/call_times/pages/by_day")).json()
+        page = (await client.get(f"/api/apps/call_times/pages/contact/{contact}")).json()
 
     _, [listed] = read_table(listing, "contact")
     _, [grouped] = read_table(by_day, "contact")
@@ -563,11 +563,11 @@ async def test_details_say_how_far_a_time_is_that_is_less_than_a_day_away(
     shown = []
     async with asgi_client(mount_app_files()) as client:
         for contact in contacts:
-            page = (await client.get(f"/api/near_calls/pages/contact/{contact}")).json()
+            page = (await client.get(f"/api/apps/near_calls/pages/contact/{contact}")).json()
             form, _ = read_row_form(page)
             [called] = [entry for entry in form["fields"] if entry["label"] == "Call time"]
             shown.append(called["value"]["description"])
-        listing = (await client.get("/api/near_calls/pages/contact")).json()
+        listing = (await client.get("/api/apps/near_calls/pages/contact")).json()
 
     assert shown == list(calls)
     table = next(block for block in listing["blocks"] if block["name"] == "contact")["blocks"][0]
@@ -587,8 +587,8 @@ async def test_the_title_line_reads_a_count_on_the_list_the_row_and_a_details_li
 
     async with asgi_client(mount_app_files()) as client:
         table = await get_lead_table(client, "lead_line")
-        page = (await client.get(f"/api/lead_line/pages/lead/{lead}")).json()
-        contact_page = (await client.get(f"/api/lead_line/pages/contact/{contact}")).json()
+        page = (await client.get(f"/api/apps/lead_line/pages/lead/{lead}")).json()
+        contact_page = (await client.get(f"/api/apps/lead_line/pages/contact/{contact}")).json()
 
     form, _ = read_row_form(contact_page)
     link = next(entry["value"] for entry in form["fields"] if entry["label"] == "Lead")
@@ -619,7 +619,7 @@ views:
     )
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/failed_view/pages/by_state")).json()
+        page = (await client.get("/api/apps/failed_view/pages/by_state")).json()
 
     [row] = page["blocks"][0]["blocks"][0]["rows"]
     title, _, state = row["cells"]
@@ -665,7 +665,7 @@ async def test_a_failed_reply_replaces_the_line_of_the_lead(manifests, declared_
 
     async with asgi_client(mount_app_files()) as client:
         leads = await get_lead_table(client, "reply_reason")
-        replies = (await client.get("/api/reply_reason/pages/reply")).json()
+        replies = (await client.get("/api/apps/reply_reason/pages/reply")).json()
 
     title, state = leads["rows"][0]["cells"]
     assert title["description"] == "Quote failed"
@@ -718,8 +718,8 @@ async def test_the_line_of_a_key_without_a_title_shows_on_the_list_and_on_the_ro
     product = await add_row(druks_db, records.Product, {"name": "Desk", "team": "Core"})
 
     async with asgi_client(mount_app_files()) as client:
-        listing = (await client.get("/api/key_line/pages/product")).json()
-        page = (await client.get(f"/api/key_line/pages/product/{product}")).json()
+        listing = (await client.get("/api/apps/key_line/pages/product")).json()
+        page = (await client.get(f"/api/apps/key_line/pages/product/{product}")).json()
 
     [table] = listing["blocks"][0]["blocks"]
     assert table["rows"][0]["cells"][0]["description"] == page["description"] == "Team Core"
@@ -737,7 +737,7 @@ async def test_a_number_and_the_last_column_align_at_the_end(
     await load_records(manifests, druks_db, "number_columns", tracker)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/number_columns/pages/product")).json()
+        page = (await client.get("/api/apps/number_columns/pages/product")).json()
 
     [table] = page["blocks"][0]["blocks"]
     assert [(column["label"], column["align"]) for column in table["columns"]] == [
@@ -781,7 +781,7 @@ async def test_a_picture_has_a_column_only_when_columns_names_it(
     await load_records(manifests, druks_db, name, app_file)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/{name}/pages/contact")).json()
+        page = (await client.get(f"/api/apps/{name}/pages/contact")).json()
 
     shown, _ = read_table(page, "contact")
     assert shown == labels
@@ -818,7 +818,7 @@ async def test_a_tab_shows_the_cells_of_the_list(manifests, declared_services, d
 
     async with asgi_client(mount_app_files()) as client:
         listing = await get_lead_table(client, "office_tab")
-        page = (await client.get(f"/api/office_tab/pages/office/{office}/leads")).json()
+        page = (await client.get(f"/api/apps/office_tab/pages/office/{office}/leads")).json()
 
     cells = [row["cells"] for row in page["blocks"][0]["blocks"][0]["rows"]]
     assert cells == [row["cells"] for row in listing["rows"]]
@@ -866,7 +866,7 @@ async def test_chips_and_a_path_each_read_the_listed_rows_once(
             )
             if index in (0, 3):
                 async with record_queries(druks_db) as queries:
-                    page = (await client.get("/api/item_reads/pages/product")).json()
+                    page = (await client.get("/api/apps/item_reads/pages/product")).json()
 
                 _, rows = read_table(page, "product")
                 assert [row[1:] for row in rows] == [[["A"], "open"]] * (index + 1)
@@ -1050,7 +1050,7 @@ async def test_no_page_shows_a_hidden_field(manifests, declared_services, druks_
 
     async with asgi_client(mount_app_files()) as client:
         pages = [
-            await client.get(f"/api/sites/pages/{path}")
+            await client.get(f"/api/apps/sites/pages/{path}")
             for path in ("site", f"site/{site}", f"site/{site}/visits")
         ]
 
@@ -1073,7 +1073,7 @@ async def test_a_list_shows_a_hidden_field_that_its_columns_name(
     await add_row(druks_db, records.Site, {"name": "Atlas", "cursor": "page-2"})
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/site_columns/pages/site")).json()
+        page = (await client.get("/api/apps/site_columns/pages/site")).json()
 
     assert "page-2" in str(read_table(page, "site"))
 

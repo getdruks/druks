@@ -162,7 +162,7 @@ async def test_a_linked_number_sends_its_calls_to_druks_until_it_is_removed(
     await connect_service("twilio", identity={"account_sid": "AC1"}, secrets={"api_key": "t"})
 
     added = await druks_client.post(
-        "/api/chat/services/twilio/numbers", json={"app": "helpdesk", "sid": "PN1"}
+        "/api/apps/chat/services/twilio/numbers", json={"app": "helpdesk", "sid": "PN1"}
     )
 
     assert added.status_code == 201
@@ -176,11 +176,11 @@ async def test_a_linked_number_sends_its_calls_to_druks_until_it_is_removed(
     url_fields = {"VoiceUrl": CALLS_URL, "VoiceMethod": "POST"}
     assert twilio[-1] == ("POST", "/IncomingPhoneNumbers/PN1.json", url_fields)
     again = await druks_client.post(
-        "/api/chat/services/twilio/numbers", json={"app": "helpdesk", "sid": "PN1"}
+        "/api/apps/chat/services/twilio/numbers", json={"app": "helpdesk", "sid": "PN1"}
     )
     assert again.status_code == 409
 
-    removed = await druks_client.delete(f"/api/chat/services/twilio/numbers/{connection.id}")
+    removed = await druks_client.delete(f"/api/apps/chat/services/twilio/numbers/{connection.id}")
 
     assert removed.status_code == 204
     no_url = {"VoiceUrl": "", "VoiceMethod": "POST"}
@@ -516,7 +516,7 @@ async def test_only_a_person_who_sees_the_agent_can_read_its_calls_and_lines(
     await ring(druks_client, CallSid="CA1", From=CALLER, To=channel["name"])
     [conversation] = await Conversation.list_for_connection(druks_db, channel["connectionId"])
     await conversation.create_message(druks_db, "Can I book a visit?")
-    calls = f"/api/chat/services/twilio/numbers/{channel['connectionId']}/calls"
+    calls = f"/api/apps/chat/services/twilio/numbers/{channel['connectionId']}/calls"
     lines = f"{calls}/{conversation.id}"
     assert (await druks_client.get(calls)).json()[0]["id"] == conversation.id
     assert (await druks_client.get(lines)).json()[0]["text"] == "Can I book a visit?"
@@ -544,7 +544,7 @@ async def test_the_access_warning_counts_a_call_without_naming_a_coworker(
 
 async def test_an_agent_number_has_no_bot_to_pair_with(druks_client, phone_agent):
     [channel] = phone_agent["channels"]
-    url = f"/api/chat/connections/{channel['connectionId']}"
+    url = f"/api/apps/chat/connections/{channel['connectionId']}"
     assert (await druks_client.post(f"{url}/pairing")).status_code == 404
     assert (await druks_client.post(f"{url}/one-time-code")).status_code == 404
 
@@ -705,7 +705,7 @@ async def test_an_operator_reads_a_numbers_calls_and_a_calls_transcript(
     for sequence, role, text in [(1, "user", "Is my ticket open?"), (2, "assistant", "It is.")]:
         line = {"action": "line", "sequence": sequence, "role": role, "text": text}
         await druks_client.post(CALLS_EVENTS, json={**line, "token": token})
-    number = f"/api/chat/services/twilio/numbers/{connection.id}"
+    number = f"/api/apps/chat/services/twilio/numbers/{connection.id}"
 
     calls = (await druks_client.get(f"{number}/calls")).json()
     transcript = (await druks_client.get(f"{number}/calls/{conversation.id}")).json()
@@ -728,9 +728,9 @@ async def test_a_member_outside_the_apps_team_cannot_read_its_numbers_calls(
     await Team.create(druks_db, name="Notes", member_ids=[], apps=["field_notes"])
     connection = await link(druks_db, app="field_notes")
     conversation = await call(druks_db, connection)
-    number = f"/api/chat/services/twilio/numbers/{connection.id}"
+    number = f"/api/apps/chat/services/twilio/numbers/{connection.id}"
 
-    numbers = await druks_client.get("/api/chat/services/twilio/numbers?app=field_notes")
+    numbers = await druks_client.get("/api/apps/chat/services/twilio/numbers?app=field_notes")
     calls = await druks_client.get(f"{number}/calls")
     lines = await druks_client.get(f"{number}/calls/{conversation.id}")
 
@@ -741,9 +741,9 @@ async def test_the_numbers_of_an_app_that_is_not_installed_are_not_found(
     druks_db, druks_client, twilio
 ):
     connection = await link(druks_db)
-    number = f"/api/chat/services/twilio/numbers/{connection.id}"
+    number = f"/api/apps/chat/services/twilio/numbers/{connection.id}"
 
-    numbers = await druks_client.get("/api/chat/services/twilio/numbers?app=helpdesk")
+    numbers = await druks_client.get("/api/apps/chat/services/twilio/numbers?app=helpdesk")
     calls = await druks_client.get(f"{number}/calls")
 
     assert [numbers.status_code, calls.status_code] == [404, 404]

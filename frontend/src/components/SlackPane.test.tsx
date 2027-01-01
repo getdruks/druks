@@ -21,14 +21,14 @@ function renderPane(
       connections.splice(index, 1)
       return new Response(null, { status: 204 })
     }
-    if (url === '/api/chat/services/slack/automations') {
+    if (url === '/api/apps/chat/services/slack/automations') {
       return new Response(JSON.stringify(automations))
     }
-    if (url === '/api/chat/services/slack/automations/a1/accept' && request?.method === 'POST') {
+    if (url === '/api/apps/chat/services/slack/automations/a1/accept' && request?.method === 'POST') {
       automations[0]!.isAccepted = true
       return new Response(JSON.stringify(automations[0]))
     }
-    if (url === '/api/chat/services/slack/automations/a1' && request?.method === 'DELETE') {
+    if (url === '/api/apps/chat/services/slack/automations/a1' && request?.method === 'DELETE') {
       automations.length = 0
       return new Response(null, { status: 204 })
     }

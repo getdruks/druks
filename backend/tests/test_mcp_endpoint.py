@@ -527,7 +527,7 @@ def test_invalid_app_agent_route_stops_boot(operation_id, docstring, message):
         operation_id=operation_id,
         tags=["agent"],
     )
-    api.include_router(router, prefix="/api/software_factory", tags=["software_factory"])
+    api.include_router(router, prefix="/api/apps/software_factory", tags=["software_factory"])
 
     with pytest.raises(InvalidAgentToolError, match=message):
         create_mcp_app(api)
@@ -552,7 +552,7 @@ def test_derived_operation_id_collision_stops_boot():
         methods=["POST"],
         operation_id="software_factory_scan",
     )
-    api.include_router(router, prefix="/api/software_factory", tags=["software_factory"])
+    api.include_router(router, prefix="/api/apps/software_factory", tags=["software_factory"])
 
     with pytest.raises(InvalidAgentToolError, match="collides with existing operation id"):
         create_mcp_app(api)
@@ -585,11 +585,11 @@ def test_two_tools_with_one_name_stop_boot(monkeypatch):
         router.add_api_route(
             "/start", start, methods=["POST"], operation_id=operation_id, tags=["agent"]
         )
-        api.include_router(router, prefix=f"/api/{app_name}", tags=[app_name])
+        api.include_router(router, prefix=f"/api/apps/{app_name}", tags=[app_name])
 
     message = (
-        "POST /api/mcp_shop_start_x/start: its tool name 'mcp_shop_start_x_start_y' is also "
-        "the tool name of POST /api/mcp_shop/start"
+        "POST /api/apps/mcp_shop_start_x/start: its tool name 'mcp_shop_start_x_start_y' is also "
+        "the tool name of POST /api/apps/mcp_shop/start"
     )
     with pytest.raises(InvalidAgentToolError, match=re.escape(message)):
         create_mcp_app(api)
@@ -629,7 +629,7 @@ async def test_app_agent_route_derives_the_namespaced_tool(
     router.add_api_route(
         "/scans", endpoint, methods=["POST"], operation_id=operation_id, tags=["agent"]
     )
-    api.include_router(router, prefix="/api/software_factory", tags=["software_factory"])
+    api.include_router(router, prefix="/api/apps/software_factory", tags=["software_factory"])
 
     mcp = create_mcp_app(api)
     held["mcp"] = mcp
@@ -639,9 +639,9 @@ async def test_app_agent_route_derives_the_namespaced_tool(
 
     # The document the provider consumed and every later regeneration carry the
     # derived id, not the bare one the author declared.
-    assert _served_operation_id(api.openapi(), "/api/software_factory/scans") == expected
+    assert _served_operation_id(api.openapi(), "/api/apps/software_factory/scans") == expected
     api.openapi_schema = None
-    assert _served_operation_id(api.openapi(), "/api/software_factory/scans") == expected
+    assert _served_operation_id(api.openapi(), "/api/apps/software_factory/scans") == expected
 
     async with live(api), _client(api, pat_token) as client:
         tools = {tool.name for tool in await client.list_tools()}
@@ -1171,7 +1171,7 @@ async def test_run_task_starts_from_a_schedule_with_no_chat(app, account, druks_
     try:
         async with asgi_client(app) as client:
             response = await client.post(
-                "/api/chat/tasks",
+                "/api/apps/chat/tasks",
                 headers={"Authorization": f"Bearer {token}"},
                 json={"task": "Check the release"},
             )
@@ -1202,7 +1202,7 @@ async def test_a_chat_key_needs_a_chat_and_only_druks_starts_a_run(
     assert await message.mark_delivered(druks_db)
     await druks_db.commit()
     headers = {"Authorization": f"Bearer {token}"}
-    path = "/api/software_factory/reviews"
+    path = "/api/apps/software_factory/reviews"
     values = {"repo": "acme/api", "prNumber": 12}
     async with asgi_client(app) as client:
         missing = await client.post(path, headers=headers, json=values)

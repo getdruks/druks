@@ -5,9 +5,9 @@ from druks.contrib.software_factory.models import ProjectRepo, Ticket
 
 from software_factory.factories import make_test_work_item
 
-_PAGES = "/api/software_factory/pages"
-_TICKETS = "/api/software_factory/tickets"
-_PROJECTS = "/api/software_factory/projects"
+_PAGES = "/api/apps/software_factory/pages"
+_TICKETS = "/api/apps/software_factory/tickets"
+_PROJECTS = "/api/apps/software_factory/projects"
 COLUMNS = [status.label for status in Status]
 
 

@@ -53,8 +53,8 @@ describe('API error messages', () => {
 
   it('encodes a subject identity once for both its read and stream', () => {
     const id = 'a%20b/c?#é'
-    expect(subjectApi.base('notes', 'file', id)).toBe('/api/notes/file/a%2520b%2Fc%3F%23%C3%A9')
-    expect(subjectApi.stream('notes', 'file', id)).toBe('/api/notes/file/a%2520b%2Fc%3F%23%C3%A9/stream')
+    expect(subjectApi.base('notes', 'file', id)).toBe('/api/apps/notes/file/a%2520b%2Fc%3F%23%C3%A9')
+    expect(subjectApi.stream('notes', 'file', id)).toBe('/api/apps/notes/file/a%2520b%2Fc%3F%23%C3%A9/stream')
   })
 
   it('reads the transcript of every call at one address', () => {
@@ -195,9 +195,9 @@ describe('a repeated read', () => {
 describe('the reply of an operation', () => {
   it('gives nothing for an empty reply and raises the error of a broken one', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('')))
-    expect(await api.callOperation('POST', '/api/notes/save', {})).toBeUndefined()
+    expect(await api.callOperation('POST', '/api/apps/notes/save', {})).toBeUndefined()
 
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{"id": ')))
-    await expect(api.callOperation('POST', '/api/notes/save', {})).rejects.toBeInstanceOf(SyntaxError)
+    await expect(api.callOperation('POST', '/api/apps/notes/save', {})).rejects.toBeInstanceOf(SyntaxError)
   })
 })

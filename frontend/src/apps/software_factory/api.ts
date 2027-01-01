@@ -8,7 +8,7 @@
 import { getJSON, subjectApi } from '../../api/client'
 import type { SubjectResponse, SubjectRow, SubjectSummary } from '../../api/types'
 
-// Software Factory's identity on the platform: the name that keys its ``/api/software_factory`` namespace
+// Software Factory's identity on the platform: the name that keys its ``/api/apps/software_factory`` namespace
 // and the subject type its runs are about. The only place these literals live — the
 // generic shell reads the app name off the registry, never hardcodes it.
 export const SOFTWARE_FACTORY = 'software_factory'
@@ -22,7 +22,7 @@ export const buildApi = {
   subjectStreamUrl: (id: number) => subjectApi.stream(SOFTWARE_FACTORY, WORK_ITEM, id),
   history: (limit?: number) => {
     const qs = limit !== undefined ? `?limit=${limit}` : ''
-    return getJSON<WorkItemsHistoryResponse>(`/api/${SOFTWARE_FACTORY}/work-items/history${qs}`)
+    return getJSON<WorkItemsHistoryResponse>(`/api/apps/${SOFTWARE_FACTORY}/work-items/history${qs}`)
   },
 }
 

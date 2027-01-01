@@ -111,7 +111,7 @@ export async function startConversation(page: Page, body: string): Promise<strin
 }
 
 export async function getConversation(request: APIRequestContext, id: string): Promise<Conversation> {
-  const response = await request.get(`/api/chat/conversations/${id}`)
+  const response = await request.get(`/api/apps/chat/conversations/${id}`)
   expect(response.status()).toBe(200)
   return response.json()
 }

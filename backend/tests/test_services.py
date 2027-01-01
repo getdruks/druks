@@ -373,7 +373,7 @@ async def test_manifest_page_submits_the_documented_app_to_github(
 ):
     configure_settings(make_settings(tmp_path, urls={"endpoint": "https://druks.example/"}))
 
-    response = await druks_client.get("/api/core/services/github/manifest")
+    response = await druks_client.get("/api/apps/core/services/github/manifest")
 
     assert response.status_code == 200
     assert 'action="https://github.com/settings/apps/new"' in response.text
@@ -382,7 +382,7 @@ async def test_manifest_page_submits_the_documented_app_to_github(
     assert manifest["url"] == "https://druks.example"
     assert (
         manifest["redirect_url"]
-        == "https://druks.example/api/core/services/github/manifest/callback"
+        == "https://druks.example/api/apps/core/services/github/manifest/callback"
     )
     assert manifest["hook_attributes"] == {
         "url": "https://druks.example/_external/github/events/",
@@ -406,7 +406,9 @@ async def test_manifest_page_prefers_the_webhook_host_for_deliveries(
         )
     )
 
-    manifest = _manifest_from((await druks_client.get("/api/core/services/github/manifest")).text)
+    manifest = _manifest_from(
+        (await druks_client.get("/api/apps/core/services/github/manifest")).text
+    )
 
     assert (
         manifest["hook_attributes"]["url"] == "https://hooks.druks.example/_external/github/events/"
@@ -418,7 +420,9 @@ async def test_manifest_page_gives_a_local_install_no_webhook(
 ):
     configure_settings(make_settings(tmp_path, urls={"endpoint": "http://127.0.0.1:8001"}))
 
-    manifest = _manifest_from((await druks_client.get("/api/core/services/github/manifest")).text)
+    manifest = _manifest_from(
+        (await druks_client.get("/api/apps/core/services/github/manifest")).text
+    )
 
     assert "hook_attributes" not in manifest
     assert "default_events" not in manifest
@@ -432,7 +436,7 @@ async def test_manifest_page_lets_the_operator_target_an_org(
     # form to that org's create URL, and the input itself never reaches GitHub.
     configure_settings(make_settings(tmp_path, urls={"endpoint": "https://druks.example"}))
 
-    response = await druks_client.get("/api/core/services/github/manifest")
+    response = await druks_client.get("/api/apps/core/services/github/manifest")
 
     assert '<input name="org">' in response.text
     assert "https://github.com/organizations/" in response.text
@@ -440,7 +444,7 @@ async def test_manifest_page_lets_the_operator_target_an_org(
 
 
 async def test_manifest_page_refuses_without_an_endpoint(druks_client: httpx.AsyncClient):
-    response = await druks_client.get("/api/core/services/github/manifest")
+    response = await druks_client.get("/api/apps/core/services/github/manifest")
 
     assert response.status_code == 409
     assert "urls.endpoint" in response.json()["detail"]
@@ -479,7 +483,7 @@ async def test_manifest_callback_exchanges_the_code_and_connects(
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
 
     response = await druks_client.get(
-        "/api/core/services/github/manifest/callback", params={"code": "fresh-code"}
+        "/api/apps/core/services/github/manifest/callback", params={"code": "fresh-code"}
     )
 
     assert response.status_code == 200
@@ -531,7 +535,7 @@ async def test_manifest_callback_connects_an_app_with_no_webhook(
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
 
     response = await druks_client.get(
-        "/api/core/services/github/manifest/callback", params={"code": "fresh-code"}
+        "/api/apps/core/services/github/manifest/callback", params={"code": "fresh-code"}
     )
 
     assert response.status_code == 200
@@ -551,7 +555,7 @@ async def test_manifest_callback_rejects_a_dead_code(
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
 
     response = await druks_client.get(
-        "/api/core/services/github/manifest/callback", params={"code": "stale"}
+        "/api/apps/core/services/github/manifest/callback", params={"code": "stale"}
     )
 
     assert response.status_code == 400

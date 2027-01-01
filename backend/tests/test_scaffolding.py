@@ -79,10 +79,10 @@ def test_create_app_scaffolds_a_loadable_package(tmp_path, declared_apps):
 
         api.dependency_overrides[current_account] = lambda: Account(role=Role.ADMIN)
         client = TestClient(api)
-        assert client.get("/api/daily_quote/status").json() == {"app": "daily_quote"}
+        assert client.get("/api/apps/daily_quote/status").json() == {"app": "daily_quote"}
         # The landing page is the scaffold's own, and it renders with no
         # JavaScript anywhere in the package.
-        landing = client.get("/api/daily_quote/pages")
+        landing = client.get("/api/apps/daily_quote/pages")
         assert landing.status_code == 200
         assert landing.json()["title"] == "DailyQuote"
         assert landing.json()["blocks"][0]["block"] == "stack"
@@ -100,7 +100,7 @@ def test_create_app_rejects_bad_and_taken_names(tmp_path):
         create_app("Daily-Quote", tmp_path)
     with pytest.raises(ValueError, match="already installed"):
         create_app("software_factory", tmp_path)
-    with pytest.raises(ValueError, match="Druks serves /api/workflows itself"):
+    with pytest.raises(ValueError, match="The dashboard has its own page at /workflows"):
         create_app("workflows", tmp_path)
     create_app("daily_quote", tmp_path)
     # A hyphenated argument names the same app. It collides with the folder

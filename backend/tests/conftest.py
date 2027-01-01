@@ -135,7 +135,7 @@ def header_client(tmp_path: Path) -> TestClient:
 async def read_model_card(client: httpx.AsyncClient, username: str) -> dict:
     """The block that the model card of Set up Druks holds for ``username``: the ways to
     connect a model, or the connected model."""
-    page = await client.get("/api/chat/pages/model", headers={IDENTITY_HEADER: username})
+    page = await client.get("/api/apps/chat/pages/model", headers={IDENTITY_HEADER: username})
     assert page.status_code == 200, page.text
     [card] = page.json()["blocks"]
     [block] = card["blocks"]

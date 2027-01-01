@@ -94,7 +94,7 @@ def read_state(value):
 async def test_the_status_column_replaces_the_stage_column(manifests, declared_services, druks_db):
     await add_lead(manifests, druks_db, "lead_columns")
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/lead_columns/pages/lead")).json()
+        page = (await client.get("/api/apps/lead_columns/pages/lead")).json()
 
     columns, _ = read_table(page, "lead")
     assert columns == ["Company", "Replies", "State"]
@@ -106,7 +106,7 @@ async def test_the_header_shows_the_stage_in_place_of_details(
 ):
     _, lead = await add_lead(manifests, druks_db, "lead_stage")
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/lead_stage/pages/lead/{lead.id}")).json()
+        page = (await client.get(f"/api/apps/lead_stage/pages/lead/{lead.id}")).json()
 
     assert read_state(page["status"]) == "Won"
     details = page["blocks"][0]["blocks"][-1]
@@ -120,7 +120,7 @@ async def test_details_keeps_a_stage_that_a_person_can_edit(manifests, declared_
     )
     _, lead = await add_lead(manifests, druks_db, "lead_edit", app_file)
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/lead_edit/pages/lead/{lead.id}")).json()
+        page = (await client.get(f"/api/apps/lead_edit/pages/lead/{lead.id}")).json()
 
     _, inputs = read_row_form(page)
     assert read_state(page["status"]) == inputs["stage"]["value"] == "Won"
@@ -130,7 +130,7 @@ async def test_the_list_tab_uses_the_stage_of_the_reply(manifests, declared_serv
     records, lead = await add_lead(manifests, druks_db, "reply_stage")
     await add_reply(druks_db, records, lead)
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/reply_stage/pages/lead/{lead.id}/replies")).json()
+        page = (await client.get(f"/api/apps/reply_stage/pages/lead/{lead.id}/replies")).json()
 
     assert read_only_row(page)[-1]["default"] == "Draft"
 
@@ -151,7 +151,7 @@ async def test_work_on_the_lead_comes_before_its_stage(
     else:
         await seed_run(druks_db, kind=f"{name}.follow_up", subject=lead, state=state)
     async with call_as(caller) as client:
-        page = (await client.get(f"/api/{name}/pages/lead/{lead.id}")).json()
+        page = (await client.get(f"/api/apps/{name}/pages/lead/{lead.id}")).json()
 
     assert page["status"]["default"] == "Won"
     assert read_state(page["status"]) == words
@@ -166,8 +166,8 @@ async def test_the_line_under_the_title_names_the_reply_that_waits(
     caller = await Account.get_or_create(druks_db, "ana@example.com")
     await seed_question(druks_db, "lead_wait.review_reply", reply, caller)
     async with call_as(caller) as client:
-        listing = (await client.get("/api/lead_wait/pages/lead")).json()
-        page = (await client.get(f"/api/lead_wait/pages/lead/{lead.id}")).json()
+        listing = (await client.get("/api/apps/lead_wait/pages/lead")).json()
+        page = (await client.get(f"/api/apps/lead_wait/pages/lead/{lead.id}")).json()
 
     title, *_, state = read_only_row(listing)
     for named in (title, page):
@@ -188,9 +188,9 @@ async def test_only_the_page_of_the_reply_has_the_card_of_its_question(
     caller = await Account.get_or_create(druks_db, "ana@example.com")
     question = await seed_question(druks_db, "reply_card.review_reply", reply, caller)
     async with call_as(caller) as client:
-        lead_page = (await client.get(f"/api/reply_card/pages/lead/{lead.id}")).json()
-        tab = (await client.get(f"/api/reply_card/pages/lead/{lead.id}/replies")).json()
-        page = (await client.get(f"/api/reply_card/pages/reply/{reply.id}")).json()
+        lead_page = (await client.get(f"/api/apps/reply_card/pages/lead/{lead.id}")).json()
+        tab = (await client.get(f"/api/apps/reply_card/pages/lead/{lead.id}/replies")).json()
+        page = (await client.get(f"/api/apps/reply_card/pages/reply/{reply.id}")).json()
 
     # The shell shows no card for a row with no work of its own.
     assert not read_question_card(lead_page)["status"]["state"]
@@ -210,9 +210,9 @@ async def test_the_lead_names_the_failed_reply_that_shows_the_failure(
         druks_db, kind="reply_failure.review_reply", subject=failed_reply, state="failed"
     )
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/reply_failure/pages/lead/{lead.id}")).json()
-        listing = (await client.get("/api/reply_failure/pages/lead")).json()
-        reply = (await client.get(f"/api/reply_failure/pages/reply/{failed_reply.id}")).json()
+        page = (await client.get(f"/api/apps/reply_failure/pages/lead/{lead.id}")).json()
+        listing = (await client.get("/api/apps/reply_failure/pages/lead")).json()
+        reply = (await client.get(f"/api/apps/reply_failure/pages/reply/{failed_reply.id}")).json()
 
     title, *_, state = read_only_row(listing)
     assert title["description"] == page["description"] == "Quote failed"
@@ -227,8 +227,8 @@ async def test_the_lead_says_nothing_about_a_reply_that_druks_works_on(
     reply = await add_reply(druks_db, records, lead)
     await seed_run(druks_db, kind="reply_work.review_reply", subject=reply)
     async with asgi_client(mount_app_files()) as client:
-        listing = (await client.get("/api/reply_work/pages/lead")).json()
-        page = (await client.get(f"/api/reply_work/pages/lead/{lead.id}")).json()
+        listing = (await client.get("/api/apps/reply_work/pages/lead")).json()
+        page = (await client.get(f"/api/apps/reply_work/pages/lead/{lead.id}")).json()
 
     title, *_, state = read_only_row(listing)
     assert not title["description"]
@@ -248,7 +248,7 @@ async def test_the_first_question_for_the_caller_precedes_a_failure(
     for reply in (second_reply, first_reply):
         await seed_question(druks_db, "reply_order.review_reply", reply, caller)
     async with call_as(caller) as client:
-        page = (await client.get("/api/reply_order/pages/lead")).json()
+        page = (await client.get("/api/apps/reply_order/pages/lead")).json()
 
     assert read_only_row(page)[0]["description"] == "Quote needs you"
 
@@ -265,7 +265,7 @@ async def test_a_lead_with_two_lists_names_a_row_in_the_order_of_the_tabs(
     await seed_run(druks_db, kind="lead_bids.review_reply", subject=reply, state="failed")
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/lead_bids/pages/lead/{lead.id}")).json()
+        page = (await client.get(f"/api/apps/lead_bids/pages/lead/{lead.id}")).json()
 
     assert page["description"] == "Quote failed"
 
@@ -279,9 +279,9 @@ async def test_the_lead_does_not_name_a_question_for_another_person(
     bo = await Account.get_or_create(druks_db, "bo@example.com")
     await seed_question(druks_db, "reply_caller.review_reply", reply, bo)
     async with call_as(ana) as client:
-        others = (await client.get("/api/reply_caller/pages/lead")).json()
+        others = (await client.get("/api/apps/reply_caller/pages/lead")).json()
     async with call_as(bo) as client:
-        own = (await client.get("/api/reply_caller/pages/lead")).json()
+        own = (await client.get("/api/apps/reply_caller/pages/lead")).json()
 
     assert not read_only_row(others)[0]["description"]
     assert read_only_row(own)[0]["description"] == "Quote needs you"
@@ -299,7 +299,7 @@ async def test_the_lead_names_only_a_reply_that_the_caller_sees(
         )
     hide_row(monkeypatch, records.Reply, private_reply.id)
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/reply_visibility/pages/lead")).json()
+        page = (await client.get("/api/apps/reply_visibility/pages/lead")).json()
 
     assert read_only_row(page)[0]["description"] == "Shared failed"
 
@@ -313,7 +313,7 @@ async def test_a_lead_at_work_does_not_name_the_reply_that_waits(
     await seed_question(druks_db, "own_work.review_reply", reply, caller)
     await seed_run(druks_db, kind="own_work.follow_up", subject=lead)
     async with call_as(caller) as client:
-        page = (await client.get("/api/own_work/pages/lead")).json()
+        page = (await client.get("/api/apps/own_work/pages/lead")).json()
 
     title, *_, state = read_only_row(page)
     assert read_state(state) == "Working"
@@ -332,7 +332,7 @@ async def test_the_reply_names_its_bid_and_the_lead_does_not(
     await seed_run(druks_db, kind="reply_bids.price", subject=bid, state="failed")
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/reply_bids/pages/lead/{lead.id}/replies")).json()
+        page = (await client.get(f"/api/apps/reply_bids/pages/lead/{lead.id}/replies")).json()
 
     assert not page["description"]
     title, *_, state = read_only_row(page)
@@ -347,10 +347,10 @@ async def test_each_page_that_can_name_a_reply_of_a_lead_reads_again_with_the_do
     reply = await add_reply(druks_db, records, lead)
     async with asgi_client(mount_app_files()) as client:
         for path in ("lead", f"lead/{lead.id}", f"lead/{lead.id}/replies"):
-            page = (await client.get(f"/api/reply_changes/pages/{path}")).json()
+            page = (await client.get(f"/api/apps/reply_changes/pages/{path}")).json()
             assert page["isRefreshedWithDock"]
         # A reply lists no row, so its page names none.
-        page = (await client.get(f"/api/reply_changes/pages/reply/{reply.id}")).json()
+        page = (await client.get(f"/api/apps/reply_changes/pages/reply/{reply.id}")).json()
 
     assert "isRefreshedWithDock" not in page
 
@@ -366,7 +366,7 @@ async def test_a_tab_of_leads_reads_again_with_the_dock_under_a_row_without_a_wo
     records = await load_records(manifests, druks_db, "office_leads", yaml.safe_dump(app_file))
     office = await add_row(druks_db, records.Office, {"city": "Lima"})
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/office_leads/pages/office/{office}/leads")).json()
+        page = (await client.get(f"/api/apps/office_leads/pages/office/{office}/leads")).json()
 
     assert page["isRefreshedWithDock"] is True
 
@@ -386,7 +386,7 @@ async def test_a_list_sends_the_same_number_of_queries_for_one_lead_and_many(
                     druks_db, kind="lead_queries.review_reply", subject=reply, state="failed"
                 )
             async with record_queries(druks_db) as queries:
-                page = (await client.get("/api/lead_queries/pages/lead")).json()
+                page = (await client.get("/api/apps/lead_queries/pages/lead")).json()
             counts.append(len(queries))
 
     titles = [row["cells"][0] for row in page["blocks"][0]["blocks"][0]["rows"]]
@@ -405,7 +405,7 @@ async def test_the_product_header_names_the_host_without_www(
     records = await load_records(manifests, druks_db, "product_site", tracker)
     product = await add_row(druks_db, records.Product, {"name": "desk"})
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/product_site/pages/product/{product}")).json()
+        page = (await client.get(f"/api/apps/product_site/pages/product/{product}")).json()
 
     [link] = page["controls"]
     assert (link["label"], link["url"]) == ("Open on example.org", "https://www.example.org/desk")
@@ -419,8 +419,8 @@ async def test_the_link_of_the_header_can_read_a_count(manifests, declared_servi
     records, lead = await add_lead(manifests, druks_db, "lead_site", yaml.safe_dump(app_file))
     await add_reply(druks_db, records, lead)
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/lead_site/pages/lead/{lead.id}")).json()
-        tab = (await client.get(f"/api/lead_site/pages/lead/{lead.id}/replies")).json()
+        page = (await client.get(f"/api/apps/lead_site/pages/lead/{lead.id}")).json()
+        tab = (await client.get(f"/api/apps/lead_site/pages/lead/{lead.id}/replies")).json()
 
     *_, link = page["controls"]
     assert (link["label"], link["url"]) == ("Open on desk.example", "https://desk.example/One/1")
@@ -440,7 +440,7 @@ async def test_the_header_omits_a_link_without_one_web_address(
     records = await load_records(manifests, druks_db, "product_address", tracker)
     product = await add_row(druks_db, records.Product, {"name": "desk", "address": address})
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/product_address/pages/product/{product}")).json()
+        page = (await client.get(f"/api/apps/product_address/pages/product/{product}")).json()
 
     assert not page["controls"]
 
@@ -452,8 +452,8 @@ async def test_a_plain_address_links_from_details_and_the_list_without_a_url_key
     address = "http://example.org/desk"
     product = await add_row(druks_db, records.Product, {"name": "desk", "address": address})
     async with asgi_client(mount_app_files()) as client:
-        listing = (await client.get("/api/plain_address/pages/product")).json()
-        page = (await client.get(f"/api/plain_address/pages/product/{product}")).json()
+        listing = (await client.get("/api/apps/plain_address/pages/product")).json()
+        page = (await client.get(f"/api/apps/plain_address/pages/product/{product}")).json()
 
     [table] = listing["blocks"][0]["blocks"]
     assert read_cells(table)[0][1] == (address, address)
@@ -479,7 +479,7 @@ async def test_an_address_that_names_a_row_without_a_page_opens_the_site(
     address = "https://example.org/desk"
     await add_row(druks_db, records.Site, {"_product_id": product, "address": address})
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/product_sites/pages/product/{product}/sites")).json()
+        page = (await client.get(f"/api/apps/product_sites/pages/product/{product}/sites")).json()
 
     [table] = page["blocks"][0]["blocks"]
     assert read_cells(table) == [[(address, address)]]

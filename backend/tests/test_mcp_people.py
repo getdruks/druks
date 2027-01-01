@@ -159,8 +159,8 @@ async def app(tmp_path, druks_db, monkeypatch, sign_in_service):
         """Start work for the operator."""
         return {"run": await Work.start(subject=None)}
 
-    api.include_router(router, prefix="/api/mcp_people", tags=[People.name])
-    api.include_router(notes_router, prefix="/api/field_notes", tags=[FieldNotes.name])
+    api.include_router(router, prefix="/api/apps/mcp_people", tags=[People.name])
+    api.include_router(notes_router, prefix="/api/apps/field_notes", tags=[FieldNotes.name])
     for tag in ("browser", "rig"):
         api.add_api_route(
             f"/{tag}", operator_tool, methods=["POST"], operation_id=f"{tag}_tool", tags=[tag]
