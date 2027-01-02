@@ -2,11 +2,23 @@
 about the files of one installation."""
 
 from pathlib import Path
-from typing import get_args
 
 import pytest
 import yaml
 from druks.manifests import spec
+from druks.manifests.check.step import (
+    AskStepCheck,
+    CallStepCheck,
+    FailStepCheck,
+    ForEachStepCheck,
+    InstructionStepCheck,
+    RemoveStepCheck,
+    RunStepCheck,
+    UsesStepCheck,
+    ValueStepCheck,
+    WorkflowStepCheck,
+)
+from druks.manifests.files import ManifestSet
 from druks.services import Service, auth
 
 APP = """
@@ -189,7 +201,7 @@ def manifests(app):
         read(WATCHER.format(name="gmail-watch-inbox")),
         read(WATCHER.format(name="gmail-watch-again")),
     ]
-    return spec.ManifestSet({Path(f"{file.name}.yaml"): file for file in files})
+    return ManifestSet({Path(f"{file.name}.yaml"): file for file in files})
 
 
 def test_a_field_tells_what_it_holds(app, post, services):
@@ -297,28 +309,30 @@ def test_an_app_lists_the_workflows_that_a_new_row_starts(app, post):
 
 
 @pytest.mark.parametrize(
-    ("step", "way"),
+    ("step", "step_check"),
     [
-        ({"run": "true"}, "run"),
-        ({"instruction": "draft"}, "instruction"),
-        ({"ask": ["hook"]}, "ask"),
-        ({"uses": "push-a-post"}, "uses"),
-        ({"call": "gmail.list_new"}, "call"),
-        ({"fail": "No."}, "fail"),
-        ({"remove": "copies", "where": "{{ row.text }}"}, "remove"),
-        ({"outputs": [{"name": "url", "value": "x"}]}, "value"),
+        ({"run": "true"}, RunStepCheck),
+        ({"instruction": "draft"}, InstructionStepCheck),
+        ({"ask": ["hook"]}, AskStepCheck),
+        ({"uses": "push-a-post"}, UsesStepCheck),
+        ({"uses": "push-a-post", "forEach": {"post": "{{ workflow.posts }}"}}, ForEachStepCheck),
+        ({"call": "gmail.list_new"}, CallStepCheck),
+        ({"fail": "No."}, FailStepCheck),
+        ({"remove": "copies", "where": "{{ row.text }}"}, RemoveStepCheck),
+        ({"outputs": [{"name": "url", "value": "x"}]}, ValueStepCheck),
     ],
 )
-def test_a_step_has_one_way(step, way):
-    assert spec.WorkflowStep.model_validate({"name": "one", **step}).way == way
+def test_a_step_chooses_its_check(step, step_check):
+    workflow_step = spec.WorkflowStep.model_validate({"name": "one", **step})
+
+    assert workflow_step.choose(WorkflowStepCheck.by_key) is step_check
 
 
-def test_the_refusal_of_a_step_with_two_ways_names_them_in_the_order_of_the_format():
+def test_the_refusal_of_a_step_with_two_keys_names_them_in_the_order_of_the_format():
     keys = {"remove": "copies", "call": "gmail.list_new", "ask": ["hook"], "run": "true"}
 
     with pytest.raises(ValueError, match="The step has 'run' and 'ask' and 'call' and 'remove'."):
         spec.WorkflowStep.model_validate({"name": "one", **keys})
-    assert get_args(spec.WayKey)[:3] == ("run", "instruction", "ask")
 
 
 def test_runs_tells_a_cron_from_a_time_field(app):
@@ -489,7 +503,7 @@ def test_a_set_types_the_outputs_of_files_that_call_each_other(manifests):
     ]
     outputs = manifests.list_typed_outputs(workflows["share-a-post"])
     assert [(output.name, output.many) for output in outputs] == [("url", False), ("words", True)]
-    alone = spec.ManifestSet({Path("one.yaml"): workflows["share-a-post"]})
+    alone = ManifestSet({Path("one.yaml"): workflows["share-a-post"]})
     # Nothing types the output, so it stays as the file gives it.
     assert alone.list_typed_outputs(workflows["share-a-post"]) == workflows["share-a-post"].outputs
 
@@ -520,7 +534,7 @@ def test_an_output_that_nothing_types_fails_inside_an_iterator_too(app, manifest
 def test_a_set_reads_its_files_once_for_each_index(app, manifests):
     passes = []
 
-    class CountedSet(spec.ManifestSet):
+    class CountedSet(ManifestSet):
         def values(self):
             passes.append(1)
             return super().values()

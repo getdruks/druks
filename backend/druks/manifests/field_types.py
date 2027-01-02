@@ -1,35 +1,34 @@
-"""The types of a field, an input and an output of a manifest file. Each type is one class,
-which says all that Druks does in its own way with a value of that type."""
+"""All that Druks does in its own way with a value of one type is on the class of that type."""
 
 import math
+from collections import Counter
 from datetime import UTC, date, datetime
-from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 
 import pydantic
 import pydantic_core
-from sqlalchemy import ColumnElement, ForeignKey, Numeric, select
-from sqlalchemy.dialects.postgresql import JSONB
+from githubkit.exception import RequestError, RequestFailed
+from sqlalchemy import ColumnElement, ForeignKey, func, select
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, aliased, mapped_column
 from sqlalchemy.types import TypeDecorator
 
-from druks import ui
+from druks import models, ui
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.core.utils.time import ensure_utc, format_time
 from druks.files import File, FileField
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
-from druks.models import snake_name
+from druks.registry import ChosenByKey
 
 from . import constants, schemas
 from .contracts import StoredFile, named
 from .exceptions import RowRefusedError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from druks.apps import App
     from druks.services import Service
@@ -41,66 +40,37 @@ if TYPE_CHECKING:
     from .models import RecordRow
 
 
-class Number(TypeDecorator):
-    """The column of a ``number`` field. It gives a whole number as an int and each
-    other number as a float, so 12 stays 12 and 1.5 stays 1.5."""
+def sort_options(options: "Iterable[ui.Option]") -> list[ui.Option]:
+    return sorted(options, key=lambda option: option.label.casefold())
 
-    impl = Numeric
-    cache_ok = True
 
-    def process_result_value(self, value: Decimal | None, dialect: object) -> int | float | None:
-        # Zero is a number of the column, so only None means that it is empty.
+async def check_granted_accounts(declarations: "Iterable[spec.Entry]", values: dict) -> dict:
+    """``values`` with the ID of each account in place of its name. Raises ``RowRefusedError``
+    as ``AccountType.get_account_ids`` does."""
+    checked = dict(values)
+    for declaration in declarations:
+        field_type = declaration.get_type()
+        given = values.get(declaration.name)
+        # Null empties the field, and an empty text gives no account.
         # ast-grep-ignore: rule-2
-        if value is None:
-            return value
-        return int(value) if value == value.to_integral_value() else float(value)
+        if field_type.holds_account and given is not None:
+            checked[declaration.name] = await field_type.get_account_ids(given)
+    return checked
 
 
-class Many(TypeDecorator):
-    impl = JSONB
-    cache_ok = True
-
-    @property
-    def python_type(self) -> type:
-        return list
-
-    def process_bind_param(self, value: list | None, dialect: object) -> list:
-        return value or []
-
-
-class Times(Many):
-    """The column of a ``many`` field of the type ``time``. Postgres keeps the list as
-    JSON, which holds each time as its text in UTC, and Python reads each text back as a
-    time. So the list that Druks writes equals the list that it reads."""
-
-    cache_ok = True
-
-    def process_bind_param(self, value: list[datetime | None] | None, dialect: object) -> list:
-        return [time and ensure_utc(time).astimezone(UTC).isoformat() for time in value or []]
-
-    def process_result_value(self, value: list[str | None], dialect: object) -> list:
-        return [time and datetime.fromisoformat(time) for time in value]
-
-
-class FieldType:
+class FieldType(ChosenByKey):
     """What Druks does with a value of ``entry``, a field, an input or an output. This class
-    does what each type does that has no way of its own: the value is a text. Each subclass
-    is one type and holds only what it does in another way.
+    treats the value as a text, and each subclass overrides only what differs.
 
-    ``Entry.get_type`` gives the type of an entry, and ``records`` are the records that the
-    entry can name. Nothing may store it on a part of a file: a type can be the name of a
-    record or the slug of a service, and the services change while Druks runs.
-
-    ``many``, ``choices`` and ``fields`` are no types. They change what an entry of any type
-    holds. With ``many``, a value is a list of the values of the type, and ``single`` names
-    the types that refuse it. ``choices`` limits a type with ``holds_text`` to a few texts.
-    An entry with ``fields`` holds objects, and its own type is ``UntypedType``."""
+    ``Entry.get_type`` gives the type. Do not store it on a part of a file: the type can be the
+    slug of a service, and the services change while Druks runs."""
 
     # The name that a file gives the type. A record or a service names the other types.
     name: ClassVar[str] = ""
     # What a value holds, in words, for a type that refuses ``many``.
     single: ClassVar[str] = ""
-    # Whether ``choices`` and ``maxLength`` can limit the value.
+    # Whether ``choices`` and ``maxLength`` can limit the value. A choice is a text, so a
+    # value that is no text is never one of the choices.
     holds_text: ClassVar[bool] = True
     # The limit of a text with no ``maxLength``.
     max_length: ClassVar[int | None] = None
@@ -111,53 +81,61 @@ class FieldType:
     # Whether the value is a long text, which no cell of a list holds and no list of rows
     # answers. An instruction keeps such an output as the document of its call.
     is_document: ClassVar[bool] = False
-    # Whether a person can write over the text in the question of an approval.
+    # Whether the value is words that a person can write over.
     is_prose: ClassVar[bool] = False
     # Whether the value can stand under a point of a chart.
     is_category: ClassVar[bool] = False
-    # Whether the value can be the title of a row.
+    # Whether the value has a place on an axis, before and after other values.
+    is_ordered: ClassVar[bool] = False
+    # Whether the value can be a code, a few letters before a number, such as "W12".
+    can_be_code: ClassVar[bool] = False
     can_title: ClassVar[bool] = False
+    # Why the value cannot be the key of a row, or empty when it can.
+    no_key_reason: ClassVar[str] = ""
     # Whether the type fits a key that Druks makes from a title.
     can_be_made_from_title: ClassVar[bool] = False
-    # Whether an approval can cover the value.
+    # Whether the ``of`` of an approval can name the field. An approval covers values that a
+    # person saw: a plain value or a file, no person and no other approval.
     can_be_approved: ClassVar[bool] = False
-    # Whether the value names a person.
     is_person: ClassVar[bool] = False
     # Whether a person, a step or an agent gives the value. Druks fills each other type
     # itself, so only a field of a record has such a type.
     is_given: ClassVar[bool] = True
-    # Whether an event can give the value.
     takes_events: ClassVar[bool] = True
+    # Whether a value of an event that only has the same name fills the value.
+    is_filled_by_name: ClassVar[bool] = True
     # What a filter of a counted field compares the value as, or empty for no filter.
     compared_as: ClassVar[str] = ""
     # Whether a template gives the value with its type, as it does for a ``many`` value and for
     # one with ``fields``. Each other value is the text of the template.
     is_typed_by_template: ClassVar[bool] = False
-    # Whether the value can tell that nothing changed for its row, as ``is_unchanged`` says.
+    # Whether ``is_unchanged`` can answer. ``skipUnchanged`` needs a field of such a type.
     tells_change: ClassVar[bool] = False
     # Whether the value is an id, which names nothing to a person.
     is_id: ClassVar[bool] = False
-    # Whether the value is the id of an account at a service.
+    # Whether the value is the id of an account at a service. Such a type has
+    # ``get_account_ids``, which gives the id for a name.
     holds_account: ClassVar[bool] = False
     # What a page shows for a row with no value.
     empty_text: ClassVar[str] = ""
     # How a page lays out the values of a list: ``chips``, ``lines`` or ``numbers``.
     list_layout: ClassVar[str] = "chips"
-    # Whether the page of a row shows the value in a card of its own.
-    has_card: ClassVar[bool] = False
     # The type of the value in a row that a script prints, for a type with no ``is_given``.
     printed_type: ClassVar[Any] = None
     # The Python type and the type of the column of a field, and of a ``many`` field.
     column_type: ClassVar[type] = str
-    list_column: ClassVar[type[TypeDecorator]] = Many
+    list_column: ClassVar[type[TypeDecorator]] = models.Many
+
+    def __init_subclass__(cls, *, key: str = "", **kwargs) -> None:
+        super().__init_subclass__(key=key, **kwargs)
+        cls.name = key
 
     def __init__(self, entry: "spec.Entry", records: "dict[str, spec.Record] | None") -> None:
         self.entry = entry
         self.records = records
 
     def get_value_type(self, *, is_answer: bool = False):
-        """The Python type of one value, with the limits of the entry. ``is_answer`` types the
-        value as a step or an agent answers it."""
+        """``is_answer`` types the value as a step or an agent answers it."""
         max_length = self.entry.max_length or self.max_length
         return Annotated[str, pydantic.Field(max_length=max_length)]
 
@@ -216,11 +194,19 @@ class FieldType:
         """What a start gives for ``value``, a value as a run holds it."""
         return value
 
-    async def check_start_value(
-        self, session: AsyncSession, app: "type[App] | None", value
-    ) -> None:
-        """Raise ``RowRefusedError`` when ``value``, which a start gives and which fits its
-        Python type, names nothing that a run can use. ``app`` is None for a Workflow file."""
+    async def check_given(self, session: AsyncSession, value):
+        """What Druks keeps of ``value``, which a person gives and which is not empty. Raises
+        ``RowRefusedError`` for a value that the person cannot give."""
+        return value
+
+    async def check_value(self, session: AsyncSession, value) -> None:
+        """Raise ``RowRefusedError`` when a field cannot hold ``value``, whoever writes it."""
+
+    async def get_column_value(self, session: AsyncSession, app: "type[App] | None", value):
+        """What the column of a field takes for ``value``, a value as a person or a step gives
+        it. Raises ``RowRefusedError`` for a value that names nothing that ``app`` can use.
+        ``app`` is None for an input of a Workflow file."""
+        return value
 
     def get_run_value(self, value):
         """What a run holds for ``value``, a field as a step reads it."""
@@ -238,9 +224,11 @@ class FieldType:
     def is_written(
         self, model: "type[RecordRow]", columns: dict, stored: RowMapping | None
     ) -> bool:
-        """Whether a write of ``columns`` changes the field for a person who reads the row
-        ``stored`` of ``model``, or a new row. A null clears a field of a stored row."""
+        """Whether a write of ``columns`` changes the field for a person who reads the row.
+        ``stored`` is None for a new row."""
         name = self.entry.name
+        # For a stored row, ``columns`` holds only the values that differ, so a null there is
+        # a change too.
         return name in columns and bool(stored or model.is_changed(columns[name], None))
 
     async def load_account_names(self) -> dict[str, str]:
@@ -254,15 +242,13 @@ class FieldType:
         rows: "Sequence[RecordRow]",
         account: Account | None,
     ) -> dict | set[str]:
-        """What the cells of ``column`` show from other tables, as ``FieldColumn.found``."""
+        """What the cells of ``column`` show from other tables. ``column.found`` keeps it."""
         return {}
 
     def get_value_cell(self, value, cells: "ValueCells", day: date | None) -> ui.Value:
-        """The cell of one value, as ``ValueCells.get_value_cell`` says."""
         return ui.TextValue(str(value))
 
     def get_list_cell(self, texts: list[str]) -> ui.TextValue:
-        """The cell of a list, from the words of each of its values."""
         entries = [text or "Not set" for text in texts]
         layout = self.list_layout
         if any(len(entry) > 40 for entry in entries):
@@ -270,18 +256,19 @@ class FieldType:
         return schemas.Entries(", ".join(entries), entries=entries, layout=layout)
 
     def get_held_text(self, value, column: "FieldColumn") -> str:
-        """The words of ``value``, which a row holds in ``column``."""
+        """The words of ``value`` as a row holds it."""
         return column.get_text(value)
 
     def get_row_cell(self, row: "RecordRow", column: "FieldColumn", day: date | None) -> ui.Value:
-        """The cell of ``row`` in ``column``, which loaded what the cells show."""
+        """``column`` must have loaded ``row``."""
         return column.get_value_cell(row.read_value(self.entry.name), day)
 
     def get_group_day(self, row: "RecordRow", column: "FieldColumn") -> date | None:
         """The day that heads the group of ``row``, for a value with a day."""
 
     def get_group(self, row: "RecordRow", column: "FieldColumn") -> str | ui.TextValue:
-        """What heads the group of ``row``. It is empty for a row with no value."""
+        """What heads the group of ``row``. It is empty for a row with no value, and for a
+        linked row that the account does not see."""
         if self.entry.choices:
             return column.get_text(row.read_value(self.entry.name))
         return ""
@@ -295,29 +282,34 @@ class FieldType:
     async def get_form_field(
         self, form: "FormFields", body_entry: "BodyEntry", shared: dict, link: ui.Link | None
     ) -> ui.Field:
-        """The field of ``form`` for ``body_entry``, whose declaration is the entry. ``shared``
-        holds what each field of a form takes, and ``link`` opens the row that the field
-        starts with."""
+        """``body_entry.declaration`` is ``self.entry``. ``shared`` holds what each field of a
+        form takes, and ``link`` opens the row that the field starts with."""
         default = body_entry.default
-        if self.entry.choices:
-            options = form.list_choice_options(self.entry.choices)
+        options = await self.list_options(form, default, link)
+        # A select with no option yet is still a select.
+        # ast-grep-ignore: rule-2
+        if options is not None:
             return form.get_choice_field(body_entry, shared, options)
         if self.entry.many:
             # Zero and False each take a line.
             # ast-grep-ignore: rule-2
             lines = [self.get_words(each) for each in default or [] if each is not None]
             return ui.TextAreaField(**shared, is_list=True, value="\n".join(lines))
-        return await self.get_single_form_field(form, default, shared, link)
+        return self.get_single_form_field(default, shared)
 
-    async def get_single_form_field(
-        self, form: "FormFields", default, shared: dict, link: ui.Link | None
-    ) -> ui.Field:
-        """The field of a form for one value with no ``choices``."""
+    async def list_options(
+        self, form: "FormFields", default, link: ui.Link | None
+    ) -> list[ui.Option] | None:
+        """What a person chooses the value from in ``form``, or None when the person writes it.
+        ``link`` opens the row that ``default`` names."""
+        if self.entry.choices:
+            return form.list_choice_options(self.entry.choices)
+
+    def get_single_form_field(self, default, shared: dict) -> ui.Field:
         return ui.TextField(**shared, value=default or "")
 
     def get_input_options(self, form: "FormFields") -> dict:
-        """What the shell needs to draw the field of a form, and only the type knows, as
-        ``schemas.InputOptions`` names it."""
+        """The keys of ``schemas.InputOptions`` that only the type knows."""
         return {"type": "choice" if self.entry.choices else self.name}
 
     def is_gone(self, value, found: dict | set[str]) -> bool:
@@ -330,11 +322,11 @@ class FieldType:
         return ui.Text(value)
 
     def get_asked_form(self) -> str:
-        """How an ``ask`` step shows the value, as ``Entry.get_asked_form`` says."""
+        """How an ``ask`` step shows the value. It is empty for a type that an ``ask`` step
+        cannot show without an approval."""
         return ""
 
     def get_words(self, value) -> str:
-        """One value as a person reads it in the first message of a chat."""
         return str(value)
 
     def get_drawn_value(self, value):
@@ -343,18 +335,16 @@ class FieldType:
 
 
 class PlainType(FieldType):
-    """A type with one plain value."""
-
     is_plain = True
     is_category = True
     can_be_approved = True
     compared_as = "text"
 
 
-class TextType(PlainType):
-    name = "text"
+class TextType(PlainType, key="text"):
     max_length = 2_000
     is_prose = True
+    can_be_code = True
     can_title = True
     can_be_made_from_title = True
 
@@ -366,10 +356,6 @@ class TextType(PlainType):
 
 
 class UntypedType(TextType):
-    """The type of an entry that gives none: one with ``choices``, a text output with a
-    ``value``, or one with ``fields``. No limit of its own applies to the text."""
-
-    name = ""
     max_length = None
     is_prose = False
     can_title = False
@@ -380,17 +366,13 @@ class UntypedType(TextType):
         return "" if self.entry.fields else super().get_asked_form()
 
 
-class MarkdownType(PlainType):
-    name = "markdown"
+class MarkdownType(PlainType, key="markdown"):
     max_length = 64_000
     is_document = True
     is_prose = True
     is_category = False
-    has_card = True
 
-    async def get_single_form_field(
-        self, form: "FormFields", default, shared: dict, link: ui.Link | None
-    ) -> ui.Field:
+    def get_single_form_field(self, default, shared: dict) -> ui.Field:
         return ui.TextAreaField(**shared, is_markdown=True, value=default or "")
 
     def get_block(self, value) -> ui.Block:
@@ -400,10 +382,10 @@ class MarkdownType(PlainType):
         return "" if self.entry.many else self.name
 
 
-class NumberType(PlainType):
-    name = "number"
+class NumberType(PlainType, key="number"):
     holds_text = False
     has_range = True
+    is_ordered = True
     compared_as = "number"
     is_typed_by_template = True
     column_type = float
@@ -413,35 +395,30 @@ class NumberType(PlainType):
         # A limit on the pair of types does not reach the schema that the agent reads.
         # Pydantic refuses a limit such as 1.5 on an int, so the int takes the whole
         # numbers inside the limits. A limit of 0 is a limit, so only None means none.
-        minimum = self.entry.minimum
-        # ast-grep-ignore: rule-2
-        if minimum is not None:
-            minimum = math.ceil(minimum)
-        maximum = self.entry.maximum
-        # ast-grep-ignore: rule-2
-        if maximum is not None:
-            maximum = math.floor(maximum)
-        whole_limits = pydantic.Field(ge=minimum, le=maximum)
+        minimum, maximum = self.entry.minimum, self.entry.maximum
+        int_limits = pydantic.Field(
+            # ast-grep-ignore: rule-2
+            ge=None if minimum is None else math.ceil(minimum),
+            # ast-grep-ignore: rule-2
+            le=None if maximum is None else math.floor(maximum),
+        )
         # A column of numbers holds no Infinity and no NaN that Druks can read back.
-        limits = pydantic.Field(ge=self.entry.minimum, le=self.entry.maximum, allow_inf_nan=False)
-        return Annotated[int, whole_limits] | Annotated[float, limits]
+        float_limits = pydantic.Field(ge=minimum, le=maximum, allow_inf_nan=False)
+        return Annotated[int, int_limits] | Annotated[float, float_limits]
 
     def get_column_arguments(self, table_prefix: str) -> list:
-        return [Number]
+        return [models.Number]
 
     def get_value_cell(self, value, cells: "ValueCells", day: date | None) -> ui.Value:
         return ui.NumberValue(value)
 
-    async def get_single_form_field(
-        self, form: "FormFields", default, shared: dict, link: ui.Link | None
-    ) -> ui.Field:
+    def get_single_form_field(self, default, shared: dict) -> ui.Field:
         return ui.NumberField(
             **shared, minimum=self.entry.minimum, maximum=self.entry.maximum, value=default
         )
 
 
-class BooleanType(PlainType):
-    name = "boolean"
+class BooleanType(PlainType, key="boolean"):
     holds_text = False
     is_category = False
     compared_as = "boolean"
@@ -458,20 +435,18 @@ class BooleanType(PlainType):
     def get_value_cell(self, value, cells: "ValueCells", day: date | None) -> ui.Value:
         return ui.TextValue(self.get_words(value))
 
-    async def get_single_form_field(
-        self, form: "FormFields", default, shared: dict, link: ui.Link | None
-    ) -> ui.Field:
+    def get_single_form_field(self, default, shared: dict) -> ui.Field:
         # A required box must be ticked, and the box sends false as a value too.
         return ui.CheckboxField(**{**shared, "is_required": False}, value=bool(default))
 
 
-class TimeType(PlainType):
-    name = "time"
+class TimeType(PlainType, key="time"):
     holds_text = False
+    is_ordered = True
     compared_as = ""
     is_typed_by_template = True
     column_type = datetime
-    list_column = Times
+    list_column = models.Times
     list_layout = "lines"
 
     def get_value_type(self, *, is_answer: bool = False):
@@ -502,22 +477,19 @@ class TimeType(PlainType):
         day = self.get_group_day(row, column)
         return column.clock.get_day_line(day) if day else ""
 
-    async def get_single_form_field(
-        self, form: "FormFields", default, shared: dict, link: ui.Link | None
-    ) -> ui.Field:
+    def get_single_form_field(self, default, shared: dict) -> ui.Field:
         # The file gives a time as text, and the body reads one with no offset as UTC.
         time = pydantic.TypeAdapter(self.get_value_type() | None).validate_python(default)
         return ui.DateTimeField(**shared, value=time)
 
 
-class SlugType(PlainType):
-    name = "slug"
+class SlugType(PlainType, key="slug"):
+    can_be_code = True
     can_title = True
     can_be_made_from_title = True
 
 
-class RepositoryType(PlainType):
-    name = "repository"
+class RepositoryType(PlainType, key="repository"):
     max_length = 140
     can_title = True
     tells_change = True
@@ -531,21 +503,68 @@ class RepositoryType(PlainType):
             ),
         ]
 
-    async def get_single_form_field(
-        self, form: "FormFields", default, shared: dict, link: ui.Link | None
-    ) -> ui.Field:
+    def get_single_form_field(self, default, shared: dict) -> ui.Field:
         return ui.TextField(**shared, placeholder="owner/name", value=default or "")
 
-    async def is_unchanged(self, value, version: str) -> bool:
-        # A repository changed when its head is another commit.
+    async def check_given(self, session: AsyncSession, value):
+        """Raises ``RowRefusedError`` for a repository that GitHub does not find, and
+        ``GitHubUnavailableError`` for each other failure."""
         # The card of a service uses the records of the catalog, which hold these types.
         from druks.services.github import Github  # noqa: PLC0415
+        from druks.services.github.exceptions import (  # noqa: PLC0415
+            GitHubUnavailableError,
+            RepositoryNotFoundError,
+        )
 
+        full_names = []
+        for repo in self.entry.list_items(value):
+            try:
+                # GitHub answers the name in its own case, and the new name of a renamed
+                # repository. A row keeps that name, which the events of GitHub carry.
+                full_names.append((await Github.get_repository(repo))["full_name"])
+            except RepositoryNotFoundError as error:
+                raise RowRefusedError(str(error)) from error
+            except RequestFailed as error:
+                raise GitHubUnavailableError(
+                    f"GitHub answered the read of the repository '{repo}' with the status "
+                    f"{error.response.status_code}. Try again later."
+                ) from error
+            except RequestError as error:
+                raise GitHubUnavailableError(
+                    f"GitHub did not answer the read of the repository '{repo}'. Try again later."
+                ) from error
+        return full_names if self.entry.many else full_names[0]
+
+    async def is_unchanged(self, value, version: str) -> bool:
+        # As in ``check_given``.
+        from druks.services.github import Github  # noqa: PLC0415
+
+        # A repository changed when its head is another commit.
         return await Github.is_head(value, version)
 
 
-class AgentType(PlainType):
-    name = "agent"
+class AgentType(PlainType, key="agent"):
+    # The name of a value says nothing about an agent, so only a template gives one.
+    is_filled_by_name = False
+
+    @staticmethod
+    async def get_agent_names(session: AsyncSession) -> dict[str, str]:
+        """The name of each public agent by its slug."""
+        # The module of the agents imports the manifest files, which hold these types.
+        from druks.agents.models import Agent  # noqa: PLC0415
+
+        return {agent.slug: agent.name for agent in await Agent.list_public(session)}
+
+    async def check_value(self, session: AsyncSession, value) -> None:
+        names = await self.get_agent_names(session)
+        for slug in self.entry.list_items(value):
+            # A ``forEach`` step gives null for a call that left the output out.
+            # ast-grep-ignore: rule-2
+            if slug is not None and slug not in names:
+                raise RowRefusedError(
+                    f"'{self.entry.name}' names '{slug}', which is not the slug of a public agent. "
+                    "Choose a public agent."
+                )
 
     async def load_cells(
         self,
@@ -554,10 +573,7 @@ class AgentType(PlainType):
         rows: "Sequence[RecordRow]",
         account: Account | None,
     ) -> dict | set[str]:
-        # The module of the agents imports the manifest files.
-        from druks.agents.models import Agent  # noqa: PLC0415
-
-        return {agent.slug: agent.name for agent in await Agent.list_public(session)}
+        return await self.get_agent_names(session)
 
     def get_held_text(self, value, column: "FieldColumn") -> str:
         return column.found.get(value, "Agent removed")
@@ -567,24 +583,26 @@ class AgentType(PlainType):
         names = [self.get_held_text(slug, column) for slug in slugs if slug]
         return ui.TextValue(", ".join(names))
 
-    async def get_form_field(
-        self, form: "FormFields", body_entry: "BodyEntry", shared: dict, link: ui.Link | None
-    ) -> ui.Field:
-        options = await form.list_agent_options(self.entry.choices)
-        return form.get_choice_field(body_entry, shared, options)
+    async def list_options(
+        self, form: "FormFields", default, link: ui.Link | None
+    ) -> list[ui.Option] | None:
+        names = await self.get_agent_names(form.session)
+        slugs = self.entry.choices or names
+        return sort_options(
+            ui.Option(name, value=slug) for slug, name in names.items() if slug in slugs
+        )
 
     def get_input_options(self, form: "FormFields") -> dict:
         return {"type": self.name}
 
 
-class UserType(FieldType):
-    """A user of Druks. The column holds the id of the account, as each table of Druks does,
-    and each other place gives the username."""
+class UserType(FieldType, key="user"):
+    """The column holds the id of the account, and each other place gives the username."""
 
-    name = "user"
     single = "one user of Druks"
     holds_text = False
     is_category = True
+    no_key_reason = "A row belongs to each person who can use the app, and no user names it."
     is_person = True
     takes_events = False
 
@@ -595,9 +613,8 @@ class UserType(FieldType):
     async def get_user(
         session: AsyncSession, app: "type[App] | None", name: str, username: str
     ) -> Account:
-        """The account of the user ``username``, which the ``user`` value ``name`` gives.
-        Raises ``RowRefusedError`` for a username of no account that signs in, and for a user
-        who cannot use ``app``."""
+        """Raises ``RowRefusedError`` for a username of no account that signs in, and for a
+        user who cannot use ``app``."""
         account = await Account.get_for_username(session, username)
         if not account or account.kind != AccountKind.OPERATOR:
             raise RowRefusedError(
@@ -612,10 +629,9 @@ class UserType(FieldType):
             )
         return account
 
-    async def check_start_value(
-        self, session: AsyncSession, app: "type[App] | None", value
-    ) -> None:
-        await self.get_user(session, app, self.entry.name, value)
+    async def get_column_value(self, session: AsyncSession, app: "type[App] | None", value):
+        if value:
+            return (await self.get_user(session, app, self.entry.name, value)).id
 
     def select_value(self, column: ColumnElement) -> ColumnElement:
         username = select(Account.username).where(Account.id == column).scalar_subquery()
@@ -646,17 +662,21 @@ class UserType(FieldType):
     ) -> tuple[pydantic.JsonValue, ui.Link | None]:
         return column.found.get(row.read_value(self.entry.name), ""), None
 
-    async def get_single_form_field(
-        self, form: "FormFields", default, shared: dict, link: ui.Link | None
-    ) -> ui.Field:
-        options = await form.list_user_options()
-        return ui.SelectField(**shared, options=options, value=default or "")
+    async def list_options(
+        self, form: "FormFields", default, link: ui.Link | None
+    ) -> list[ui.Option] | None:
+        accounts = await Account.list_operators(form.session)
+        return sort_options(
+            [
+                ui.Option(account.username, value=account.username)
+                for account in accounts
+                # Each account that signs in can use a Workflow file, which has no app.
+                if not form.app or await account.can_use_app(form.app)
+            ]
+        )
 
 
-class GuestType(FieldType):
-    """The guest that a row belongs to, whom Druks writes."""
-
-    name = "guest"
+class GuestType(FieldType, key="guest"):
     single = "one guest"
     is_person = True
     is_given = False
@@ -664,20 +684,20 @@ class GuestType(FieldType):
     def get_value_cell(self, value, cells: "ValueCells", day: date | None) -> ui.Value:
         if value.startswith("+"):
             return ui.TextValue(value)
+        # The value of a guest with no phone number is an id, which names nothing to a person.
         return ui.TextValue("A guest without a phone number")
 
 
-class FileType(FieldType):
+class FileType(FieldType, key="file"):
     """A file that Druks stores. A start, a body and an approval hold the id of the file, and
     a run and the API hold what the file is, as ``StoredFile``."""
 
-    name = "file"
     single = "one file"
     holds_text = False
+    no_key_reason = "A key names the row in a text, and a file is no text."
     can_be_approved = True
     takes_events = False
     is_id = True
-    has_card = True
 
     def get_value_type(self, *, is_answer: bool = False):
         """An answer gives the path of a new file in the box, the value of a stored file that
@@ -699,9 +719,8 @@ class FileType(FieldType):
 
     @staticmethod
     async def get_file(session: AsyncSession, app: "type[App]", name: str, file_id: str) -> File:
-        """The file ``file_id``, which the ``file`` value ``name`` gives. Raises
-        ``RowRefusedError`` for a file of another app and for a file that someone deleted, so a
-        value names only a file that a person of ``app`` can open."""
+        """Raises ``RowRefusedError`` for a file of another app and for a file that someone
+        deleted, so a value names only a file that a person of ``app`` can open."""
         stored = await session.get(FileRecord, file_id)
         if not stored or stored.deleted_at or stored.app != app.name:
             raise RowRefusedError(
@@ -712,10 +731,12 @@ class FileType(FieldType):
             id=stored.id, name=stored.name, size=stored.size, content_type=stored.content_type
         )
 
-    async def check_start_value(
-        self, session: AsyncSession, app: "type[App] | None", value
-    ) -> None:
-        await self.get_file(session, app, self.entry.name, value)
+    async def get_column_value(self, session: AsyncSession, app: "type[App] | None", value):
+        # An answer that gives a file with an empty id is refused, not read as no file.
+        if value:
+            # A form gives the id of a file, and a step gives the file as it reads it.
+            file_id = self.get_start_value(value)
+            return await self.get_file(session, app, self.entry.name, file_id)
 
     def get_read_value(self, row: RowMapping, record: "spec.Record"):
         file = row[self.entry.name]
@@ -759,15 +780,13 @@ class FileType(FieldType):
         file = row.read_value(self.entry.name)
         return None if self.is_gone(file, column.found) else file, None
 
-    async def get_single_form_field(
-        self, form: "FormFields", default, shared: dict, link: ui.Link | None
-    ) -> ui.Field:
+    def get_single_form_field(self, default, shared: dict) -> ui.Field:
         return ui.UploadField(**shared, value=default)
 
     def get_block(self, value) -> ui.Block:
-        """An image, an MP4 video, or else a link that opens the file. The address is the route
-        of the file, so only a person who can use its app opens it."""
+        # The address of the file is its route, so only a person who can use its app opens it.
         file = self.get_drawn_value(value)
+        # The route serves only these types inline. Another image, such as an SVG, downloads.
         if file.content_type.startswith("image/") and file.content_type in INLINE_CONTENT_TYPES:
             return ui.Image(url=file.url, alternative_text=file.name)
         if file.content_type == "video/mp4":
@@ -781,11 +800,10 @@ class FileType(FieldType):
         return ui.FileSummary.model_validate(value)
 
 
-class ApprovalType(FieldType):
+class ApprovalType(FieldType, key="approval"):
     """The person who approved the fields that the field ``covers``, and the time. It counts
     only while the row holds the values that the person saw."""
 
-    name = "approval"
     single = "one approval"
     holds_text = False
     is_given = False
@@ -807,18 +825,18 @@ class ApprovalType(FieldType):
     ) -> Any:
         query = model.select_rows(model.__table__).where(model.__table__.c.id == row_id)
         current = dict((await session.execute(query)).mappings().one())
-        for covered in model.record.fields:
-            if covered.name in self.entry.covers and covered.name in given:
-                covered_type = covered.get_type(self.records)
-                current[covered.name] = covered_type.get_row_value(given[covered.name])
+        for field in model.record.fields:
+            if field.name in self.entry.covers and field.name in given:
+                field_type = field.get_type(self.records)
+                current[field.name] = field_type.get_row_value(given[field.name])
         return model.record.get_approval(self.entry, current)
 
     def is_written(
         self, model: "type[RecordRow]", columns: dict, stored: RowMapping | None
     ) -> bool:
-        """An approval changes when the value that a reader sees changes."""
         if not stored:
             return super().is_written(model, columns, stored)
+        # A write of a covered field can end the approval that a reader sees.
         if self.entry.name not in columns and columns.keys().isdisjoint(self.entry.covers):
             return False
         before = model.record.get_approval(self.entry, stored)
@@ -831,16 +849,14 @@ class ApprovalType(FieldType):
 
     def get_row_cell(self, row: "RecordRow", column: "FieldColumn", day: date | None) -> ui.Value:
         names = [self.entry.name, *self.entry.covers]
-        covered = {name: row.read_value(name) for name in names}
-        return column.get_value_cell(row.record.get_approval(self.entry, covered), day)
+        values = {name: row.read_value(name) for name in names}
+        return column.get_value_cell(row.record.get_approval(self.entry, values), day)
 
 
 class RecordType(FieldType):
-    """A type that is the name of a record."""
-
     @property
     def record(self) -> "spec.Record":
-        """The record that the type names. ``get_type`` must have got the records."""
+        """``get_type`` must have got the records."""
         if not self.records:
             raise LookupError(
                 f"'{self.entry.name}' names the record '{self.entry.type}'. Give 'get_type' the "
@@ -857,13 +873,12 @@ class LinkType(RecordType):
     column_type = int
 
     def get_column_arguments(self, table_prefix: str) -> list:
-        table = f"{table_prefix}{snake_name(self.record.name)}"
+        table = f"{table_prefix}{models.snake_name(self.record.name)}"
         return [ForeignKey(f"{table}.id", ondelete="SET NULL")]
 
     async def read_rows(
         self, session: AsyncSession, model: "type[RecordRow]", row_id: int, value
     ) -> Any:
-        """The fields of the linked row."""
         if not value:
             return value
         linked = model.get_model(self.record.name)
@@ -882,7 +897,14 @@ class LinkType(RecordType):
         rows: "Sequence[RecordRow]",
         account: Account | None,
     ) -> dict | set[str]:
-        return await column.load_linked_rows(session, rows, account)
+        """The rows that the field of ``rows`` links and that the account sees, by their ids."""
+        linked = column.model.get_model(self.record.name)
+        visible = linked.select_visible_rows(account)
+        linked_ids = [row_id for row in rows if (row_id := row.read_value(self.entry.name))]
+        linked_rows = await session.scalars(
+            select(aliased(linked, visible)).where(visible.c.id.in_(linked_ids))
+        )
+        return {row.id: row for row in linked_rows}
 
     def get_row_cell(self, row: "RecordRow", column: "FieldColumn", day: date | None) -> ui.Value:
         return ui.TextValue(
@@ -891,13 +913,13 @@ class LinkType(RecordType):
         )
 
     def get_held_text(self, value, column: "FieldColumn") -> str:
-        """The title of the linked row. It is empty for a row that the account does not see."""
+        """It is empty for a linked row that the account does not see."""
         linked = column.found.get(value)
         return linked.get_title(column.clock.zone) if linked else ""
 
     def get_group(self, row: "RecordRow", column: "FieldColumn") -> str | ui.TextValue:
         cell = self.get_row_cell(row, column, None)
-        # Only a row with a page gives a link.
+        # A head with nothing to open is plain text.
         return cell if cell.link else cell.text
 
     def get_form_value(
@@ -909,11 +931,12 @@ class LinkType(RecordType):
         key = linked.read_value(linked.record.key_field.name)
         return str(key), column.get_linked_page(row)
 
-    async def get_single_form_field(
-        self, form: "FormFields", default, shared: dict, link: ui.Link | None
-    ) -> ui.Field:
-        options = await form.list_row_options(self.record, default, link)
-        return ui.SelectField(**shared, options=options, value=default or "")
+    async def list_options(
+        self, form: "FormFields", default, link: ui.Link | None
+    ) -> list[ui.Option] | None:
+        return await super().list_options(form, default, link) or await form.list_row_options(
+            self.record, default, link
+        )
 
     def get_input_options(self, form: "FormFields") -> dict:
         return {
@@ -929,7 +952,6 @@ class RowsType(RecordType):
     async def read_rows(
         self, session: AsyncSession, model: "type[RecordRow]", row_id: int, value
     ) -> Any:
-        """The fields of each listed row."""
         listed = model.get_model(self.record.name)
         table = listed.__table__
         owner_link = table.c[model.record.link_column]
@@ -940,7 +962,6 @@ class RowsType(RecordType):
     async def read_from(
         self, session: AsyncSession, model: "type[RecordRow]", row_id: int, given: dict
     ) -> Any:
-        """The ids of the listed rows."""
         listed = model.get_model(self.record.name).__table__
         owner_link = listed.c[model.record.link_column]
         return (await session.scalars(select(listed.c.id).where(owner_link == row_id))).all()
@@ -952,7 +973,27 @@ class RowsType(RecordType):
         rows: "Sequence[RecordRow]",
         account: Account | None,
     ) -> dict | set[str]:
-        return await column.load_listed_rows(session, rows, account)
+        """The cell of each of ``rows``, by its id: the number of the rows that it lists, or a
+        chip for each of them."""
+        ids = [row.id for row in rows]
+        listed = column.model.get_model(self.record.name)
+        visible = listed.select_visible_rows(account)
+        owner_id = visible.c[column.model.record.link_column]
+        if not column.has_chips:
+            statement = select(owner_id, func.count()).where(owner_id.in_(ids)).group_by(owner_id)
+            counts = dict((await session.execute(statement)).all())
+            return {row_id: ui.NumberValue(counts.get(row_id, 0)) for row_id in ids}
+        statement = (
+            select(owner_id, aliased(listed, visible))
+            .where(owner_id.in_(ids))
+            .order_by(owner_id, visible.c.id)
+        )
+        owned_rows = (await session.execute(statement)).all()
+        pictures = await listed.get_pictures(session, [row for _, row in owned_rows])
+        chips = {row_id: [] for row_id in ids}
+        for row_id, row in owned_rows:
+            chips[row_id].append(column.get_title_cell(row, image=pictures.get(row.id)))
+        return chips
 
     def get_row_cell(self, row: "RecordRow", column: "FieldColumn", day: date | None) -> ui.Value:
         return column.found[row.id]
@@ -972,19 +1013,46 @@ class SignInType(FieldType):
         return self.entry.find_sign_in_service()
 
     def get_column_arguments(self, table_prefix: str) -> list:
-        # A row with a sign-in goes when its sign-in goes.
+        # The sign-in is the key of its row, so the row goes with it.
         return [ForeignKey("vault.id", ondelete="CASCADE")]
+
+    async def check_given(self, session: AsyncSession, value):
+        # The card of a service uses the records of the catalog, which hold these types.
+        from druks.services.constants import NO_SIGN_IN_CLIENT  # noqa: PLC0415
+        from druks.services.exceptions import ServiceNotConnectedError  # noqa: PLC0415
+
+        service = self.service
+        if not await service.has_sign_in(session):
+            raise ServiceNotConnectedError(
+                service.slug, NO_SIGN_IN_CLIENT.format(title=service.title)
+            )
+        # Only the sign-ins of the caller, so nobody names the sign-in of another person.
+        account = await Account.get_current(session)
+        connections = await service.list_for_account(account)
+        for connection in connections:
+            if connection.login.casefold() == value.casefold():
+                return connection.id
+        logins = ", ".join(connection.login for connection in connections if connection.login)
+        raise RowRefusedError(
+            f"You have no sign-in to {service.slug} as '{value}'. Connect it in "
+            f"Settings, or give one of your sign-ins: {logins or 'none'}."
+        )
 
     def get_form_value(
         self, row: "RecordRow", column: "FieldColumn"
     ) -> tuple[pydantic.JsonValue, ui.Link | None]:
         return row.key, None
 
-    async def get_form_field(
-        self, form: "FormFields", body_entry: "BodyEntry", shared: dict, link: ui.Link | None
-    ) -> ui.Field:
-        options = await form.list_sign_in_options(self.service)
-        return form.get_choice_field(body_entry, shared, options)
+    async def list_options(
+        self, form: "FormFields", default, link: ui.Link | None
+    ) -> list[ui.Option] | None:
+        connections = await self.service.list_for_account(form.account)
+        return sort_options(
+            ui.Option(connection.login, value=connection.login)
+            for connection in connections
+            # A body takes the login of a sign-in, so one with no login is no option.
+            if connection.login
+        )
 
     def get_input_options(self, form: "FormFields") -> dict:
         return {
@@ -1008,7 +1076,46 @@ class AccountType(PlainType):
     async def load_account_names(self) -> dict[str, str]:
         return await self.service.list_granted_accounts()
 
+    async def get_account_ids(self, value) -> str | list[str | None]:
+        """``value`` with the ID of each account that it gives. A value gives an account by its
+        ID, or by its name with no case. Raises ``RowRefusedError``, which lists the accounts,
+        for a value that gives no account and for a name that two accounts have."""
+        service = self.service
+        accounts = await service.list_granted_accounts()
+        account_ids = []
+        for name in self.entry.list_items(value):
+            # A ``forEach`` step gives null for a call that left the output out.
+            # ast-grep-ignore: rule-2
+            if name is None or name in accounts:
+                account_ids.append(name)
+                continue
+            # An empty text gives no account.
+            named_ids = [
+                account_id
+                for account_id, account_name in accounts.items()
+                if name and account_name.casefold() == name.casefold()
+            ]
+            if len(named_ids) != 1:
+                fix = f"Install {service.title} in Settings → Connections."
+                if accounts:
+                    offered = ", ".join(
+                        f"{account_name} ({account_id})"
+                        for account_id, account_name in accounts.items()
+                    )
+                    fix = f"Give one of these accounts: {offered}."
+                raise RowRefusedError(
+                    f"'{self.entry.name}' holds '{name}', which is not the ID or the "
+                    f"name of one account of {service.title}. {fix}"
+                )
+            account_ids += named_ids
+        return account_ids if self.entry.many else account_ids[0]
+
     def get_value_cell(self, value, cells: "ValueCells", day: date | None) -> ui.Value:
+        # Names that nobody read say nothing about the account. Names with no such id say
+        # that the install lost it.
+        # ast-grep-ignore: rule-2
+        if cells.account_names is None:
+            return ui.TextValue(str(value))
         return ui.TextValue(cells.account_names.get(value) or "Account removed")
 
     def get_list_cell(self, texts: list[str]) -> ui.TextValue:
@@ -1019,11 +1126,22 @@ class AccountType(PlainType):
             return ui.TextValue("Not connected")
         return super().get_row_cell(row, column, day)
 
-    async def get_form_field(
-        self, form: "FormFields", body_entry: "BodyEntry", shared: dict, link: ui.Link | None
-    ) -> ui.Field:
-        options = form.list_account_options(await self.load_account_names())
-        return form.get_choice_field(body_entry, shared, options)
+    async def list_options(
+        self, form: "FormFields", default, link: ui.Link | None
+    ) -> list[ui.Option] | None:
+        names = await self.load_account_names()
+        options = sort_options(
+            ui.Option(name, value=account_id) for account_id, name in names.items()
+        )
+        # A number tells two accounts with the same name apart.
+        name_counts = Counter(names.values())
+        numbers = Counter()
+        for option in options:
+            name = option.label
+            if name_counts[name] > 1:
+                numbers[name] += 1
+                option.label = f"{name} · {numbers[name]}"
+        return options
 
     def get_input_options(self, form: "FormFields") -> dict:
         return {
@@ -1032,23 +1150,3 @@ class AccountType(PlainType):
             "install": True,
             "connect": form.get_install_url(),
         }
-
-
-# Each type that a file names with a word of its own, in the order of the refusals.
-TYPES: dict[str, type[FieldType]] = {
-    type_class.name: type_class
-    for type_class in (
-        TextType,
-        MarkdownType,
-        NumberType,
-        BooleanType,
-        TimeType,
-        SlugType,
-        RepositoryType,
-        AgentType,
-        UserType,
-        GuestType,
-        FileType,
-        ApprovalType,
-    )
-}

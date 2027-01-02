@@ -1,5 +1,3 @@
-"""The Workflows page for each account, and the manifest files for an admin."""
-
 from datetime import datetime
 from typing import Annotated
 

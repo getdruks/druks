@@ -37,10 +37,9 @@ from druks.manifests import build, check, definitions
 from druks.manifests.candidate import Candidate
 from druks.manifests.definitions import Definitions
 from druks.manifests.exceptions import ManifestError
-from druks.manifests.files import ManifestFile
+from druks.manifests.files import ManifestFile, ManifestSet
 from druks.manifests.pointer import pointer
 from druks.manifests.release_files import ReleaseFiles
-from druks.manifests.spec import ManifestSet
 from druks.mcp.catalog import mcp_server_registry
 from druks.models import Base
 from druks.registry import (
@@ -484,7 +483,7 @@ def checks_candidates_here(monkeypatch):
         except ManifestError as error:
             return build.Build(problems=build.group_by_file(error.refusals, given))
         kept = build.group_by_file(stays, given)
-        yaml_files = {file.path for file in files if file.type_name != "Agent"}
+        yaml_files = {file.path for file in files if file.kind != "Agent"}
         own = ManifestSet({path: right[path] for path in yaml_files & right.keys()})
         if own.keys() != yaml_files:
             return build.Build(files=given.files, kept=kept)

@@ -34,7 +34,7 @@ from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
 from druks.manifests import spec
 from druks.manifests.constants import RELEASE_LOCK
-from druks.manifests.exceptions import ManifestError, Refusal
+from druks.manifests.exceptions import ManifestError
 from druks.manifests.files import AgentFile
 from druks.manifests.release_files import ReleaseFiles
 from druks.models import Model
@@ -256,7 +256,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             select(cls).where(
                 cls.is_active,
                 cls.kind == AgentKind.PUBLISHED,
-                sqlalchemy.func.lower(cls.name) == sqlalchemy.func.lower(name),
+                func.lower(cls.name) == func.lower(name),
             )
         )
 
@@ -287,41 +287,34 @@ class Agent(Model, Uuid7Pk, SoftDelete):
     async def lookup(cls, session: AsyncSession, text: str) -> "Agent | None":
         """The agent whose whole name starts the text, in any case. The longest such
         name wins: "Security engineer" over "Security"."""
-        lower_text = sqlalchemy.func.lower(text)
-        lower_name = sqlalchemy.func.lower(cls.name)
+        lower_text = func.lower(text)
+        lower_name = func.lower(cls.name)
         # Both sides lower in Postgres. Python lowers "İ" to two characters. Postgres lowers
         # it to one. A mix would never match.
-        next_character = sqlalchemy.func.substr(
-            lower_text, sqlalchemy.func.length(lower_name) + 1, 1
-        )
+        next_character = func.substr(lower_text, func.length(lower_name) + 1, 1)
         return await session.scalar(
             select(cls)
             .where(
                 cls.is_active,
                 cls.kind == AgentKind.PUBLISHED,
-                sqlalchemy.func.starts_with(lower_text, lower_name),
+                func.starts_with(lower_text, lower_name),
                 # "Security engineers" does not name "Security engineer".
                 next_character.op("!~")("[[:alnum:]]"),
             )
-            .order_by(sqlalchemy.func.length(cls.name).desc())
+            .order_by(func.length(cls.name).desc())
             .limit(1)
         )
 
     @classmethod
-    def _select_matching(cls, fields: dict[str, object]) -> sqlalchemy.Select[tuple[Self]]:
+    def _select_matching(cls, fields: dict[str, object]) -> Select[tuple[Self]]:
         return super()._select_matching(fields).where(cls.is_active)
 
     @classmethod
-    async def check_manifest(
-        cls,
-        session: AsyncSession,
-        manifest: spec.Agent,
-        *,
-        agent: "Agent | None",
-    ) -> None:
-        """Raise ``ValidationError`` or ``AgentConfigError`` when Druks refuses the Agent file
-        ``manifest``. ``agent`` is the agent that has the slug of the file. With no such
-        agent, the file makes a new agent."""
+    async def check_manifest(cls, session: AsyncSession, manifest: spec.Agent) -> "Agent | None":
+        """The agent that the Agent file ``manifest`` changes. With None, the file makes a new
+        agent. Raise ``ValidationError`` or ``AgentConfigError`` when Druks refuses the
+        file."""
+        agent = await cls.get_for_slug(session, manifest.name)
         if agent and agent.is_private:
             raise ValidationError(
                 f"The agent {manifest.name!r} is for its owner only, and the agent of a file "
@@ -340,23 +333,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         catalog = await Catalog.current(session)
         for channel in manifest.channels.values():
             AgentChannel.check_guest_apps(channel.apps, catalog)
-
-    @classmethod
-    async def check_files(
-        cls, session: AsyncSession, files: list[AgentFile]
-    ) -> AsyncIterator[tuple[AgentFile, "Agent | None", Exception | None]]:
-        """Each of ``files`` that Druks can read, with the agent that has its slug, and the
-        error of ``check_manifest``. The check of a file comes after the caller took the file
-        before it, so it finds the agent that the caller made from that file."""
-        for file in files:
-            if not file.refusals:
-                agent = await cls.get_for_slug(session, file.manifest.name)
-                refused = None
-                try:
-                    await cls.check_manifest(session, file.manifest, agent=agent)
-                except (ValidationError, AgentConfigError) as error:
-                    refused = error
-                yield file, agent, refused
+        return agent
 
     @classmethod
     async def list_files_to_fix(cls, session: AsyncSession) -> list[AgentFile]:
@@ -367,34 +344,32 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         )
         loaded_hashes = {file_name: file_hash for file_name, file_hash in rows}
         files = await ReleaseFiles.list_agent_files(session)
-        async for file, agent, error in cls.check_files(session, files):
-            if error:
-                file.refusals.append(Refusal(str(error)))
+        for file in files:
+            if file.refusals:
+                continue
+            try:
+                agent = await cls.check_manifest(session, file.manifest)
+            except (ValidationError, AgentConfigError) as error:
+                file.add_refusal(str(error))
                 continue
             # The load refused the file for a reason that is no longer true, or the file
             # changed after the load.
             if loaded_hashes.get(file.file_name) != file.source.digest:
-                file.refusals.append(
-                    Refusal(
-                        "Druks has not loaded this file. It loads the file after the next change "
-                        "of a file, and at its next start."
-                    )
+                file.add_refusal(
+                    "Druks has not loaded this file. It loads the file after the next change of a "
+                    "file, and at its next start."
                 )
                 continue
             parent = file.manifest.parent
             if parent and not await cls.get_for_slug(session, parent):
-                file.refusals.append(
-                    Refusal(f"No agent has the slug {parent!r}. Correct parent, or remove it.")
-                )
+                file.add_refusal(f"No agent has the slug {parent!r}. Correct parent, or remove it.")
             for name, source in constants.FILE_CHANNEL_SOURCES.items():
                 channel = agent.get_channel(source)
                 if channel and not channel.address:
                     missing = "Slack channel" if source == ConversationSource.SLACK else "number"
-                    file.refusals.append(
-                        Refusal(
-                            f"The channel {name!r} needs a {missing}. An admin selects it on "
-                            "the Channels tab of the agent."
-                        )
+                    file.add_refusal(
+                        f"The channel {name!r} needs a {missing}. An admin selects it on the "
+                        "Channels tab of the agent."
                     )
         return [file for file in files if file.refusals]
 
@@ -408,10 +383,16 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             )
             files = await ReleaseFiles.list_agent_files(session)
             parent_slugs_by_agent = {}
-            async for file, agent, error in cls.check_files(session, files):
-                if error:
+            for file in files:
+                if file.refusals:
                     continue
                 manifest = file.manifest
+                try:
+                    agent = await cls.check_manifest(session, manifest)
+                except (ValidationError, AgentConfigError):
+                    # ``list_files_to_fix`` tells an admin the reason. A refusal here would
+                    # keep the old agent of a file that now names another agent.
+                    continue
                 if agent:
                     agent.name = manifest.label
                     agent.description = manifest.description
@@ -1108,7 +1089,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         agent costs that agent."""
         agent_ids = [agent.id for agent in agents]
         runs = (
-            select(Conversation.agent_id, func.coalesce(func.sum(AgentCall.cost_usd), 0.0))
+            select(
+                Conversation.agent_id,
+                func.coalesce(func.sum(AgentCall.cost_usd), 0.0),
+            )
             .join(Run, Run.id == AgentCall.run_id)
             .join(Conversation, Conversation.id == Run.conversation_id)
             .where(
@@ -1120,7 +1104,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             .group_by(Conversation.agent_id)
         )
         turns = (
-            select(Conversation.agent_id, func.coalesce(func.sum(Message.cost_usd), 0.0))
+            select(
+                Conversation.agent_id,
+                func.coalesce(func.sum(Message.cost_usd), 0.0),
+            )
             .join(Message, Message.conversation_id == Conversation.id)
             .where(
                 Conversation.agent_id.in_(agent_ids),
@@ -1131,7 +1118,10 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         )
         agent_workflow_runs = (
             cls._select_agent_workflow_runs(
-                agents, workflows, since, func.coalesce(func.sum(AgentCall.cost_usd), 0.0)
+                agents,
+                workflows,
+                since,
+                func.coalesce(func.sum(AgentCall.cost_usd), 0.0),
             )
             .join(AgentCall, AgentCall.run_id == Run.id)
             .group_by("workflow_agent_id")
@@ -1298,7 +1288,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
 
 sqlalchemy.Index(
     "agents_name_lower_key",
-    sqlalchemy.func.lower(Agent.name),
+    func.lower(Agent.name),
     unique=True,
     postgresql_where=text("deleted_at IS NULL AND kind = 'published'"),
 )

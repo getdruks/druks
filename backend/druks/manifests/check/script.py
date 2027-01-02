@@ -1,5 +1,3 @@
-"""The scripts of a manifest file."""
-
 import json
 import os
 import re
@@ -15,8 +13,7 @@ from .base import Check
 
 
 class ScriptCheck(Check, ABC):
-    """The check of one script: it parses, and with the lint the tool of its language finds
-    nothing in it. The check runs no line of the script."""
+    """The check runs no line of the script."""
 
     language: ClassVar[str]
     # What a refusal of a script that does not parse tells the author to do.
@@ -38,15 +35,16 @@ class ScriptCheck(Check, ABC):
 
     @abstractmethod
     def get_linter(self) -> list[str]:
-        """The command that reads the script and writes its findings as JSON."""
+        """A command that takes the script on stdin and writes its findings as JSON."""
 
     @abstractmethod
     def describe_finding(self, finding: dict) -> tuple[int, str]:
-        """The line and the code of one finding of the linter."""
+        """The line and the code of ``finding``."""
 
     def check_lint(self) -> Iterator[Refusal]:
         linter = self.get_linter()
         tool = linter[0]
+        # No ``check``: a linter ends with an error code when it finds something.
         try:
             linted = subprocess.run(linter, input=self.script, capture_output=True, text=True)
         except FileNotFoundError as error:
@@ -71,6 +69,7 @@ class BashCheck(ScriptCheck):
     language = "bash"
 
     def find_syntax_error(self) -> str:
+        # The C locale, because the pattern below reads the English message of bash.
         parsed = subprocess.run(
             ["bash", "-n"],
             input=self.script,

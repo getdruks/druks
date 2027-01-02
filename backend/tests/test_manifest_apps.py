@@ -10,7 +10,7 @@ from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -23,6 +23,7 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.agents.routes import router as agents_router
 from druks.api import artifacts, runs, subjects
+from druks.api.server import _row_refused_handler
 from druks.apps import loader
 from druks.apps.exceptions import AppSubjectContractError
 from druks.browser import BrowserClient
@@ -44,14 +45,16 @@ from druks.inbox.routes import router as inbox_router
 from druks.manifests import actions, spec
 from druks.manifests.check import check_manifests
 from druks.manifests.constants import TIMER_WORKFLOW
+from druks.manifests.datastructures import Changes
 from druks.manifests.exceptions import (
     ManifestError,
     RowNotFoundError,
+    RowRefusedError,
     ServiceFileError,
     TableChangeError,
     TableMismatchError,
 )
-from druks.manifests.models import Changes, RecordRow
+from druks.manifests.models import RecordRow
 from druks.manifests.routes import router as workflows_router
 from druks.manifests.starts import EventDelivery
 from druks.manifests.steps import get_asked, get_box_secrets
@@ -843,7 +846,7 @@ async def test_a_write_of_none_over_an_empty_list_changes_no_field(
     squad = records.Squad
     row_id = await add_row(druks_db, squad, {"name": "core"})
 
-    changed = await squad.update_columns(druks_db, row_id, {"tags": None, "met_at": None})
+    changed = await squad.update_row(druks_db, row_id, {"tags": None, "met_at": None})
 
     assert changed == {}
 
@@ -1642,6 +1645,7 @@ workflows:
 def mount_app_files(account=None) -> FastAPI:
     """The web app with each loaded app, called by ``account``, or else by an admin."""
     api = FastAPI()
+    api.add_exception_handler(RowRefusedError, _row_refused_handler)
     api.include_router(workflows_router)
     loader.load(api)
     api.dependency_overrides[current_account] = lambda: account or Account(role=Role.ADMIN)
@@ -1690,6 +1694,22 @@ async def test_an_add_refuses_a_value_outside_the_choices_and_makes_no_row(
     assert refused.status_code == 422
     assert refused.json()["detail"][0]["loc"] == ["body", "stage"]
     assert not (await druks_db.scalars(select(records.Book.__table__.c.title))).all()
+
+
+async def test_the_rows_below_a_row_keep_their_order_after_a_write(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "rows_below", SHELVES)
+    shelf = await add_row(druks_db, records.Shelf, {"code": "top"})
+    books = [
+        await add_row(druks_db, records.Book, {"title": title, "_shelf_id": shelf})
+        for title in ("Dune", "Emma", "Ubik")
+    ]
+    await records.Book.update_row(druks_db, books[0], {"title": "Dune Messiah"})
+
+    below = await (await druks_db.get(records.Shelf, shelf)).list_descendants(None)
+
+    assert [row.id for row in below] == books
 
 
 async def test_a_row_added_with_a_link_joins_the_list_of_the_linked_row(
@@ -2106,7 +2126,7 @@ async def test_no_tool_takes_the_guest_even_in_a_list_of_rows(
     await load_records(manifests, druks_db, "guest_tools", GUEST_SHELVES + workflow)
     app = get_app("guest_tools")
     api = FastAPI()
-    api.include_router(actions.get_routes(app, app.manifest))
+    api.include_router(actions.get_routes(app))
 
     schema = api.openapi()
 
@@ -3355,6 +3375,30 @@ async def test_an_add_an_edit_and_a_start_refuse_a_file_that_another_app_holds(
     assert rows.all() == [("Launch", own.id)]
 
 
+async def test_an_edit_with_two_wrong_values_names_the_first_field_of_the_record(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(
+        manifests,
+        druks_db,
+        "file_order",
+        FILE_FIELD.replace(
+            "      - {name: note,",
+            "      - {name: reviewer, type: user, editable: true}\n      - {name: note,",
+        ),
+    )
+    creative = await add_row(druks_db, records.Creative, {"title": "Launch"})
+
+    async with asgi_client(mount_app_files()) as client:
+        refused = await client.patch(
+            f"/api/apps/file_order/actions/records/creative/{creative}/edit",
+            json={"reviewer": "nobody@example.com", "asset": "no-file"},
+        )
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"].startswith("'asset' gives the file 'no-file'")
+
+
 async def test_who_can_use_the_app_opens_the_file_of_a_row_and_nobody_else(
     manifests, declared_services, druks_db
 ):
@@ -4550,7 +4594,7 @@ workflows:
 """
     await load_records(manifests, druks_db, "ping_alerts", workflow)
 
-    [start] = await EventDelivery.take(druks_db, "pinger.pinged", {"host": "12345"})
+    [start] = await EventDelivery.list_event_starts(druks_db, "pinger.pinged", {"host": "12345"})
 
     assert "reason" not in start
     assert start["inputs"] == {"reference": "12345"}
@@ -4576,7 +4620,7 @@ workflows:
 """
     await load_records(manifests, druks_db, "ping_starts", PINGS + workflow)
 
-    added, direct = await EventDelivery.take(
+    added, direct = await EventDelivery.list_event_starts(
         druks_db, "pinger.pinged", {"host": "web", "owner": "Ana"}
     )
 
@@ -4620,7 +4664,7 @@ workflows:
     await add_row(druks_db, records.Host, {"host": "web"})
     caplog.set_level("INFO", logger="druks.manifests.starts")
 
-    [start] = await EventDelivery.take(druks_db, "pinger.pinged", {"host": "web"})
+    [start] = await EventDelivery.list_event_starts(druks_db, "pinger.pinged", {"host": "web"})
 
     assert start["workflow"] == f"{name}.notify"
     [line] = caplog.messages
@@ -4650,7 +4694,7 @@ records:
 async def test_a_save_joins_two_event_values_in_one_text(manifests, druks_db, pinger):
     records = await load_records(manifests, druks_db, "ping_titles", PING_REPORTS)
 
-    await EventDelivery.take(
+    await EventDelivery.list_event_starts(
         druks_db, "pinger.pinged", {"host": "web", "owner": "Ana", "fields": []}
     )
 
@@ -4660,7 +4704,7 @@ async def test_a_save_joins_two_event_values_in_one_text(manifests, druks_db, pi
 async def test_a_save_keeps_a_text_key_that_looks_like_a_number(manifests, druks_db, pinger):
     records = await load_records(manifests, druks_db, "ping_keys", PING_REPORTS)
 
-    await EventDelivery.take(
+    await EventDelivery.list_event_starts(
         druks_db, "pinger.pinged", {"host": "12345", "owner": "Ana", "fields": []}
     )
 
@@ -4671,7 +4715,7 @@ async def test_a_save_keeps_the_list_of_one_expression(manifests, druks_db, ping
     records = await load_records(manifests, druks_db, "ping_labels", PING_REPORTS)
     ping = {"host": "web", "owner": "Ana", "fields": ["port", "time"]}
 
-    await EventDelivery.take(druks_db, "pinger.pinged", ping)
+    await EventDelivery.list_event_starts(druks_db, "pinger.pinged", ping)
 
     assert await druks_db.scalar(select(records.Report.__table__.c.labels)) == ["port", "time"]
 
@@ -4680,7 +4724,7 @@ async def test_a_save_leaves_out_a_line_that_reads_a_missing_field(manifests, dr
     records = await load_records(manifests, druks_db, "ping_updates", PING_REPORTS)
     await add_row(druks_db, records.Report, {"host": "web", "title": "First", "labels": ["port"]})
 
-    await EventDelivery.take(druks_db, "pinger.pinged", {"host": "web", "fields": []})
+    await EventDelivery.list_event_starts(druks_db, "pinger.pinged", {"host": "web", "fields": []})
 
     report = records.Report.__table__.c
     assert (await druks_db.execute(select(report.title, report.labels))).one() == ("First", [])
@@ -4706,7 +4750,7 @@ records:
     records = await load_records(manifests, druks_db, "host_pings", hosts)
     host = await add_row(druks_db, records.Host, {"name": "12345"})
 
-    await EventDelivery.take(druks_db, "pinger.pinged", {"host": "12345"})
+    await EventDelivery.list_event_starts(druks_db, "pinger.pinged", {"host": "12345"})
 
     assert await druks_db.scalar(select(records.Ping.__table__.c._host_id)) == host
 
@@ -4804,7 +4848,9 @@ async def test_a_save_in_a_list_reports_no_other_row_that_lists_the_new_row(
     room = await add_row(druks_db, records.Room, {"code": "attic"})
     shelf = await add_row(druks_db, records.Shelf, {"code": "a1"})
 
-    starts = await EventDelivery.take(druks_db, "pinger.pinged", {"host": "a1", "owner": "attic"})
+    starts = await EventDelivery.list_event_starts(
+        druks_db, "pinger.pinged", {"host": "a1", "owner": "attic"}
+    )
 
     table = records.Parcel.__table__
     [parcel] = (await druks_db.execute(select(table))).mappings().all()
@@ -4843,10 +4889,10 @@ workflows:
     records = await load_records(manifests, druks_db, "owned_pings", hosts)
     await add_row(druks_db, records.Host, {"name": "web"})
 
-    with_owner = await EventDelivery.take(
+    with_owner = await EventDelivery.list_event_starts(
         druks_db, "pinger.pinged", {"host": "eu-1", "owner": "Ana"}
     )
-    without = await EventDelivery.take(druks_db, "pinger.pinged", {"host": "eu-2"})
+    without = await EventDelivery.list_event_starts(druks_db, "pinger.pinged", {"host": "eu-2"})
 
     table = records.Ping.__table__
     ping = await druks_db.scalar(select(table.c.id).where(table.c.host == "eu-1"))
@@ -4919,7 +4965,9 @@ async def test_lookup_finds_the_owner_row_by_a_text_field(manifests, druks_db, p
     await add_row(druks_db, records.Host, {"name": "db", "label": "Bo"})
     host = await add_row(druks_db, records.Host, {"name": "web", "label": "Ana"})
 
-    [start] = await EventDelivery.take(druks_db, "pinger.pinged", {"host": "eu-1", "owner": "Ana"})
+    [start] = await EventDelivery.list_event_starts(
+        druks_db, "pinger.pinged", {"host": "eu-1", "owner": "Ana"}
+    )
 
     assert await druks_db.scalar(select(records.Ping.__table__.c._host_id)) == host
     assert (start["workflow"], start["row"]) == ("labeled_pings.read_pings", host)
@@ -4942,7 +4990,10 @@ async def test_lookup_by_a_text_field_saves_nothing_without_one_owner_row(
     caplog.set_level("INFO", logger="druks.manifests.starts")
 
     assert (
-        await EventDelivery.take(druks_db, "pinger.pinged", {"host": "eu-1", "owner": owner}) == []
+        await EventDelivery.list_event_starts(
+            druks_db, "pinger.pinged", {"host": "eu-1", "owner": owner}
+        )
+        == []
     )
 
     assert not await druks_db.scalar(select(records.Ping.__table__.c.host))
@@ -4980,7 +5031,7 @@ records:
     records = await load_records(manifests, druks_db, name, reports)
     caplog.set_level("INFO", logger="druks.manifests.starts")
 
-    await EventDelivery.take(druks_db, "pinger.pinged", {"host": "web", "fields": []})
+    await EventDelivery.list_event_starts(druks_db, "pinger.pinged", {"host": "web", "fields": []})
 
     assert not await druks_db.scalar(select(records.Report.__table__.c.host))
     assert await druks_db.scalar(select(records.Ping.__table__.c.host)) == "web"
@@ -5580,7 +5631,7 @@ async def test_an_add_reports_only_a_repeated_key_as_a_duplicate(
 ):
     await load_records(manifests, druks_db, "post_refusal", POSTS)
     # The table refuses a row with no key. No other row has this name.
-    monkeypatch.setattr(RecordRow, "get_file_columns", AsyncMock(return_value={"code": None}))
+    monkeypatch.setattr(RecordRow, "get_link_columns", AsyncMock(return_value={"code": None}))
 
     async with asgi_client(mount_app_files()) as client:
         with pytest.raises(IntegrityError, match="not-null"):
@@ -5642,10 +5693,10 @@ async def test_an_edit_reports_only_a_repeated_key_as_a_duplicate(
 @pytest.mark.parametrize(
     ("action", "method", "path"),
     [
-        ("add_row", "POST", "/add"),
+        ("insert_columns", "POST", "/add"),
         ("update_row", "PATCH", "/{row}/edit"),
         ("remove_rows", "DELETE", "/{row}"),
-        ("list_rows", "GET", ""),
+        ("select_rows", "GET", ""),
     ],
 )
 async def test_each_action_answers_a_refusal_with_the_status_of_the_refusal(
@@ -5655,7 +5706,7 @@ async def test_each_action_answers_a_refusal_with_the_status_of_the_refusal(
     records = await load_records(manifests, druks_db, app, POSTS)
     post = await add_row(druks_db, records.Article, {"code": "first", "name": "Launch video"})
     refusal = RowNotFoundError("The row is gone.")
-    monkeypatch.setattr(RecordRow, action, AsyncMock(side_effect=refusal))
+    monkeypatch.setattr(RecordRow, action, Mock(side_effect=refusal))
 
     async with asgi_client(mount_app_files()) as client:
         answer = await client.request(
@@ -5664,7 +5715,10 @@ async def test_each_action_answers_a_refusal_with_the_status_of_the_refusal(
             json={"name": "Pricing page"} if method in ("POST", "PATCH") else None,
         )
 
-    assert (answer.status_code, answer.json()) == (404, {"detail": "The row is gone."})
+    assert (answer.status_code, answer.json()) == (
+        404,
+        {"error": "HTTP_404", "detail": "The row is gone."},
+    )
 
 
 @pytest.mark.parametrize(

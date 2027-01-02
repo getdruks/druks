@@ -1,5 +1,3 @@
-"""What a box gets: secrets, sign-ins and a script."""
-
 from collections.abc import Iterator
 
 from druks.manifests import spec
@@ -11,11 +9,9 @@ from .script import BashCheck, PythonCheck
 
 
 class BoxCheck(Check):
-    """The check of ``step``, which runs in a box: a step with ``run`` or ``instruction``, or a
-    Step file. ``sign_ins`` holds the service of each value that can give a sign-in to the box,
-    by the name of the value: the key of the record, the input of a workflow on a sign-in, or an
-    input of a Step file. With ``has_repository``, the repository of the workflow gives the box
-    its GitHub token, so that GitHub needs no value of ``sign_ins``."""
+    """``sign_ins`` holds, by the name of each value that can give the box a sign-in, the
+    service of that sign-in. With ``has_repository``, the box gets a GitHub token with no such
+    value."""
 
     step: spec.WorkflowStep | spec.Step
     sign_ins: dict[str, str]
@@ -53,11 +49,12 @@ class BoxCheck(Check):
                 )
 
     def check_access(self) -> Iterator[Refusal]:
-        """Each entry of ``access`` is a service, or a service and one of its names with a dot
-        between them, and something gives the box a sign-in to that service."""
         sign_in_services = self.installation.sign_in_services
         for entry in self.step.access:
             slug, _, name = entry.partition(".")
+            has_sign_in = slug in self.sign_ins.values() or (
+                self.has_repository and slug == Github.slug
+            )
             if slug not in self.installation.secret_fields:
                 yield self.refuse(
                     "access",
@@ -70,9 +67,7 @@ class BoxCheck(Check):
                     f"People do not sign in to '{slug}'. 'access' names a service that "
                     f"people sign in to. Name a secret field of '{slug}' in 'secrets'.",
                 )
-            elif slug not in self.sign_ins.values() and not (
-                self.has_repository and slug == Github.slug
-            ):
+            elif not has_sign_in:
                 repository = ""
                 if slug == Github.slug:
                     repository = (

@@ -17,7 +17,7 @@ from druks.manifests import constants, spec
 from druks.manifests.check import Installation, check_manifests
 from druks.manifests.datastructures import NoBox
 from druks.manifests.exceptions import ManifestError
-from druks.manifests.files import AgentFile
+from druks.manifests.files import AgentFile, ManifestSet
 from druks.manifests.loader import list_scopes
 from druks.prompts.resolver import TemplateTime, get_template_from_text
 from druks.registry import service_registry
@@ -2890,7 +2890,7 @@ def test_github_access_needs_a_name_and_adds_no_consent_scope(tmp_path, source):
     path.write_text(yaml.safe_dump(manifest))
     checked = check_manifests([path])[path]
     workflows = [checked] if source == "repository" else checked.workflows
-    assert list_scopes(workflows, [], spec.ManifestSet())["github"] == set()
+    assert list_scopes(workflows, [], ManifestSet())["github"] == set()
 
     workflow["steps"][0]["access"] = ["github"]
     path.write_text(yaml.safe_dump(manifest))
@@ -4923,7 +4923,7 @@ def test_the_check_names_a_kind_that_it_has_no_rules_for(tmp_path):
     )
 
     with pytest.raises(ManifestError) as refused:
-        Installation(spec.ManifestSet({path: agent}), lint=False).list_refusals()
+        Installation(ManifestSet({path: agent}), lint=False).list_refusals()
 
     assert str(refused.value) == f"{path}: The check has no rules for the kind 'Agent'."
 

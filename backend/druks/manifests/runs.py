@@ -1,5 +1,3 @@
-"""What a page shows of the runs of a workflow of a manifest file."""
-
 import bisect
 from collections import defaultdict
 from collections.abc import Sequence
@@ -35,10 +33,9 @@ def first_line(text: str) -> str | None:
 async def get_form_values(
     session: AsyncSession, inputs: Sequence[spec.Entry], given: dict, account: Account
 ) -> dict[str, pydantic.JsonValue]:
-    """The values ``given`` of ``inputs`` as the form that starts the workflow takes them. The
-    form takes the login of a sign-in, and the run holds its vault id."""
     services = (await Catalog.current(session)).services
     values = {entry.name: given.get(entry.name) for entry in inputs}
+    # A run holds the vault id of a sign-in, and the form that starts it takes the login.
     for entry in inputs:
         if entry.type in services and services[entry.type].auth.has_sign_in:
             rows = await VaultSecret.list_account_connections(
@@ -54,8 +51,8 @@ async def get_form_values(
 async def list_results(
     session: AsyncSession, names: Sequence[str], runs: Sequence[Run | schemas.WorkflowRun]
 ) -> dict[str, str]:
-    """The first line of the first text that each finished run of ``runs`` gave, by the id of
-    the run. ``names`` are its outputs that hold a text."""
+    """By the id of the run, the first line of the first text that it gave. ``names`` are the
+    outputs that hold a text. A run that is not finished or gave none has no entry."""
     finished = [run.id for run in runs if run.state == RunState.FINISHED]
     results = {}
     if names and finished:
@@ -68,23 +65,22 @@ async def list_results(
 
 @dataclass
 class BegunStep:
-    """What the checkpoints of a run say of a step that the run began. ``started_at`` is the
-    time of the first checkpoint of the step, in milliseconds. ``end`` is "finished" or
-    "skipped" for a step that ended, and None for a step that the run did not end. ``gave``
-    holds each value that the step wrote, and ``tries`` what each try of a ``repeat`` step
-    gave. ``runs`` holds the id of each run that a ``uses`` step started, and ``refused`` each
-    start of ``forEach`` that Druks refused. A retry copies the checkpoints with the runs that
-    it uses now, so the ids are those of the run itself."""
-
+    # The time of the first checkpoint of the step, in milliseconds.
     started_at: int
+    # "finished" or "skipped". None for a step that the run did not end.
     end: str | None = None
+    # Each value that the step wrote.
     gave: dict = field(default_factory=dict)
+    # What each try of a ``repeat`` step gave.
     tries: list[dict] = field(default_factory=list)
+    # The id of each run that a ``uses`` step started. A retry copies the checkpoints with
+    # the runs that it uses now, so the ids are those of the run itself.
     runs: list[str] = field(default_factory=list)
+    # Each start of ``forEach`` that Druks refused.
     refused: list[dict] = field(default_factory=list)
 
     def add_checkpoint(self, part: str, checkpoint: RowMapping) -> None:
-        """Take in ``checkpoint``, whose name ends in ``part`` after the name of the step."""
+        """``part`` is what follows the name of the step in the name of ``checkpoint``."""
         output = checkpoint["output"]
         # A step with a script has no checkpoint before its end. Each other step
         # starts with a read, which gives nothing for a step that 'needs', 'when'
@@ -104,9 +100,7 @@ class BegunStep:
 
 
 class RunHistory:
-    """The ``steps`` of one run, as ``checkpoints`` tell them, the checkpoints of the run in
-    its order. ``kind`` is the kind of the run, which starts the name of each checkpoint of a
-    step."""
+    """``checkpoints`` are those of one run, in their order."""
 
     def __init__(
         self, kind: str, steps: Sequence[spec.WorkflowStep], checkpoints: Sequence[RowMapping]
@@ -117,46 +111,43 @@ class RunHistory:
 
     @cached_property
     def began(self) -> dict[str, BegunStep]:
-        """What the run did of each step that it began, by the name of the step.
-
-        After a request for changes, the run does the steps from the named step again. What
-        these steps did before is none of it. A step that ``steps`` does not name has no
-        entry."""
+        """By the name of the step. A step that ``steps`` does not name has no entry."""
         by_name = {step.name: step for step in self.steps}
         names = list(by_name)
         began = {}
-        current = None
+        current_name = None
         for checkpoint in self.checkpoints:
             function_name = checkpoint["function_name"]
-            step = by_name.get(current)
-            if function_name == "changes.requested" and step and step.request_changes in names:
-                for name in names[names.index(step.request_changes) :]:
-                    began.pop(name, None)
-                current = None
-            elif function_name == "run.running" and step and step.ask:
-                # The run goes on after the answer of the person.
-                began[current].end = "finished"
-            elif function_name.startswith(self.prefix):
+            if function_name.startswith(self.prefix):
                 name, _, part = function_name.removeprefix(self.prefix).partition(".")
                 if name in by_name:
-                    current = name
+                    current_name = name
                     began.setdefault(name, BegunStep(checkpoint["started_at_epoch_ms"]))
                     began[name].add_checkpoint(part, checkpoint)
-            elif (
-                step
-                and function_name == step.uses
-                and checkpoint["child_workflow_id"]
-                and not began[current].end
-            ):
-                # DBOS names the checkpoint of a start after the workflow that it starts.
-                began[current].runs.append(checkpoint["child_workflow_id"])
+                continue
+            # Each other checkpoint tells only of the step that the run is at.
+            step = by_name.get(current_name)
+            if not step:
+                continue
+            begun = began[current_name]
+            if function_name == "changes.requested" and step.request_changes in names:
+                # The run does these steps again, so what they did before does not count.
+                for name in names[names.index(step.request_changes) :]:
+                    began.pop(name, None)
+                current_name = None
+            elif function_name == "run.running" and step.ask:
+                # An ``ask`` step with no approval has no checkpoint after the answer. The
+                # run that goes on ends the step.
+                begun.end = "finished"
+            elif function_name == step.uses and not begun.end and checkpoint["child_workflow_id"]:
+                # DBOS names the checkpoint of a start after the workflow that it starts. A
+                # start after the end of the step is one that its write listed, not a call.
+                begun.runs.append(checkpoint["child_workflow_id"])
         return began
 
     @property
     def step_at(self) -> str | None:
-        """The name of the step that the run is at: the step that the run began and did not
-        end, or else the first step that it did not begin. None when the run ended each
-        step."""
+        """None when the run ended each step."""
         open_names = [
             step.name
             for step in self.steps
@@ -167,9 +158,7 @@ class RunHistory:
 
 
 class RunSteps(RunHistory):
-    """The steps of ``run``, a run of ``workflow``, a workflow of a manifest file, as the page
-    of the run shows them. It shows no value that a step gave to a hidden field of the record.
-    ``records`` holds the records of the app of the workflow, by name."""
+    """It shows no value that a step gave to a hidden field of the record."""
 
     def __init__(
         self,
@@ -198,9 +187,6 @@ class RunSteps(RunHistory):
         return answer
 
     def list_texts(self) -> dict[str, str]:
-        """The text answers of the steps, by name, as ``ManifestSet.list_text_answers`` names
-        them. After a request for changes, a text that the new answer of its step leaves out
-        is none of them."""
         writes = {
             f"{self.prefix}{step.name}.{part}"
             for step in self.steps
@@ -209,14 +195,14 @@ class RunSteps(RunHistory):
         answers = {}
         for checkpoint in self.checkpoints:
             if checkpoint["function_name"] in writes and checkpoint["output"]:
-                # A write of a ``remove`` step or of an older run holds no ``left_out``.
+                # A write of a ``remove`` step holds no ``left_out``.
                 left_out = checkpoint["output"].get("left_out", [])
+                # A new answer of a step also takes away the texts that it leaves out.
                 answers |= dict.fromkeys(left_out) | checkpoint["output"]["answer"]
         answers = self.drop_hidden(answers)
         return {name: answers[name] for name in self.workflow.text_answers if answers.get(name)}
 
     async def get_context(self, account: Account) -> dict:
-        """The inputs of the run, and what the page needs to name them and its steps."""
         workflow = self.workflow
         manifest = workflow.manifest
         entries = [*workflow.givers, *manifest.inputs]
@@ -238,8 +224,7 @@ class RunSteps(RunHistory):
         }
 
     async def list_answers(self, account: Account) -> dict[str, list[dict]]:
-        """Each answer to a question of the run that ``account`` can see, by the name of the
-        step that asked."""
+        """By the name of the step that asked, each answer that ``account`` can see."""
         answers = defaultdict(list)
         if not any(step.ask for step in self.steps):
             return answers
@@ -266,25 +251,27 @@ class RunSteps(RunHistory):
         return answers
 
     def list_calls(self) -> dict[str, list]:
-        """The ids of the agent calls that the run holds, by the name of the step that made
-        them. A call goes to the step whose checkpoint started last before the call. The time of
-        a call has no part of a second, so a call that starts in the second in which the next
-        step starts goes to that step. After a request for changes, a call that a step made
-        before the run does it again is none of its calls."""
+        """By the name of the step that made the call."""
         own = [
             checkpoint
             for checkpoint in self.checkpoints
             if checkpoint["function_name"].startswith(self.prefix)
         ]
+        # The time of a call has no part of a second, so compare whole seconds. A call in the
+        # second in which the next step starts then goes to that step.
         times = [checkpoint["started_at_epoch_ms"] // 1000 for checkpoint in own]
         calls = defaultdict(list)
         for call in self.run.agent_calls:
-            if place := bisect.bisect_right(times, call.created_at.timestamp()):
-                checkpoint = own[place - 1]
-                name = checkpoint["function_name"].removeprefix(self.prefix).partition(".")[0]
-                begun = self.began.get(name)
-                if begun and checkpoint["started_at_epoch_ms"] >= begun.started_at:
-                    calls[name].append(call.id)
+            # A call goes to the step whose checkpoint started last before it.
+            place = bisect.bisect_right(times, call.created_at.timestamp())
+            if not place:
+                continue
+            checkpoint = own[place - 1]
+            name = checkpoint["function_name"].removeprefix(self.prefix).partition(".")[0]
+            begun = self.began.get(name)
+            # After a request for changes, an earlier call of the step does not count.
+            if begun and checkpoint["started_at_epoch_ms"] >= begun.started_at:
+                calls[name].append(call.id)
         return calls
 
     async def has_its_version(self) -> bool:
@@ -299,15 +286,8 @@ class RunSteps(RunHistory):
         )
 
     async def list_steps(self, account: Account) -> list[schemas.RunStep]:
-        """Each step of the run in the order of the file. Each step that the run ended is
-        finished or skipped. The step that the run is at takes its state from the state of the
-        run. Each other step is not reached. The step where a run failed holds the failure of
-        the run.
-
-        A run that a step started gives its id and its state only when ``account`` can see it.
-        The item of ``forEach`` is a value of the run, so it stays. Without the version of the
-        file that the run started on, the run can have had other steps, so only the steps that
-        it began are in the list."""
+        """A run that a step started gives its id and its state only when ``account`` can see
+        it."""
         session, run = self.session, self.run
         has_its_version = await self.has_its_version()
         calls = self.list_calls()
@@ -325,6 +305,7 @@ class RunSteps(RunHistory):
         listed = []
         for step in self.steps:
             begun = self.began.get(step.name)
+            # The version of the run can have had other steps.
             if not begun and not has_its_version:
                 continue
             state = "not_reached"
@@ -336,6 +317,8 @@ class RunSteps(RunHistory):
             shown = {}
             if begun:
                 item_name = next(iter(step.for_each), None)
+                # The item is a value of ``run``, so it stays also for a run that the account
+                # cannot see.
                 runs = [
                     schemas.StartedRun(
                         item=given.get(run_id, {}).get(item_name),
@@ -366,8 +349,7 @@ class RunSteps(RunHistory):
 
 
 class WorkflowRuns:
-    """The runs of the workflow of a Workflow file that ``account`` may see, as the page of the
-    workflow shows them. ``manifest`` is what that page shows of the file."""
+    """The runs of a Workflow file that ``account`` may see."""
 
     def __init__(self, session: AsyncSession, account: Account, manifest: spec.Workflow) -> None:
         self.session = session
@@ -375,9 +357,9 @@ class WorkflowRuns:
         self.manifest = manifest
 
     async def list_before(self, cursor: Run | schemas.WorkflowRun, limit: int) -> list[Run]:
-        """Up to ``limit`` runs that came before the run ``cursor``, newest first, in the order
-        of ``Run.list_latest_for_workflows``."""
+        """Newest first."""
         is_visible = Run.is_visible_to(self.account, await Catalog.current(self.session))
+        # The order of ``Run.list_latest_for_workflows``, which gives the first page.
         runs = await self.session.scalars(
             select(Run)
             .where(
@@ -391,10 +373,11 @@ class WorkflowRuns:
         return list(runs)
 
     async def get_page(self, before: str) -> schemas.WorkflowRunPage:
-        """The page of the runs that came before the run ``before``."""
+        """``ObjectNotFound`` when ``before`` is no run of this workflow."""
         cursor = await self.session.get(Run, before)
         if not cursor or cursor.kind != self.manifest.name:
             raise ObjectNotFound("run", {"id": before})
+        # One more than a page tells whether a next page exists.
         found = await self.list_before(cursor, RUNS_PAGE + 1)
         runs = [schemas.WorkflowRun.model_validate(run) for run in found[:RUNS_PAGE]]
         return schemas.WorkflowRunPage(
@@ -404,8 +387,6 @@ class WorkflowRuns:
         )
 
     async def get_details(self, runs: Sequence[schemas.WorkflowRun]) -> dict:
-        """What the page shows of each of ``runs`` beside its state, by the id of the run: its
-        first input, its result, its current step, and its cost."""
         run_ids = [run.id for run in runs]
         given = {}
         if self.manifest.inputs:
@@ -424,24 +405,23 @@ class WorkflowRuns:
     def list_first_inputs(
         self, given: dict[str, dict], catalog: Catalog
     ) -> dict[str, pydantic.JsonValue]:
-        """The value of the first input of each run of ``given``, by the id of the run. An input
-        with ``fields``, a sign-in, whose value is a vault id, and an account at a provider,
-        whose value is its ID, name no run."""
+        """By the id of the run."""
+        first = next(iter(self.manifest.inputs), None)
+        # Neither rows of ``fields`` nor an id, such as that of a file or a sign-in, names a
+        # run to a person. ``web`` knows the type of a service only from the catalog.
+        if not first or first.fields or first.type in catalog.services or first.get_type().is_id:
+            return {}
         inputs = {}
-        for first in self.manifest.inputs[:1]:
-            if first.fields or first.type in catalog.services:
-                continue
-            for run_id, values in given.items():
-                if first.name in values:
-                    value = values[first.name]
-                    if value and first.choices and not first.many:
-                        value = spec.choice_label(value)
-                    inputs[run_id] = value
+        for run_id, values in given.items():
+            if first.name in values:
+                value = values[first.name]
+                if value and first.choices and not first.many:
+                    value = spec.choice_label(value)
+                inputs[run_id] = value
         return inputs
 
     async def list_current_steps(self, runs: Sequence[schemas.WorkflowRun]) -> dict[str, str]:
-        """The step that each running run is at, by the id of the run. A run that ended each
-        step has no entry."""
+        """By the id of each running run. A run that ended each step has no entry."""
         current_steps = {}
         for run in runs:
             if run.state == RunState.RUNNING:
@@ -452,9 +432,8 @@ class WorkflowRuns:
         return current_steps
 
     async def get_week(self) -> dict[str, int | float]:
-        """The runs of the last 7 days: how many, what they cost, and how many people they
-        are of."""
         is_visible = Run.is_visible_to(self.account, await Catalog.current(self.session))
+        # The join gives a row for each agent call, so each count is of distinct values.
         week = await self.session.execute(
             select(
                 func.count(distinct(Run.id)).label("week_runs"),
@@ -472,8 +451,8 @@ class WorkflowRuns:
         return dict(week.mappings().one())
 
     async def get_last_inputs(self) -> dict[str, pydantic.JsonValue] | None:
-        """The inputs of the newest run that the account started, as the form that starts the
-        workflow takes them. None when no run of the account has an input."""
+        """None when the account started no run itself, or when the newest such run got no
+        input."""
         inputs = self.manifest.inputs
         kind = self.manifest.name
         if not inputs:
@@ -482,7 +461,5 @@ class WorkflowRuns:
         last_run = own_runs.get(kind)
         if not last_run:
             return
-        # The run of a schedule starts with no input.
-        if not last_run.input:
-            return
-        return await get_form_values(self.session, inputs, last_run.input, self.account)
+        if last_run.input:
+            return await get_form_values(self.session, inputs, last_run.input, self.account)

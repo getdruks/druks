@@ -55,6 +55,8 @@ class StoredFile(ManifestOutput):
     @pydantic.model_validator(mode="before")
     @classmethod
     def drop_the_path(cls, value):
+        # A script gets each file that it needs with the ``path`` of its copy, and can print
+        # the file back. The model takes no key that it does not declare.
         if type(value) is dict:
             return {name: each for name, each in value.items() if name != "path"}
         return value

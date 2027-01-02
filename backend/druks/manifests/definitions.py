@@ -20,7 +20,7 @@ from druks.durable.exceptions import DefinitionError
 from . import loader, spec
 from .check.pipeline import register_named_services
 from .exceptions import ManifestError
-from .files import ManifestFile
+from .files import ManifestFile, ManifestSet
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -46,7 +46,7 @@ class Definitions(registry.Definitions):
     them. Nothing registers, so a process holds the classes of many releases. Two releases
     share the class of a file while the file, and each file that it names, stay the same."""
 
-    def __init__(self, files: FileSet, manifests: spec.ManifestSet) -> None:
+    def __init__(self, files: FileSet, manifests: ManifestSet) -> None:
         super().__init__(files.release_id)
         self.files = files
         self.manifests = manifests
@@ -66,7 +66,7 @@ class Definitions(registry.Definitions):
                     manifests[Path(file.origin, file.file_name)] = parse(file.text)
                 except ManifestError as error:
                     failures[file.name] = error
-        manifests = spec.ManifestSet(manifests)
+        manifests = ManifestSet(manifests)
         register_named_services(manifests)
         definitions = cls(files, manifests)
         definitions.failures |= failures

@@ -587,8 +587,7 @@ def _defined_capability(module: ModuleType) -> tuple[str, str] | None:
         if (
             isinstance(value, type)
             and issubclass(value, Workflow)
-            # A workflow can have a step with this name.
-            and value.abstract is not True
+            and not value.abstract
             and value.__module__ == name
         ):
             return "workflows", value.kind

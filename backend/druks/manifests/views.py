@@ -1,6 +1,3 @@
-"""The views of the rows of a record: a table, a calendar, a chart or a timeline."""
-
-import re
 from calendar import monthrange
 from collections import Counter
 from collections.abc import Sequence
@@ -8,41 +5,43 @@ from datetime import date, datetime, timedelta
 from functools import cached_property
 from typing import ClassVar
 
-from sqlalchemy import Numeric, Row, Subquery, Text, and_, case, cast, func, select
+import sqlalchemy
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql import ColumnElement
 
 from druks import models, ui
+from druks.accounts.models import Account
 from druks.core.utils.numbers import format_number
 from druks.core.utils.time import format_time
 from druks.durable.enums import STOPPED_STATES, RunState
-from druks.durable.models import Run
 from druks.durable.schemas import SubjectStatus
+from druks.registry import ChosenByKey
 from druks.ui import constants as ui_constants
 
 from . import cells, constants, schemas, spec
 from .app_page import AppPage
 from .models import RecordRow
+from .questions import Question
 
 
 def get_view_status(row: RecordRow, status: SubjectStatus | None) -> ui.StatusValue | None:
-    """The state of ``row`` on a calendar or a timeline, which say nothing of finished work."""
     if status and status.state and status.state != RunState.FINISHED:
         _, tone = constants.RECENT_STATES[status.state]
         return ui.StatusValue(cells.get_status_text(row, status), tone=tone)
 
 
-class ListView:
-    """The rows of ``model`` in ``view``, one of the views of its record or the table of an
-    app view, as the account of ``page`` sees them. On the page of ``owner`` it shows only
-    the rows that ``owner`` lists. ``month`` is the month of a calendar.
+def _get_choice_position(field: spec.Field, value: ColumnElement) -> ColumnElement:
+    positions = {choice: index for index, choice in enumerate(field.choices)}
+    return sqlalchemy.case(positions, value=value)
 
-    ``read`` fills ``total``, the number of the rows, and ``page_fields``, what the shell
-    needs to draw the view, by the field of ``schemas.ListPage``."""
+
+class ListView(ChosenByKey):
+    """``read`` fills ``total`` and ``page_fields``, which holds values for the fields of
+    ``schemas.ListPage``. With ``owner``, the view has only the rows that ``owner`` lists."""
 
     label: ClassVar[str]
-    # Whether the shell reads the page again with the dock. The stream of the rows tells it
-    # only that a table changed.
+    # No stream reports a change to a calendar, a chart or a timeline, so the shell reads
+    # such a page again with the dock.
     is_refreshed_with_dock = True
 
     def __init__(
@@ -65,19 +64,22 @@ class ListView:
 
     @property
     def follows(self) -> type[RecordRow] | None:
-        """The rows whose stream the shell follows: those that a workflow works on."""
         if self.record.name in self.page.manifest.subjects:
             return self.model
 
+    @property
+    def is_only_place_for_fields(self) -> bool:
+        return bool(self.owner) and not self.model.has_page()
+
     def find_switch(self) -> ui.RadioField | None:
-        """The switch between the views of the record, on this one, when it has more than
-        one."""
         views = self.record.views
         if len(views) < 2:
             return
         # The first view opens with no value in the address.
         values = {view.kind: view.kind for view in views} | {views[0].kind: ""}
-        options = [ui.Option(VIEWS[kind].label, value=value) for kind, value in values.items()]
+        options = [
+            ui.Option(self.by_key[kind].label, value=value) for kind, value in values.items()
+        ]
         return ui.RadioField(
             name="view", label="View", options=options, value=values[self.view.kind]
         )
@@ -85,10 +87,8 @@ class ListView:
     async def read(
         self, add: ui.Link | ui.Action | None, *, heading: str = "", is_inline: bool = False
     ) -> ui.Section:
-        """The rows under ``heading``. A view with no row offers ``add``, unless it is
-        ``is_inline``, a part of Overview of ``owner``."""
-        visible = self.model.get_visible_rows(self.page.account, self.owner)
-        count = select(func.count()).select_from(visible)
+        visible = self.model.select_visible_rows(self.page.account, self.owner)
+        count = sqlalchemy.select(sqlalchemy.func.count()).select_from(visible)
         self.total = await self.page.session.scalar(count)
         self.page_fields = {
             "list_total": self.total,
@@ -97,6 +97,7 @@ class ListView:
         if self.total:
             blocks = await self.list_blocks()
         elif is_inline:
+            # Overview of a row keeps the add in its header, so its empty list is one line.
             blocks = [ui.Text(f"No {self.record.get_label_plural()} yet.")]
         else:
             blocks = [self.get_empty_state(add)]
@@ -106,20 +107,19 @@ class ListView:
         return ui.Section(name=name, title=heading, follows=self.follows, blocks=blocks)
 
     def get_empty_state(self, add: ui.Link | ui.Action | None) -> ui.EmptyState:
-        """What a view with no row shows: where its rows come from."""
         record = self.record
         plural = record.get_label_plural()
         place = "here" if self.view.table else f"on the {self.view.kind}"
-        parents = [each for each in self.model.records.values() if each.find_list_of(record)]
-        creator = self._find_creator(parents[0]) if parents else None
+        owners = (each for each in self.model.records.values() if each.find_list_of(record))
+        parent = next(owners, None)
+        creator = self._find_creator(parent) if parent else None
         controls = []
         if add:
             description = f"Add the first {record.get_label()} to see it {place}."
             controls.append(add)
         elif creator:
             description = f"{plural} appear {place} when “{creator.get_label()}” is done."
-        elif parents and not self.owner:
-            parent = parents[0]
+        elif parent and not self.owner:
             description = f"{plural} are added from the page of their {parent.get_label()}."
             if parent.name in self.page.manifest.navigation_record_names:
                 link = self.page.get_list_link(parent)
@@ -134,7 +134,6 @@ class ListView:
         return ui.EmptyState(f"No {plural} yet", description=description, controls=controls)
 
     def _find_creator(self, parent: spec.Record) -> spec.AppWorkflow | None:
-        """The workflow that fills the list of ``parent`` that holds the rows."""
         name = parent.find_list_of(self.record).name
         for workflow in self.page.manifest.workflows:
             outputs = [output.name for step in workflow.steps for output in step.outputs]
@@ -142,8 +141,8 @@ class ListView:
                 return workflow
 
     async def list_blocks(self) -> list[ui.Block]:
-        """The questions for the caller on the rows, and then the view."""
         questions = []
+        # The page of the owner already has the questions of the rows that it lists.
         if not self.owner and self.follows:
             questions = await self._list_questions()
         return [*questions, await self.get_block()]
@@ -152,8 +151,8 @@ class ListView:
         page = self.page
         work = await page.select_attention([self.model.subject_type])
         statement = (
-            select(self.model, work.c.run_id)
-            .join(work, work.c.subject_id == cast(self.model.id, Text))
+            sqlalchemy.select(self.model, work.c.run_id)
+            .join(work, work.c.subject_id == sqlalchemy.cast(self.model.id, sqlalchemy.Text))
             .where(work.c.needs_answer, self.model.is_visible_to(page.account))
             .order_by(work.c.input_requested_at, work.c.run_id)
         )
@@ -172,35 +171,108 @@ class ListView:
     async def get_block(self) -> ui.Block:
         raise NotImplementedError
 
-    async def select_work(self) -> Subquery:
-        """The work on the rows, which gives a list its order."""
-        # A record with no page is no subject, so its class has no ``subject_type``.
-        return await self.page.select_attention([models.snake_name(self.record.name)])
+    async def get_list_order(
+        self,
+        rows: sqlalchemy.Subquery,
+        table: spec.Table,
+        *,
+        capped: bool,
+        related: sqlalchemy.Select | None,
+    ) -> tuple[list[ColumnElement], list[tuple[sqlalchemy.FromClause, ColumnElement]]]:
+        """The ``ORDER BY`` of ``rows``, and the outer joins that it needs, each as a table and
+        its condition. ``capped`` says that the list cuts the rows. ``related`` selects the ids
+        of the rows with work on a row that they list."""
+        has_page = self.model.has_page()
+        order = []
+        joins = []
+        if table.group and table.group != "status":
+            order, joins = self._get_group_order(rows, table)
+        if has_page:
+            # A record with no page is no subject, and its class has no ``subject_type``.
+            work = await self.page.select_attention([self.model.subject_type])
+            joins.append((work, work.c.subject_id == sqlalchemy.cast(rows.c.id, sqlalchemy.Text)))
+            # ``_sort_rows`` puts questions and failures first, but leaves a row with a short
+            # question in its place. The query does it only for a cut, which must keep these
+            # rows, and for groups, which ``_sort_rows`` does not reorder.
+            is_grouped = table.group and not self.owner
+            if capped or is_grouped:
+                priority = sqlalchemy.case(
+                    (work.c.needs_answer, 0), (work.c.run_id.is_not(None), 1), else_=2
+                )
+                order.append(priority)
+        # ast-grep-ignore: rule-2 -- SQL expressions have no truth value.
+        if related is not None:
+            # The cut must keep the rows with work on a row that they list.
+            order.append(rows.c.id.in_(related).desc())
+        order.extend(self._get_sort_order(rows, table.sort))
+        if has_page:
+            asked_at = sqlalchemy.case((work.c.needs_answer, work.c.input_requested_at))
+            order.append(asked_at.nulls_last())
+            if not table.sort:
+                order.extend([rows.c.updated_at.desc(), rows.c.id.desc()])
+        # The id makes the order total, so each read cuts the same rows.
+        return [*order, rows.c.id], joins
+
+    def _get_group_order(
+        self, rows: sqlalchemy.Subquery, table: spec.Table
+    ) -> tuple[list[ColumnElement], list[tuple[sqlalchemy.FromClause, ColumnElement]]]:
+        account = self.page.account
+        group = self.record.fields_by_name[table.group]
+        column = rows.c[group.name]
+        if group.links_to_row(self.model.records):
+            linked = self.model.get_model(group.type)
+            linked_rows = linked.select_visible_rows(account)
+            title = sqlalchemy.cast(linked_rows.c[linked.record.key_field.name], sqlalchemy.Text)
+            if title_field := linked.record.title_field:
+                title = sqlalchemy.func.coalesce(
+                    sqlalchemy.func.nullif(linked_rows.c[title_field.name], ""), title
+                )
+            # Two linked rows can have one title. The id keeps the rows of each together.
+            order = [title.nulls_last(), linked_rows.c.id.nulls_last()]
+            return order, [(linked_rows, linked_rows.c.id == column)]
+        if group.choices:
+            return [_get_choice_position(group, column).nulls_last()], []
+        timezone = Account.get_local_timezone(account)
+        local_day = sqlalchemy.func.date(sqlalchemy.func.timezone(timezone, column))
+        is_sorted_newest_first = table.sort[:1] == [f"-{group.name}"]
+        if is_sorted_newest_first:
+            local_day = local_day.desc()
+        return [local_day.nulls_last()], []
+
+    def _get_sort_order(
+        self, rows: sqlalchemy.Subquery, sort: Sequence[str]
+    ) -> list[ColumnElement]:
+        order = []
+        for name in sort:
+            field = self.record.fields_by_name[name.removeprefix("-")]
+            value = self.model.get_field_value(field, rows, self.page.account)
+            if field.choices:
+                value = _get_choice_position(field, value)
+            if name.startswith("-"):
+                value = value.desc()
+            order.append(value.nulls_last())
+        return order
 
     def list_columns(self, rows: Sequence[RecordRow]) -> list[str]:
-        """The columns for ``rows`` by name. The title always leads. Rows with no page show the
-        fields that only such a page has. A hidden field has a column only when ``columns``
-        names it."""
+        """The names of the columns for ``rows``. The first one is the title."""
         record = self.record
         first = self._get_first_column(rows)
         names = [first]
-        if record.columns:
-            status = record.status_field.name if record.status_field else None
-            for column in record.columns:
-                names.append("status" if column.field == status else column.field)
-        if not record.columns or self.owner and not self.model.has_page():
-            names.extend(
-                field.name
-                for field in record.fields
-                if not field.is_status
-                and not field.is_image
-                and not field.is_hidden
-                and (field.type != "markdown" or not self.model.has_page())
-            )
+        names.extend(self._get_column_name(column.field) for column in record.columns)
+        if not record.columns or self.is_only_place_for_fields:
+            has_page = self.model.has_page()
+            for field in record.fields:
+                if field.is_status or field.is_image or field.is_hidden:
+                    continue
+                # A document is too long for a cell, and the page of its row shows it.
+                if has_page and field.get_type(self.model.records).is_document:
+                    continue
+                names.append(field.name)
             if record.status_field:
                 names.append("status")
         if record.key_field and not record.title_field and first != record.key_field.name:
             names.append(record.key_field.name)
+        # The title cell shows only a picture, so any other file needs a column.
         if image_field := record.image_field:
             files = [row.read_value(image_field.name) for row in rows]
             if any(file and not cells.is_picture(file) for file in files):
@@ -208,28 +280,36 @@ class ListView:
         omitted = self._get_omitted_columns(rows) - {first}
         return [name for name in dict.fromkeys(names) if name not in omitted]
 
+    def _get_column_name(self, field_name: str) -> str:
+        status_field = self.record.status_field
+        if status_field and status_field.name == field_name:
+            # This column shows the state of the work, and the value only when there is none.
+            return "status"
+        return field_name
+
     def _get_first_column(self, rows: Sequence[RecordRow]) -> str:
-        """The column that names the rows. A key such as "INV-20" says little, so a time of the
-        row takes its place."""
         record = self.record
-        if not record.naming_field:
+        if record.title_field:
+            return record.title_field.name
+        if not record.key_field:
             sources = [row.title_source() for row in rows]
             names = {source.name for source in sources if source}
             if len(names) == 1 and all(sources):
                 return names.pop()
+            # No field has this name. The column takes the label of the record.
             return "key"
-        # A record with a title can have no key to read.
-        if not record.title_field and all(
-            re.fullmatch(r"(?=\S*\d)\S+", row.key_text()) for row in rows
-        ):
+        keys = [row.key_text() for row in rows]
+        are_codes = all(key.split() == [key] and any(map(str.isdecimal, key)) for key in keys)
+        # A key such as "INV-20" says little, so a time of the row leads in its place.
+        if are_codes:
             for field in record.stored_fields:
                 if field.holds_one("time") and not field.is_hidden:
                     return field.name
-        return record.naming_field.name
+        return record.key_field.name
 
     def _get_omitted_columns(self, rows: Sequence[RecordRow]) -> set[str]:
-        """The columns that would repeat what the title, the head of each group or the page of
-        ``owner`` says."""
+        """The columns that would only repeat the title, the head of a group or the page of
+        ``owner``."""
         record = self.record
         omitted = set()
         if record.title_field and record.key_field:
@@ -237,22 +317,20 @@ class ListView:
         if not record.status_field:
             omitted.add("status")
         if self.owner:
-            links = [
-                field.name for field in record.fields if field.holds_one(self.owner.record.name)
-            ]
-            omitted.update(
-                name for name in links if all(row.read_value(name) == self.owner.id for row in rows)
-            )
+            for field in record.fields:
+                links_owner = field.holds_one(self.owner.record.name)
+                if links_owner and all(row.read_value(field.name) == self.owner.id for row in rows):
+                    omitted.add(field.name)
         elif self.view.table:
             group = record.fields_by_name.get(self.view.table.group)
-            if group and group.type != "time":
+            # The head of a group of times gives only the day, so the column keeps the hour.
+            if group and not group.holds_one("time"):
                 omitted.add(group.name)
         return omitted
 
     def get_column(
         self, name: str, *, has_chips: bool = False
     ) -> cells.StatusColumn | cells.FieldColumn | cells.PathColumn:
-        """What writes the cells of the column ``name``."""
         if name == "status":
             return cells.StatusColumn()
         if "." in name:
@@ -264,8 +342,8 @@ class ListView:
     def add_missing(
         self, rows: Sequence[RecordRow], total: int, label: str = "", *, is_undated: bool = False
     ) -> None:
-        """Say how many rows the view leaves out because they have no value for ``label``, or
-        no value at all. ``rows`` are the first of them."""
+        """Tell the page that the view leaves out ``total`` rows with no ``label``, or with no
+        value at all. ``rows`` are the first of them."""
         if not total:
             return
         subject = f"“{label}” is not set" if label else "No value is set"
@@ -283,17 +361,7 @@ class ListView:
         self.page_fields.setdefault("missing_values", []).append(missing)
 
 
-class TableView(ListView):
-    """At most 100 rows, or in a tab each row that ``owner`` lists, in the columns that
-    ``list_columns`` gives. An entry of ``columns`` can give a column its label and the small
-    line under its value. The rows with a question for the caller come first, then those whose
-    work failed, unless the view has groups. A short question stands above the table, with its
-    answer.
-
-    The view gives each row its group: the value of a field with choices, the day of a time in
-    the timezone of the account, the cell of the row that a link names, or the state of the
-    row. Under its day, a time shows the hour only."""
-
+class TableView(ListView, key="table"):
     label = "List"
 
     # What the rows show, each by the id of the row.
@@ -304,9 +372,10 @@ class TableView(ListView):
     # The rows with a question for the caller, the runs that ask, and the questions that stand
     # above the table.
     waiting: dict[int, SubjectStatus]
-    requests: dict[str, Run]
+    requests: dict[str, Question]
     short: dict[int, schemas.WorkItem]
-    # How many rows wait on each other question.
+    # How many rows wait on each question that is not short, by the kind of the run and
+    # whether it asks an approval.
     heads: Counter
     # What writes the cells, and the small line under each, by the name of the column.
     columns: dict[str, cells.StatusColumn | cells.FieldColumn | cells.PathColumn]
@@ -325,12 +394,16 @@ class TableView(ListView):
     def groups_by_status(self) -> bool:
         return self.view.table.group == "status" and not self.owner
 
+    @property
+    def groups_by_question(self) -> bool:
+        return bool(self.heads) and not self.view.table.group and not self.owner
+
     async def list_blocks(self) -> list[ui.Block]:
         page = self.page
         rows = await self._read_rows()
         names = self.list_columns(rows)
-        # A row can name a row that it lists, and it can show a number over the rows of
-        # another record. The table follows only its own rows.
+        # The stream of the rows misses a change of a listed row, of a number that counts the
+        # rows of another record, and of a row past the limit of a long list.
         self.is_refreshed_with_dock = bool(
             page.manifest.list_listed_subjects(self.record)
             or self.record.counted_fields
@@ -356,6 +429,7 @@ class TableView(ListView):
         await self._load_columns(names, rows)
         rows = self._sort_rows(rows)
         table_rows = [await self._get_table_row(row, names) for row in rows]
+        # A cut list would give a group a wrong count.
         if self.view.table.group and not self.owner and len(rows) == self.total:
             counts = Counter(str(entry.group) for entry in table_rows)
             for row, entry in zip(rows, table_rows, strict=True):
@@ -378,17 +452,29 @@ class TableView(ListView):
         table = self.view.table
         is_capped = not self.owner and self.total > models.BOARD_LIMIT
         related = None
+        # As in ``_sort_rows``, only a table with no group puts the work on listed rows first.
         if is_capped and not table.group and page.manifest.list_listed_subjects(self.record):
-            related = select((await page.select_listed_work(self.model)).subquery().c.owner_id)
-        work = await self.select_work()
-        statement = self.model.select_list_rows(
-            page.account, work, table, self.owner, capped=is_capped, related=related
-        )
+            listed_work = await page.select_listed_work(self.model)
+            related = sqlalchemy.select(listed_work.subquery().c.owner_id)
+        statement = await self.select_list_rows(capped=is_capped, related=related)
         if is_capped:
             statement = statement.limit(models.BOARD_LIMIT)
         return list(await page.session.scalars(statement))
 
+    async def select_list_rows(
+        self, *, capped: bool, related: sqlalchemy.Select | None
+    ) -> sqlalchemy.Select:
+        rows = self.model.select_visible_rows(self.page.account, self.owner)
+        order, joins = await self.get_list_order(
+            rows, self.view.table, capped=capped, related=related
+        )
+        statement = sqlalchemy.select(aliased(self.model, rows)).order_by(*order)
+        for target, condition in joins:
+            statement = statement.outerjoin(target, condition)
+        return statement
+
     async def _read_questions(self, rows: Sequence[RecordRow]) -> None:
+        # A gate with ``waiting_for`` asks someone else.
         self.waiting = {
             row_id: status
             for row_id, status in self.statuses.items()
@@ -401,17 +487,19 @@ class TableView(ListView):
             runs = [status.run for status in self.waiting.values()]
             self.requests = await self.page.get_requests(runs)
             if len(self.waiting) <= constants.SHORT_QUESTIONS:
-                for row in rows:
-                    if row.id in self.waiting:
-                        question = self.requests[self.waiting[row.id].run]
-                        if question.fits_line:
-                            item = question.get_item(self.titles[row.id], is_short=True)
-                            self.short[row.id] = item
+                self._add_short_questions(rows)
         self.heads = Counter(
             (status.kind, status.is_approval)
             for row_id, status in self.waiting.items()
             if row_id not in self.short
         )
+
+    def _add_short_questions(self, rows: Sequence[RecordRow]) -> None:
+        for row in rows:
+            if status := self.waiting.get(row.id):
+                question = self.requests[status.run]
+                if question.fits_line:
+                    self.short[row.id] = question.get_item(self.titles[row.id], is_short=True)
 
     async def _load_columns(self, names: Sequence[str], rows: Sequence[RecordRow]) -> None:
         page = self.page
@@ -423,20 +511,20 @@ class TableView(ListView):
         for column in self.columns.values():
             await column.load(page.session, rows, page.account)
         self.linked_lines = {}
-        if self.group_field and self.group_field.links_to_row(self.model.records):
-            linked = self.columns[self.group_field.name].found.values()
-            titles = Counter(row.get_title(page.clock.zone) for row in linked)
-            alike = [row for row in linked if titles[row.get_title(page.clock.zone)] > 1]
-            if alike:
-                row_cells = await page.get_title_cells(type(alike[0]), alike)
-                self.linked_lines = {row_id: cell.description for row_id, cell in row_cells.items()}
+        if not self.group_field or not self.group_field.links_to_row(self.model.records):
+            return
+        linked = self.columns[self.group_field.name].found.values()
+        zone = page.clock.zone
+        title_counts = Counter(row.get_title(zone) for row in linked)
+        alike = [row for row in linked if title_counts[row.get_title(zone)] > 1]
+        if alike:
+            row_cells = await page.get_title_cells(type(alike[0]), alike)
+            self.linked_lines = {row_id: cell.description for row_id, cell in row_cells.items()}
 
     def _sort_rows(self, rows: list[RecordRow]) -> list[RecordRow]:
-        """The query gave ``rows`` in the order of the list. A question, a failure and the work
-        on a listed row come before the other rows, and a group by state keeps its rows
-        together."""
         self.words = {}
         if not self.view.table.group or self.owner:
+            # The sort is stable, so the rows of one place keep the order of the query.
             rows = sorted(rows, key=self._get_place)
         if self.groups_by_status:
             self.words = self._get_status_words(rows)
@@ -449,26 +537,24 @@ class TableView(ListView):
         if row.id in self.waiting and row.id not in self.short:
             if self.owner:
                 return 0, 0
-            return 0, list(self.heads).index((status.kind, status.is_approval))
+            question_place = list(self.heads).index((status.kind, status.is_approval))
+            return 0, question_place
         if status and status.state in STOPPED_STATES:
             return 1, 0
         return (2 if self.related.get(row.id) else 3), 0
 
     def _get_status_words(self, rows: Sequence[RecordRow]) -> dict[int, str]:
-        """The word that each row shows for its state, in the order of the groups of
-        ``group: status``: "Needs you", "Failed", the word for work in progress, then the
-        words of the ``status`` field in the order of its choices, then its other words in
-        their order, and the rows with no word last. A row whose work finished has the word of
-        its ``status`` field alone. The rows of one group keep their order."""
+        """The word of each row for its state, by row id. The order of the result is the order of
+        the groups of ``group: status``, and the rows of one group keep their order."""
         words = {}
         for row in rows:
             status = self.statuses.get(row.id)
             words[row.id] = cells.get_status_text(row, status)
-            # Finished work is no group. Its row stands with the rows of no status value.
+            # "Finished" is no group. Such a row takes the word of its status value, if any.
             # ast-grep-ignore: rule-2 -- Only an approval has an answer, and False is "Rejected".
             if status and status.state == RunState.FINISHED and status.approved is None:
                 words[row.id] = cells.get_row_status(row).default
-        heads = [
+        known_words = [
             ui_constants.NEEDS_YOU,
             ui_constants.NEEDS_APPROVAL,
             *sorted({word for word in words.values() if word.startswith("Waiting for ")}),
@@ -477,14 +563,14 @@ class TableView(ListView):
             ui_constants.STOPPED,
         ]
         if field := self.record.status_field:
-            heads.extend(spec.choice_label(choice) for choice in field.choices)
-        order = {}
+            known_words.extend(spec.choice_label(choice) for choice in field.choices)
+        places = {}
         for row_id, word in words.items():
-            if word in heads:
-                order[row_id] = (heads.index(word), "")
+            if word in known_words:
+                places[row_id] = (known_words.index(word), "")
             else:
-                order[row_id] = (len(heads) + (not word), word)
-        return {row_id: words[row_id] for row_id in sorted(words, key=order.get)}
+                places[row_id] = (len(known_words) + (not word), word)
+        return {row_id: words[row_id] for row_id in sorted(words, key=places.get)}
 
     async def _get_table_row(self, row: RecordRow, names: Sequence[str]) -> ui.TableRow:
         first = names[0]
@@ -502,20 +588,20 @@ class TableView(ListView):
             line = await cells.get_description(
                 self.descriptions[name], self.record, values, self.page.clock
             )
-            if line:
-                cell = row_cells[name]
-                row_cells[name] = ui.TextValue(cells.get_cell_text(cell, zone), description=line)
-                if cell.value == "text":
-                    row_cells[name].link = cell.link
+            if not line:
+                continue
+            cell = row_cells[name]
+            row_cells[name] = ui.TextValue(cells.get_cell_text(cell, zone), description=line)
+            if cell.value == "text":
+                row_cells[name].link = cell.link
         row_cells[first] = self.titles[row.id]
         return ui.TableRow([row_cells[name] for name in names], group=group, key=str(row.id))
 
     def _fill_title(self, row: RecordRow, first: str) -> None:
-        """Put the work on ``row`` in its title cell, with the button that the state asks
-        for."""
         title = self.titles[row.id]
         naming_field = self.record.naming_field
-        if naming_field and first != naming_field.name:
+        is_led_by_time = naming_field and first != naming_field.name
+        if is_led_by_time:
             when = row.read_value(first)
             title.text = format_time(when, self.page.clock.zone) if when else "Not set"
         title.related = self.related.get(row.id, [])
@@ -526,25 +612,28 @@ class TableView(ListView):
             if row.id not in self.short:
                 ask = self.requests[status.run].ask
                 title.button = "Answer" if ask.get("questions") else "Review"
+                # With no group, the head above the row already names the question.
                 if self.view.table.group:
                     title.work = status
             return
         title.work = status
         if self.owner:
+            # The page of the owner already shows the failure, above the table.
             if status.state in STOPPED_STATES:
                 title.work = status.model_copy(update={"failure": None})
         elif status.can_retry:
             title.button = "Try again"
 
     def _get_group(self, row: RecordRow, row_cells: dict[str, ui.Value]) -> str | ui.TextValue:
-        """The head of the group of ``row``, and the state and the note of that head."""
+        """The head of the group of ``row``. It also puts the state and the note of that head
+        on the title of the row."""
         if self.owner:
             return ""
         if self.groups_by_status:
             return self._get_status_group(row)
         if self.group_field:
             return self._get_field_group(row, row_cells)
-        if self.heads and not self.view.table.group:
+        if self.groups_by_question:
             return self._get_question_group(row)
         return ""
 
@@ -571,7 +660,6 @@ class TableView(ListView):
         return group or f"No {field.get_label()}"
 
     def _get_question_group(self, row: RecordRow) -> str:
-        """The rows that wait on the same question stand together, and then the other rows."""
         title = self.titles[row.id]
         if title.button not in ("Review", "Answer"):
             count = len(self.titles) - self.heads.total()
@@ -600,16 +688,13 @@ class TableView(ListView):
         return columns
 
     def _get_labels(self) -> dict[str, str]:
-        """The label of each column by its name. An entry of ``columns`` can give it."""
         record = self.record
         labels = {"key": record.get_label(), "status": "Status"}
-        status_name = None
         if record.status_field:
-            status_name = record.status_field.name
             labels["status"] = record.status_field.get_label()
         labels |= {name: field.get_label() for name, field in record.fields_by_name.items()}
         for entry in record.columns:
-            name = "status" if entry.field == status_name else entry.field
+            name = self._get_column_name(entry.field)
             listed_field, field = record.find_listed_field(entry.field, self.model.records)
             if listed_field:
                 listed = self.model.records[listed_field.type]
@@ -619,46 +704,40 @@ class TableView(ListView):
         return labels
 
     def _add_layout(self, names: Sequence[str]) -> None:
-        """How the shell lays out the table, and the column that gives the order."""
-        group = self.view.table.group
-        count = len(names) - 1 - ("status" in names)
-        if count >= 6 or self.owner and not self.model.has_page():
+        value_count = len(names) - 1 - ("status" in names)
+        if value_count >= 6 or self.is_only_place_for_fields:
             layout = "sheet"
-        elif count >= 4:
+        elif value_count >= 4:
             layout = "wide"
-        elif count >= 2 or self.heads and not group and not self.owner:
+        elif value_count >= 2 or self.groups_by_question:
             layout = "ledger"
         else:
             layout = "items"
         self.page_fields["list_layout"] = layout
-        self.page_fields["list_sort"] = {
-            str(names.index(name.lstrip("-"))): (
-                "descending" if name.startswith("-") else "ascending"
-            )
-            for name in self.view.table.sort[:1]
-            if name.lstrip("-") in names
-        }
+        list_sort = {}
+        for name in self.view.table.sort[:1]:
+            column = name.lstrip("-")
+            if column in names:
+                direction = "descending" if name.startswith("-") else "ascending"
+                list_sort[str(names.index(column))] = direction
+        self.page_fields["list_sort"] = list_sort
 
 
-class CalendarView(ListView):
-    """The weeks of ``month``, by default the month of today for the account, with one entry for
-    each row that the account sees and each time that the view gives it. The title of an entry
-    opens the page of the row when it has one."""
-
+class CalendarView(ListView, key="calendar"):
     label = "Calendar"
 
     async def get_block(self) -> ui.Calendar:
         page = self.page
         clock = page.clock
         month = self.month or clock.today
-        # The block shows whole weeks from Monday, with the days around the month.
         first = month.replace(day=1)
         last = month.replace(day=monthrange(month.year, month.month)[1])
-        days = [
-            first - timedelta(days=first.weekday()),
-            last + timedelta(days=7 - last.weekday()),
-        ]
-        start, end = (datetime(day.year, day.month, day.day, tzinfo=clock.zone) for day in days)
+        monday_before = first - timedelta(days=first.weekday())
+        monday_after = last + timedelta(days=7 - last.weekday())
+        start, end = (
+            datetime(day.year, day.month, day.day, tzinfo=clock.zone)
+            for day in (monday_before, monday_after)
+        )
         events = self.model.select_calendar_rows(page.account, self.view.calendar, self.owner)
         moment = events.selected_columns.moment
         statement = events.where(moment >= start, moment < end)
@@ -672,7 +751,9 @@ class CalendarView(ListView):
         statuses = await page.get_statuses(self.model, [row for row, *_ in entries])
         return ui.Calendar(month, [self._get_item(entry, statuses) for entry in entries])
 
-    def _get_item(self, entry: Row, statuses: dict[int, SubjectStatus]) -> schemas.RowItem:
+    def _get_item(
+        self, entry: sqlalchemy.Row, statuses: dict[int, SubjectStatus]
+    ) -> schemas.RowItem:
         row, when, listed = entry
         item = schemas.RowItem(
             when=when,
@@ -689,7 +770,9 @@ class CalendarView(ListView):
     async def _add_undated(self, undated) -> None:
         session = self.page.session
         total = await session.scalar(
-            select(func.count()).select_from(undated.order_by(None).subquery())
+            sqlalchemy.select(sqlalchemy.func.count()).select_from(
+                undated.order_by(None).subquery()
+            )
         )
         named = await session.execute(undated.limit(constants.MISSING_VALUES_ROWS))
         name = self.view.calendar.time
@@ -707,31 +790,28 @@ class CalendarView(ListView):
         return options
 
     async def _find_nearest_month(self, events, first: date) -> date | None:
-        """The month with an entry that is the nearest to ``first``, the later one of two."""
         dates = events.order_by(None).subquery()
-        local = func.timezone(self.page.clock.zone.key, dates.c.moment)
+        local = sqlalchemy.func.timezone(self.page.clock.zone.key, dates.c.moment)
         months = await self.page.session.scalars(
-            select(func.date_trunc("month", local)).distinct().where(dates.c.moment.is_not(None))
+            sqlalchemy.select(sqlalchemy.func.date_trunc("month", local))
+            .distinct()
+            .where(dates.c.moment.is_not(None))
         )
 
         def get_distance(day: date) -> tuple[int, bool]:
-            return abs((day.year - first.year) * 12 + day.month - first.month), day < first
+            months_apart = abs((day.year - first.year) * 12 + day.month - first.month)
+            is_earlier = day < first
+            return months_apart, is_earlier
 
         return min((month.date() for month in months), key=get_distance, default=None)
 
 
-class ChartView(ListView):
-    """One point for each category that the account sees, with the numbers of its rows added up.
-    An ordered axis, over a time, a number or a code such as "W12", keeps the last 100
-    categories, so a chart over time keeps the newest. Each other axis keeps the first 100, and
-    the rows with no category are its last one."""
-
+class ChartView(ListView, key="chart"):
     label = "Chart"
 
-    # The visible rows with their category and numbers, as ``select_chart_rows`` gives them.
-    rows: Subquery
+    rows: sqlalchemy.Subquery
     # One row for each category.
-    groups: Subquery
+    groups: sqlalchemy.Subquery
     numbers: list[ColumnElement]
     # Whether each category is a code, a few letters before a number.
     has_codes: bool
@@ -742,23 +822,26 @@ class ChartView(ListView):
 
     @property
     def is_ordered(self) -> bool:
-        return self.category.type in ("time", "number") or self.has_codes
+        return self.category.get_type(self.model.records).is_ordered or self.has_codes
+
+    @property
+    def is_over_time(self) -> bool:
+        return self.category.holds_one("time")
 
     async def get_block(self) -> ui.Chart:
         page = self.page
         chart = self.view.chart
-        self.rows = self.model.select_chart_rows(
-            page.account, chart, await self.select_work(), self.get_table(), self.owner
-        )
+        self.rows = await self.select_chart_rows()
         self.numbers = [self.rows.c[f"n{index}"] for index in range(len(chart.series))]
         self.groups = (
-            select(
+            sqlalchemy.select(
                 self.rows.c.key,
-                func.count().label("rows"),
-                func.min(self.rows.c.place).label("place"),
-                func.min(self.rows.c.id).label("row"),
+                sqlalchemy.func.count().label("rows"),
+                # A category stands where its first row stands in the list.
+                sqlalchemy.func.min(self.rows.c.place).label("place"),
+                sqlalchemy.func.min(self.rows.c.id).label("sample_id"),
                 # A sum of no number is no number: it is different from zero.
-                *(func.sum(number).label(number.name) for number in self.numbers),
+                *(sqlalchemy.func.sum(number).label(number.name) for number in self.numbers),
             )
             .group_by(self.rows.c.key)
             .subquery()
@@ -766,13 +849,14 @@ class ChartView(ListView):
         total, included = await self._count_categories()
         statement = self._select_points().limit(models.BOARD_LIMIT)
         points = (await page.session.execute(statement)).mappings().all()
+        # The query gives an ordered axis last first, so that the limit keeps its end.
         if self.is_ordered:
             points = points[::-1]
         await self._add_left_out()
         keys = [point["key"] for point in points]
         links = []
         common = ""
-        if self.category.type == "time" and keys:
+        if self.is_over_time and keys:
             categories, common = self._get_times(keys)
         else:
             categories, links = await self._get_categories(points)
@@ -798,12 +882,36 @@ class ChartView(ListView):
             series=series,
         )
 
+    async def select_chart_rows(self) -> sqlalchemy.Subquery:
+        """One row for each visible row, with its ``id``, its ``place`` in the list, its stored
+        category as ``key``, and its number for each series as ``n0``, ``n1`` and so on."""
+        fields = self.record.fields_by_name
+        account = self.page.account
+        category = self.category
+        rows = self.model.select_visible_rows(account, self.owner)
+        order, joins = await self.get_list_order(rows, self.get_table(), capped=False, related=None)
+        key = self.model.get_field_value(category, rows, account)
+        if category.get_type(self.model.records).column_type is str:
+            key = sqlalchemy.func.nullif(key, "")
+        numbers = [
+            self.model.get_field_value(fields[name], rows, account).label(f"n{index}")
+            for index, name in enumerate(self.view.chart.series)
+        ]
+        statement = sqlalchemy.select(
+            rows.c.id,
+            sqlalchemy.func.row_number().over(order_by=order).label("place"),
+            key.label("key"),
+            *numbers,
+        )
+        for target, condition in joins:
+            statement = statement.outerjoin(target, condition)
+        return statement.subquery()
+
     def get_table(self) -> spec.Table:
-        """The table of the record, whose order the categories keep."""
         return next((view.table for view in self.record.views if view.table), spec.Table())
 
     def _get_axis_words(self) -> str:
-        if self.category.type == "time":
+        if self.is_over_time:
             return "over time"
         return f"by {self.category.get_label()}"
 
@@ -812,33 +920,47 @@ class ChartView(ListView):
         groups = self.groups
         named = groups.c.key.is_not(None)
         counts = [
-            func.count().filter(named),
-            func.coalesce(func.sum(groups.c.rows).filter(named), 0),
-            func.count(),
-            func.coalesce(func.sum(groups.c.rows), 0),
+            sqlalchemy.func.count().filter(named),
+            sqlalchemy.func.coalesce(sqlalchemy.func.sum(groups.c.rows).filter(named), 0),
+            sqlalchemy.func.count(),
+            sqlalchemy.func.coalesce(sqlalchemy.func.sum(groups.c.rows), 0),
         ]
-        if self.category.type in ("text", "slug", None) and not self.category.choices:
-            start = func.regexp_replace(groups.c.key, "[0-9]+$", "")
-            is_code = groups.c.key.regexp_match("[0-9]$") & (func.char_length(start) <= 5)
-            counts.extend([func.bool_and(is_code), func.count(start.distinct())])
-        statement = select(*counts)
+        category_type = self.category.get_type(self.model.records)
+        # Codes make an ordered axis only when each one has the same letters before its number.
+        if category_type.can_be_code and not self.category.choices:
+            start = sqlalchemy.func.regexp_replace(groups.c.key, "[0-9]+$", "")
+            is_code = groups.c.key.regexp_match("[0-9]$") & (
+                sqlalchemy.func.char_length(start) <= 5
+            )
+            counts.extend(
+                [sqlalchemy.func.bool_and(is_code), sqlalchemy.func.count(start.distinct())]
+            )
+        statement = sqlalchemy.select(*counts)
         row = (await self.page.session.execute(statement)).one()
         named_total, named_rows, total, rows, *code = row
         self.has_codes = code == [True, 1]
+        # An ordered axis has no place for the rows with no category.
         return (named_total, named_rows) if self.is_ordered else (total, rows)
 
     def _select_points(self):
-        """The categories in the order in which the chart keeps them, the last one of an ordered
-        axis first."""
+        """The categories in the order in which a limit keeps them. An ordered axis comes last
+        category first."""
         groups = self.groups
         category = self.category
         chart = self.view.chart
         named = groups.c.key.is_not(None)
         if self.has_codes:
-            number = cast(func.substring(groups.c.key, "[0-9]+$"), Numeric)
-            return select(groups).where(named).order_by(number.desc(), groups.c.place.desc())
+            # By the number, because by the text "W12" stands before "W9".
+            number = sqlalchemy.cast(
+                sqlalchemy.func.substring(groups.c.key, "[0-9]+$"), sqlalchemy.Numeric
+            )
+            return (
+                sqlalchemy.select(groups)
+                .where(named)
+                .order_by(number.desc(), groups.c.place.desc())
+            )
         if self.is_ordered:
-            return select(groups).where(named).order_by(groups.c.key.desc())
+            return sqlalchemy.select(groups).where(named).order_by(groups.c.key.desc())
         sort = self.get_table().sort
         is_sorted_by_category = bool(sort) and sort[0].removeprefix("-") == category.name
         is_ranked = chart.kind == "bar" and not category.choices and not is_sorted_by_category
@@ -846,40 +968,41 @@ class ChartView(ListView):
         if chart.kind == "pie" or is_ranked:
             order = [groups.c.n0.desc().nulls_last(), groups.c.place]
         elif category.choices:
-            places = {choice: index for index, choice in enumerate(category.choices)}
-            order = [case(places, value=groups.c.key), groups.c.place]
-        return select(groups).order_by(named.desc(), *order)
+            order = [_get_choice_position(category, groups.c.key), groups.c.place]
+        return sqlalchemy.select(groups).order_by(named.desc(), *order)
 
     async def _add_left_out(self) -> None:
-        """Name the rows that the plot leaves out: a row with no place on an ordered axis, a row
-        with no number at all, and a row with no number for one series."""
         session = self.page.session
         fields = self.record.fields_by_name
         labels = [fields[name].get_label() for name in self.view.chart.series]
         left_out = []
         if self.is_ordered:
             left_out.append((self.category.get_label(), self.rows.c.key.is_(None)))
-        no_number = and_(*(number.is_(None) for number in self.numbers))
+        no_number = sqlalchemy.and_(*(number.is_(None) for number in self.numbers))
         if len(labels) == 1:
             left_out.append((labels[0], no_number))
         else:
             left_out.append(("", no_number))
+            # A row with no number at all is not named again for each series.
             for label, number in zip(labels, self.numbers, strict=True):
                 left_out.append((label, number.is_(None) & ~no_number))
-        counts = [func.count().filter(condition) for _, condition in left_out]
-        totals = (await session.execute(select(*counts))).one()
+        counts = [sqlalchemy.func.count().filter(condition) for _, condition in left_out]
+        totals = (await session.execute(sqlalchemy.select(*counts))).one()
         for (label, condition), total in zip(left_out, totals, strict=True):
-            if total:
-                first_ids = select(self.rows.c.id).where(condition).order_by(self.rows.c.place)
-                first_ids = first_ids.limit(constants.MISSING_VALUES_ROWS)
-                ids = list(await session.scalars(first_ids))
-                rows = await session.scalars(select(self.model).where(self.model.id.in_(ids)))
-                rows_by_id = {row.id: row for row in rows}
-                self.add_missing([rows_by_id[row_id] for row_id in ids], total, label)
+            if not total:
+                continue
+            statement = (
+                sqlalchemy.select(self.model)
+                .join(self.rows, self.rows.c.id == self.model.id)
+                .where(condition)
+                .order_by(self.rows.c.place)
+                .limit(constants.MISSING_VALUES_ROWS)
+            )
+            self.add_missing(list(await session.scalars(statement)), total, label)
 
     def _get_times(self, keys: Sequence[datetime]) -> tuple[list[str], str]:
-        """The words of each time on the axis, and the hour that all of them have. They leave
-        out the year and the hour when these tell nothing."""
+        """The word of each of ``keys`` on the axis, and a line that names the hour that they
+        all have, or an empty text."""
         times = [key.astimezone(self.page.clock.zone) for key in keys]
         days = Counter(time.date() for time in times)
         hours = {f"{time:%H:%M}" for time in times}
@@ -890,22 +1013,25 @@ class ChartView(ListView):
         day_format = "%-d %b"
         if times[0].year != times[-1].year:
             day_format = "%-d %b %Y"
+        is_within_a_day = len(days) == 1 and len(times) > 1
         words = []
         for time in times:
             day = time.strftime(day_format)
             hour = f"{time:%H:%M}"
-            if len(days) == 1 and len(times) > 1:
+            tells_hour = not has_same_hour and hour != "00:00"
+            if is_within_a_day:
                 words.append(hour)
-            elif days[time.date()] > 1 or not has_same_hour and hour != "00:00":
+            elif days[time.date()] > 1 or tells_hour:
                 words.append(f"{day}, {hour}")
             else:
                 words.append(day)
         return words, common
 
     async def _get_categories(self, points: Sequence) -> tuple[list[str], list[ui.Link | None]]:
-        """The words of each category, and the page of each linked row."""
         page = self.page
-        statement = select(self.model).where(self.model.id.in_([point["row"] for point in points]))
+        statement = sqlalchemy.select(self.model).where(
+            self.model.id.in_([point["sample_id"] for point in points])
+        )
         rows = list(await page.session.scalars(statement))
         column = self.get_column(self.category.name)
         await column.load(page.session, rows, page.account)
@@ -921,9 +1047,9 @@ class ChartView(ListView):
     def _list_notes(
         self, categories: Sequence[str], common: str, total: int, included: int
     ) -> list[str]:
-        """What the line under the title says of the range and of what the chart added up."""
         notes = []
-        if (self.category.type == "time" or self.has_codes) and len(categories) > 1:
+        has_range = self.is_over_time or self.has_codes
+        if has_range and len(categories) > 1:
             notes.append(f"{categories[0]} to {categories[-1]}")
         if common:
             notes.append(common)
@@ -955,7 +1081,7 @@ class ChartView(ListView):
             empty="",
             links=links,
         )
-        if self.category.type == "time":
+        if self.is_over_time:
             options.axis = "time"
             options.noun = "date"
         elif self.is_ordered:
@@ -968,22 +1094,20 @@ class ChartView(ListView):
         self.page_fields["chart_options"] = options
 
 
-class TimelineView(ListView):
-    """The rows that the account sees and that have the time of the view, oldest first. Each
-    entry is the title of its row in full, its small line, its state and its other fields. A
-    tab shows each row that ``owner`` lists, and a list its last 100 rows."""
-
+class TimelineView(ListView, key="timeline"):
     label = "Timeline"
 
     async def get_block(self) -> ui.Timeline:
         page = self.page
         session = page.session
-        visible = self.model.get_visible_rows(page.account, self.owner)
+        visible = self.model.select_visible_rows(page.account, self.owner)
         time = self.view.timeline.time
         moment = visible.c[time]
-        counts = select(func.count(moment), func.count().filter(moment.is_(None)))
+        counts = sqlalchemy.select(
+            sqlalchemy.func.count(moment), sqlalchemy.func.count().filter(moment.is_(None))
+        )
         dated, left_out = (await session.execute(counts.select_from(visible))).one()
-        statement = select(aliased(self.model, visible))
+        statement = sqlalchemy.select(aliased(self.model, visible))
         undated = statement.where(moment.is_(None)).order_by(visible.c.id)
         self.add_missing(
             list(await session.scalars(undated.limit(constants.MISSING_VALUES_ROWS))),
@@ -991,12 +1115,15 @@ class TimelineView(ListView):
             self.record.fields_by_name[time].get_label(),
             is_undated=True,
         )
-        newest = statement.where(moment.is_not(None)).order_by(moment.desc(), visible.c.id.desc())
+        dated_rows = statement.where(moment.is_not(None))
+        newest_first = dated_rows.order_by(moment.desc(), visible.c.id.desc())
         if not self.owner:
             # A tab shows each row that its owner lists, as its table does.
-            newest = newest.limit(models.BOARD_LIMIT)
-        # Two rows with the same time keep the order of their ids.
-        rows = list(await session.scalars(newest))[::-1]
+            newest_first = newest_first.limit(models.BOARD_LIMIT)
+        rows = list(await session.scalars(newest_first))[::-1]
+        # With no row, load no column: a column of accounts asks its service.
+        if not rows:
+            return ui.Timeline()
         if dated > len(rows):
             self.page_fields["dated_total"] = dated
         return ui.Timeline(await self._list_items(rows))
@@ -1005,6 +1132,7 @@ class TimelineView(ListView):
         page = self.page
         record = self.record
         time = self.view.timeline.time
+        # The entry already shows these as its title, its state, its time and its description.
         omitted = {"key", "status", time, *cells.WHOLE_VALUE.findall(record.title_description)}
         if record.naming_field:
             omitted.add(record.naming_field.name)
@@ -1019,15 +1147,13 @@ class TimelineView(ListView):
         )
         related = await page.get_listed_row_facts(self.model, rows)
         statuses = await page.get_statuses(self.model, rows)
+        status_field = record.status_field
         items = []
         for row in rows:
             work = statuses.get(row.id)
             status = get_view_status(row, work)
-            if (
-                not status
-                and record.status_field
-                and (choice := row.read_value(record.status_field.name))
-            ):
+            choice = row.read_value(status_field.name) if status_field else ""
+            if not status and choice:
                 status = ui.StatusValue(spec.choice_label(choice))
             meta = []
             for name, column in columns.items():
@@ -1048,12 +1174,3 @@ class TimelineView(ListView):
                 )
             )
         return items
-
-
-# The class of each kind of view, by its key in the file, which is its name in an address.
-VIEWS: dict[str, type[ListView]] = {
-    "table": TableView,
-    "calendar": CalendarView,
-    "chart": ChartView,
-    "timeline": TimelineView,
-}

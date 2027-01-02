@@ -898,11 +898,7 @@ def test_a_workflow_class_gives_the_file_that_declares_it(manifests, mailgun):
     loader.load_installed_apps()
 
     workflow, watcher = get_workflow("nightly-sweep-repos"), get_workflow("mailgun-watch-bounces")
-    assert workflow.get_declaration() is workflow.manifest
-    assert watcher.get_declaration() is watcher.watcher
     assert (workflow.manifest.kind, watcher.watcher.kind) == ("Workflow", "Watcher")
-    # A class of Python has no file.
-    assert not get_workflow("software_factory.build").get_declaration()
 
 
 async def test_the_map_links_a_workflow_to_the_service_whose_client_a_step_calls(

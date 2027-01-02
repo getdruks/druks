@@ -1,5 +1,5 @@
-"""Make and change the tables of the App files. An App file has no migration files: the
-tables in the database are the only state, and Druks compares them with the file."""
+"""An App file has no migration files. The tables in the database are the only state, and Druks
+compares them with the file."""
 
 import logging
 import sys
@@ -23,9 +23,8 @@ logger = logging.getLogger(__name__)
 
 
 def change_file_tables(connection: Connection) -> None:
-    """Bring the tables of each enabled App file to its file, and log each table and
-    each column that Druks keeps. The caller holds the transaction, so a refusal, or a
-    change that the rows do not fit, changes no table."""
+    """Change the tables of each enabled App file to match its file. The caller holds the
+    transaction, so that one refusal changes no table."""
     for app in [app for app in iter_apps() if app.has_app_file]:
         new_tables, changes, kept, _ = list_table_changes(connection, app)
         for line in kept:
@@ -63,9 +62,9 @@ def list_refused_changes(connection: Connection) -> dict[str, str]:
 
 
 def check_file_tables(connection: Connection) -> None:
-    """Raise ``TableMismatchError`` when the tables of an enabled App file do not match
-    the file. Each process calls it at start; it changes no table, only ``druks init-db``
-    does. A table or a column that ``druks init-db`` already kept matches."""
+    """Raise ``TableMismatchError`` when the tables of an enabled App file do not match the
+    file. It changes no table: only ``druks init-db`` does. A table or a column that
+    ``druks init-db`` keeps is no mismatch."""
     mismatches = []
     for app in [app for app in iter_apps() if app.has_app_file]:
         try:
@@ -92,36 +91,22 @@ def check_file_tables(connection: Connection) -> None:
 def list_table_changes(
     connection: Connection, app: type[App]
 ) -> tuple[list[Table], list[ops.MigrateOperation], list[str], list[str]]:
-    """The tables that the App file ``app`` adds, the changes of its other tables, a
-    line for each table and each column that the file no longer has, and a line for
-    each new table and each change. Druks keeps such a table and such a column with its
-    data. A kept column takes an empty value and is unique no more, so a new row fits
-    it. Raise ``TableChangeError`` for a field whose type or link changed, because Druks
-    changes no column that holds data, and for a new key of a record that has rows."""
+    """What ``druks init-db`` does to the tables of ``app``: the new tables, the changes of
+    the other tables, a log line for each table and column that the file dropped and Druks
+    keeps, and a line for each difference. Raise ``TableChangeError`` for a changed type or
+    link of a field, and for a new key on a record that has rows."""
     records = get_records(app)
     in_database = set(inspect(connection).get_table_names())
-    # A turned-off app keeps its tables, so its prefix counts too.
-    names = {other.name for other in iter_apps()} | list_disabled_apps()
-    prefixes = [f"{name}_" for name in names]
-    kept = []
-    for table in sorted(in_database):
-        # The tables of the app 'peer_tracker' start with 'peer_' too, so a table
-        # belongs to the app with the longest prefix that starts its name.
-        owner = max(
-            (prefix for prefix in prefixes if table.startswith(prefix)), key=len, default=""
-        )
-        if owner == app.table_prefix and table not in Base.metadata.tables:
-            kept.append(
-                f"The App file '{app.name}' has no record for the table '{table}'. Druks "
-                "keeps the table with its data."
-            )
+    kept = _list_kept_tables(app, in_database)
     new_tables = [Base.metadata.tables[table] for table in records if table not in in_database]
     differences = [f"make the table '{table.name}'" for table in new_tables]
     old_tables = in_database & set(records)
     if not old_tables:
-        # With no table to compare, Alembic reads each table of the database.
+        # With no table to compare, Alembic would still read each table of the database.
         return new_tables, [], kept, differences
     scoped = get_app_metadata(app)
+    # ``scoped`` also holds tables of Druks, for the foreign keys, and the database also holds
+    # tables that Druks keeps. Neither kind is part of this comparison.
     context = MigrationContext.configure(
         connection,
         opts={
@@ -141,17 +126,20 @@ def list_table_changes(
             f"column '{column.name}'. Druks keeps the column '{column.name}' of the table "
             f"'{change.table_name}' with its data."
         )
-        if not column.nullable:
-            differences.append(
-                f"let the column '{column.name}' of the table '{change.table_name}' take an "
-                "empty value"
-            )
-            return ops.AlterColumnOp(
-                change.table_name, column.name, modify_nullable=True, existing_type=column.type
-            )
+        if column.nullable:
+            # With no operation returned, the column and its data stay.
+            return
+        differences.append(
+            f"let the column '{column.name}' of the table '{change.table_name}' take an empty value"
+        )
+        # A new row gives a kept column no value.
+        return ops.AlterColumnOp(
+            change.table_name, column.name, modify_nullable=True, existing_type=column.type
+        )
 
     @rewriter.rewrites(ops.AlterColumnOp)
     def alter_column(context, revision, change):
+        # Druks converts no data, so a column keeps its type.
         if change.modify_type:
             raise TableChangeError(
                 f"The App file '{app.name}' changes the type of the field "
@@ -168,16 +156,8 @@ def list_table_changes(
         if change.modify_nullable is False and column.default:
             # created_at and updated_at come back with the first workflow of a record,
             # and created_at with the first counted field that reads it by ``days``. A
-            # row added before that takes the time of the change. A row with no list in
-            # the column of a ``many`` field takes an empty one.
-            # A bare table, so the onupdate of updated_at does not run with the update.
-            value = sql.column(column.name, column.type)
-            rows = sql.table(change.table_name, value)
-            fill = update(rows).where(value.is_(None)).values({value: func.now()})
-            if column.type.python_type is list:
-                has_no_list = func.jsonb_typeof(value).is_distinct_from("array")
-                fill = update(rows).where(has_no_list).values({value: []})
-            return [ops.ExecuteSQLOp(fill), change]
+            # row added before that has no value for them.
+            return [_fill_empty_values(change.table_name, column), change]
         return change
 
     @rewriter.rewrites(ops.DropConstraintOp)
@@ -213,23 +193,7 @@ def list_table_changes(
         column = change.column
         differences.append(f"add the column '{column.name}' to the table '{change.table_name}'")
         if column.default and not column.nullable:
-            # created_at, updated_at and a ``many`` field have a default only in Python.
-            # Each row that exists takes the time of the change, or an empty list.
-            server_default = func.now()
-            if column.type.python_type is list:
-                server_default = "[]"
-            return [
-                ops.AddColumnOp(
-                    change.table_name,
-                    Column(column.name, column.type, nullable=False, server_default=server_default),
-                ),
-                ops.AlterColumnOp(
-                    change.table_name,
-                    column.name,
-                    modify_server_default=None,
-                    existing_type=column.type,
-                ),
-            ]
+            return _add_filled_column(change.table_name, column)
         rows = sql.select(func.count()).select_from(sql.table(change.table_name))
         # A key has no default, and a row that exists has no value for it.
         if not column.nullable and connection.scalar(rows):
@@ -254,12 +218,58 @@ def list_table_changes(
     return new_tables, changes, kept, differences
 
 
+def _list_kept_tables(app: type[App], in_database: set[str]) -> list[str]:
+    """A log line for each table of ``app`` in the database that its file has no record for."""
+    # A turned-off app keeps its tables, so its prefix counts too.
+    names = {other.name for other in iter_apps()} | list_disabled_apps()
+    prefixes = [f"{name}_" for name in names]
+    kept = []
+    for table in sorted(in_database):
+        # The tables of the app 'peer_tracker' start with 'peer_' too, so a table
+        # belongs to the app with the longest prefix that starts its name.
+        owner = max(
+            (prefix for prefix in prefixes if table.startswith(prefix)), key=len, default=""
+        )
+        if owner == app.table_prefix and table not in Base.metadata.tables:
+            kept.append(
+                f"The App file '{app.name}' has no record for the table '{table}'. Druks "
+                "keeps the table with its data."
+            )
+    return kept
+
+
+def _fill_empty_values(table_name: str, column: Column) -> ops.ExecuteSQLOp:
+    # A bare table, so the onupdate of updated_at does not run with the update.
+    value = sql.column(column.name, column.type)
+    rows = sql.table(table_name, value)
+    if column.type.python_type is list:
+        has_no_list = func.jsonb_typeof(value).is_distinct_from("array")
+        return ops.ExecuteSQLOp(update(rows).where(has_no_list).values({value: []}))
+    return ops.ExecuteSQLOp(update(rows).where(value.is_(None)).values({value: func.now()}))
+
+
+def _add_filled_column(table_name: str, column: Column) -> list[ops.MigrateOperation]:
+    # created_at, updated_at and a ``many`` field have a default only in Python. Each row
+    # that exists takes the time of the change, or an empty list.
+    server_default = func.now()
+    if column.type.python_type is list:
+        server_default = "[]"
+    return [
+        ops.AddColumnOp(
+            table_name,
+            Column(column.name, column.type, nullable=False, server_default=server_default),
+        ),
+        # The server default was only for the rows that exist.
+        ops.AlterColumnOp(
+            table_name, column.name, modify_server_default=None, existing_type=column.type
+        ),
+    ]
+
+
 def get_records(app: type[App]) -> dict[str, str]:
-    """The name of the record of each table of the App file ``app``, by the name of
-    the table. The module ``<package>.manifest`` of the file holds a class for each
-    record. A record name starts with a letter, and each other name of the module
-    starts with '_'."""
+    """The name of each record of the App file ``app``, by the name of its table."""
     module = sys.modules[f"{app.package}.manifest"]
+    # The module holds one class for each record. Only its other names start with "_".
     return {
         value.__table__.name: name
         for name, value in vars(module).items()

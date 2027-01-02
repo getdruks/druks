@@ -1,5 +1,3 @@
-"""The records of an App file."""
-
 from collections.abc import Iterator
 from functools import cached_property
 
@@ -12,7 +10,7 @@ from druks.ui.constants import ABSOLUTE_URL
 from .base import Check
 from .field import FieldCheck, MetricsCheck
 from .template import OnEventCheck, PlainFieldTemplateCheck
-from .view import VIEW_CHECKS, TableCheck
+from .view import TableCheck, ViewCheck
 
 
 class RecordCheck(Check):
@@ -24,7 +22,7 @@ class RecordCheck(Check):
 
     @cached_property
     def owners(self) -> dict[str, str]:
-        """The name of each record that lists this one, with the name of its list."""
+        """The list field of each record that lists this one, by the name of that record."""
         return self.file.owners.get(self.record.name, {})
 
     @cached_property
@@ -44,11 +42,9 @@ class RecordCheck(Check):
         yield from self.check_columns()
 
     def check_name(self) -> Iterator[Refusal]:
-        """No other part of the installation holds the name: another record of the file, a table
-        of another App file, a route of Druks, or a service. Another app can have a record or a
-        subject of the same name."""
         name, app_name = self.record.name, self.file.manifest.name
         subject_type = snake_name(name)
+        # Only within the file: another app can have a record of the same name.
         if self.file.record_numbers[subject_type] != self.number:
             yield self.refuse(
                 "name",
@@ -74,11 +70,11 @@ class RecordCheck(Check):
                 f"The record '{name}' makes the table '{table}', and Druks or a "
                 "Python app has a table with that name. Give this record another name.",
             )
-        for made in (table, self.record.link_column):
-            if len(made) > constants.LONGEST_NAME:
+        for made_name in (table, self.record.link_column):
+            if len(made_name) > constants.LONGEST_NAME:
                 yield self.refuse(
                     "name",
-                    f"The record '{name}' makes the name '{made}' in the database, "
+                    f"The record '{name}' makes the name '{made_name}' in the database, "
                     f"and Postgres keeps only {constants.LONGEST_NAME} characters of a name. Give "
                     "the record a shorter name.",
                 )
@@ -98,7 +94,7 @@ class RecordCheck(Check):
     def check_url(self) -> Iterator[Refusal]:
         url = self.record.url
         yield from PlainFieldTemplateCheck(self, "url", url, "record", self.fields).list_refusals()
-        # The check reads only the text before the first expression of the template.
+        # Only the text before the first expression is known before a row fills the template.
         start = url.partition("{")[0]
         if start and not ABSOLUTE_URL.match(start):
             yield self.refuse(
@@ -107,7 +103,6 @@ class RecordCheck(Check):
             )
 
     def check_pages(self) -> Iterator[Refusal]:
-        """A page shows the ``url``, the ``metrics`` and the ``views`` of the record."""
         record = self.record
         records_with_pages = self.file.manifest.records_with_pages
         for option, value in (("url", record.url), ("metrics", record.metrics)):
@@ -127,50 +122,43 @@ class RecordCheck(Check):
             )
 
     def check_key_of_title(self) -> Iterator[Refusal]:
-        """Druks makes the key of a row that a person adds from its title."""
         record = self.record
-        if record.title_field and self.is_added_by_people:
-            key = record.key_field
-            if (
-                not key
-                or key.title
-                or key.choices
-                or not key.get_type(self.records).can_be_made_from_title
-            ):
-                yield self.refuse(
-                    "fields",
-                    "Druks makes the key from the title. Give the record a separate "
-                    "text or slug key without choices.",
-                )
+        if not (record.title_field and self.is_added_by_people):
+            return
+        key = record.key_field
+        has_separate_key = key and not key.title and not key.choices
+        if not has_separate_key or not key.get_type(self.records).can_be_made_from_title:
+            yield self.refuse(
+                "fields",
+                "Druks makes the key from the title. Give the record a separate "
+                "text or slug key without choices.",
+            )
 
     def check_views(self) -> Iterator[Refusal]:
-        """A record takes each kind of view once. ``list_table_checks`` gives the check of its
-        table, which comes after the views of each record."""
         kinds = [view.kind for view in self.record.views]
-        for index, (kind, view) in enumerate(zip(kinds, self.record.views, strict=True)):
+        for index, view in enumerate(self.record.views):
+            kind = view.kind
             if kind in kinds[:index]:
                 yield self.refuse(
                     "views", f"The record has more than one {kind}. Give '{kind}' once."
                 )
+            # The refusals of a table come after the views of each record, from
+            # ``list_table_checks``.
             elif kind != "table":
-                yield from VIEW_CHECKS[kind](
+                yield from ViewCheck.by_key[kind](
                     self, f"views.{index}.{kind}", self.record, getattr(view, kind)
                 ).list_refusals()
 
     def list_table_checks(self) -> list[TableCheck]:
-        """The check of the first table of ``views``, if there is one."""
         checks = [
             TableCheck(self, f"views.{index}.table", self.record, view.table)
             for index, view in enumerate(self.record.views)
             if view.table
         ]
+        # ``check_views`` refuses a second table.
         return checks[:1]
 
     def check_columns(self) -> Iterator[Refusal]:
-        """Refuse each entry of ``columns`` that a list cannot show, and ``columns`` that leave
-        out the key of a record with a page for each row and no title. An entry names a field or
-        ``status``, or it is a path through a ``many`` field typed with a record to one plain
-        value of the listed rows."""
         record = self.record
         names = [column.field for column in record.columns]
         for index, column in enumerate(record.columns):
@@ -183,14 +171,10 @@ class RecordCheck(Check):
             else:
                 yield from self.check_column(column.field)
         key = record.key_field
-        if (
-            record.columns
-            and record.name in self.file.manifest.records_with_pages
-            and key
-            and key.name not in names
-            # Druks puts a title first when ``columns`` leaves it out, and it links the row.
-            and not record.title_field
-        ):
+        has_page = record.name in self.file.manifest.records_with_pages
+        # Druks puts a title first when ``columns`` leaves it out, and the title links the row.
+        is_linked_by_key = has_page and key and not record.title_field
+        if record.columns and is_linked_by_key and key.name not in names:
             yield self.refuse(
                 "columns",
                 f"The columns of '{record.name}' leave out its key '{key.name}'. The "
@@ -198,13 +182,10 @@ class RecordCheck(Check):
             )
 
     def check_column_options(self, index: int, column: spec.Column) -> Iterator[Refusal]:
-        """The ``description`` of a column is the small line under the value, and reads the
-        fields that the line under a number of ``metrics`` reads. ``status`` and a list of rows
-        have none. The list shows the title in place of the key, so the entry of that key takes
-        no ``label`` and no ``description``."""
         name = column.field
         title, key = self.record.title_field, self.record.key_field
-        if title and key and not key.title and name == key.name:
+        is_key_replaced = title and key and not key.title
+        if is_key_replaced and name == key.name:
             for option, value in (("label", column.label), ("description", column.description)):
                 if value:
                     yield self.refuse(
@@ -230,7 +211,6 @@ class RecordCheck(Check):
                 ).list_refusals()
 
     def check_column(self, name: str) -> Iterator[Refusal]:
-        """A cell of a list can show what ``name`` names."""
         record = self.record
         shown = self.fields.get(name)
         if "." in name:
@@ -277,37 +257,35 @@ class RecordCheck(Check):
             )
 
     def check_keyless_lists(self) -> Iterator[Refusal]:
-        """A listed record with no key loses its rows to each answer, and a listed record
-        that nothing writes stays empty."""
         record, subjects = self.record, self.file.manifest.subjects
         for index, field in enumerate(record.fields):
             if not field.lists_rows(self.records) or self.records[field.type].key_field:
                 continue
             place = f"fields.{index}"
-            listed = self.records[field.type]
+            listed_record = self.records[field.type]
             loss = (
-                f"The record '{listed.name}' has no key, so an answer named "
+                f"The record '{listed_record.name}' has no key, so an answer named "
                 f"'{field.name}' replaces all its rows."
             )
-            fix = f"Give '{listed.name}' a field with 'key: true'."
+            fix = f"Give '{listed_record.name}' a field with 'key: true'."
             if (record.name, field.name) in self.file.answers:
-                if listed.name in subjects:
+                if listed_record.name in subjects:
                     yield self.refuse(
                         place,
-                        f"{loss} A workflow works on '{listed.name}', so a person adds "
+                        f"{loss} A workflow works on '{listed_record.name}', so a person adds "
                         f"rows that the answer deletes. {fix}",
                     )
-                for each in listed.fields:
-                    if each.editable:
+                for listed_field in listed_record.fields:
+                    if listed_field.editable:
                         yield self.refuse(
                             place,
-                            f"{loss} A person edits the field '{each.name}', and the "
+                            f"{loss} A person edits the field '{listed_field.name}', and the "
                             f"answer deletes the edit. {fix}",
                         )
-            elif listed.name not in subjects and not listed.saves:
+            elif listed_record.name not in subjects and not listed_record.saves:
                 yield self.refuse(
                     place,
-                    f"Nothing writes the record '{listed.name}'. No workflow works on "
+                    f"Nothing writes the record '{listed_record.name}'. No workflow works on "
                     f"it, and no step of a workflow on '{record.name}' gives an output "
                     f"named '{field.name}'. Add that output to a step, or remove the "
                     "field.",
@@ -315,17 +293,12 @@ class RecordCheck(Check):
 
 
 class SavesCheck(Check):
-    """The check of ``saves`` of a record: each event finds one row by the key, and the row
-    belongs to no person. A watcher that always polls sign-ins needs one ``user`` field for the
-    person who signed in. With ``saves.in``, the event also names one owner row, by its key or
-    by a ``text`` field that ``lookup`` names."""
-
     def __init__(self, record_check: RecordCheck) -> None:
         super().__init__(record_check, "saves")
         self.record = record_check.record
         self.fields = record_check.fields
         self.saves = self.record.saves
-        # The record of each list that holds rows of this record, by ``<owner>.<list>``.
+        # ``saves.in`` names a list as ``<owner>.<list>``.
         self.owners_by_list = {
             f"{owner}.{field}": self.records[owner] for owner, field in record_check.owners.items()
         }
@@ -368,9 +341,8 @@ class SavesCheck(Check):
             )
 
     def check_owner(self) -> Iterator[Refusal]:
-        """``in`` names the list that takes the row, when a record lists this one."""
         name, list_name = self.record.name, self.saves.list_name
-        first = next(iter(self.owners_by_list), None)
+        first_list = next(iter(self.owners_by_list), None)
         if self.owner:
             if not self.owner_key:
                 yield self.refuse(
@@ -378,20 +350,20 @@ class SavesCheck(Check):
                     f"The record '{self.owner.name}' has no key. Give '{self.owner.name}' a "
                     "field with 'key: true' so the event can name one row.",
                 )
-        elif first and list_name:
-            yield self.refuse("in", f"'{list_name}' does not list '{name}'. Use 'in: {first}'.")
-        elif first:
+        elif first_list and list_name:
+            yield self.refuse(
+                "in", f"'{list_name}' does not list '{name}'. Use 'in: {first_list}'."
+            )
+        elif first_list:
             yield self.refuse(
                 "",
                 f"The record '{name}' has 'saves' without 'in'. "
-                f"Use 'in: {first}' to name the list that takes the row.",
+                f"Use 'in: {first_list}' to name the list that takes the row.",
             )
         elif list_name:
             yield self.refuse("in", f"No 'many' field lists '{name}'. Remove 'in'.")
 
     def check_person(self, name: str) -> Iterator[Refusal]:
-        """The event ``name`` of a watcher on a sign-in finds one field for the person who
-        signed in."""
         record = self.record
         watcher = self.installation.sign_in_events.get(name)
         users = [field.name for field in record.list_fields_of("user")]
@@ -440,8 +412,6 @@ class SavesCheck(Check):
                 )
 
     def check_lookup(self, name: str, save: spec.EventSave) -> Iterator[Refusal]:
-        """The event finds the owner row by ``lookup``, or by its own field with the name of
-        the key of the owner."""
         place = f"onEvent.{name}"
         owner, owner_key = self.owner, self.owner_key
         if save.lookup and not self.saves.list_name:
@@ -473,10 +443,9 @@ class SavesCheck(Check):
             )
 
     def check_key(self, name: str, save: spec.EventSave, key: spec.Field) -> Iterator[Refusal]:
-        """The event gives the key of the row."""
         if key.name in save.fields:
             return
-        if key.type == "agent":
+        if not key.get_type(self.records).is_filled_by_name:
             yield self.refuse(
                 f"onEvent.{name}",
                 f"The key '{key.name}' has the type 'agent', and an event gives an "

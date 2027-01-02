@@ -1,5 +1,3 @@
-"""The workflows of an App file, and the Workflow files."""
-
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from functools import cached_property
@@ -13,7 +11,7 @@ from .base import Check, FileCheck
 from .entry import EntryCheck, InputCheck, OutputCheck
 from .instruction import InstructionCheck
 from .runs import RunsCheck, StartsCheck
-from .step import CLASSES_BY_WAY, WorkflowStepCheck
+from .step import WorkflowStepCheck
 from .template import ValueTemplateCheck
 
 if TYPE_CHECKING:
@@ -21,10 +19,9 @@ if TYPE_CHECKING:
     from .installation import Installation
 
 
-class WorkflowCheck(Check, ABC):
-    """The check of ``workflow``. ``record`` is the record that it works on, if it has one.
-    ``run_kind`` is the kind of its runs, and ``named`` holds each workflow that its
-    ``onWorkflowFinished`` can name beside a Workflow file."""
+class BaseWorkflowCheck(Check, ABC):
+    """``named`` holds the workflows that ``onWorkflowFinished`` can name besides the Workflow
+    files."""
 
     workflow: spec.WorkflowPart
     record: spec.Record | None
@@ -33,7 +30,7 @@ class WorkflowCheck(Check, ABC):
 
     @property
     def has_known_record(self) -> bool:
-        """Whether the record that the workflow names exists. A workflow can have none."""
+        """True also for a workflow that names no record."""
         return bool(self.record or not self.workflow.record)
 
     @cached_property
@@ -50,8 +47,7 @@ class WorkflowCheck(Check, ABC):
 
     @cached_property
     def sign_ins(self) -> dict[str, str]:
-        """The service of each value of the workflow that holds a sign-in, by its name: the key
-        of the record, or the input of a workflow on a sign-in."""
+        """The service of each value that holds a sign-in, by the name of the value."""
         if self.record_holds_a_sign_in:
             key = self.record.key_field
             return {key.name: key.type}
@@ -72,15 +68,16 @@ class WorkflowCheck(Check, ABC):
 
     @cached_property
     def readable_names(self) -> list[set[str]]:
-        """The names under ``workflow`` that each step can read, and last those after it."""
+        """The names under ``workflow`` that each step can read, and last those after all the
+        steps."""
         return self.installation.manifests.list_readable_names(
             self.workflow, self.file.instructions
         )
 
     @cached_property
     def repositories(self) -> list[str]:
-        """What gives the workflow a repository, in words. An input named like a field is that
-        field, and a list gives no checkout."""
+        """What gives the workflow a repository, as the words of a refusal."""
+        # A list gives no checkout, and an input named like a field is that field.
         return [
             f"the field '{name}'"
             for name, field in self.fields.items()
@@ -94,7 +91,7 @@ class WorkflowCheck(Check, ABC):
     @cached_property
     def step_checks(self) -> list[WorkflowStepCheck]:
         return [
-            CLASSES_BY_WAY[step.way](self, number)
+            step.choose(WorkflowStepCheck.by_key)(self, number)
             for number, step in enumerate(self.workflow.steps)
         ]
 
@@ -108,7 +105,7 @@ class WorkflowCheck(Check, ABC):
 
     def list_declarations(self, number: int) -> dict[str, spec.Entry | None]:
         """The part that types each value that the step ``number`` reads, by the name of the
-        value: the field with that name, or else the input or the last earlier answer."""
+        value. A field of the record wins over an input and an answer with its name."""
         declarations = {entry.name: entry for entry in self.workflow.inputs}
         for check in self.step_checks[:number]:
             for answer in check.typed_answers:
@@ -116,7 +113,6 @@ class WorkflowCheck(Check, ABC):
         return {name: self.fields.get(name, entry) for name, entry in declarations.items()}
 
     def check_workflow(self) -> Iterator[Refusal]:
-        """What a workflow of an App file and a Workflow file share."""
         for check in InputCheck.list_checks(self, "inputs", self.workflow.inputs):
             yield from self.check_input(check)
         yield from StartsCheck(self).list_refusals()
@@ -133,8 +129,8 @@ class WorkflowCheck(Check, ABC):
         yield from self.check_step_names()
 
     def check_input(self, check: InputCheck) -> Iterator[Refusal]:
-        """Check one input by itself. An input named like a field is that field."""
         entry = check.entry
+        # An input named like a field is that field.
         field = self.fields.get(entry.name)
         yield from check.check_stored_field(self.record, entry.name, "")
         yield from check.check_value()
@@ -168,7 +164,6 @@ class WorkflowCheck(Check, ABC):
             yield from check.check_default(field or entry)
 
     def check_repositories(self) -> Iterator[Refusal]:
-        """A run works in one repository."""
         if len(self.repositories) > 1:
             yield self.refuse(
                 "inputs",
@@ -178,17 +173,19 @@ class WorkflowCheck(Check, ABC):
             )
 
     def check_agent(self) -> Iterator[Refusal]:
-        if read := self.workflow.agent_read:
-            root, name = read
-            holders = self.list_declarations(0) if root == "workflow" else self.fields
-            entry = holders.get(name)
-            if not entry or not entry.holds_one("agent"):
-                yield self.refuse(
-                    "agent",
-                    f"The {self.workflow.agent_source} does not give one agent. Read an input "
-                    "of the workflow or a field of its record that has the type 'agent' and "
-                    "no 'many'.",
-                )
+        read = self.workflow.agent_read
+        if not read:
+            return
+        root, name = read
+        declarations = self.list_declarations(0) if root == "workflow" else self.fields
+        declaration = declarations.get(name)
+        if not declaration or not declaration.holds_one("agent"):
+            yield self.refuse(
+                "agent",
+                f"The {self.workflow.agent_source} does not give one agent. Read an input "
+                "of the workflow or a field of its record that has the type 'agent' and "
+                "no 'many'.",
+            )
 
     def check_needs(self) -> Iterator[Refusal]:
         # No person wrote a note before the start, so a start reads none.
@@ -196,9 +193,8 @@ class WorkflowCheck(Check, ABC):
         for name in self.workflow.needs:
             yield from self.check_stored_field(self.record, name, "needs")
             # A start reads a name with a dot through the fields of the record.
-            if name not in values and not (
-                self.record and self.record.has_path(name.split("."), self.records)
-            ):
+            is_record_path = self.record and self.record.has_path(name.split("."), self.records)
+            if name not in values and not is_record_path:
                 yield self.refuse(
                     "needs",
                     f"'{name}' names a value that no input and no field gives. Name an "
@@ -206,35 +202,32 @@ class WorkflowCheck(Check, ABC):
                 )
 
     @abstractmethod
-    def check_announcement(self, step_check: WorkflowStepCheck) -> Iterator[Refusal]:
-        """Check ``announce`` of a step."""
+    def check_announcement(self, step_check: WorkflowStepCheck) -> Iterator[Refusal]: ...
 
     def check_note(self) -> Iterator[Refusal]:
-        """In a workflow with ``requestChanges``, no value hides ``workflow.note``."""
         if not self.workflow.can_request_changes:
             return
-        entry, field = "An input or an output", "A field of the record"
-        holders = [
-            (entry, "inputs", self.workflow.inputs),
-            (entry, "outputs", self.workflow.outputs),
+        entry_words, field_words = "An input or an output", "A field of the record"
+        places = [
+            (entry_words, "inputs", self.workflow.inputs),
+            (entry_words, "outputs", self.workflow.outputs),
             # A value of the workflow hides the field of the record with its name.
-            (field, "record", self.fields.values()),
+            (field_words, "record", self.fields.values()),
             *(
-                (entry, f"steps.{number}", check.answers)
+                (entry_words, f"steps.{number}", check.answers)
                 for number, check in enumerate(self.step_checks)
             ),
         ]
-        for holder, place, entries in holders:
-            if "note" in {each.name for each in entries}:
+        for words, place, entries in places:
+            if "note" in {entry.name for entry in entries}:
                 yield self.refuse(
                     place,
-                    f"{holder} cannot take the name 'note' in a workflow with "
+                    f"{words} cannot take the name 'note' in a workflow with "
                     "'requestChanges'. Druks gives each step the value workflow.note "
                     "there. Give it another name.",
                 )
 
     def check_output_types(self) -> Iterator[Refusal]:
-        """Something gives the type of each output of the workflow and of its steps."""
         step_outputs = [each for check in self.step_checks for each in check.output_checks]
         for check in [*self.output_checks, *step_outputs]:
             yield from check.check_value()
@@ -265,8 +258,8 @@ class WorkflowCheck(Check, ABC):
             )
 
     def check_output_name(self, check: OutputCheck) -> Iterator[Refusal]:
-        """No input has the name of the output."""
         name = check.entry.name
+        # A finished run gives its inputs and outputs to its listeners under one set of names.
         if name in {entry.name for entry in self.workflow.inputs}:
             yield check.refuse(
                 "name",
@@ -275,7 +268,6 @@ class WorkflowCheck(Check, ABC):
             )
 
     def check_step_names(self) -> Iterator[Refusal]:
-        """``needs`` names a value or a step, so no step has the name of a value."""
         values = self.readable_names[-1] | self.fields.keys()
         values |= {output.name for output in self.workflow.outputs}
         for check in self.step_checks:
@@ -289,9 +281,9 @@ class WorkflowCheck(Check, ABC):
     def check_empty_items(
         self, check: Check, place: str, name: str, steps: list[spec.WorkflowStep], reader: str
     ) -> Iterator[Refusal]:
-        """Refuse ``reader`` at ``place`` of ``check``, which takes a list with no empty item,
-        when one of ``steps`` can give it the list ``name`` with one. ``steps`` are the steps
-        that can end before the reader reads."""
+        """Refuse the list ``name`` when one of ``steps``, those that can end before it is
+        read, can give it with an empty item. ``reader`` is what the refusal calls the part
+        that takes no empty item."""
         for step in steps:
             if self.installation.manifests.can_give_empty_items(step, name):
                 yield check.refuse(
@@ -303,7 +295,7 @@ class WorkflowCheck(Check, ABC):
                 )
 
 
-class AppWorkflowCheck(WorkflowCheck):
+class AppWorkflowCheck(BaseWorkflowCheck):
     def __init__(self, parent: "AppCheck", number: int, workflow: spec.AppWorkflow) -> None:
         super().__init__(parent, f"workflows.{number}")
         self.workflow = workflow
@@ -324,7 +316,6 @@ class AppWorkflowCheck(WorkflowCheck):
         yield from self.runs_check.check_events_of_people()
 
     def check_announcement(self, step_check: WorkflowStepCheck) -> Iterator[Refusal]:
-        """The row of the run shows the sentence."""
         if not self.record:
             yield step_check.refuse(
                 "announce",
@@ -335,15 +326,14 @@ class AppWorkflowCheck(WorkflowCheck):
         uses = [(self.record, step_check.later_values)]
         check = ValueTemplateCheck(step_check, "announce", step_check.step.announce, uses)
         yield from check.list_refusals()
+        # Druks fills the sentence after the step, with no workspace.
         if "workspace" in check.undeclared:
             yield check.refuse(
                 "", "'announce' cannot read 'workspace'. Use record, workflow or now."
             )
 
 
-class WorkflowFileCheck(FileCheck, WorkflowCheck):
-    """The check of a Workflow file, which belongs to no app and has no record."""
-
+class WorkflowFileCheck(FileCheck, BaseWorkflowCheck, key="Workflow"):
     def __init__(self, installation: "Installation", path: Path, manifest: spec.Workflow) -> None:
         super().__init__(installation, path, manifest)
         self.workflow = manifest
@@ -385,9 +375,9 @@ class WorkflowFileCheck(FileCheck, WorkflowCheck):
         yield step_check.refuse("announce", "Only an App file takes 'announce'. Remove 'announce'.")
 
     def check_output_name(self, check: OutputCheck) -> Iterator[Refusal]:
-        """The caller gives the input of ``forEach`` in a template, and not by name, so the
-        list of the output takes the place of no value that the file read."""
         name = check.entry.name
+        # A caller fills the input of 'forEach' from its template, not from a value of that
+        # name, so the list that comes back replaces no value that the call read.
         if name not in self.installation.item_inputs[self.manifest.name]:
             yield from super().check_output_name(check)
         yield from self.check_empty_items(

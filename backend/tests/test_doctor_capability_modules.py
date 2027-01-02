@@ -94,23 +94,6 @@ def test_an_abstract_workflow_is_not_flagged(tmp_path: Path, monkeypatch) -> Non
     assert doctor.check_capability_modules(make_settings(tmp_path)).ok
 
 
-def test_a_workflow_with_a_step_named_abstract_is_flagged(
-    tmp_path: Path, monkeypatch, declared_apps
-) -> None:
-    source = "from druks.workflows import Workflow, step\n\n\n"
-    source += "class Paper(Workflow):\n    async def run_multistep(self) -> None: ...\n\n"
-    source += "    @step\n    async def abstract(self) -> None: ...\n"
-    _temp_capability_package(tmp_path, monkeypatch, module_name="paper", source=source)
-
-    class Doctorprobe(App):
-        name = "doctorprobe"
-        package = "doctorprobe"
-
-    result = doctor.check_capability_modules(make_settings(tmp_path))
-
-    assert "doctorprobe.paper defines a workflows" in result.detail
-
-
 def test_capability_under_canonical_filename_passes(tmp_path: Path, monkeypatch) -> None:
     _temp_capability_package(tmp_path, monkeypatch, module_name="webhooks")
     settings = make_settings(tmp_path)

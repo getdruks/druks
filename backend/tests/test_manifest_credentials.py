@@ -304,7 +304,9 @@ workflows:
 
 async def test_a_card_event_starts_only_the_shared_workflow_and_uses_the_key(entries, druks_db):
     await entries.connect({"api_key": "team"})
-    [start] = await EventDelivery.take(druks_db, "ledger.entry_added", {"entry_id": "one"})
+    [start] = await EventDelivery.list_event_starts(
+        druks_db, "ledger.entry_added", {"entry_id": "one"}
+    )
     assert start["workflow"] == "shared-entries"
     workflow = get_workflow(start["workflow"])()
     workflow.account = await Account.get_or_create(druks_db, "ana@example.com")
@@ -329,7 +331,9 @@ workflows:
 """)
     load_installed_apps()
     await (await druks_db.connection()).run_sync(change_file_tables)
-    [start] = await EventDelivery.take(druks_db, "ledger.entry_added", {"entry_id": "one"})
+    [start] = await EventDelivery.list_event_starts(
+        druks_db, "ledger.entry_added", {"entry_id": "one"}
+    )
 
     assert start["workflow"] == "bookkeeping.review"
     assert start["key"] == "one"
@@ -349,7 +353,7 @@ async def test_a_card_call_cannot_use_the_callers_sign_in(entries, sign_in, druk
 async def test_a_personal_event_skips_the_shared_workflow(entries, sign_in, druks_db, caplog):
     bind_ambient_session(druks_db)
     event = {"entry_id": "one", "sign_in": sign_in.id}
-    [start] = await EventDelivery.take(druks_db, "ledger.entry_added", event)
+    [start] = await EventDelivery.list_event_starts(druks_db, "ledger.entry_added", event)
 
     assert "ledger.entry_added" in caplog.text and "shared-entries" in caplog.text
     assert start["workflow"] == "personal-entries"
@@ -403,7 +407,7 @@ async def test_a_typed_login_needs_a_client_on_the_card(entries, druks_db):
     body = StartRoute(get_workflow("personal-entries")).body
 
     with pytest.raises(ServiceNotConnectedError, match=NO_SIGN_IN):
-        await body.check_sign_ins(druks_db, {"account": "ana"})
+        await body.check_given(druks_db, {"account": "ana"})
 
 
 @pytest.fixture
@@ -413,7 +417,7 @@ async def saved_entry(manifests, sign_in, druks_db, direct_steps):
     load_installed_apps()
     await (await druks_db.connection()).run_sync(change_file_tables)
     event = {"entry_id": "one", "sign_in": sign_in.id}
-    [start] = await EventDelivery.take(druks_db, "ledger.entry_added", event)
+    [start] = await EventDelivery.list_event_starts(druks_db, "ledger.entry_added", event)
     assert start["workflow"] == "bookkeeping.process"
     caller = await Account.get_or_create(druks_db, "bo@example.com")
     workflow = get_workflow(start["workflow"])
@@ -446,7 +450,7 @@ async def test_a_save_with_two_user_fields_leaves_both_empty(manifests, sign_in,
     load_installed_apps()
     await (await druks_db.connection()).run_sync(change_file_tables)
     event = {"entry_id": "one", "sign_in": sign_in.id}
-    [start] = await EventDelivery.take(druks_db, "ledger.entry_added", event)
+    [start] = await EventDelivery.list_event_starts(druks_db, "ledger.entry_added", event)
     table = get_workflow(start["workflow"]).subject.__table__
 
     assert (await druks_db.execute(select(table.c.owner, table.c.editor))).one() == (None, None)

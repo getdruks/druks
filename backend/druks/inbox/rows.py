@@ -28,9 +28,8 @@ from druks.accounts.models import Account
 from druks.catalog import Catalog
 from druks.catalog.records import AppRecord
 from druks.manifests import spec
-from druks.manifests.field_types import Number
 from druks.manifests.models import RecordRow
-from druks.models import Base, snake_name
+from druks.models import Base, Number, snake_name
 from druks.secrets.models import VaultSecret
 
 # A row names itself as Python reads its columns.
@@ -42,8 +41,15 @@ class NamedRow(RecordRow):
     names itself by the same rule as a row of the table class. ``login`` is the name of the
     sign-in that is its key."""
 
-    def __init__(self, record: spec.Record, values: RowMapping, login: str | None) -> None:
+    def __init__(
+        self,
+        record: spec.Record,
+        records: dict[str, spec.Record],
+        values: RowMapping,
+        login: str | None,
+    ) -> None:
         self.record = record
+        self.records = records
         self.values = values
         self.login = login
 
@@ -175,7 +181,7 @@ class AppFileRows:
             sign_in = await session.get(VaultSecret, row[key.name])
             login = self.services[key.type].auth.get_login(sign_in.identity) or "Account removed"
         zone = ZoneInfo(Account.get_local_timezone(self.account))
-        return NamedRow(record, row, login).get_title(zone)
+        return NamedRow(record, self.records, row, login).get_title(zone)
 
     async def list_parent_links(
         self, session: AsyncSession, record: spec.Record, row: RowMapping

@@ -299,7 +299,6 @@ NOT_IN_THE_CATALOG = {
         "cancel",
         "exec",
         "get_cost",
-        "get_declaration",
         "get_duration",
         "get_prompt_context",
         "is_of_file",
