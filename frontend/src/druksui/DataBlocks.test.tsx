@@ -547,7 +547,7 @@ describe('Table', () => {
       { ...row, cells: [{ ...TEXT, text: '' }, { ...NUMBER, number: -1.234 }] },
     ] }], [], true)
     expect(screen.getByText('1,234.00')).toBeTruthy()
-    expect(screen.getByText('−1.23')).toBeTruthy()
+    expect(screen.getByText('−1.234')).toBeTruthy()
     expect(screen.getByText('Not set')).toBeTruthy()
   })
 

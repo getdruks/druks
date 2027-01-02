@@ -1,13 +1,12 @@
 import { fileURLToPath } from 'node:url'
 
-import { expect, test as base, type APIRequestContext, type Route } from '@playwright/test'
+import { expect, test as base, type APIRequestContext, type Page, type Route } from '@playwright/test'
 
 import { compose } from './fixtures'
 
 const ACTIONS = '/api/e2e_records/actions/records'
 const KEY_FIELDS: Record<string, string> = { topic: 'name', post: 'title', parcel: 'code' }
-// The version of the shell decides which name the button of an approval has.
-const APPROVE = /^(Continue|Approve)$/
+const APPROVE = 'Approve'
 // Two pictures with one size and other pixels.
 const RED_PICTURE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAD0lEQVR4AQEEAPv/ANwoKAMQAS0xPbAvAAAAAElFTkSuQmCC', 'base64')
 const BLUE_PICTURE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAD0lEQVR4AQEEAPv/AChQ3AH4AVWo72dJAAAAAElFTkSuQmCC', 'base64')
@@ -87,6 +86,11 @@ async function upload(request: APIRequestContext, name: string, buffer: Buffer):
   return (await response.json()).id
 }
 
+/** The link that opens a file on the page of its row. */
+function getFileLink(page: Page, name: string) {
+  return page.getByRole('listitem').filter({ hasText: name }).getByRole('link', { name: 'Open', exact: true })
+}
+
 async function getUsername(request: APIRequestContext): Promise<string> {
   const response = await request.get('/api/auth/me')
   expect(response.status(), await response.text()).toBe(200)
@@ -96,10 +100,10 @@ async function getUsername(request: APIRequestContext): Promise<string> {
 test('a file stays, and a new one replaces it', async ({ page, request }) => {
   const post = await addRow(request, 'post')
   const cover = page.getByLabel('Cover', { exact: true })
-  const save = page.getByRole('button', { name: 'Save', exact: true })
-  const edit = page.getByRole('link', { name: 'Edit', exact: true })
-  const firstLink = page.getByRole('link', { name: 'first.txt' })
-  const secondLink = page.getByRole('link', { name: 'second.txt' })
+  const save = page.getByRole('button', { name: 'Save changes', exact: true })
+  const edit = page.getByRole('link', { name: 'Edit post', exact: true })
+  const firstLink = getFileLink(page, 'first.txt')
+  const secondLink = getFileLink(page, 'second.txt')
 
   await page.goto(`/e2e_records/post/${post.id}`)
   await edit.click()
@@ -132,7 +136,7 @@ test('the Inbox opens the row at the selected question', async ({ page, request,
   await page.getByRole('tabpanel').getByText(topic.key, { exact: true }).click()
   await page.getByRole('link', { name: 'Open the topic' }).click()
   await expect(page).toHaveURL((url) => url.pathname === `/e2e_records/topic/${topic.id}` && url.searchParams.get('run') === run)
-  await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeVisible()
 })
 
 test('a late answer gets an alert and the next question', async ({ page, context, request, startRun }) => {
@@ -144,11 +148,13 @@ test('a late answer gets an alert and the next question', async ({ page, context
   const secondTab = await context.newPage()
   await secondTab.goto(`/e2e_records/topic/${topic.id}`)
 
-  await page.getByLabel('Which color?').fill('red')
-  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  // The heading of the card is the question, so its input has a name of its own.
+  await expect(page.getByRole('heading', { name: 'Which color?' })).toBeVisible()
+  await page.getByLabel('Your answer').fill('red')
+  await page.getByRole('button', { name: 'Send answer', exact: true }).click()
   await expect.poll(() => heldAnswers.length).toBe(1)
-  await secondTab.getByLabel('Which color?').fill('blue')
-  await secondTab.getByRole('button', { name: 'Continue', exact: true }).click()
+  await secondTab.getByLabel('Your answer').fill('blue')
+  await secondTab.getByRole('button', { name: 'Send answer', exact: true }).click()
   await expect.poll(async () => {
     const response = await request.get(`/api/gates/${run}`)
     return response.ok() ? (await response.json()).ask.questions.map((question: { prompt: string }) => question.prompt) : []
@@ -157,11 +163,12 @@ test('a late answer gets an alert and the next question', async ({ page, context
 
   await heldAnswers[0].continue()
   await expect(page.getByRole('alert').filter({ hasText: 'This question has an answer already.' })).toBeVisible()
-  await expect(page.getByLabel('Which size?')).toHaveValue('')
+  await expect(page.getByRole('heading', { name: 'Which size?' })).toBeVisible()
+  await expect(page.getByLabel('Your answer')).toHaveValue('')
   expect((await (await request.get(`/api/gates/${run}`)).json()).parkedAt).toBe(parkedAt)
 
-  await page.getByLabel('Which size?').fill('large')
-  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.getByLabel('Your answer').fill('large')
+  await page.getByRole('button', { name: 'Send answer', exact: true }).click()
   await expect.poll(async () => (await getFields(request, topic)).result).toBe('first blue; second large')
 })
 
@@ -173,15 +180,15 @@ test('an answered question leaves its page', async ({ page, request, startRun })
   const firstPath = `/e2e_records/topic/${first.id}`
 
   await page.goto(firstPath)
-  await page.getByRole('button', { name: 'Continue', exact: true }).click()
-  await expect(page.getByRole('status').filter({ hasText: `Answer sent for ${first.key}.` })).toBeVisible()
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await expect(page.getByRole('status').filter({ hasText: 'Answer sent.' })).toBeVisible()
   await expect(page).not.toHaveURL((url) => url.pathname === firstPath)
 
   await page.goto(firstPath)
   await expect(page.getByRole('heading', { level: 1, name: first.key })).toBeVisible()
   // The page shows the row first and then reads its question.
-  await expect(page.getByText('Reading the input request…')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Continue', exact: true })).toHaveCount(0)
+  await expect(page.getByText('Loading the question…')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toHaveCount(0)
   await expect(page.getByRole('alert')).toHaveCount(0)
   expect((await request.get(`/api/gates/${secondRun}`)).status()).toBe(200)
 })
@@ -194,7 +201,8 @@ test('Stop ends the run of one row', async ({ page, request, startRun }) => {
   const secondRun = await startRun(second, 'ask_twice')
 
   await page.goto(`/e2e_records/topic/${first.id}`)
-  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  await page.getByRole('button', { name: 'Stop without answering', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Stop the work', exact: true }).click()
   await expect.poll(() => getRunState(request, firstRun)).toBe('finished')
   expect((await getFields(request, first)).result).toBeNull()
   expect((await request.get(`/api/gates/${firstRun}`)).status()).toBe(409)
@@ -210,24 +218,29 @@ test('a row inside a row joins the list of its parcel', async ({ page, request }
   const item = makeKey('item')
 
   await page.goto(`/e2e_records/parcel/${parcel.id}/items`)
-  await expect(page.getByRole('heading', { name: 'Add item' })).toBeVisible()
-  await expect(page.getByLabel('Parcel')).toHaveCount(0)
-  await page.getByLabel('Name').fill(item)
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
-  await expect(page.getByRole('table', { name: 'Items' }).getByRole('row', { name: item })).toBeVisible()
+  await page.getByRole('button', { name: 'Add item', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add item' })
+  await expect(dialog.getByLabel('Parcel')).toHaveCount(0)
+  await dialog.getByLabel('Name').fill(item)
+  await dialog.getByRole('button', { name: 'Add item', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('row', { name: item })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Items 1', exact: true })).toBeVisible()
 
-  await page.goto(`/e2e_records/parcel/${otherParcel.id}`)
-  await expect(page.getByRole('link', { name: 'Items 0', exact: true })).toBeVisible()
+  await page.goto(`/e2e_records/parcel/${otherParcel.id}/items`)
+  await expect(page.getByText('No items yet')).toBeVisible()
 })
 
 test('a workflow with a form starts with its defaults', async ({ page, request }) => {
   const parcel = await addRow(request, 'parcel', { title: 'Books' })
 
   await page.goto(`/e2e_records/parcel/${parcel.id}`)
-  await page.getByRole('button', { name: 'Weigh', exact: true }).click()
+  // The header has one main button, Add item. The other actions are in its menu.
+  await page.getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Weigh', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Weigh' })
-  await expect(dialog.getByLabel('Title')).toHaveValue('')
+  // The form shows the value of the row that the workflow takes when nobody changes it.
+  await expect(dialog.getByLabel('Title')).toHaveValue('Books')
   await expect(dialog.getByLabel('Factor')).toHaveValue('3')
   await dialog.getByRole('button', { name: 'Weigh', exact: true }).click()
   await expect.poll(() => getFields(request, parcel)).toMatchObject({ summary: 'weighed Books by 3', title: 'Books' })
@@ -237,20 +250,18 @@ test('a removed row cancels its run', async ({ page, request, startRun }) => {
   const topic = await addRow(request, 'topic', { brief: 'Is the topic ready?' })
   const run = await startRun(topic, 'ask_once')
   const remove = page.getByRole('button', { name: 'Remove topic', exact: true })
-  const back = page.getByRole('button', { name: 'Back', exact: true })
+  const dialog = page.getByRole('dialog', { name: `Remove ${topic.key}?` })
 
   await page.goto(`/e2e_records/topic/${topic.id}?edit=1`)
   await remove.click()
-  await expect(back).toBeVisible()
-  await back.click()
-  await expect(back).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeVisible()
   expect(await getFields(request, topic)).toBeDefined()
   expect((await request.get(`/api/gates/${run}`)).status()).toBe(200)
 
   await remove.click()
-  // The question in the page has a button of the same name.
-  await remove.click()
+  await dialog.getByRole('button', { name: 'Remove topic', exact: true }).click()
   await expect(page).toHaveURL((url) => url.pathname === '/e2e_records/topic')
   expect(await getFields(request, topic)).toBeUndefined()
   await expect.poll(() => getRunState(request, run)).toBe('cancelled')
@@ -260,10 +271,10 @@ test('an edit after an approval clears it only for an approved value', async ({ 
   const username = await getUsername(request)
   const post = await addRow(request, 'post', { body: 'The first body.', cover: await upload(request, 'cover.png', RED_PICTURE) })
   await startRun(post, 'review_post')
-  const save = page.getByRole('button', { name: 'Save', exact: true })
+  const save = page.getByRole('button', { name: 'Save changes', exact: true })
 
   await page.goto(`/e2e_records/post/${post.id}`)
-  await page.getByRole('button', { name: APPROVE }).click()
+  await page.getByRole('button', { name: APPROVE, exact: true }).click()
   await expect.poll(() => getFields(request, post)).toMatchObject({ approval: { by: username }, credit: `Approved by ${username}` })
 
   await page.goto(`/e2e_records/post/${post.id}?edit=1`)
@@ -280,7 +291,7 @@ test('an edit after an approval clears it only for an approved value', async ({ 
 test('an edit during a review leaves the post unapproved', async ({ page, request, startRun }) => {
   const post = await addRow(request, 'post', { body: 'The first body.', cover: await upload(request, 'cover.png', RED_PICTURE) })
   const run = await startRun(post, 'review_post')
-  const approve = page.getByRole('button', { name: APPROVE })
+  const approve = page.getByRole('button', { name: APPROVE, exact: true })
 
   await page.goto(`/e2e_records/post/${post.id}`)
   await expect(approve).toBeVisible()
@@ -296,12 +307,12 @@ test('another file with the same name clears the approval', async ({ page, reque
   await startRun(post, 'review_post')
 
   await page.goto(`/e2e_records/post/${post.id}`)
-  await page.getByRole('button', { name: APPROVE }).click()
+  await page.getByRole('button', { name: APPROVE, exact: true }).click()
   await expect.poll(async () => (await getFields(request, post)).approval).not.toBeNull()
 
   await page.goto(`/e2e_records/post/${post.id}?edit=1`)
   await page.getByLabel('Cover', { exact: true }).setInputFiles({ name: 'cover.png', mimeType: 'image/png', buffer: BLUE_PICTURE })
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click()
   await expect.poll(async () => (await getFields(request, post)).cover.id).not.toBe(cover)
   expect(await getFields(request, post)).toMatchObject({ cover: { name: 'cover.png', size: RED_PICTURE.length }, approval: null })
 })
@@ -318,8 +329,8 @@ test('one of two files goes on Save and not before, and the other stays', async 
   await expect(remove).toHaveCount(0)
   expect(await getFields(request, post)).toMatchObject({ cover: { name: 'cover.png' } })
 
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click()
   await expect(page.getByRole('status').filter({ hasText: `${post.key} saved.` })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'extra.txt' })).toBeVisible()
+  await expect(getFileLink(page, 'extra.txt')).toBeVisible()
   expect(await getFields(request, post)).toMatchObject({ cover: null, extra: { name: 'extra.txt' } })
 })

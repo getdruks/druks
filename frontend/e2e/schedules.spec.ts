@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 
 import type { AgentSchedule } from '../src/api/types'
 
@@ -67,6 +67,11 @@ async function setTimezone(request: APIRequestContext, timezone: string) {
   expect(response.status(), await response.text()).toBe(200)
 }
 
+/** The window that changes the schedule or the reminder with the name. */
+function getDialog(page: Page, name: string) {
+  return page.getByRole('dialog', { name: 'Change the time' }).filter({ hasText: name })
+}
+
 test('a new time keeps the pause', async ({ page, request }) => {
   const task = `Check the pump ${suffix}`
   const agentId = await createAgent(request)
@@ -76,10 +81,10 @@ test('a new time keeps the pause', async ({ page, request }) => {
 
   await page.goto('/schedules')
   const entry = page.getByRole('button', { name: task })
-  const dialog = page.getByRole('dialog', { name: task })
+  const dialog = getDialog(page, task)
   await entry.click()
   await dialog.getByLabel('Time', { exact: true }).fill('10:00')
-  await dialog.getByRole('button', { name: 'Save' }).click()
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
   await expect(dialog).toBeHidden()
 
   await page.reload()
@@ -104,11 +109,11 @@ test('a day less', async ({ page, request }) => {
 
   await page.goto('/schedules')
   const entry = page.getByRole('button', { name: task })
-  const dialog = page.getByRole('dialog', { name: task })
+  const dialog = getDialog(page, task)
   await entry.click()
   await dialog.getByRole('checkbox', { name: 'Friday' }).uncheck()
   await expect(dialog).toContainText('Changes when you save')
-  await dialog.getByRole('button', { name: 'Save' }).click()
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
   await expect(dialog).toBeHidden()
 
   await page.reload()
@@ -131,12 +136,12 @@ test('an item more', async ({ page, request }) => {
 
   await page.goto(`/agents/${agentId}`)
   await page.getByRole('region', { name: 'Schedules' }).getByRole('button', { name: task, exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: task })
+  const dialog = getDialog(page, task)
   const items = dialog.getByLabel('Run it once for each (optional)')
   await items.fill('West')
   await items.press('Enter')
   await expect(dialog.getByRole('button', { name: 'Remove West' })).toBeVisible()
-  await dialog.getByRole('button', { name: 'Save' }).click()
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
   await expect(dialog).toBeHidden()
 
   expect(await getSchedule(request, agentId, id)).toMatchObject({ forEach: [{ item: 'North' }, { item: 'South' }, { item: 'West' }] })
@@ -160,7 +165,7 @@ test('pause, resume, delete', async ({ page, request }) => {
   await expect(toggle).not.toBeChecked()
 
   const entry = schedules.getByRole('button', { name: firstTask, exact: true })
-  const dialog = page.getByRole('dialog', { name: firstTask })
+  const dialog = getDialog(page, firstTask)
   await entry.click()
   await dialog.getByRole('button', { name: 'Resume' }).click()
   await expect(dialog).toBeHidden()
@@ -192,18 +197,18 @@ test('the limit of the list', async ({ page, context, request }) => {
 
   await page.goto('/schedules')
   const entry = page.getByRole('button', { name: task })
-  const dialog = page.getByRole('dialog', { name: task })
+  const dialog = getDialog(page, task)
   const removeLast = dialog.getByRole('button', { name: 'Remove Meter 99', exact: true })
   await entry.click()
   await page.evaluate((text) => navigator.clipboard.writeText(text), added.join('\n'))
   await dialog.getByLabel('Run it once for each (optional)').press('ControlOrMeta+V')
   await expect(removeLast).toBeVisible()
-  await dialog.getByRole('button', { name: 'Save' }).click()
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
   await expect(dialog.getByRole('alert')).toContainText('at most 100 items')
   expect(await getSchedule(request, agentId, id)).toMatchObject({ forEach: [{ item: 'North' }, { item: 'South' }] })
 
   await removeLast.click()
-  await dialog.getByRole('button', { name: 'Save' }).click()
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
   await expect(dialog).toBeHidden()
   const items = ['North', 'South', ...added.slice(0, -1)]
   expect(await getSchedule(request, agentId, id)).toMatchObject({ forEach: items.map((item) => ({ item })) })
@@ -222,11 +227,11 @@ test('a reminder that moves over midnight', async ({ page, request }) => {
 
   await page.goto('/schedules')
   const entry = page.getByRole('button', { name: body })
-  const dialog = page.getByRole('dialog', { name: body })
+  const dialog = getDialog(page, body)
   await entry.click()
   await dialog.getByLabel('Time', { exact: true }).fill('00:01')
   await dialog.getByLabel('Date', { exact: true }).fill(nextDate)
-  await dialog.getByRole('button', { name: 'Save' }).click()
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
   await expect(dialog).toBeHidden()
 
   await page.reload()
@@ -245,7 +250,7 @@ test('one of two reminders', async ({ page, request }) => {
 
   await page.goto('/schedules')
   await page.getByRole('button', { name: first.body }).click()
-  const dialog = page.getByRole('dialog', { name: first.body })
+  const dialog = getDialog(page, first.body)
   await dialog.getByRole('button', { name: 'Delete' }).click()
   await expect(dialog).toBeHidden()
 
@@ -297,7 +302,7 @@ test('the messages of a deleted reminder', async ({ page, request }) => {
   const messages = await listMessages()
   await page.goto('/schedules')
   await page.getByRole('button', { name: body }).click()
-  const dialog = page.getByRole('dialog', { name: body })
+  const dialog = getDialog(page, body)
   await dialog.getByRole('button', { name: 'Delete' }).click()
   await expect(dialog).toBeHidden()
 

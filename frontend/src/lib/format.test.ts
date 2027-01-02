@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 
-import { pageDuration, pageTime, relativeTimeInWords } from './format'
+import { pageDuration, pageNumber, pageTime, relativeTimeInWords } from './format'
 
 it.each([
   [59, 'just now'],
@@ -32,4 +32,10 @@ it('writes calendar days in the reader’s zone across the spring clock change',
 it('writes durations in whole units and omits times below one second', () => {
   expect([0.9, 1, 25, 60, 3720, 86400, 172800].map(pageDuration))
     .toEqual(['', '1 second', '25 seconds', '1 min', '1 h 2 min', '1 day', '2 days'])
+})
+
+it('writes a fraction with two places and keeps the places beyond them', () => {
+  expect([12, 1.5, 1234567.891, -18, 0.1 + 0.2].map((value) => pageNumber(value)))
+    .toEqual(['12', '1.50', '1,234,567.891', '−18', '0.30'])
+  expect(pageNumber(12, true)).toBe('12.00')
 })
