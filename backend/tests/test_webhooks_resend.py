@@ -112,7 +112,7 @@ async def test_a_delivery_publishes_the_event_of_its_email(
 ):
     published = []
 
-    async def _emit(event_type, **kwargs):
+    async def _emit(_session, event_type, **kwargs):
         published.append((event_type, kwargs))
 
     monkeypatch.setattr("druks.signals.publish", _emit)

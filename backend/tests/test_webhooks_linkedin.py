@@ -106,7 +106,7 @@ def comments(monkeypatch):
 def published(monkeypatch):
     events = []
 
-    async def publish(name, **facts):
+    async def publish(_session, name, **facts):
         events.append((name, facts))
 
     monkeypatch.setattr("druks.signals.publish", publish)

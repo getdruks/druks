@@ -32,10 +32,10 @@ class Report(StoredSubject):
 
 `Subject` and `StoredSubject` both supply `announce()`. Druks gets the owner from
 the registered app package. The call records the subject identity, its current
-key, its optional summary title, and the supplied facts. It then notifies
-subscribers.
+key, its optional summary title, and the supplied facts. It then [publishes the
+signal](#when-subscribers-run).
 
-The event and subscriber writes commit together in that transaction. A subscriber failure rolls them back with the change.
+The change and its event commit together. In a run, a subscriber failure rolls both back. In a request, the subscribers run after the commit.
 
 The app must prevent duplicate domain changes on webhook redelivery.
 
@@ -108,4 +108,17 @@ async def on_sweep_finished(*, subject: Repository, **_: object) -> None:
 selects one workflow and its declared subject. Do not use both filters together.
 The subscriber body receives its subject with either filter.
 
-A subscriber error propagates to the caller. A provider redelivery or DBOS retry can repeat an interrupted operation. Make each reaction safe to repeat.
+## When subscribers run
+
+The code that publishes decides.
+
+| Published by | Subscribers run | A subscriber raises |
+| --- | --- | --- |
+| A route, a webhook or a command | In the `worker`, after the transaction commits | Druks rolls back what the subscribers wrote and started, and tries again after 2, 4, 8 and 16 seconds. Then it [drops the signal](/fix/webhooks#a-subscriber-fails) |
+| A run, a task or another subscriber | At once, before `publish()` returns | The error reaches the publisher |
+
+Signals of one request run one at a time, in order. Signals of different requests run side by side, up to [half of the connection pool](/operate/environment). A signal that waits for its next try keeps its place. A rollback of the request sends nothing.
+
+Publish JSON values: text, numbers, booleans, `None`, lists and dicts. Any other value raises `SignalNotJson`. A [webhook event](/build/python/webhooks#register-events) checks each field against its declared type when you publish it, and a subscriber gets the field in that type, such as `datetime`.
+
+Druks can run a subscriber again after an interruption. Make each reaction safe to repeat.

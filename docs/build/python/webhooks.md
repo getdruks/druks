@@ -43,7 +43,7 @@ class NightWatchWebhook(Webhook):
 
 ## Register events
 
-Each event name must have one `WebhookEvent` class per installation. Reuse that class across webhooks. Druks rejects duplicates at import. The class validates the fields before `publish()` sends them to subscribers.
+Each event name must have one `WebhookEvent` class per installation. Reuse that class across webhooks. Druks rejects duplicates at import. The class validates the fields before `publish()` puts the event in the queue. The provider gets its answer, and then [the subscribers run](/build/python/events#when-subscribers-run) in the `worker`.
 
 Write `event_label` as a short phrase that follows **When** in the editor. Without a label, Druks displays the event name. The [manifest checker](/build/check) validates [event templates](/build/yaml/events) against the declared fields.
 
@@ -60,6 +60,8 @@ When a subscriber starts a workflow, Druks uses the actor’s account. A named a
 
 Druks deduplicates a
 delivery when the class supplies a delivery key. A handler that fails releases
-the claim, so that the provider can retry.
+the claim, so that the provider can retry. A subscriber that fails does not
+change the answer. When it [failed for good](/fix/webhooks#a-subscriber-fails), a
+second delivery of the key runs its signal again, and not the handler.
 
 [Find a service and its events](/services).

@@ -71,6 +71,8 @@ from druks.accounts.models import Account
 from druks.agents.constants import AGENT_EVENT
 from druks.agents.models import Agent
 from druks.apps import App
+from druks.catalog import Catalog
+from druks.chat.service import get_start_question, require_start_confirmation
 from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, engine
 from druks.durable.engine import autocommit_session, bound_session, step_session
@@ -2673,16 +2675,63 @@ async def start_on_event(name: str, /, **published) -> None:
     Druks drops an event of a kind in ``DROPPED_EVENTS``: it saves no row and starts no
     workflow.
 
-    A webhook publishes in the session of its delivery, so the rows stay and the runs
+    The signal of a webhook is delivered in one session, so the rows stay and the runs
     start only when it commits. A watcher publishes in the body of its run. There the
     rows are one checkpoint, as ``run_recorded`` says, and DBOS records each start as a
     child of the run, so a replay saves no row and starts no run again."""
-    if any(published.get(field) is value for field, value in constants.DROPPED_EVENTS.items()):
+    if is_dropped(published):
         return
     listed = await run_recorded(
         f"{name}.rows", lambda session: take_event(session, name, published)
     )
     await start_from_trigger(listed, f"The event {name}")
+
+
+async def require_event_confirmation(session: AsyncSession, name: str, published: dict) -> None:
+    """Refuse the event ``name`` of a chat's agent until its person confirms what the files
+    start for it, as ``Workflow.start`` does. The worker takes the event after the request
+    ended, where no person can confirm. Druks asks for each workflow whose ``onEvent`` takes
+    the event, and for each one that follows a row which the event saves. It reads no row, so
+    it also asks when the event then finds or changes none."""
+    if is_dropped(published):
+        return
+    given = {"event": published, "now": TemplateTime.now(UTC)}
+    catalog = await Catalog.current(session)
+    changed = set()
+    for app in catalog.apps.values():
+        for record in app.manifest.records if app.manifest else []:
+            save = record.saves and record.saves.on_event.get(name)
+            if save and await can_take_event(save, given):
+                # A row in the list of an owner row changes that one too.
+                owner = record.saves.list_name.partition(".")[0]
+                changed |= {(app.name, record.name), (app.name, owner)}
+    account = await Account.get_current(session)
+    for workflow in catalog.workflows.values():
+        if not workflow.manifest:
+            continue
+        runs = workflow.manifest.runs
+        follows_row = (workflow.app, workflow.manifest.record) in changed and (
+            runs.on_record_add or runs.on_record_change
+        )
+        entry = runs.on_event.get(name)
+        if not follows_row and not (entry and await can_take_event(entry, given)):
+            continue
+        # Druks starts nothing for an account that cannot use the workflow.
+        if not account or await account.can_use_workflow(workflow):
+            question = get_start_question(workflow.label, workflow.description)
+            await require_start_confirmation(session, question)
+
+
+def is_dropped(published: dict) -> bool:
+    return any(published.get(field) is value for field, value in constants.DROPPED_EVENTS.items())
+
+
+async def can_take_event(entry: spec.OnEvent, given: dict) -> bool:
+    """``event_matches``, where a ``when`` that fails takes no event."""
+    try:
+        return await event_matches(entry, given)
+    except constants.TEMPLATE_ERRORS:
+        return False
 
 
 async def event_matches(entry: spec.OnEvent, given: dict) -> bool:

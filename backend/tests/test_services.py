@@ -955,7 +955,7 @@ def keyed_acme(acme, monkeypatch):
 def oauth_events(monkeypatch):
     events = []
 
-    async def record(name, **kwargs):
+    async def record(_session, name, **kwargs):
         events.append((name, kwargs))
 
     monkeypatch.setattr("druks.services.routes.publish", record)

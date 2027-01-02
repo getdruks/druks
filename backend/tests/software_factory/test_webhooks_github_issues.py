@@ -38,7 +38,7 @@ def _labeled(*, assignee=None, sender_type="User", sender_login="octocat"):
 def _capture(monkeypatch):
     published = []
 
-    async def _emit(event_type, **kwargs):
+    async def _emit(_session, event_type, **kwargs):
         published.append((event_type, kwargs))
 
     monkeypatch.setattr("druks.signals.publish", _emit)

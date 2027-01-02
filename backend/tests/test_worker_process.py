@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ import httpx
 import psycopg
 import pytest
 from druks.testing import TEST_REDIS_URL, worker_name
+from redis import Redis
 
 # web and the worker as an installation runs them: two processes of one Druks, with one
 # Postgres and one Redis, and an app that Python finds as an installed package. The app
@@ -84,6 +86,13 @@ class Prepare(Workflow):
         await self.publish(await self.fetch())
 
 
+class Listen(Workflow):
+    """Starts from a signal."""
+
+    async def run_multistep(self, note: str) -> None:
+        record("listened", run=self.workflow_id, note=note)
+
+
 class Tick(Workflow):
     every = "0 0 1 1 *"
 
@@ -126,6 +135,63 @@ async def decide(topic: str) -> str:
 @router.post("/prepare/{topic}")
 async def prepare(topic: str) -> str:
     return await Prepare.start(subject=Topic(id=topic))
+"""
+WEBHOOKS = """
+from druks.webhooks import Webhook, WebhookEvent
+
+
+class NoteKept(WebhookEvent):
+    name = "two_process.note_kept"
+
+    note: str
+
+
+class Notes(Webhook):
+    provider = "two_process"
+    category = "notes"
+
+    async def request_is_authentic(self) -> bool:
+        return True
+
+    def get_action(self) -> str:
+        return "note"
+
+    def get_delivery_key(self) -> str | None:
+        return self.request.headers["x-delivery"]
+
+    async def on_note(self) -> dict:
+        await NoteKept(note=(await self.request.json())["note"]).publish()
+        return {"accepted": True}
+"""
+SUBSCRIBERS = """
+import asyncio
+import os
+from pathlib import Path
+
+from druks.db import db_session
+from druks.durable import constants
+from druks.signals import subscribe
+from sqlalchemy import text
+
+from two_process.app import record
+from two_process.workflows import Listen
+
+constants.SIGNAL_RETRY_SECONDS = 0.05
+
+
+@subscribe("two_process.note_kept")
+async def note_was_kept(*, note: str) -> None:
+    marker = Path(os.environ["TWO_PROCESS_LOG"]).with_name(note)
+    if note.startswith("fails") and not marker.exists():
+        raise RuntimeError("The cause is not fixed.")
+    if note.startswith("holds"):
+        # A subscriber that calls a provider while its transaction is open.
+        await db_session().execute(text("SELECT 1"))
+        record("held", note=note)
+        while not marker.exists():
+            await asyncio.sleep(0.1)
+    record("heard", note=note)
+    await Listen.start(subject=None, note=note)
 """
 # web and the worker load a Workflow file when they start.
 FILES = {
@@ -191,6 +257,8 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
     (package / "app.py").write_text(APP)
     (package / "workflows.py").write_text(WORKFLOWS)
     (package / "routes.py").write_text(ROUTES)
+    (package / "webhooks.py").write_text(WEBHOOKS)
+    (package / "subscribers.py").write_text(SUBSCRIBERS)
     metadata = folder / "packages" / "two_process-1.0.dist-info"
     metadata.mkdir()
     (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: two_process\nVersion: 1.0\n")
@@ -215,6 +283,9 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
         "DRUKS_LOG_LEVEL": "INFO",
         "PYTHONPATH": str(folder / "packages"),
         "TWO_PROCESS_LOG": str(folder / "done.jsonl"),
+        # A burst of a few deliveries can then need more connections than the worker has.
+        "DRUKS_DATABASE_POOL_SIZE": "6",
+        "DRUKS_DATABASE_MAX_OVERFLOW": "4",
     }
     migrated = subprocess.run([DRUKS, "init-db"], env=env, cwd=folder, capture_output=True)
     assert migrated.returncode == 0, migrated.stderr.decode()
@@ -289,6 +360,7 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
         state_without_worker = read(queued)["state"]
         worker = start(stack, folder, env, DRUKS, "worker")
         running = SimpleNamespace(
+            folder=folder,
             client=client,
             queued=queued,
             state_without_worker=state_without_worker,
@@ -392,6 +464,103 @@ def test_the_worker_runs_what_web_starts_at_once(installation):
     assert wait_for(lambda: installation.list_done("noted")) == [
         {"what": "noted", "pid": installation.worker, "body": "hello"}
     ]
+
+
+def test_web_answers_a_webhook_and_the_worker_runs_its_subscribers_once(installation):
+    client, redis = installation.client, Redis.from_url(TEST_REDIS_URL)
+    hook = {"url": "/_external/two_process/notes/", "headers": {"X-Delivery": "first"}}
+
+    first = client.post(**hook, json={"note": "kept"})
+    duplicate = client.post(**hook, json={"note": "kept"})
+    # Redis lost the claim, so the handler runs again and publishes again.
+    assert redis.delete(*redis.keys("*two_process:first*"))
+    repeated = client.post(**hook, json={"note": "kept"})
+
+    assert first.json() == repeated.json() == {"accepted": True}
+    assert duplicate.json() == {"accepted": False, "duplicate": True}
+    [listened] = wait_for(lambda: installation.list_done("listened"))
+    assert (listened["pid"], listened["note"]) == (installation.worker, "kept")
+    installation.wait_for_state(listened["run"], "finished")
+    assert installation.list_done("heard") == [
+        {"what": "heard", "pid": installation.worker, "note": "kept"}
+    ]
+    assert installation.select(
+        "SELECT workflow_uuid, status FROM dbos.workflow_status "
+        "WHERE name = 'signals.deliver' AND workflow_uuid LIKE '%%two_process:first%%'",
+    ) == [("signals.deliver:two_process:first:0001", "SUCCESS")]
+
+
+def test_a_second_delivery_runs_a_signal_again_that_failed_and_no_other(installation):
+    client, redis = installation.client, Redis.from_url(TEST_REDIS_URL)
+    hook = {
+        "url": "/_external/two_process/notes/",
+        "headers": {"X-Delivery": "again"},
+        "json": {"note": "fails"},
+    }
+
+    def list_statuses() -> list[str]:
+        rows = installation.select(
+            "SELECT status FROM dbos.workflow_status "
+            "WHERE queue_partition_key = 'two_process:again' ORDER BY created_at"
+        )
+        return [status for (status,) in rows]
+
+    assert client.post(**hook).json() == {"accepted": True}
+    wait_for(lambda: list_statuses() == ["ERROR"])
+    # The cause is still there, so the signal fails for good again.
+    assert client.post(**hook).json() == {"accepted": True, "sent_again": True}
+    wait_for(lambda: list_statuses() == ["ERROR", "ERROR"])
+    assert "fails" not in [line["note"] for line in installation.list_done("heard")]
+
+    installation.folder.joinpath("fails").touch()
+    # The claim of the key ended, as it does after 24 hours.
+    assert redis.delete(*redis.keys("*two_process:again*"))
+    assert client.post(**hook).json() == {"accepted": True, "sent_again": True}
+    wait_for(lambda: list_statuses() == ["ERROR", "ERROR", "SUCCESS"])
+    assert client.post(**hook).json() == {"accepted": False, "duplicate": True}
+
+    assert list_statuses() == ["ERROR", "ERROR", "SUCCESS"]
+    heard = [line for line in installation.list_done("heard") if line["note"] == "fails"]
+    assert heard == [{"what": "heard", "pid": installation.worker, "note": "fails"}]
+
+
+def test_a_burst_of_slow_deliveries_leaves_connections_to_the_runs(installation):
+    """More deliveries than the pool of the worker has connections, each of which holds one."""
+    client = installation.client
+
+    def post(number: int) -> int:
+        return client.post(
+            "/_external/two_process/notes/",
+            headers={"X-Delivery": f"burst-{number}"},
+            json={"note": "holds"},
+        ).status_code
+
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            assert set(pool.map(post, range(20))) == {200}
+        wait_for(lambda: len(installation.list_done("held")) >= 3)
+        # A step waits 5 seconds for a connection, and then its run fails.
+        started = [
+            client.post("/api/workflows/keep-a-note/start", json={"body": f"{number}"})
+            for number in range(4)
+        ]
+        for run in started:
+            assert run.status_code == 202, run.text
+            installation.wait_for_state(run.json()["id"], "finished")
+        # Half of the 6 connections that the pool keeps.
+        assert len(installation.list_done("held")) == 3
+    finally:
+        installation.folder.joinpath("holds").touch()
+    wait_for(
+        lambda: (
+            installation.select(
+                "SELECT count(*) FROM dbos.workflow_status "
+                "WHERE queue_partition_key LIKE 'two_process:burst-%%' AND status = 'SUCCESS'"
+            )
+            == [(20,)]
+        ),
+        seconds=60,
+    )
 
 
 def test_web_retries_a_run_from_the_step_that_failed(installation):

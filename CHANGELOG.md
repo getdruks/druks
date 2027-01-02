@@ -29,6 +29,15 @@ while Druks is pre-1.0, a minor bump may break compatibility.
   both. An installation with its own process manager starts `druks worker` beside
   the server, once. Give `worker` the image, the secrets and the mounts that
   your `compose.override.yaml` gives `web`.
+- **The subscribers of a request's signal run in the `worker`, after the request
+  commits.** This is so for a webhook, a route and a command. A subscriber that
+  raises no longer fails the request or makes the provider send the delivery again:
+  Druks runs it five times at most, and five times again when the provider sends
+  the same delivery again. What a subscriber writes no longer commits
+  with the request. A run still notifies its own subscribers in place.
+- **A signal carries only JSON values.** `publish()` and `announce()` raise
+  `SignalNotJson` for any other value, such as a `datetime`. An event class with
+  a `datetime` field needs no change.
 - **The Compose Postgres allows 300 connections.** An external database needs
   room for the pools of both processes.
 - **A test that patches DBOS patches `druks.durable.engine`.** Druks calls

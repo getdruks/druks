@@ -82,6 +82,6 @@ Without a record, each start runs immediately. On a row, starts run in order. An
 
 A false filter or absent row leaves no entry. If the inputs, account or requirements prevent a start, see `workflow.not_started` on the row or the server log for a standalone workflow.
 
-For a webhook, starts enter the queue when the delivery transaction commits. A subscriber failure rolls back the transaction. Whether the provider retries depends on the provider. A duplicate delivery key starts nothing. See [watcher delivery](/build/yaml/watcher) for polling.
+For a webhook, Druks answers the provider and then starts the runs in the `worker`, all in one transaction. If a start or a Python subscriber of the same event fails, Druks rolls them all back and [tries again](/build/python/events#when-subscribers-run). A duplicate delivery key starts nothing, unless the first delivery [failed for good](/fix/webhooks#a-subscriber-fails). See [watcher delivery](/build/yaml/watcher) for polling.
 
-If a Python subscriber refuses the caller, Druks rolls back the delivery and returns HTTP 200. This also removes the runs and feed entries from the delivery.
+If a Python subscriber refuses the caller, Druks rolls back the runs and the feed entries of the event and does not try again.

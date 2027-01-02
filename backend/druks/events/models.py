@@ -237,8 +237,9 @@ class Event(Base):
         topic: str,
         facts: dict[str, Any],
     ) -> None:
-        """Record a subject's domain fact and notify subscribers, in the session's
-        transaction. A failing subscriber rolls the domain change back with it."""
+        """Record a subject's domain fact in the session's transaction, and publish it, as
+        ``druks.signals.publish`` says. In a run, a failing subscriber rolls the domain
+        change back. Elsewhere, the subscribers run after the change commits."""
         await cls.emit(
             session,
             type=topic,
@@ -247,4 +248,4 @@ class Event(Base):
             facts=facts,
             app=subject.subject_app,
         )
-        await publish(topic, subject=subject.identity, **facts)
+        await publish(session, topic, subject=subject.identity, **facts)

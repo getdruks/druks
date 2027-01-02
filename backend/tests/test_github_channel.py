@@ -145,7 +145,7 @@ async def receive(tmp_path, data, *, inline=False):
 async def test_the_webhook_publishes_each_comment_once(card, github, tmp_path, monkeypatch):
     published = []
 
-    async def publish(name, **kwargs):
+    async def publish(_session, name, **kwargs):
         published.append((name, kwargs))
 
     monkeypatch.setattr("druks.signals.publish", publish)

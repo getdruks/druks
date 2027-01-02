@@ -155,7 +155,7 @@ async def test_gitlab_delivering_an_event_again_publishes_it_one_time(
 ):
     published = []
 
-    async def publish(name, **facts):
+    async def publish(_session, name, **facts):
         published.append((name, facts))
 
     monkeypatch.setattr("druks.signals.publish", publish)

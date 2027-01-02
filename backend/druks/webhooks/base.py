@@ -13,6 +13,8 @@ from druks import signals
 from druks.accounts.context import Delivery, current_delivery
 from druks.accounts.exceptions import InvalidAssertionError
 from druks.accounts.jwt import verify_claims
+from druks.durable.deliveries import name_request, send_failed_again
+from druks.durable.engine import bound_session
 from druks.exceptions import PermissionDenied
 from druks.registry import event_registry, service_registry, webhook_registry
 from druks.settings import Settings
@@ -51,8 +53,9 @@ class WebhookEvent(BaseModel):
 
     async def publish(self) -> None:
         """Send the fields of the event to each subscriber of ``name``, as
-        ``druks.signals.publish`` does."""
-        await signals.publish(self.name, **self.model_dump())
+        ``druks.signals.publish`` does, in the session that the code holds."""
+        async with bound_session() as session:
+            await signals.publish(session, self.name, **self.model_dump())
 
 
 class Webhook:
@@ -140,7 +143,8 @@ class Webhook:
         """A stable key that delivers each event at most once, or ``None``, which disables
         the check. The default is ``None``. A subclass returns a key such as the
         ``x-github-delivery`` header or a hash of the payload. The base class stores the
-        key with ``deliveries.mark_delivery``."""
+        key with ``deliveries.mark_delivery``. A second delivery of the key runs each signal
+        again whose subscribers failed for good."""
         return
 
     def get_actor_id(self) -> str | None:
@@ -230,13 +234,25 @@ class Webhook:
 
         provider = self.provider or self.path
         key = self.get_delivery_key()
-        if not await mark_delivery(provider, key):
+        is_new = await mark_delivery(provider, key)
+        # The handler of a delivery with a failed signal committed, so only its failed signals
+        # run again.
+        if key and await send_failed_again(session, f"{provider}:{key}"):
+            return Response(
+                content=b'{"accepted":true,"sent_again":true}', media_type="application/json"
+            )
+        if not is_new:
             return await self.on_duplicate()
 
+        # Redis can lose a claim, and a commit that fails here can land all the same. The
+        # second delivery then names its signals as the first one did, and sends none twice.
+        if key:
+            name_request(session, f"{provider}:{key}")
         # The claim stays for the whole attempt, so that a concurrent duplicate still stops early.
         # If the handler or its commit fails, Druks releases the claim. The retry of the
         # provider then runs the handler again. Without the release, the retry counts as a
-        # duplicate until the TTL of the claim ends.
+        # duplicate until the TTL of the claim ends. What the handler publishes commits here
+        # and runs in the worker, so no failure of a subscriber comes back to the provider.
         try:
             action = self.get_action()
             handler = getattr(self, f"on_{action}", None)
@@ -251,8 +267,9 @@ class Webhook:
             await session.commit()
             return response
         except PermissionDenied as error:
-            # Druks refused the account of the delivery. A second delivery gets the
-            # same answer. The claim thus stays. The sender gets an acknowledgement.
+            # The handler itself started a run, and Druks refused the account of the
+            # delivery. A second delivery gets the same answer. The claim thus stays. The
+            # sender gets an acknowledgement.
             await session.rollback()
             logger.info("webhook refused: %s", error)
             return Response(

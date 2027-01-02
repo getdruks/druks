@@ -142,7 +142,7 @@ async def test_default_branch_push_drops_the_cached_file(tmp_path, monkeypatch, 
     monkeypatch.setattr("druks.services.github.Github.get_client", _client)
     announced_reads: list[str | None] = []
 
-    async def _publish(name, **kwargs):
+    async def _publish(_session, name, **kwargs):
         announced_reads.append(await fetch_file(repo=repo, path=path))
 
     monkeypatch.setattr("druks.signals.publish", _publish)

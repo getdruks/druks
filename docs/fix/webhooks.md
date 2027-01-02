@@ -12,14 +12,29 @@ On a self-hosted server, check the webhook path.
 4. Make sure that its webhook secret matches the service configuration in
    **Settings → Connections**. For 24 hours, the card of the service shows
    when Druks last refused a request because it could not verify the sender.
-5. Check `docker compose logs web` for the delivery.
+5. Check `docker compose logs web` for the delivery, and `docker compose logs worker` for [what it started](#a-subscriber-fails).
 
 When you set `urls.webhook_host`, the doctor sends an unsigned GitHub probe and
 expects HTTP 401 from Druks. A different response means the request did not
 arrive at the webhook verifier.
 
-Druks deduplicates webhook delivery in Redis. A handler failure releases the claim
-and returns an error so the provider can redeliver. Make app subscribers safe to run again.
+Druks ignores a second delivery of the same event, unless [a subscriber failed](#a-subscriber-fails).
+A handler failure returns an error so the provider can redeliver.
+
+## A subscriber fails
+
+The provider got its answer, but nothing started. Druks runs the subscribers of a
+delivery in the `worker`, and five times at most when one raises. Search its log for
+the last failure and for a start that Druks refused:
+
+```bash
+docker compose logs worker | grep -E "signal (failed for good|refused)"
+```
+
+Each line has the name of the event. After you fix the cause, send the same delivery
+again from the provider. Druks runs each of its signals that failed for good again, and no
+other one. If the signal came from a route or a command, do the change again. While no
+`worker` runs, signals wait in the queue.
 
 ## Slack sends many events that start nothing
 

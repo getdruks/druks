@@ -346,6 +346,7 @@ async def _complete_consent(
         await row.revoke_others("replaced")
     await Notification.resolve_notices(session, account=account, subscription_id=row.id)
     await publish(
+        session,
         "oauth.connected",
         provider=provider,
         connection_id=row.id,
@@ -398,9 +399,8 @@ async def set_connection_apps(
             f"one of these apps or Workflow files: {', '.join(usable) or 'none'}.",
         )
     row.apps = sorted(set(apps))
-    # A subscriber can continue work that reads the list in a session of its own.
-    await session.commit()
     await publish(
+        session,
         "oauth.apps_changed",
         provider=row.audience_name,
         connection_id=row.id,

@@ -775,9 +775,9 @@ async def test_a_push_to_the_default_branch_waits_for_the_pushes_after_it(
     await druks_db.flush()
     debounce = _patch_debounce(monkeypatch)
 
-    await publish(event, **facts, to_default_branch=False)
+    await publish(druks_db, event, **facts, to_default_branch=False)
     assert debounce.await_count == 0
-    await publish(event, **facts, to_default_branch=True)
+    await publish(druks_db, event, **facts, to_default_branch=True)
 
     debounce.assert_awaited_once_with(
         {"workflow_name": "skills.sync_skill_collection", "queue_name": TASK_QUEUE},
@@ -795,7 +795,11 @@ async def test_a_push_to_the_same_path_on_another_host_queues_nothing(
     debounce = _patch_debounce(monkeypatch)
 
     await publish(
-        "gitlab.repo_pushed", project_id=42, project_path="owner/repo", to_default_branch=True
+        druks_db,
+        "gitlab.repo_pushed",
+        project_id=42,
+        project_path="owner/repo",
+        to_default_branch=True,
     )
 
     assert debounce.await_count == 0

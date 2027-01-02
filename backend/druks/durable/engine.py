@@ -47,6 +47,7 @@ from druks.durable.constants import (
     PAUSE_QUEUE,
     PLATFORM_QUEUE,
     RUN_QUEUE,
+    SIGNALS_QUEUE,
     SUBJECT_RUN_QUEUE,
     TASK_QUEUE,
     WORKER_THREADS,
@@ -73,6 +74,8 @@ _QUEUES = {
     NOTIFICATIONS_QUEUE: {},
     # A person waits for what web starts, and DBOS looks at a queue once a second.
     PLATFORM_QUEUE: {"polling_interval_sec": 0.1},
+    # A chat message from Slack is a signal too.
+    SIGNALS_QUEUE: {"partition_concurrency": 1, "polling_interval_sec": 0.1},
 }
 
 _workflow_schedules: list["type[Workflow]"] = []
@@ -517,8 +520,11 @@ async def launch() -> None:
     # loop and async steps share it. Queues persist in the system database and
     # must be registered after launch.
     DBOS.launch()
+    # Subscribers hold a connection while they run, and can take a second one, for a token that
+    # they refresh. Half of the pool, twice, leaves the overflow to the steps of the runs.
+    limits = {SIGNALS_QUEUE: {"worker_concurrency": max(1, get_settings().database_pool_size // 2)}}
     for name, options in _QUEUES.items():
-        await DBOS.register_queue_async(name, **options)
+        await DBOS.register_queue_async(name, **options, **limits.get(name, {}))
     async with session_scope(_step_engine()) as session:
         # Commit the singleton before concurrent settings requests can create it.
         await InstallationSettings.get_or_create(session)

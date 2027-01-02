@@ -15,6 +15,15 @@ NOTIFICATIONS_QUEUE = "druks_notifications"
 # What web starts at once for a person, such as a chat's turn or the edit of a message whose
 # button someone clicked. It has no limit, so it never waits behind a run or a task.
 PLATFORM_QUEUE = "druks_platform"
+# The signals that a request published. The queue runs one signal of each request at a time,
+# in the order of their publishes: its partition key is the request.
+SIGNALS_QUEUE = "druks_signals"
+# The workflow that runs the subscribers of a queued signal.
+DELIVER_SIGNAL_WORKFLOW = "signals.deliver"
+# How often it runs them while one raises, and the seconds before the second time. Each later
+# wait is twice as long.
+SIGNAL_ATTEMPTS = 5
+SIGNAL_RETRY_SECONDS = 2
 # DBOS makes a pool of this many threads the default one of the worker. With no limit, a burst
 # of runs starts threads until the container refuses one, and runs then fail.
 WORKER_THREADS = 32

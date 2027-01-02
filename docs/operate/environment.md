@@ -7,7 +7,7 @@ Use [druks.toml](/operate/toml) for installation settings. The table shows proce
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DRUKS_DATABASE_URL` | local `druks` Postgres | Runtime and DBOS database. A [secret](/operate/secrets) |
-| `DRUKS_DATABASE_POOL_SIZE` | `20` | Connections each process keeps open for requests and workflow steps |
+| `DRUKS_DATABASE_POOL_SIZE` | `20` | Connections each process keeps open for requests and workflow steps. `worker` runs the [subscribers](/build/python/events#when-subscribers-run) of half as many signals at once |
 | `DRUKS_DATABASE_MAX_OVERFLOW` | `30` | Extra connections each process opens under load and closes after use |
 | `DRUKS_DBOS_POOL_SIZE` | `20` | Connections in each DBOS pool. `web` has one pool and `worker` has two |
 | `DRUKS_REDIS_URL` | `redis://127.0.0.1:6379/0` | Coordination, caches, and MCP sign-in state. A [secret](/operate/secrets) |

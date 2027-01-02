@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+from datetime import UTC, datetime
 
 import pytest
 from conftest import snapshot_webhooks
@@ -7,9 +8,10 @@ from druks.accounts.context import Delivery, current_delivery
 from druks.database import configure_session
 from druks.db import db_session
 from druks.exceptions import PermissionDenied
+from druks.redis import get_client
 from druks.registry import event_registry, webhook_registry
 from druks.settings import Settings, configure_settings
-from druks.signals import subscribe
+from druks.signals import is_following_event, subscribe
 from druks.testing import TEST_DATABASE_URL
 from druks.webhooks import InvalidWebhookError, Webhook, WebhookEvent, verify_hmac_sha256
 from druks.webhooks.exceptions import EventNameTakenError
@@ -18,6 +20,7 @@ from druks.webhooks.router import router as webhooks_router
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 from sqlalchemy import NullPool, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.requests import ClientDisconnect, Request
@@ -489,23 +492,150 @@ def test_failed_commit_releases_claim_so_retry_reprocesses(settings):
 # Event classes
 
 
+class Reader(BaseModel):
+    name: str
+    read_at: datetime
+
+
 class ReportApproved(WebhookEvent):
     name = "test.report_approved"
     report_id: int
     approver: str
+    approved_at: datetime | None = None
+    readers: list[Reader] = []
 
 
-async def test_an_event_publishes_its_fields_to_its_subscribers():
+async def test_an_event_publishes_its_fields_to_its_subscribers_in_their_types():
     received = []
+    at = datetime(2026, 8, 8, 12, tzinfo=UTC)
 
     @subscribe("test.report_approved")
     async def record(**facts: object) -> None:
         received.append(facts)
 
-    await ReportApproved(report_id=7, approver="ada").publish()
+    await ReportApproved(
+        report_id=7, approver="ada", approved_at=at, readers=[Reader(name="bo", read_at=at)]
+    ).publish()
 
-    assert received == [{"report_id": 7, "approver": "ada"}]
+    assert received == [
+        {
+            "report_id": 7,
+            "approver": "ada",
+            "approved_at": at,
+            "readers": [{"name": "bo", "read_at": at}],
+        }
+    ]
     assert event_registry["test.report_approved"] is ReportApproved
+
+
+class ApprovalHook(Webhook):
+    """Publishes the approval of a report, and then fails as often as the test asks."""
+
+    provider = "linear"
+    category = "approvals"
+    abstract = True
+    failures = 0
+
+    async def request_is_authentic(self):
+        return True
+
+    def get_delivery_key(self):
+        return self.data["key"]
+
+    def get_actor_id(self):
+        return "person-1"
+
+    def get_action(self):
+        return "approved"
+
+    async def on_approved(self):
+        await ReportApproved(report_id=self.data["report"], approver="ada").publish()
+        if type(self).failures:
+            type(self).failures -= 1
+            raise RuntimeError("down")
+        return JSONResponse({"ok": True})
+
+
+@pytest.fixture
+def approve(druks_redis, druks_client):
+    async def post(key: str, report: int = 7) -> dict:
+        body = {"key": key, "report": report}
+        return (await druks_client.post("/_external/linear/approvals/", json=body)).json()
+
+    return post
+
+
+async def test_a_subscriber_knows_the_delivery_and_runs_after_the_handler_answered(approve):
+    done = []
+
+    class Hook(ApprovalHook):
+        async def on_approved(self):
+            response = await super().on_approved()
+            done.append("handler")
+            return response
+
+    @subscribe("test.report_approved", report_id=7)
+    async def record(**_: object) -> None:
+        done.append((current_delivery.get(), is_following_event.get()))
+
+    assert await approve("K") == {"ok": True}
+
+    assert done == ["handler", (Delivery("linear", "K", "person-1"), True)]
+
+
+async def test_a_delivery_that_comes_again_without_its_claim_runs_its_subscribers_once(approve):
+    received = []
+
+    class Hook(ApprovalHook):
+        pass
+
+    @subscribe("test.report_approved")
+    async def record(*, report_id: int, **_: object) -> None:
+        received.append(report_id)
+
+    await approve("K")
+    await get_client().flushdb()
+    assert await approve("K") == {"ok": True}
+    assert await approve("another", report=8) == {"ok": True}
+
+    assert received == [7, 8]
+
+
+async def test_a_handler_that_fails_after_its_publish_sends_nothing_until_the_retry(approve):
+    received = []
+
+    class Hook(ApprovalHook):
+        failures = 1
+
+    @subscribe("test.report_approved")
+    async def record(*, report_id: int, **_: object) -> None:
+        received.append(report_id)
+
+    with pytest.raises(RuntimeError, match="down"):
+        await approve("K")
+    assert received == []
+    await approve("K")
+
+    assert received == [7]
+
+
+async def test_a_subscriber_that_fails_keeps_the_claim_of_its_delivery(approve):
+    tries = []
+
+    class Hook(ApprovalHook):
+        pass
+
+    @subscribe("test.report_approved")
+    async def fail(**_: object) -> None:
+        tries.append("try")
+        raise RuntimeError("never")
+
+    # The harness shows the error of a subscriber, which the provider never sees.
+    with pytest.raises(RuntimeError, match="never"):
+        await approve("K")
+
+    assert await approve("K") == {"accepted": False, "duplicate": True}
+    assert tries == ["try"]
 
 
 def test_a_second_class_of_an_event_is_refused():

@@ -1,21 +1,24 @@
 import inspect
+import json
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
 from blinker import signal
+from pydantic import TypeAdapter, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks.apps.exceptions import SubscriberDeclarationError
+from druks.apps.exceptions import SignalNotJson, SignalValueRefused, SubscriberDeclarationError
+from druks.registry import event_registry
 
 __all__ = ["subscribe"]
 
 Subscriber = Callable[..., Awaitable[None]]
 
-# True while each start follows an event. A subscriber runs in the request that published
-# its event, and a workflow that listens to a row starts in the request that added or
-# changed the row. Workflow.start reads this, so that such a start is not a start by the
-# person of that request.
+# True while each start follows an event: a subscriber runs, or a request starts the workflows
+# that listen to the row that it added or changed. Workflow.start reads this, so that such a
+# start is not a start by the person whose request made the event.
 is_following_event: ContextVar[bool] = ContextVar("is_following_event", default=False)
 
 
@@ -27,6 +30,11 @@ def following_event() -> Iterator[None]:
         yield
     finally:
         is_following_event.reset(token)
+
+
+# True while the worker runs the subscribers of a queued signal. They see no workflow, as
+# in a request, and this tells ``publish`` that the worker runs them.
+is_delivering: ContextVar[bool] = ContextVar("is_delivering", default=False)
 
 
 # Published so filters can match them, never handed to a body: the run row and its
@@ -109,13 +117,66 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
     return register
 
 
-async def publish(name: str, /, **kwargs: Any) -> None:
-    """Fire the named signal — each subscriber gets ``kwargs``, awaited in turn.
+async def publish(session: AsyncSession, name: str, /, **kwargs: Any) -> None:
+    """Send the named signal: each of its subscribers gets ``kwargs``. They must be JSON, but
+    for the field of an event class, which must fit the type that the class declares.
 
-    A subscriber exception propagates to the publisher: a webhook responds 5xx
-    and the provider redelivers; the durable publish steps (run lifecycle,
-    ``announce`` fan-out) enable DBOS retries. Delivery is therefore
-    at-least-once — subscribers must be idempotent. The name is the sender, so one
-    receiver of many signals knows which one it got."""
+    Where the code runs decides how. In a workflow of the worker, which is the body or a step
+    of a run, a task, a tick, or a subscriber of another signal, the subscribers run here, in
+    turn, before this returns. An exception of a subscriber leaves this call, so a step that
+    DBOS retries publishes again. Everywhere else, such as a request, the handler of a webhook
+    or a command, the signal enters a queue in the transaction of ``session``, and this
+    returns. The worker runs the subscribers after the commit, the signals of one request one
+    at a time in the order of their publishes, and again when one raises. A rollback sends
+    nothing. So a caller that commits a session of its own publishes in that one.
+
+    Delivery is at-least-once in both, so subscribers must be idempotent."""
+    # The durable package imports this module.
+    from druks.durable import deliveries, engine
+
+    types = _get_field_types(name)
+    values = _read_fields(name, types, kwargs)
+    try:
+        encoded = {
+            field: types[field].dump_python(value, mode="json", warnings=False)
+            if field in types
+            else value
+            for field, value in values.items()
+        }
+        published = json.loads(json.dumps(encoded, allow_nan=False))
+    except (TypeError, ValueError) as error:
+        raise SignalNotJson(name, error) from error
+    if engine.get_workflow_id() or is_delivering.get():
+        await send(name, published)
+    else:
+        await deliveries.enqueue(session, name, published)
+
+
+def _get_field_types(name: str) -> dict[str, TypeAdapter]:
+    """The type of each field of the event, by its class. Another signal has no class."""
+    event = event_registry.get(name)
+    fields = event.model_fields if event else {}
+    return {field: TypeAdapter(info.annotation) for field, info in fields.items()}
+
+
+def _read_fields(name: str, types: dict[str, TypeAdapter], values: dict) -> dict:
+    """``values`` with each field of the event as its type gives it: a time that JSON holds as
+    text is a time again."""
+    read = {}
+    for field, value in values.items():
+        if field in types:
+            try:
+                value = types[field].dump_python(types[field].validate_python(value))
+            except ValidationError as error:
+                reason = "; ".join(detail["msg"] for detail in error.errors())
+                raise SignalValueRefused(name, field, reason) from error
+        read[field] = value
+    return read
+
+
+async def send(name: str, published: dict) -> None:
+    """Run each subscriber of the signal in turn. The name is the sender, so one receiver of
+    many signals knows which one it got."""
+    values = _read_fields(name, _get_field_types(name), published)
     with following_event():
-        await signal(name).send_async(name, **kwargs)
+        await signal(name).send_async(name, **values)

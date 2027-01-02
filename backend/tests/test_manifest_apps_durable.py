@@ -55,8 +55,13 @@ from druks.chat.channels.slack.delivery import get_blocks
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.models import Conversation
 from druks.database import configure_session, get_session, session_scope
+from druks.db import db_session
 from druks.durable import AgentCall, FatalError, Run, RunState, get_run_phase
-from druks.durable.constants import CALLER_FILE_CHANGED_FAILURE, FILE_CHANGED_FAILURE
+from druks.durable.constants import (
+    CALLER_FILE_CHANGED_FAILURE,
+    DELIVER_SIGNAL_WORKFLOW,
+    FILE_CHANGED_FAILURE,
+)
 from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import (
     configure_engine,
@@ -1997,7 +2002,7 @@ async def runtime(tmp_path_factory):
             return self.data["person"]
 
         async def on_push(self):
-            await publish(self.data["event"], **self.data["facts"])
+            await publish(db_session(), self.data["event"], **self.data["facts"])
             if fail := self.data.get("fail"):
                 raise {"error": RuntimeError("down"), "refused": PermissionDenied("refused")}[fail]
             return JSONResponse({"ok": True})
@@ -4072,7 +4077,9 @@ async def test_an_event_that_uses_the_callers_account_adds_no_personal_start(run
     token = current_account_id.set(caller.id)
     try:
         with signal("lead.added").connected_to(greet):
-            await publish("lead.added")
+            async with session_scope(runtime.engine) as session:
+                await publish(session, "lead.added")
+            await wait_for_signals()
     finally:
         current_account_id.reset(token)
     [work] = await list_ended_runs(runtime, workflow.kind, lead)
@@ -5995,14 +6002,23 @@ async def add_site(runtime, repo, **fields):
     return await add_row(runtime.engine, get_workflow(PUBLISH).subject, repo=repo, **fields)
 
 
+async def wait_for_signals():
+    """Wait until the worker ran the subscribers of each signal that a request published."""
+    async with asyncio.timeout(30):
+        while await get_dbos_client().list_workflows_async(
+            name=DELIVER_SIGNAL_WORKFLOW, status=["ENQUEUED", "PENDING"]
+        ):
+            await asyncio.sleep(0.05)
+
+
 async def deliver(event, *, person=None, fail=None, **facts):
     """Deliver the event ``event`` with ``facts`` to the webhook ``Pushes``, as the GitHub
-    user ``person``. ``fail`` names the error that the webhook raises after it published the
-    event."""
+    user ``person``, and wait for its subscribers. ``fail`` names the error that the webhook
+    raises after it published the event."""
     api = FastAPI()
     api.include_router(webhooks_router)
     async with asgi_client(api) as client:
-        return await client.post(
+        response = await client.post(
             "/_external/github/file-pushes/",
             json={
                 "event": event,
@@ -6012,6 +6028,8 @@ async def deliver(event, *, person=None, fail=None, **facts):
                 "fail": fail,
             },
         )
+    await wait_for_signals()
+    return response
 
 
 def push(repo):
@@ -6402,6 +6420,7 @@ async def deliver_pull_request(monkeypatch, payload):
                 headers={"x-github-event": "pull_request", "x-github-delivery": str(uuid4())},
                 json=payload,
             )
+        await wait_for_signals()
     assert response.status_code == 200
     published.assert_awaited_once()
     return published.await_args.kwargs
@@ -7103,7 +7122,7 @@ async def test_a_run_waits_for_a_user_who_does_not_allow_the_app_and_goes_on_whe
 
     token = current_account_id.set(owner.id)
     try:
-        async with get_session(runtime.engine) as session:
+        async with session_scope(runtime.engine) as session:
             await set_connection_apps(session, sign_in, ["lead_desk"])
     finally:
         current_account_id.reset(token)
@@ -7285,8 +7304,8 @@ async def test_a_workflow_file_runs_on_the_sign_in_of_each_person_who_lets_it(
 async def test_an_event_of_a_sign_in_that_does_not_list_the_app_starts_nothing(runtime, inboxes):
     _, sign_in = await sign_in_to(runtime, "mailhost", "dee-unlisted@example.com", ["mail.read"])
 
-    async with session_scope(runtime.engine):
-        await publish("mailhost.mail_received", sign_in=sign_in, sender="a@example.com")
+    async with session_scope(runtime.engine) as session:
+        await publish(session, "mailhost.mail_received", sign_in=sign_in, sender="a@example.com")
 
     assert await list_triage_runs(runtime, sign_in) == []
     # Nor does it save a row of an app that the sign-in does not list.
@@ -7377,8 +7396,8 @@ async def test_an_event_of_a_revoked_sign_in_or_of_a_person_off_the_team_saves_n
     else:
         monkeypatch.setattr(Account, "can_use_app", AsyncMock(return_value=False))
 
-    async with session_scope(runtime.engine):
-        await publish("mailhost.mail_received", sign_in=sign_in, sender=f"eve-{refusal}")
+    async with session_scope(runtime.engine) as session:
+        await publish(session, "mailhost.mail_received", sign_in=sign_in, sender=f"eve-{refusal}")
 
     assert not await get_host(runtime, f"eve-{refusal}")
 
@@ -8036,8 +8055,9 @@ async def test_a_call_step_of_a_workflow_on_a_sign_in_calls_with_that_sign_in(
         (await session.get(VaultSecret, sign_in)).apps = ["read-new-mail"]
     before = await list_run_ids(runtime, "read-new-mail")
 
-    async with session_scope(runtime.engine):
-        await publish("mailhost.mail_received", sign_in=sign_in, sender="m-7")
+    async with session_scope(runtime.engine) as session:
+        await publish(session, "mailhost.mail_received", sign_in=sign_in, sender="m-7")
+    await wait_for_signals()
 
     [run] = await list_new_runs(runtime, "read-new-mail", before)
     assert (run.state, run.failure) == (RunState.FINISHED, None)

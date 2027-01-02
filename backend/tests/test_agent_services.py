@@ -434,7 +434,7 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
         )
         return retried_run_id
 
-    async def _publish(event, **facts):
+    async def _publish(_session, event, **facts):
         events.append((event, facts))
 
     fork = mock.AsyncMock(side_effect=_fork)

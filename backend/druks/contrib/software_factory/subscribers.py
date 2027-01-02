@@ -21,15 +21,11 @@ from druks.workflows import WorkflowEvent
 logger = logging.getLogger(__name__)
 
 
-@subscribe(WorkflowEvent.SCHEDULED, workflow=Build)
-async def new_build_claims_the_item(*, subject: WorkItem, **_: object) -> None:
-    await subject.start_attempt()
-
-
 @subscribe(WorkflowEvent.CANCELLED, workflow=Build)
 async def cancelled_build_settles_the_item(*, subject: WorkItem, **_: object) -> None:
-    """An operator cancellation explicitly abandons the work item."""
-    if not subject.resolution:
+    """An operator cancellation explicitly abandons the work item. The cancel of a request
+    can arrive after the operator started the next build, which then keeps the item."""
+    if not subject.resolution and not (await subject.get_status(workflow=Build)).is_active:
         await subject.resolve(Resolution.CANCELLED, at=Base.utc_now())
 
 
@@ -229,8 +225,8 @@ async def ticket_transition_drives_the_funnel(**ticket: object) -> None:
     if settings.tracker == "druks":
         trigger = Status.READY_FOR_AGENT.label
     if ticket["source"] == settings.tracker and ticket["status"] == trigger:
-        # The delivery succeeded. A raise answers 5xx. The tracker then delivers the same
-        # ticket again.
+        # A refused ticket is an answer, not a failure. A raise makes the worker run each
+        # subscriber of the ticket again.
         try:
             await Build.dispatch(ticket=ticket, project_repo=await ProjectRepo.lookup(ticket))
         except exceptions.TicketNotRoutable as error:

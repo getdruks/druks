@@ -22,7 +22,12 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
-from druks.accounts.context import current_key_scope, current_schedule_id, current_start_confirmed
+from druks.accounts.context import (
+    current_conversation_id,
+    current_key_scope,
+    current_schedule_id,
+    current_start_confirmed,
+)
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
@@ -68,6 +73,7 @@ from druks.mcp.server import (
     current_tool_call,
     get_chat_command,
     get_tool_name,
+    list_argument_rows,
     run_tool,
 )
 from druks.models import Base
@@ -145,6 +151,22 @@ async def check_start_confirmation(
             "question takes the place of a question of yours. End your turn now, and never say "
             "that it runs."
         )
+
+
+async def require_start_confirmation(session: AsyncSession, question: str) -> None:
+    """``check_start_confirmation`` for the chat of the request."""
+    conversation = None
+    if conversation_id := current_conversation_id.get():
+        conversation = await Conversation.get_locked(session, conversation_id)
+    await check_start_confirmation(session, conversation, question=question)
+
+
+def get_start_question(label: str, description: str | None) -> str:
+    """What a person reads before the tool of their chat's agent starts the workflow
+    ``label``."""
+    _, arguments = current_tool_call.get() or (None, {})
+    parts = [f"Start **{label}**?", description, "\n".join(list_argument_rows(arguments))]
+    return "\n\n".join(filter(None, parts))
 
 
 async def keep_start(session: AsyncSession, conversation: Conversation, question: str) -> None:

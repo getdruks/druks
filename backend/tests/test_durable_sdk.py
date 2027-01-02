@@ -11,6 +11,7 @@ from typing import Any, Never, NoReturn, Protocol, TypeVar
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import httpx
 import psycopg
 import pytest
 from conftest import InTestModule, capture_spans, confirmed_start, make_agent_result, reset_tracing
@@ -25,6 +26,7 @@ from druks.accounts.context import (
     current_account_id,
     current_conversation_id,
     current_delivery,
+    current_key_scope,
 )
 from druks.accounts.dependencies import current_account, current_session_account
 from druks.accounts.enums import Role
@@ -50,7 +52,15 @@ from druks.chat.models import Conversation, Message, Reminder
 from druks.core.tasks import recheck_credit, record_step_changes
 from druks.database import configure_session, get_session, session_scope
 from druks.db import atomic, db_session
-from druks.durable import FatalError, Run, RunState, WorkflowError, engine, get_run_phase
+from druks.durable import (
+    FatalError,
+    Run,
+    RunState,
+    WorkflowError,
+    constants,
+    engine,
+    get_run_phase,
+)
 from druks.durable.constants import (
     REPLACED_FAILURE,
     STEP_CHANGED_FAILURE,
@@ -89,12 +99,16 @@ from druks.schemas import InstructionOutput
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import IdentityStatus, SecretKind
 from druks.secrets.models import VaultSecret
+from druks.services import OauthClient
+from druks.services.exceptions import SignedOutError
+from druks.services.github import Github
 from druks.settings import Settings, Urls, configure_settings, get_settings
-from druks.signals import subscribe
+from druks.signals import publish, subscribe
 from druks.teams.models import Team
 from druks.testing import asgi_client, init_db, run_workflow, worker_name
 from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.user_settings.routes import router as settings_router
+from druks.webhooks import WebhookEvent
 from druks.workflows import (
     GATE_TTL_SECONDS,
     Gate,
@@ -2746,6 +2760,8 @@ async def test_a_slot_freed_before_the_holder_read_is_claimed(runtime, monkeypat
     calls = []
 
     def collide_once(self, connection_or_session, options, *args):
+        if options["workflow_name"] == constants.DELIVER_SIGNAL_WORKFLOW:
+            return enqueue(self, connection_or_session, options, *args)
         calls.append(options["workflow_id"])
         if len(calls) == 1:
             # A holder that ended between the collision and the read leaves the slot free.
@@ -3723,3 +3739,390 @@ async def test_a_run_start_waits_for_chat_deletion_then_refuses(runtime, declare
         await asyncio.wait_for(start, timeout=15)
     async with get_session(runtime.engine) as session:
         assert not await session.scalar(select(Run).where(Run.conversation_id == conversation.id))
+
+
+async def _list_deliveries(topic: str) -> list:
+    """What the queue holds of the signals of ``topic``, the first published first."""
+    rows = await DBOS.list_workflows_async(name=constants.DELIVER_SIGNAL_WORKFLOW)
+    return [row for row in rows if row.input["args"][0] == topic]
+
+
+async def _wait_for_deliveries(topic: str, *statuses: str) -> list:
+    async with asyncio.timeout(20):
+        while [row.status for row in await _list_deliveries(topic)] != list(statuses):
+            await asyncio.sleep(0.05)
+    return await _list_deliveries(topic)
+
+
+@pytest.fixture
+def quick_retries(monkeypatch):
+    monkeypatch.setattr(constants, "SIGNAL_RETRY_SECONDS", 0.01)
+
+
+async def test_a_signal_of_a_request_runs_its_subscribers_after_the_commit(runtime):
+    received = []
+
+    @subscribe("queue.committed", subject=Widget)
+    async def receive(*, subject: Widget, count: int) -> None:
+        # The worker runs it: no session of the request is here, and DBOS shows no workflow,
+        # so that a start inside enters the queue in the transaction of the subscriber.
+        received.append((subject.id, count, engine.get_workflow_id()))
+
+    async with session_scope(runtime.engine) as session:
+        await publish(session, "queue.committed", subject=Widget(id=7).identity, count=2)
+        await asyncio.sleep(0.5)
+        assert received == []
+
+    [delivery] = await _wait_for_deliveries("queue.committed", "SUCCESS")
+    assert received == [(7, 2, None)]
+    assert delivery.queue_name == constants.SIGNALS_QUEUE
+    async with get_session(runtime.engine) as session:
+        stored = await session.scalar(
+            text("SELECT inputs FROM dbos.workflow_input WHERE workflow_uuid = :id"),
+            {"id": delivery.workflow_id},
+        )
+    # JSON, and no pickle.
+    assert json.loads(stored)["positionalArgs"][:2] == [
+        "queue.committed",
+        {"subject": Widget(id=7).identity, "count": 2},
+    ]
+
+
+async def test_a_request_that_rolls_back_sends_no_signal(runtime):
+    received = []
+
+    @subscribe("queue.rolled_back")
+    async def receive() -> None:
+        received.append("received")
+
+    with pytest.raises(RuntimeError):
+        async with session_scope(runtime.engine) as session:
+            await publish(session, "queue.rolled_back")
+            raise RuntimeError
+
+    await asyncio.sleep(0.5)
+    assert received == []
+    assert await _list_deliveries("queue.rolled_back") == []
+
+
+async def test_an_event_that_a_command_publishes_with_no_session_enters_the_queue_at_once(
+    runtime, monkeypatch
+):
+    monkeypatch.setattr("druks.webhooks.base.event_registry", {})
+
+    class Counted(WebhookEvent):
+        name = "queue.no_session"
+
+        count: int
+
+    received = []
+
+    @subscribe("queue.no_session")
+    async def receive(*, count: int) -> None:
+        received.append(count)
+
+    await Counted(count=1).publish()
+
+    await _wait_for_deliveries("queue.no_session", "SUCCESS")
+    assert received == [1]
+
+
+async def test_a_grant_that_a_request_finds_revoked_sends_its_signal_when_the_request_fails(
+    runtime, monkeypatch
+):
+    """The refresh revokes the grant in a session of its own, commits, and then raises. The
+    request rolls back, and the signal must not go with it."""
+    received = []
+
+    @subscribe("oauth.disconnected")
+    async def receive(**facts) -> None:
+        received.append(facts)
+
+    monkeypatch.setattr(
+        "druks.services.oauth._http",
+        lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(200, json={"error": "bad_refresh_token"})
+            )
+        ),
+    )
+    client = OauthClient(
+        provider="queue-oauth",
+        authorization_endpoint="https://auth.acme.test/authorize",
+        token_endpoint="https://auth.acme.test/token",
+        client_id="client-123",
+        client_secret="secret-123",
+        is_grant_revoked=Github.Authentication.is_grant_revoked,
+    )
+    async with session_scope(runtime.engine) as session:
+        grant = await VaultSecret.connect(
+            session,
+            Audience.service("queue-oauth"),
+            refresh_token="old",
+            account_id=None,
+            scopes=[],
+        )
+
+    with pytest.raises(SignedOutError):
+        async with session_scope(runtime.engine) as session:
+            connection = await session.get(VaultSecret, grant.id)
+            await client.get_access_token(session, connection=connection)
+
+    async with asyncio.timeout(20):
+        while not received:
+            await asyncio.sleep(0.05)
+    assert received == [{"provider": "queue-oauth", "connection_id": grant.id, "account_id": None}]
+
+
+async def test_the_signals_of_one_request_run_one_at_a_time_in_their_order(runtime):
+    done = []
+
+    @subscribe("queue.ordered")
+    async def receive(*, count: int) -> None:
+        done.append(f"start {count}")
+        # The first is the slow one.
+        await asyncio.sleep(0.6 if count == 1 else 0)
+        done.append(f"end {count}")
+
+    async with session_scope(runtime.engine) as session:
+        for count in (1, 2, 3):
+            await publish(session, "queue.ordered", count=count)
+
+    await _wait_for_deliveries("queue.ordered", "SUCCESS", "SUCCESS", "SUCCESS")
+    assert done == ["start 1", "end 1", "start 2", "end 2", "start 3", "end 3"]
+
+
+async def test_the_signals_of_two_requests_do_not_wait_for_each_other(runtime):
+    release, second_done = asyncio.Event(), asyncio.Event()
+
+    @subscribe("queue.independent")
+    async def receive(*, request: str) -> None:
+        if request == "first":
+            await release.wait()
+        else:
+            second_done.set()
+
+    try:
+        async with session_scope(runtime.engine) as session:
+            await publish(session, "queue.independent", request="first")
+        async with session_scope(runtime.engine) as session:
+            await publish(session, "queue.independent", request="second")
+        async with asyncio.timeout(10):
+            await second_done.wait()
+    finally:
+        release.set()
+    await _wait_for_deliveries("queue.independent", "SUCCESS", "SUCCESS")
+
+
+async def test_a_subscriber_that_fails_twice_leaves_nothing_of_the_tries_that_failed(
+    runtime, quick_retries
+):
+    started = []
+
+    @subscribe("queue.fails_twice")
+    async def receive() -> None:
+        started.append(await runtime.RecordFeedback.start(subject=None, repo="owner/fails-twice"))
+        if len(started) < 3:
+            raise RuntimeError("not yet")
+
+    async with session_scope(runtime.engine) as session:
+        await publish(session, "queue.fails_twice")
+
+    await _wait_for_deliveries("queue.fails_twice", "SUCCESS")
+    assert len(started) == 3
+    await _wait_for_run(runtime.engine, started[2], lambda run: run.state == RunState.FINISHED)
+    for run_id in started[:2]:
+        assert not await _get_run(runtime.engine, run_id)
+        assert not await DBOS.get_workflow_status_async(run_id)
+
+
+async def test_a_subscriber_that_always_fails_ends_its_signal_and_holds_no_other(
+    runtime, quick_retries, caplog
+):
+    tries, received = [], []
+
+    @subscribe("queue.fails")
+    async def fail() -> None:
+        tries.append("try")
+        raise RuntimeError("never")
+
+    @subscribe("queue.after_failure")
+    async def receive(*, request: str) -> None:
+        received.append(request)
+
+    async with session_scope(runtime.engine) as session:
+        await publish(session, "queue.fails")
+        await publish(session, "queue.after_failure", request="same")
+    async with session_scope(runtime.engine) as session:
+        await publish(session, "queue.after_failure", request="next")
+
+    [failed] = await _wait_for_deliveries("queue.fails", "ERROR")
+    await _wait_for_deliveries("queue.after_failure", "SUCCESS", "SUCCESS")
+    assert len(tries) == constants.SIGNAL_ATTEMPTS == 5
+    assert sorted(received) == ["next", "same"]
+    [logged] = [record for record in caplog.records if "failed for good" in record.message]
+    assert "queue.fails" in logged.message
+    assert failed.workflow_id in logged.message
+
+
+async def test_the_wait_before_each_new_try_doubles(runtime, monkeypatch):
+    waits = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(engine, "sleep", sleep)
+
+    @subscribe("queue.waits")
+    async def fail() -> None:
+        raise RuntimeError("never")
+
+    async with session_scope(runtime.engine) as session:
+        await publish(session, "queue.waits")
+
+    await _wait_for_deliveries("queue.waits", "ERROR")
+    assert waits == [2, 4, 8, 16]
+
+
+async def test_a_signal_that_a_subscriber_publishes_runs_inside_its_delivery(runtime):
+    done = []
+
+    @subscribe("queue.outer")
+    async def outer() -> None:
+        await publish(db_session(), "queue.inner")
+        done.append("outer")
+
+    @subscribe("queue.inner")
+    async def inner() -> None:
+        done.append("inner")
+
+    async with session_scope(runtime.engine) as session:
+        await publish(session, "queue.outer")
+
+    await _wait_for_deliveries("queue.outer", "SUCCESS")
+    assert done == ["inner", "outer"]
+    assert await _list_deliveries("queue.inner") == []
+
+
+async def test_a_start_that_follows_a_delivery_belongs_to_its_actor_and_names_no_person(runtime):
+    actor_id = await _get_or_create_account_id(runtime.engine, "signal-actor@example.com")
+    person_id = await _get_or_create_account_id(runtime.engine, "signal-person@example.com")
+    async with session_scope(runtime.engine) as session:
+        await VaultSecret.connect(
+            session,
+            audience=Audience.mcp("signal-provider"),
+            account_id=actor_id,
+            refresh_token="signal-token",
+            scopes=[],
+            identity={"authority": "https://github.com", "subject": "signal-person"},
+            identity_status=IdentityStatus.RESOLVED,
+        )
+    started = []
+
+    @subscribe("queue.starts")
+    async def receive() -> None:
+        started.append(
+            await runtime.SampleFlow.start(
+                subject=Widget(id=616161), account_id=person_id, repo="owner/signal-actor"
+            )
+        )
+
+    account_token = current_account_id.set(person_id)
+    delivery_token = current_delivery.set(Delivery("github", "1", "signal-person"))
+    try:
+        async with session_scope(runtime.engine) as session:
+            await publish(session, "queue.starts")
+    finally:
+        current_delivery.reset(delivery_token)
+        current_account_id.reset(account_token)
+
+    await _wait_for_deliveries("queue.starts", "SUCCESS")
+    [run_id] = started
+    try:
+        assert (await _get_run(runtime.engine, run_id)).account_id == actor_id
+        async with get_session(runtime.engine) as session:
+            [scheduled] = await session.scalars(
+                select(Event).where(
+                    Event.type == WorkflowEvent.SCHEDULED,
+                    Event.payload["run"].as_string() == run_id,
+                )
+            )
+        assert "person" not in scheduled.payload
+    finally:
+        await DBOS.cancel_workflow_async(run_id)
+
+
+async def test_a_start_that_druks_refuses_ends_its_signal_at_the_first_try(
+    runtime, monkeypatch, caplog
+):
+    async def exists_for_app(cls, session, app):
+        return True
+
+    monkeypatch.setattr(Team, "exists_for_app", classmethod(exists_for_app))
+    tries = []
+
+    @subscribe("queue.refused")
+    async def receive() -> None:
+        tries.append("try")
+        await runtime.RecordFeedback.start(subject=None, repo="owner/refused")
+
+    delivery_token = current_delivery.set(Delivery("github", "1", "nobody"))
+    with caplog.at_level("INFO", logger="druks.durable.deliveries"):
+        try:
+            async with session_scope(runtime.engine) as session:
+                await publish(session, "queue.refused")
+        finally:
+            current_delivery.reset(delivery_token)
+        await _wait_for_deliveries("queue.refused", "SUCCESS")
+
+    assert tries == ["try"]
+    assert "signal refused: queue.refused" in caplog.text
+
+
+async def test_a_start_that_nobody_confirmed_ends_its_signal_with_an_error(runtime, caplog):
+    """A route that forgot ``require_start_confirmation()``."""
+
+    @subscribe("queue.unconfirmed")
+    async def receive() -> None:
+        await runtime.RecordFeedback.start(subject=None, repo="owner/unconfirmed")
+
+    scope_token = current_key_scope.set("box")
+    try:
+        async with session_scope(runtime.engine) as session:
+            await publish(session, "queue.unconfirmed")
+    finally:
+        current_key_scope.reset(scope_token)
+    await _wait_for_deliveries("queue.unconfirmed", "SUCCESS")
+
+    [logged] = [record for record in caplog.records if "queue.unconfirmed" in record.message]
+    assert logged.levelname == "ERROR"
+    assert runtime.RecordFeedback.kind in logged.message
+    assert "require_start_confirmation" in logged.message
+
+
+async def test_a_run_delivers_what_it_publishes_itself_under_the_same_step_names(runtime):
+    received = []
+
+    @subscribe("test.revision", workflow=runtime.AnnounceFlow)
+    async def receive(*, subject: Widget, revision: int) -> None:
+        received.append((revision, bool(engine.get_workflow_id())))
+
+    run_id = await runtime.AnnounceFlow.start(subject=Widget(id=4242))
+    marker = f"announced:{run_id}"
+    await _wait_for_run(runtime.engine, run_id, lambda run: SINK.count(marker) == 1)
+    await DBOS.resume_workflow_async(run_id)
+    await _wait_for_run(runtime.engine, run_id, lambda run: run.state == RunState.FINISHED)
+
+    assert received == [(1, True), (2, True)]
+    steps = await DBOS.list_workflow_steps_async(run_id, load_output=False)
+    # A run that waited through an upgrade replays these names.
+    assert [step["function_name"] for step in steps] == [
+        "run.running",
+        "run.running:propagate",
+        "test.revision",
+        "test.revision:propagate",
+        "test.revision",
+        "test.revision:propagate",
+        "run.finished",
+        "run.finished:propagate",
+    ]

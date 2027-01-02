@@ -162,7 +162,8 @@ async def poll(run: Run):
         await instance.run_multistep()
 
     [event] = publish.await_args_list
-    return event
+    # The first argument is the session.
+    return call(*event.args[1:], **event.kwargs)
 
 
 async def require_connection(cls, connection) -> "LedgerClient":

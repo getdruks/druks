@@ -16,7 +16,7 @@ import psycopg.sql
 import pytest
 import redis.asyncio as aioredis
 from blinker.base import default_namespace
-from dbos import run_dbos_database_migrations
+from dbos import EnqueueOptions, run_dbos_database_migrations
 from fastapi import FastAPI
 from sqlalchemy import NullPool, text, update
 from sqlalchemy.dialects.postgresql import insert
@@ -62,10 +62,17 @@ from druks.catalog.models import CatalogRecord, Release, ReleaseCode
 from druks.catalog.reader import get_stamp
 from druks.database import configure_session, create_engine_from_url
 from druks.db import db_session
-from druks.durable import AgentCall, Run
+from druks.durable import AgentCall, Run, engine
 from druks.durable.datastructures import Subject
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
-from druks.durable.engine import _dbos_database_url, configure_engine, list_tasks
+from druks.durable.deliveries import deliver
+from druks.durable.engine import (
+    _dbos_database_url,
+    configure_engine,
+    enqueue_in_transaction,
+    list_tasks,
+    step_session,
+)
 from druks.exceptions import SessionNotBoundError
 from druks.models import Base, StoredSubject
 from druks.secrets.datastructures import Audience
@@ -139,6 +146,9 @@ _discovery_error: Exception | None = None
 # A request enters as in production: the task holds no session and none opens
 # on demand, so a read the app never bound fails here as it fails there.
 _in_request: ContextVar[bool] = ContextVar("_in_request", default=False)
+# The signals that the request published, each as its id in the queue, if it has a row there,
+# and what it delivers.
+_request_signals: ContextVar[list[tuple[str | None, tuple]]] = ContextVar("_request_signals")
 
 
 def _test_session() -> AsyncSession:
@@ -147,6 +157,45 @@ def _test_session() -> AsyncSession:
     if _in_request.get():
         raise SessionNotBoundError
     return db_session.session_factory()
+
+
+async def _deliver_signal(
+    session: AsyncSession, options: EnqueueOptions, *published: object
+) -> str:
+    """The queue of the signals in a test that launches no DBOS. No worker takes them, so a
+    signal that a request published reaches its subscribers when the request ends, and any
+    other one reaches them here."""
+    if engine._initialized:
+        return await enqueue_in_transaction(session, options, *published)
+    queued_id = None
+    # A test with a database of its own can have no tables of DBOS in it.
+    if _fixture_connection and session.bind is _fixture_connection:
+        queued_id = await enqueue_in_transaction(session, options, *published)
+    if _in_request.get():
+        _request_signals.get().append((queued_id, published))
+    else:
+        await _run_subscribers(queued_id, published)
+    return options["workflow_id"]
+
+
+async def _run_subscribers(queued_id: str | None, published: tuple) -> None:
+    """Deliver the signal as the worker does, one time. An exception of a subscriber comes
+    out, so that the test shows it."""
+    if queued_id:
+        # A request that rolled back left no row, and the second request of a webhook
+        # delivery found the row of the first.
+        async with step_session() as session:
+            waiting = await session.execute(
+                update(workflow_status)
+                .where(
+                    workflow_status.c.workflow_uuid == queued_id,
+                    workflow_status.c.status == "ENQUEUED",
+                )
+                .values(status="SUCCESS")
+            )
+        if not waiting.rowcount:
+            return
+    await deliver(*published)
 
 
 class _ProductionRequest:
@@ -163,9 +212,14 @@ class _ProductionRequest:
         previous = db_session() if db_session.registry.has() else None
         db_session.registry.clear()
         token = _in_request.set(True)
+        published = []
+        signals_token = _request_signals.set(published)
         try:
             await self.app(scope, receive, send)
+            for signal in published:
+                await _run_subscribers(*signal)
         finally:
+            _request_signals.reset(signals_token)
             _in_request.reset(token)
             if previous:
                 db_session.registry.set(previous)
@@ -206,6 +260,12 @@ def _restore_settings():
     settings = get_settings()
     yield
     configure_settings(settings)
+
+
+@pytest.fixture(autouse=True)
+def _signals_reach_subscribers() -> Iterator[None]:
+    with mock.patch("druks.durable.deliveries.enqueue_in_transaction", _deliver_signal):
+        yield
 
 
 def _create_worker_database() -> None:

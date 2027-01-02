@@ -663,6 +663,7 @@ class VaultSecret(Base, Uuid7Pk):
             if self.kind == SecretKind.OAUTH:
                 await VaultSecret.revoke_tokens(self.session, Audience.oauth(self.id))
                 await publish(
+                    self.session,
                     "oauth.disconnected",
                     # A service goes by its slug. An MCP server keeps its namespace.
                     provider=self.audience.removeprefix(Audience.service("")),

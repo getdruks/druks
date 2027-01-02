@@ -15,4 +15,4 @@ title: "Cal.com events"
 
 All three events include `booking_uid`, `event_type_id`, `starts_at`, `ends_at`, `organizer_email` and `attendee_emails`. For a link with seats, only the attendee for that seat appears.
 
-Druks rejects invalid `X-Cal-Signature-256` signatures and ignores identical bodies for 24 hours. Cal.com signs only the body, so older copies can pass. Druks acknowledges other triggers without publishing events.
+Druks rejects invalid `X-Cal-Signature-256` signatures and ignores identical bodies for 24 hours, unless [a subscriber failed](/fix/webhooks#a-subscriber-fails). Cal.com signs only the body, so older copies can pass. Druks acknowledges other triggers without publishing events.

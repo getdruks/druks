@@ -42,7 +42,7 @@ def _pull_request(*, action):
 def _capture(monkeypatch):
     published = []
 
-    async def _emit(event_type, **kwargs):
+    async def _emit(_session, event_type, **kwargs):
         published.append((event_type, kwargs))
 
     monkeypatch.setattr("druks.signals.publish", _emit)

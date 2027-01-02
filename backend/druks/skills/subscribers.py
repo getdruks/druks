@@ -27,10 +27,10 @@ async def forgejo_push_syncs_its_skills(*, repo: str, **_: object) -> None:
 
 
 async def _queue_skill_sync(host: str, repo: str) -> None:
-    # A task, not a sync here: a subscriber that raises fails the webhook, and the subscribers
-    # after it do not run. DBOS joins the pushes that come while the sync waits into that
-    # sync, which reads the branch when it starts. The wait is outside the transaction of the
-    # webhook, so a webhook that fails later still leaves its sync.
+    # A task, not a sync here: a subscriber that raises rolls back what the others did, and
+    # the worker runs them all again. DBOS joins the pushes that come while the sync waits into
+    # that sync, which reads the branch when it starts. The wait is outside the transaction of
+    # the subscribers, so a push whose other subscriber fails still leaves its sync.
     collection = await SkillCollection.get_for_repo(db_session(), host, repo)
     if collection:
         options: EnqueueOptions = {

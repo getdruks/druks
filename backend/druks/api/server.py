@@ -42,6 +42,7 @@ from druks.database import (
     create_async_engine_from_url,
     session_scope,
 )
+from druks.durable import deliveries  # noqa: F401  # registers the workflow of the signals
 from druks.durable.constants import FILE_CHANGED_FAILURE
 from druks.durable.engine import (
     cancel_workflow,

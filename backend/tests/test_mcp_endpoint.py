@@ -47,6 +47,7 @@ from druks.chat.exceptions import StartConfirmationRequired
 from druks.chat.models import Conversation, Message, Reminder
 from druks.chat.workflows import RunTask
 from druks.contrib.software_factory.app import SoftwareFactory
+from druks.contrib.software_factory.enums import Status
 from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
@@ -1229,6 +1230,152 @@ async def test_a_chat_key_needs_a_chat_and_only_druks_starts_a_run(
     assert repeated.status_code == 409
     [run] = await druks_db.scalars(select(Run))
     assert run.id == started
+
+
+async def _start_turn(druks_db, account) -> tuple[Conversation, dict[str, str]]:
+    """A chat whose turn goes on, and the headers of a request of its agent."""
+    conversation = await Conversation.create(druks_db, account_id=account.id, body="Build it")
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+    _, token = await PersonalAccessToken.create(
+        druks_db, account_id=account.id, name="chat", scoped_to=conversation.scoped_to
+    )
+    await druks_db.commit()
+    headers = {"Authorization": f"Bearer {token}", CONVERSATION_HEADER: conversation.id}
+    return conversation, headers
+
+
+async def test_a_chat_asks_before_its_agent_moves_a_ticket_that_starts_a_build(
+    app, account, druks_db, monkeypatch
+):
+    """The worker starts the build after the request, and nobody can confirm it there."""
+    dispatched = []
+
+    async def dispatch(cls, *, ticket, **_):
+        dispatched.append((ticket["identifier"], current_conversation_id.get()))
+
+    monkeypatch.setattr(Build, "dispatch", classmethod(dispatch))
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    repo = await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    ticket = await Ticket.create(project_repo=repo, title="Add an endpoint")
+    read_status = select(Ticket.status).where(Ticket.id == ticket.id)
+    conversation, headers = await _start_turn(druks_db, account)
+
+    async with asgi_client(app) as client:
+        refused = await client.post(
+            f"/api/apps/software_factory/tickets/{ticket.identifier}/status",
+            headers=headers,
+            json={"status": "ready_for_agent"},
+        )
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "START_CONFIRMATION_REQUIRED"
+    assert (await druks_db.scalar(read_status), dispatched) == ("backlog", [])
+
+    # The person confirmed, so Druks runs the tool again.
+    await server.run_tool(
+        druks_db,
+        account.id,
+        "software_factory_set_status",
+        {"identifier": ticket.identifier, "status": "ready_for_agent"},
+        scoped_to=conversation.scoped_to,
+        allowed_tools=Toolkit.ALL,
+        key_name=CHAT_KEY_NAME,
+        conversation_id=conversation.id,
+    )
+
+    assert await druks_db.scalar(read_status) == "ready_for_agent"
+    assert dispatched == [(ticket.identifier, conversation.id)]
+
+
+async def test_a_chat_asks_before_its_agent_ends_a_ticket_that_another_one_waits_for(
+    app, account, druks_db, monkeypatch
+):
+    dispatched = AsyncMock()
+    monkeypatch.setattr(Build, "dispatch", dispatched)
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    repo = await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    blocker = await Ticket.create(project_repo=repo, title="First")
+    waiting = await Ticket.create(project_repo=repo, title="Second")
+    await waiting.replace_blockers([blocker])
+    path = f"/api/apps/software_factory/tickets/{blocker.identifier}/status"
+    read_status = select(Ticket.status).where(Ticket.id == blocker.id)
+    _, headers = await _start_turn(druks_db, account)
+
+    async with asgi_client(app) as client:
+        # The ticket that waits is in the backlog, so nothing starts.
+        for status in ("done", "in_progress"):
+            moved = await client.post(path, headers=headers, json={"status": status})
+            assert moved.is_success, moved.text
+        waiting.status = Status.READY_FOR_AGENT
+        await waiting.save()
+        await druks_db.commit()
+        refused = await client.post(path, headers=headers, json={"status": "done"})
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "START_CONFIRMATION_REQUIRED"
+    assert await druks_db.scalar(read_status) == "in_progress"
+    dispatched.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        """
+apiVersion: druks/v1
+kind: Workflow
+name: greet-moved-tickets
+runs:
+  onEvent:
+    ticket.transitioned: {when: "{{ event.status == 'In Review' }}"}
+steps:
+  - {name: greet, run: "true"}
+""",
+        """
+apiVersion: druks/v1
+kind: App
+name: moved_tickets
+records:
+  - name: Move
+    fields:
+      - {name: identifier, type: text, key: true}
+    saves:
+      onEvent:
+        ticket.transitioned: {when: "{{ event.status == 'In Review' }}"}
+workflows:
+  - name: greet_move
+    record: Move
+    runs: {onRecordAdd: true}
+    steps:
+      - {name: greet, run: "true"}
+""",
+    ],
+    ids=["onEvent", "onRecordAdd"],
+)
+async def test_a_chat_asks_before_its_agent_publishes_an_event_that_starts_a_file(
+    app, account, druks_db, manifests, file
+):
+    (manifests / "greets.yaml").write_text(file)
+    loader.load_installed_apps()
+    await (await druks_db.connection()).run_sync(change_file_tables)
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    repo = await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    ticket = await Ticket.create(project_repo=repo, title="First")
+    path = f"/api/apps/software_factory/tickets/{ticket.identifier}/status"
+    read_status = select(Ticket.status).where(Ticket.id == ticket.id)
+    _, headers = await _start_turn(druks_db, account)
+
+    async with asgi_client(app) as client:
+        moved = await client.post(path, headers=headers, json={"status": "in_progress"})
+        assert moved.is_success, moved.text
+        refused = await client.post(path, headers=headers, json={"status": "in_review"})
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "START_CONFIRMATION_REQUIRED"
+    assert await druks_db.scalar(read_status) == "in_progress"
 
 
 async def test_the_chat_keeps_the_whole_start_and_rolls_back_its_work(

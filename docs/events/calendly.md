@@ -15,6 +15,6 @@ A [reschedule](https://developer.calendly.com/docs/webhooks/handling-reschedules
 
 ## Delivery failures
 
-Druks rejects invalid `Calendly-Webhook-Signature` signatures and timestamps more than three minutes from its clock with HTTP 401. It ignores repeat events for the same invitee for 24 hours. Calendly [disables subscriptions](https://developer.calendly.com/docs/webhooks/overview) after 24 hours of failures.
+Druks rejects invalid `Calendly-Webhook-Signature` signatures and timestamps more than three minutes from its clock with HTTP 401. It ignores repeat events for the same invitee for 24 hours, unless [a subscriber failed](/fix/webhooks#a-subscriber-fails). Calendly [disables subscriptions](https://developer.calendly.com/docs/webhooks/overview) after 24 hours of failures.
 
 If you change the [signing key](/services/calendly), delete and recreate each subscription. Even a disabled subscription keeps the original key and occupies that user’s address.

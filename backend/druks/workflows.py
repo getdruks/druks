@@ -66,14 +66,17 @@ from druks.browser.models import BrowserProfile
 from druks.catalog import Catalog
 from druks.chat.bots.service import ask_for_answer, request_approval
 from druks.chat.constants import CREDIT_WAIT_MESSAGE, QUOTA_WAIT_MESSAGE, REFUSED_FIELDS
+from druks.chat.exceptions import StartConfirmationRequired
 from druks.chat.models import Conversation
 from druks.chat.service import (
     check_start_confirmation,
     deliver,
+    get_start_question,
     report_failure,
     report_result,
     report_resume,
     report_wait,
+    require_start_confirmation,
     start_workflow_conversation,
 )
 from druks.db import db_session
@@ -149,7 +152,7 @@ from druks.harnesses.models import ProviderCatalog
 from druks.harnesses.providers import get_provider, provider_label
 from druks.lessons.models import Lesson
 from druks.locks import lock
-from druks.mcp.server import current_tool_call, list_argument_rows
+from druks.mcp.server import current_tool_call
 from druks.models import StoredSubject, snake_name
 from druks.notifications.constants import (
     CREDIT_WAIT_REASON,
@@ -309,7 +312,7 @@ _SHARED_SANDBOX_INPUT_KEY = "__shared_sandbox__"
 _WAITING_ON_EVENT = "waiting_on"
 
 # Lifecycle steps do real IO: the database, Redis and the event subscribers. A transient
-# failure must not become a failed run. Unlike a webhook, a lost reaction has no redelivery.
+# failure must not become a failed run.
 _IO_RETRIES: StepOptions = {"retries_allowed": True, "max_attempts": 5}
 
 # A park sets the gate pair together. A resume and a failure clear it together. A run
@@ -1156,8 +1159,9 @@ async def _emit_run_event(
         )
 
     async def _propagate() -> None:
-        async with step_session():
+        async with step_session() as session:
             await publish(
+                session,
                 WorkflowEvent.for_state(state),
                 subject=transition["subject"],
                 kind=transition["kind"],
@@ -1231,8 +1235,8 @@ async def _broadcast_fatal(error: FatalError) -> None:
     # failed. A subscriber can then repair the state that the rolled-back body left.
 
     async def _fan_out() -> None:
-        async with step_session():
-            await publish(error.broadcast_topic, **error.broadcast_facts)
+        async with step_session() as session:
+            await publish(session, error.broadcast_topic, **error.broadcast_facts)
 
     await engine.run_step(StepOptions(name=error.broadcast_topic, **_IO_RETRIES), _fan_out)
 
@@ -1699,8 +1703,8 @@ class Workflow:
         await engine.run_step(StepOptions(name=topic, **_IO_RETRIES), record)
 
         async def notify() -> None:
-            async with step_session():
-                await publish(topic, subject=self._subject, kind=self.kind, **facts)
+            async with step_session() as session:
+                await publish(session, topic, subject=self._subject, kind=self.kind, **facts)
 
         await engine.run_step(StepOptions(name=f"{topic}:propagate", **_IO_RETRIES), notify)
 
@@ -2478,7 +2482,7 @@ class Workflow:
     @classmethod
     async def _get_start_question(cls, session: AsyncSession) -> str:
         """What a person reads before the tool of their chat's agent starts the workflow."""
-        tool, arguments = current_tool_call.get() or (None, {})
+        tool, _ = current_tool_call.get() or (None, {})
         label = cls.get_label()
         description = None
         # Only a file describes its workflow in words for a person.
@@ -2488,8 +2492,16 @@ class Workflow:
         # prepares a new repository. The question then names the tool.
         elif tool and (record := (await Catalog.current(session)).tools.get(tool)):
             label = record.command or label
-        parts = [f"Start **{label}**?", description, "\n".join(list_argument_rows(arguments))]
-        return "\n\n".join(filter(None, parts))
+        return get_start_question(label, description)
+
+    @classmethod
+    async def require_start_confirmation(cls) -> None:
+        """Refuse the request of a chat's agent until its person confirms the start of the
+        workflow, as ``start`` does. Call it in a request that publishes an event whose
+        subscriber starts the workflow. The worker runs that subscriber after the request,
+        and there a start that nobody confirmed only ends."""
+        async with bound_session() as session:
+            await require_start_confirmation(session, await cls._get_start_question(session))
 
     @classmethod
     async def start(
@@ -2582,9 +2594,13 @@ class Workflow:
             if is_unattended:
                 arguments[_UNATTENDED_INPUT_KEY] = True
             if not starter:
-                await check_start_confirmation(
-                    session, conversation, question=await cls._get_start_question(session)
-                )
+                try:
+                    await check_start_confirmation(
+                        session, conversation, question=await cls._get_start_question(session)
+                    )
+                except StartConfirmationRequired as error:
+                    error.workflow = cls.kind
+                    raise
             # The key names no app: the kind of a workflow admits one subject class.
             key = f"{cls.kind}:{subject['type']}:{subject['id']}" if subject else None
             if cls._runs_wait_in_line and key and not input_:
@@ -2730,7 +2746,7 @@ class Workflow:
                     kind=cls.kind,
                     app=cls.app,
                 )
-                await publish(WorkflowEvent.SCHEDULED, subject=subject, kind=cls.kind)
+                await publish(session, WorkflowEvent.SCHEDULED, subject=subject, kind=cls.kind)
             return workflow_id
 
     @classmethod

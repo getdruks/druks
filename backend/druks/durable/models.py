@@ -1442,6 +1442,7 @@ class Run(Base):
         subject = await self.get_subject()
         if subject:
             await publish(
+                self.session,
                 WorkflowEvent.CANCELLED,
                 subject=subject,
                 kind=self.kind,
@@ -1635,6 +1636,7 @@ class Run(Base):
                     app=workflow.app,
                 )
             await publish(
+                self.session,
                 WorkflowEvent.RETRIED,
                 subject=subject,
                 kind=self.kind,

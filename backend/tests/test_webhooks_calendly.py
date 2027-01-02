@@ -128,7 +128,7 @@ def published(monkeypatch):
     """The name and the fields of each event that Druks publishes."""
     events = []
 
-    async def publish(name, **fields):
+    async def publish(_session, name, **fields):
         events.append((name, fields))
 
     monkeypatch.setattr("druks.signals.publish", publish)

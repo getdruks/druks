@@ -251,8 +251,8 @@ def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Ca
             sign_in["sign_in"] = read["secret_id"]
         for item in answer["events"]:
             # A subscriber reads the session of the publish, as in a delivery.
-            async with step_session():
-                await signals.publish(manifest.emits.name, **item, **sign_in)
+            async with step_session() as session:
+                await signals.publish(session, manifest.emits.name, **item, **sign_in)
         return len(answer["events"])
 
     # A step is the attribute ``watcher.<name>``, so this name is the name of no step.
