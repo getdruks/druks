@@ -12,7 +12,7 @@ from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import LLMRunFrame
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
@@ -205,8 +205,6 @@ class Call:
                     # greeting, and trace a first reply that took no time.
                     send_initial_empty_metrics=False,
                 ),
-                # A model that cannot connect ends the call instead of leaving silence.
-                processor_unusable_policy=ProcessorUnusablePolicy.END,
                 conversation_id=mcp["conversation"],
                 enable_tracing=True,
             )
@@ -216,6 +214,13 @@ class Call:
             @transport.event_handler("on_client_connected")
             async def greet(transport, client) -> None:
                 await worker.queue_frames([LLMRunFrame()])
+
+            @worker.event_handler("on_pipeline_error")
+            async def end_on_model_error(worker, error) -> None:
+                # The voice model says nothing more after an error, whether it could not
+                # connect or the vendor refused a request. The caller would hear silence.
+                if error.processor is model_service:
+                    await worker.stop_when_done()
 
             @transport.event_handler("on_client_disconnected")
             async def hang_up(transport, client) -> None:
