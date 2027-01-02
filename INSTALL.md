@@ -36,9 +36,9 @@ docker compose ps
 curl -fsS http://127.0.0.1:8001/health
 ```
 
-Check that `docker compose ps` lists `web`, `postgres`, `redis`, `drukbox`,
-`drukbox-exchange`, and `drukbox-proxy` as up, and none of them restarts. The
-health endpoint returns `{"status":"ok"}`.
+Check that `docker compose ps` lists `web`, `worker`, `postgres`, `redis`,
+`drukbox`, `drukbox-exchange`, and `drukbox-proxy` as up, and none of them
+restarts. The health endpoint returns `{"status":"ok"}`.
 
 ## 4. Preflight
 

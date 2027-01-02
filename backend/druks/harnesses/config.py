@@ -1,13 +1,14 @@
 import hashlib
 import json
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from drukbox_sdk import Secret
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import registry
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.sandbox.constants import MAX_AGENT_TIMEOUT_SECONDS
 from druks.sandbox.models import SecretRef
 from druks.secrets.datastructures import Audience
@@ -21,6 +22,9 @@ from .base import Harness
 from .models import ProviderCatalog
 from .providers import get_provider, is_registered, provider_label
 from .registry import get_harness, get_provider_harness
+
+if TYPE_CHECKING:
+    from druks.workflows import Instruction
 
 
 @dataclass(frozen=True)
@@ -114,7 +118,8 @@ async def check_agent_configs(session: AsyncSession, settings: InstallationSetti
     await check_config(
         session, settings.default_harness, settings.default_model, settings.default_billing
     )
-    for agent in (*registry.iter_instructions(), *registry.iter_bots()):
+    catalog = await Catalog.current(session)
+    for agent in (*catalog.instructions.values(), *catalog.bots.values()):
         harness = await SettingsOverride.agent_harness(session, agent.id, settings=settings)
         model = await SettingsOverride.agent_model(session, agent.id, settings=settings)
         billing = await SettingsOverride.agent_billing(session, agent.id, settings=settings)
@@ -189,12 +194,17 @@ async def get_config(
     account_id: str | None,
     *,
     subscription_provider: str | None = None,
+    instruction: "Instruction | None" = None,
 ) -> AgentConfig:
     """Resolve an instruction's or a Bot's shared execution settings and the supplied or
     default account's credential. ``subscription_provider`` runs the row on the account's
-    subscription at that provider, as in ``get_agent_execution``. A missing credential
-    raises."""
-    agent = registry.get_instruction(agent_name) or registry.get_bot(agent_name)
+    subscription at that provider, as in ``get_agent_execution``. ``instruction`` is the one
+    that a run calls: the current release can have another of that name, or none. A missing
+    credential raises."""
+    agent = instruction
+    if not agent:
+        catalog = await Catalog.current(session)
+        agent = catalog.instructions.get(agent_name) or catalog.bots.get(agent_name)
     if not agent:
         raise KeyError(f"no instruction or bot is registered as {agent_name!r}")
     settings = await InstallationSettings.get_or_create(session)

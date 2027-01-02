@@ -50,7 +50,7 @@ def test_software_factory_app_derives_its_package_from_the_defining_module():
 
 
 def test_an_app_cannot_take_a_name_of_druks():
-    with pytest.raises(TypeError, match="Druks serves /api/workflows itself"):
+    with pytest.raises(TypeError, match="The dashboard has its own page at /workflows"):
 
         class Workflows(App):
             name = "workflows"
@@ -97,7 +97,7 @@ def test_entry_point_resolving_to_a_non_app_is_rejected(monkeypatch, registered_
 
 def test_load_confines_app_routers_to_the_app_namespace(monkeypatch):
     """A router declaring a prefix that would shadow the platform still lands
-    under the injected ``/api/<app>`` — apps can't escape their namespace."""
+    under the injected ``/api/apps/<app>`` — apps can't escape their namespace."""
     rogue = APIRouter(prefix="/health")  # tries to shadow the platform health check
 
     @rogue.get("/ping")
@@ -128,7 +128,7 @@ def test_load_confines_app_routers_to_the_app_namespace(monkeypatch):
     # Behavioral, not app.routes introspection: FastAPI ≥0.139 mounts included
     # routers lazily, so the flattened paths aren't visible there anymore.
     client = TestClient(app)
-    assert client.get("/api/evil/health/ping").status_code == 200
+    assert client.get("/api/apps/evil/health/ping").status_code == 200
     assert client.get("/health/ping").status_code == 404
 
 
@@ -140,7 +140,7 @@ async def test_app_routes_allow_the_team_and_admin_and_refuse_other_members(tmp_
 
     with header_client(tmp_path) as client:
         responses = [
-            client.get("/api/field_notes/notes", headers={IDENTITY_HEADER: account.username})
+            client.get("/api/apps/field_notes/notes", headers={IDENTITY_HEADER: account.username})
             for account in (refused, allowed, admin)
         ]
 
@@ -164,6 +164,24 @@ async def test_the_app_list_leaves_out_an_app_the_member_cannot_use(tmp_path, dr
 
     assert ["field_notes" in roster for roster in rosters] == [False, True, True]
     assert all("software_factory" in roster for roster in rosters)
+
+
+async def test_each_app_answers_under_api_apps_and_not_under_api(tmp_path, druks_db):
+    names = [app.name for app in iter_apps()]
+
+    with header_client(tmp_path) as client:
+        client.headers[IDENTITY_HEADER] = "admin@example.com"
+        moved = {name: client.get(f"/api/{name}/pages") for name in names}
+        served = {name: client.get(f"/api/apps/{name}/pages") for name in names}
+
+    assert {"chat", "core", "skills", "usage", "software_factory", "field_notes"} <= set(names)
+    assert {name: response.status_code for name, response in served.items()} == dict.fromkeys(
+        names, 200
+    )
+    assert {name: response.json() for name, response in moved.items()} == {
+        name: {"error": "HTTP_404", "detail": f"Unknown API path: /api/{name}/pages"}
+        for name in names
+    }
 
 
 def _routes_module(name: str, **routers: APIRouter) -> ModuleType:
@@ -203,8 +221,8 @@ def test_nothing_an_app_declares_can_take_a_read_the_platform_serves(monkeypatch
             return [_routes_module("greedy", router=greedy)]
 
     client = _boot(Greedy, monkeypatch)
-    assert client.get("/api/greedy/widget").json() == {"rows": []}
-    assert client.get("/api/greedy/anything-else").json() == {"who": "app"}
+    assert client.get("/api/apps/greedy/widget").json() == {"rows": []}
+    assert client.get("/api/apps/greedy/anything-else").json() == {"who": "app"}
 
 
 def test_a_composed_router_loads(monkeypatch):
@@ -227,7 +245,7 @@ def test_a_composed_router_loads(monkeypatch):
         def discover(cls) -> list[ModuleType]:
             return [_routes_module("composed", router=parent)]
 
-    assert _boot(Composed, monkeypatch).get("/api/composed/parts/nested").json() == {
+    assert _boot(Composed, monkeypatch).get("/api/apps/composed/parts/nested").json() == {
         "who": "nested"
     }
 
@@ -349,7 +367,7 @@ def test_the_app_name_tags_every_route(monkeypatch):
     monkeypatch.setattr(loader, "import_app_models", lambda: None)
     app = FastAPI()
     load(app)
-    assert app.openapi()["paths"]["/api/tagged/parts"]["get"]["tags"] == ["tagged"]
+    assert app.openapi()["paths"]["/api/apps/tagged/parts"]["get"]["tags"] == ["tagged"]
 
 
 class GadgetSummary(SubjectSummary):
@@ -386,7 +404,7 @@ def test_an_app_without_a_landing_page_gets_the_platform_home(monkeypatch):
         def discover(cls) -> list[ModuleType]:
             return []
 
-    page = _boot(Plain, monkeypatch).get("/api/plain/pages").json()
+    page = _boot(Plain, monkeypatch).get("/api/apps/plain/pages").json()
 
     assert page["title"] == "plain"
     (section,) = page["blocks"]

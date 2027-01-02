@@ -40,7 +40,15 @@ Start the backend on loopback.
 uv run uvicorn druks.api.server:app --host 127.0.0.1 --port 8001
 ```
 
-Start Vite in another terminal.
+Start the worker in another terminal. It loads the installed apps and runs the
+workflows, schedules and chat turns. The server sends it each request for an app, a
+webhook, a service or `/mcp`. Without it, those requests answer 503.
+
+```bash
+uv run druks worker
+```
+
+Start Vite in a third terminal.
 
 ```bash
 npm --prefix frontend ci

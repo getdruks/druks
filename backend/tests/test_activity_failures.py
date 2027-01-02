@@ -2,7 +2,6 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
-from dbos import DBOS
 from druks.accounts.models import Account
 from druks.apps import App
 from druks.durable.models import Run
@@ -57,10 +56,10 @@ def inline_checkpoints(monkeypatch):
         return await operation(*args)
 
     sleep = AsyncMock()
-    monkeypatch.setattr(DBOS, "run_step_async", run_step)
-    monkeypatch.setattr(DBOS, "sleep_async", sleep)
+    monkeypatch.setattr("druks.durable.engine.run_step", run_step)
+    monkeypatch.setattr("druks.durable.engine.sleep", sleep)
     # A failed run with no chat queues its owner's notification.
-    monkeypatch.setattr(DBOS, "enqueue_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", AsyncMock())
     return sleep
 
 
@@ -87,7 +86,7 @@ async def test_spend_limit_records_one_terminal_attempt_without_quota_wait(
     token = current_workflow.set(workflow)
     try:
         with pytest.raises(HarnessSpendLimitError):
-            await _execute_run(run.id, run.kind, note.identity, run.account_id, FAILURE_PROBE)
+            await _execute_run(run.id, run.kind, note.identity, run.account_id, {}, FAILURE_PROBE)
     finally:
         current_workflow.reset(token)
 
@@ -119,7 +118,7 @@ async def test_unclassified_application_failure_keeps_its_reason_and_run(
     token = current_workflow.set(Summarize())
     try:
         with pytest.raises(RuntimeError, match="source document"):
-            await _execute_run(run.id, run.kind, note.identity, run.account_id, fail)
+            await _execute_run(run.id, run.kind, note.identity, run.account_id, {}, fail)
     finally:
         current_workflow.reset(token)
 

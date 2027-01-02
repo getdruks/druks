@@ -14,7 +14,9 @@ import '../apps/software_factory/ui'
 
 class FeedSource extends EventTarget {
   static instances: FeedSource[] = []
+  static CLOSED = 2
   closed = false
+  readyState = 1
   url: string
   constructor(url: string) {
     super()
@@ -296,7 +298,7 @@ it('shows past request facts and preserves filters and selection after returning
 it('shows a recorded block context through the app pages, with no status it never recorded', async () => {
   vi.mocked(api.listApps).mockResolvedValue([{ ...app, pages: [
     { name: 'note', label: 'note', path: '/field_notes/notes/{note_id}', parent: '', order: 0, subjectType: 'note' },
-  ], operations: [{ id: 'archive_note', method: 'POST', path: '/api/field_notes/notes/{note_id}/archive' }] }])
+  ], operations: [{ id: 'archive_note', method: 'POST', path: '/api/apps/field_notes/notes/{note_id}/archive' }] }])
   const note = { block: 'link' as const, label: '', page: 'note', arguments: { note_id: '7' }, url: '', subject: null }
   history.mockResolvedValue({ items: [{ ...result, topic: 'workflow.parked',
     payload: { ...result.payload, artifact_id: null, gate: 'review',

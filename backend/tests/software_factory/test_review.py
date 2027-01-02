@@ -74,14 +74,14 @@ async def test_the_pull_request_board_and_page_mount(client: TestClient, druks_d
     pull_request = PullRequest(id="acme/app#7")
     await seed_run(druks_db, kind=PullRequestReview.kind, subject=pull_request, state="running")
 
-    (row,) = client.get("/api/software_factory/pull_request").json()["rows"]
+    (row,) = client.get("/api/apps/software_factory/pull_request").json()["rows"]
     assert row["summary"]["id"] == "acme/app#7"
     assert row["status"]["state"] == "running"
 
-    detail = client.get("/api/software_factory/pull_request/acme/app%237").json()
+    detail = client.get("/api/apps/software_factory/pull_request/acme/app%237").json()
     assert detail["summary"]["pullRequestUrl"] == "https://github.com/acme/app/pull/7"
     assert [entry["kind"] for entry in detail["timeline"]] == [PullRequestReview.kind]
-    assert client.get("/api/software_factory/pull_request/acme/app").status_code == 404
+    assert client.get("/api/apps/software_factory/pull_request/acme/app").status_code == 404
 
 
 def test_the_run_carries_the_pull_request_once():
@@ -260,11 +260,11 @@ async def test_the_reviewer_app_is_created_with_no_webhook_and_no_sign_in(
 ):
     configure_settings(make_settings(tmp_path, urls={"endpoint": "https://druks.example"}))
 
-    page = (await druks_client.get("/api/core/services/github_reviewer/manifest")).text
+    page = (await druks_client.get("/api/apps/core/services/github_reviewer/manifest")).text
 
     manifest = json.loads(html.unescape(page.partition('value="')[2].partition('">')[0]))
     assert manifest["redirect_url"] == (
-        "https://druks.example/api/core/services/github_reviewer/manifest/callback"
+        "https://druks.example/api/apps/core/services/github_reviewer/manifest/callback"
     )
     assert not {"hook_attributes", "default_events"} & set(manifest)
     assert manifest["callback_urls"] == ["https://druks.example/api/oauth/callback"]

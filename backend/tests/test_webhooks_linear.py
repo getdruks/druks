@@ -45,7 +45,7 @@ def _transition():
 def _capture(monkeypatch):
     events = []
 
-    async def _emit(event_type, **kwargs):
+    async def _emit(_session, event_type, **kwargs):
         events.append((event_type, kwargs))
 
     monkeypatch.setattr("druks.signals.publish", _emit)

@@ -3,7 +3,6 @@ from dbos._dbos import _get_or_create_dbos_registry
 from druks.accounts.models import Account
 from druks.apps import App
 from druks.core.tasks import refresh_tokens
-from druks.durable.engine import _workflow_schedules
 from druks.durable.enums import RunState
 from druks.durable.exceptions import WorkflowError
 from druks.durable.models import Run
@@ -288,7 +287,7 @@ def test_a_workflow_has_what_its_abstract_base_declares():
     daily = _subclass("Daily", base)
 
     assert daily._run_input_model is Pages
-    assert daily in [workflow for workflow, _ in _workflow_schedules]
+    assert daily.every == "0 3 * * *"
     # The setup script is beside the module that names it.
     assert daily.sandbox == Sandbox(setup="setup.sh", install_toolchain=True)
     assert daily.sandbox.module == "nowhere.shared"

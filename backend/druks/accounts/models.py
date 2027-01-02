@@ -23,16 +23,17 @@ from druks.accounts.constants import (
 from druks.accounts.context import current_account_id
 from druks.accounts.enums import AccountKind, Role, Theme
 from druks.accounts.exceptions import AuthConfigurationError, InvalidPatError, LastAdminError
+from druks.catalog import Catalog
 from druks.core.models import Uuid7Pk, uuid7_str
 from druks.db import db_session
 from druks.models import Base, Model
-from druks.registry import get_app, iter_apps, workflow_registry
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 
 if TYPE_CHECKING:
     from druks.agents.models import Agent
     from druks.apps import App
+    from druks.catalog.records import AppRecord, WorkflowRecord
     from druks.schedules.models import Schedule
     from druks.teams.models import Team
     from druks.workflows import Workflow
@@ -101,7 +102,7 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
             return account.local_timezone
         return get_settings().timezone
 
-    async def can_use_app(self, app: "type[App]") -> bool:
+    async def can_use_app(self, app: "AppRecord | type[App]") -> bool:
         """Whether this account can use the app. An admin can use every app, and
         every account can use a built-in app or an app that no team lists."""
         # The teams module imports this one, so this import cannot be at the top.
@@ -115,10 +116,13 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
             await self.session.scalar(self.teams.select().where(Team.apps.contains([app.name])))
         )
 
-    async def can_use_workflow(self, workflow: "type[Workflow]") -> bool:
+    async def can_use_workflow(self, workflow: "WorkflowRecord | type[Workflow]") -> bool:
         """Whether this account can use the workflow: the app of the workflow decides.
         Every account can use the workflow of a Workflow file, which has no app."""
-        return not workflow.app or await self.can_use_app(get_app(workflow.app))
+        if not workflow.app:
+            return True
+        catalog = await Catalog.current(self.session)
+        return await self.can_use_app(catalog.apps[workflow.app])
 
     def can_edit(self, agent: "Agent") -> bool:
         """Whether this account can change or delete the agent: its owner or an admin can."""
@@ -128,20 +132,20 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
         """Whether this account can stop the schedule: its owner or an admin can."""
         return self.is_admin or schedule.account_id == self.id
 
-    async def list_usable_apps(self) -> list["type[App]"]:
+    async def list_usable_apps(self) -> list["AppRecord"]:
         """Every installed app that this account can use."""
-        return [app for app in iter_apps() if await self.can_use_app(app)]
+        catalog = await Catalog.current(self.session)
+        return [app for app in catalog.apps.values() if await self.can_use_app(app)]
 
-    async def list_usable_workflows(self) -> list["type[Workflow]"]:
+    async def list_usable_workflows(self) -> list["WorkflowRecord"]:
         """The workflows of every installed app that this account can use, and of every
         Workflow file."""
+        catalog = await Catalog.current(self.session)
+        names = {app.name for app in await self.list_usable_apps()}
+        workflows = catalog.workflows.values()
         return [
-            *(
-                workflow
-                for app in await self.list_usable_apps()
-                for workflow in app.workflows.all()
-            ),
-            *workflow_registry.all(),
+            *(workflow for workflow in workflows if workflow.app in names),
+            *(workflow for workflow in workflows if not workflow.app),
         ]
 
     @classmethod

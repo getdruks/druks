@@ -20,14 +20,14 @@ def create_app(name: str, parent: Path) -> Path:
     app_name = name.replace("-", "_")
     if not NAME_RE.match(app_name):
         raise ValueError(
-            f"app name {name!r} must match {NAME_RE.pattern!r}. It keys the /api/<name> "
-            "namespace, the version table, and the settings keys. Rename the app to match "
-            "the pattern."
+            f"app name {name!r} must match {NAME_RE.pattern!r}. It keys the "
+            "/api/apps/<name> namespace, the version table, and the settings keys. "
+            "Rename the app to match the pattern."
         )
     if app_name in RESERVED_NAMES:
         raise ValueError(
-            f"app name {name!r} is a name of Druks. Druks serves /api/{app_name} itself. "
-            "Choose another name."
+            f"app name {name!r} is a name of Druks. The dashboard has its own page at "
+            f"/{app_name}. Choose another name."
         )
     # Read the names only, with no entry.load(). A list of the entry points imports
     # nothing. A name that collides with an installed app makes the boot fail.
@@ -35,7 +35,7 @@ def create_app(name: str, parent: Path) -> Path:
     if app_name in installed:
         raise ValueError(f"app {app_name!r} is already installed. Choose another name.")
     # The folder and the distribution use hyphens, like the other druks apps.
-    # The app name and the package keep underscores. The name keys /api/<name>,
+    # The app name and the package keep underscores. The name keys /api/apps/<name>,
     # the table prefix, and the settings namespace.
     slug = app_name.replace("_", "-")
     target = parent / f"druks-{slug}"

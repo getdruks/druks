@@ -98,7 +98,7 @@ async def test_the_check_of_the_endpoint_gets_its_token_signed_with_the_secret_t
 async def test_a_finished_recording_names_its_meeting_and_its_host(tmp_path, monkeypatch):
     published = []
 
-    async def _emit(event_type, **kwargs):
+    async def _emit(_session, event_type, **kwargs):
         published.append((event_type, kwargs))
 
     monkeypatch.setattr("druks.signals.publish", _emit)

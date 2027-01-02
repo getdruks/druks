@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from conftest import connect_provider, make_agent_result
-from dbos import DBOS
 from drukbox_sdk.exceptions import SandboxNotFoundError
 from druks.accounts.context import current_schedule_id
 from druks.accounts.enums import AccountKind, Role
@@ -617,7 +616,7 @@ async def test_one_allow_opens_a_signed_in_page_and_a_public_page_in_one_step(
         assert public_page.json()["url"] == "https://news.example/"
         return make_agent_result({"summary": "News"})
 
-    monkeypatch.setattr(DBOS, "recv_async", answer)
+    monkeypatch.setattr("druks.durable.engine.recv", answer)
 
     assert await browser_step(news, read) == {"summary": "News"}
 
@@ -850,7 +849,7 @@ async def test_the_step_starts_again_after_the_person_signs_in(
             return make_agent_result({})
         return make_agent_result({"summary": "News"})
 
-    monkeypatch.setattr(DBOS, "recv_async", sign_in)
+    monkeypatch.setattr("druks.durable.engine.recv", sign_in)
 
     assert await browser_step(news, read) == {"summary": "News"}
 
@@ -1477,7 +1476,7 @@ async def finish(druks_db, monkeypatch, turn, calls, *, harness="claude", status
 
 
 async def read_card(chat, email, reply) -> dict:
-    page = await chat.get(f"/api/chat/pages/browser/{reply.id}", headers={"X-User": email})
+    page = await chat.get(f"/api/apps/chat/pages/browser/{reply.id}", headers={"X-User": email})
     assert page.status_code == 200, page.text
     [card] = page.json()["blocks"]
     return {
@@ -1487,14 +1486,16 @@ async def read_card(chat, email, reply) -> dict:
 
 
 async def click(chat, email, reply):
-    return await chat.post(f"/api/chat/messages/{reply.id}/browser-card", headers={"X-User": email})
+    return await chat.post(
+        f"/api/apps/chat/messages/{reply.id}/browser-card", headers={"X-User": email}
+    )
 
 
 @pytest.fixture
 def started(monkeypatch):
     """The turns that Druks starts."""
     start = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start)
     return start
 
 
@@ -1742,7 +1743,7 @@ async def test_sign_in_opens_the_window_at_the_host_of_the_click_when_druks_has_
     monkeypatch.setattr(get_settings().urls, "endpoint", "")
 
     answer = await chat.post(
-        f"/api/chat/messages/{reply.id}/browser-card",
+        f"/api/apps/chat/messages/{reply.id}/browser-card",
         headers={"X-User": account.username, "Host": "druks.test:8001"},
     )
 
@@ -1761,7 +1762,7 @@ async def test_only_the_person_of_the_chat_answers_a_card_that_the_chat_shows(
     )
 
     by_key = await chat.post(
-        f"/api/chat/messages/{reply.id}/browser-card",
+        f"/api/apps/chat/messages/{reply.id}/browser-card",
         headers={"Authorization": turn.headers["Authorization"]},
     )
     by_other = await click(chat, "other@example.com", reply)

@@ -53,13 +53,13 @@ async def get_gate(session: AsyncSession, run_id: str) -> schemas.GateResponse:
         except AnswerNotAllowedError:
             waiting_for = ask.get("approver") or run.account.username
     return schemas.GateResponse(
-        workflow=run.label,
+        workflow=await run.get_label(),
         expires_at=run.input_expires_at,
         waiting_for=waiting_for,
         run=run.id,
         gate=run.input_gate,  # type: ignore[arg-type]
         parked_at=run.input_requested_at,  # type: ignore[arg-type]
-        ask=Question(run, ask).get_ask(),
+        ask=(await Question.read(session, run, ask)).get_ask(),
         artifact=await _artifact_content(session, artifact),
     )
 
@@ -123,8 +123,8 @@ async def _get_answer_message(run: Run, reply: dict) -> str:
     with no subject."""
     # A person can rename the row while the question is open.
     subject = await run.get_subject()
-    row = subject and await run.workflow.subject.get_or_none(id=subject["id"])
-    name = row.key if row else run.label
+    row = subject and await (await run.load_workflow()).subject.get_or_none(id=subject["id"])
+    name = row.key if row else await run.get_label()
     control = reply["action"]
     if control == "request_changes":
         return f"Changes requested for **{name}**."

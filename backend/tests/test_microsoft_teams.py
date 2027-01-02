@@ -135,7 +135,7 @@ async def test_an_admin_downloads_the_teams_app_of_the_card(druks_client):
         secrets={"client_secret": "secret-1"},
     )
 
-    response = await druks_client.get("/api/core/services/microsoft_teams/package")
+    response = await druks_client.get("/api/apps/core/services/microsoft_teams/package")
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/zip"
@@ -153,7 +153,7 @@ async def test_the_teams_app_is_not_found_when_druks_toml_turns_the_card_off(dru
     services = {"microsoft_teams": {"enabled": False}}
     configure_settings(get_settings().model_copy(update={"services": services}))
 
-    response = await druks_client.get("/api/core/services/microsoft_teams/package")
+    response = await druks_client.get("/api/apps/core/services/microsoft_teams/package")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "No service 'microsoft_teams'."

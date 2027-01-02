@@ -1,12 +1,10 @@
 """One manifest file: how Druks reads it, and what a page may do with it. A class for each
 type of file holds what differs. The check of the files together is in ``check``, and the
-folder that holds them is in ``folder``."""
+files of a release are in ``release_files``."""
 
-import asyncio
-import hashlib
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Container, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,7 +13,8 @@ from typing import ClassVar, Self
 import pydantic
 import yaml
 
-from druks import registry
+from druks.catalog import Catalog
+from druks.catalog.files import FOLDER, SourceFile
 from druks.settings import get_settings
 
 from . import spec
@@ -46,13 +45,14 @@ class ManifestFile:
     cannot read the file. ``refusals`` says why Druks refuses the file, and no refusal names
     the file itself.
 
-    ``load`` and ``from_text`` make a file of the class that its text asks for. This class
-    itself is a file that is no text, or a file of a type that the format does not have. A
-    page changes no such file. ``type_name`` is the type that the text gives, such as
+    ``load``, ``from_text`` and ``of_source`` make a file of the class that its text asks for.
+    This class itself is a file that is no text, or a file of a type that the format does not
+    have. A page changes no such file. ``type_name`` is the type that the text gives, such as
     ``Workflow``.
 
-    ``path`` is ``None`` for a new file with no name yet, and for a file that the folder no
-    longer has."""
+    ``path`` is ``None`` for a new file with no name yet, and for a file that the release no
+    longer has. A file of a release has a path with no folder. ``origin`` is the one of
+    ``SourceFile``."""
 
     # The end of the name of each file of this form.
     suffix: ClassVar[str] = ".yaml"
@@ -73,31 +73,22 @@ class ManifestFile:
     manifest: spec.Manifest | None = None
     refusals: list[Refusal] = field(default_factory=list)
     changed_at: datetime | None = None
+    origin: str = FOLDER
 
     @classmethod
-    def list_paths(cls, folder: Path, *, follows_links: bool) -> list[Path]:
-        """The path of each file of this form in ``folder``, by file name. A start follows a
-        link, so it takes each path. A page takes only a file that is in the folder itself:
-        with no ``follows_links``, a link is not in the list."""
-        paths = sorted(folder.glob(f"*{cls.suffix}"))
-        if follows_links:
-            return paths
-        return [path for path in paths if path.is_file() and not path.is_symlink()]
+    def list_paths(cls, folder: Path) -> list[Path]:
+        """The path of each file of this form in ``folder``, by file name."""
+        return sorted(folder.glob(f"*{cls.suffix}"))
 
     @classmethod
-    def load(cls, path: Path, *, follows_links: bool) -> "ManifestFile":
-        """The file at ``path``, with what it declares or the refusals that it has by itself.
-        The path and the text choose the class of the file, and not the class of this call.
-        With no ``follows_links``, a link is a refusal."""
+    def load(cls, path: Path) -> "ManifestFile":
+        """The file at ``path`` of the disk, with what it declares or the refusals that it has
+        by itself. The path and the text choose the class of the file, and not the class of
+        this call."""
         changed_at = None
         try:
-            # The time comes first, so that a change during the read makes the save of it fail.
-            changed_at = datetime.fromtimestamp(path.lstat().st_mtime, UTC)
-            if path.is_symlink() and not follows_links:
-                refusal = Refusal("This is a link to a file. Put the file itself in the folder.")
-            else:
-                text = path.read_bytes().decode()
-                return cls.from_text(text, path=path, changed_at=changed_at)
+            changed_at = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+            return cls.from_text(path.read_bytes().decode(), path=path, changed_at=changed_at)
         except OSError as error:
             refusal = Refusal(error.strerror)
         except UnicodeDecodeError:
@@ -105,9 +96,26 @@ class ManifestFile:
         return cls.get_form(path)(path=path, refusals=[refusal], changed_at=changed_at)
 
     @classmethod
-    async def read(cls, path: Path, *, follows_links: bool) -> "ManifestFile":
-        """The file of ``load``, for a caller in the event loop."""
-        return await asyncio.to_thread(cls.load, path, follows_links=follows_links)
+    def of_source(cls, source: SourceFile) -> "ManifestFile":
+        """The file ``source`` of a release, with the refusals that it has by itself."""
+        folder = "" if source.origin == FOLDER else source.origin
+        path = Path(folder, source.file_name)
+        file = cls.from_text(source.text, path=path, changed_at=source.changed_at)
+        file.origin = source.origin
+        return file
+
+    @classmethod
+    def list_sources(cls, files: "Sequence[ManifestFile]") -> list[SourceFile]:
+        """``files`` as a release holds them, also a wrong one. A release holds one file of each
+        type and name, so the second file of a name goes by its file name, which is the name of
+        no agent."""
+        sources = {}
+        for file in files:
+            source = file.source
+            if (source.kind, source.name) in sources:
+                source = replace(source, name=source.file_name)
+            sources[source.kind, source.name] = source
+        return [*sources.values()]
 
     @classmethod
     def from_text(
@@ -228,11 +236,22 @@ class ManifestFile:
 
     @property
     def file_name(self) -> str | None:
-        """The name of the file in the folder. It is ``None`` for a watcher that comes with a
-        service, which no page changes."""
-        if self.path and self.path.parent == get_settings().manifests_dir:
-            return self.path.name
-        return None
+        """The name of the file. It is ``None`` for a watcher that comes with a service, which
+        no page changes."""
+        return self.path.name if self.path and self.origin == FOLDER else None
+
+    @property
+    def source(self) -> SourceFile:
+        """This file as a release holds it. One whose text gives no name goes by the name of
+        the file."""
+        return SourceFile(
+            # ``kind: Agent`` in a YAML file declares no agent.
+            kind="" if self.type_name in (None, "Agent") else self.type_name,
+            name=self.name or self.path.stem,
+            file_name=self.path.name,
+            text=self.text,
+            changed_at=self.changed_at,
+        )
 
     @property
     def title(self) -> str:
@@ -266,11 +285,6 @@ class ManifestFile:
         return self.manifest
 
     @property
-    def next_manifest(self) -> spec.Manifest | None:
-        """What Druks reads in this file at its next start."""
-        return self.manifest
-
-    @property
     def run_kinds(self) -> list[str]:
         """The kind of each run that this file declares."""
         return list(self.manifest.list_workflows())
@@ -292,14 +306,13 @@ class ManifestFile:
         Druks can read."""
         return {}
 
-    def with_loaded(self, running: dict[str, spec.Manifest]) -> "ManifestFile":
-        """This file as the workflow or the watcher of its name in ``running``, the manifests
-        that this process runs. It is this file itself when none of them has its type and
-        name.
+    def with_loaded(self, catalog: Catalog) -> "ManifestFile":
+        """This file as the workflow or the watcher of its name that Druks runs. It is this file
+        itself when Druks runs none with its type and name.
 
         A broken file can hide its type and its name. Druks gives a new file the name of its
         workflow, so the name of the file then tells which one it is."""
-        loaded = running.get(self.name or self.path.stem)
+        loaded = catalog.get_file(self.name or self.path.stem)
         if not loaded:
             return self
         file_class = self.get_class(loaded.kind)
@@ -314,12 +327,11 @@ class ManifestFile:
         the name anywhere in it is enough, because the name can be in a key with a problem."""
         if self.manifest:
             return name in self.manifest.list_named_files()
-        text = self.text or self.path.read_text(encoding="utf-8", errors="replace")
-        return bool(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text))
+        return bool(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", self.text))
 
     def list_step_files(self, step_names: set[str]) -> list[str]:
         """The name of each Step file that this file uses, out of ``step_names``, the names of
-        the Step files of the folder."""
+        the Step files of the release."""
         return []
 
     def check_replacement(self, new: "ManifestFile") -> None:
@@ -333,7 +345,8 @@ class ManifestFile:
         ]
         if new.type_name not in allowed:
             raise ManifestError(
-                f"Write a {' or '.join(allowed)} file. Install other files on the server.",
+                f"Write a {' or '.join(allowed)} file. Install other files with "
+                "`druks apps install`.",
                 key="kind",
             )
         if self.type_name and new.type_name != self.type_name:
@@ -348,15 +361,14 @@ class ManifestFile:
                 key="name",
             )
 
-    def check_creation(self) -> None:
-        """Raise ``ManifestError`` when a page cannot put this new file in the folder, although
-        its text passes the check."""
-        if self.path.exists():
+    def check_creation(self, file_names: Container[str]) -> None:
+        """Raise ``ManifestError`` when a page cannot add this new file to a release with
+        ``file_names``, although its text passes the check."""
+        if self.file_name in file_names:
             type_name = self.type_name.lower()
             raise ManifestError(
-                f"The folder has a file {self.file_name} already, and Druks gives the file "
-                f"of the {type_name} '{self.name}' that name. Give the {type_name} another "
-                f"name, or remove {self.file_name} from the folder.",
+                f"There is a file {self.file_name} already, and Druks gives the file of the "
+                f"{type_name} '{self.name}' that name. Give the {type_name} another name.",
                 key="name",
             )
 
@@ -397,20 +409,11 @@ class ManifestFile:
             line = name.start_mark.line + 1
         return line
 
-    def write(self) -> None:
-        """Put the text in the file in one step, so that a reader finds the old text or the new
-        text, and never a part of one. The partial file is in the folder of the file, because
-        a rename is one step only on one filesystem. Its name does not end in ``.yaml``, so no
-        check reads it. The caller holds the lock of the folder."""
-        partial = self.path.with_name(f"{self.path.name}.tmp")
-        partial.write_text(self.text, encoding="utf-8")
-        partial.replace(self.path)
-
 
 @dataclass
 class UntypedFile(ManifestFile):
     """A file whose text gives no type, and a new file that has no text yet. An admin can put
-    another text in it or remove it, to repair the folder."""
+    another text in it or remove it, to repair the release."""
 
     can_edit: ClassVar[bool] = True
     can_remove: ClassVar[bool] = True
@@ -426,7 +429,7 @@ class AgentFile(ManifestFile):
     shares_names: ClassVar[bool] = False
 
     def __post_init__(self) -> None:
-        # The folder takes a Markdown file for an Agent file also when its text gives no type.
+        # Druks takes a Markdown file for an Agent file also when its text gives no type.
         self.type_name = "Agent"
 
     @classmethod
@@ -490,23 +493,23 @@ class AgentFile(ManifestFile):
         ]
 
     @property
+    def source(self) -> SourceFile:
+        return replace(super().source, kind="Agent")
+
+    @property
     def declares_agent(self) -> bool:
         """Whether the text says that this is an Agent file: its keys give ``kind: Agent``. A
         Markdown file can hold any other text."""
         if self.manifest:
             return True
-        text = self.text or ""
+        # A byte order mark hides the first line from the check, which says so.
+        text = (self.text or "").removeprefix("\ufeff")
         return text.startswith(("---\n", "---\r\n")) and self.read_identity(text)[0] == "Agent"
-
-    @property
-    def text_hash(self) -> str | None:
-        """The hash of the bytes of the file."""
-        return hashlib.sha256(self.text.encode()).hexdigest() if self.text else None
 
 
 @dataclass
 class AppFile(ManifestFile):
-    """A file that declares an app. Only an operator changes it, on the server."""
+    """A file that declares an app. Only an operator changes it, with ``druks apps install``."""
 
     @property
     def typed_entries(self) -> list[spec.Entry]:
@@ -525,34 +528,21 @@ class AppFile(ManifestFile):
 
 @dataclass
 class RunnableFile(ManifestFile):
-    """A file that Druks runs. ``loaded`` is the manifest of this type and name that this
-    process runs, and ``state`` says how the file differs from it. Only the files that
-    ``folder.ManifestFolder`` lists have the two."""
+    """A file that Druks runs. ``loaded`` is the manifest of this type and name that Druks
+    runs, and ``state`` says how the file differs from it. Only the files that
+    ``release_files.ReleaseFiles`` lists have the two."""
 
     loaded: spec.Manifest | None = None
     state: FileState | None = None
 
-    @staticmethod
-    def list_running() -> dict[str, spec.Manifest]:
-        """The manifest of each Workflow file and each Watcher file that this process runs, by
-        name."""
-        manifests = [workflow.get_declaration() for workflow in registry.workflow_registry.all()]
-        return {manifest.name: manifest for manifest in manifests if manifest}
-
     @property
     def shown_manifest(self) -> spec.Manifest | None:
-        """What a page shows: what this process runs, or else what the file declares."""
+        """What a page shows: what Druks runs, or else what the file declares."""
         return self.loaded or self.manifest
 
-    @property
-    def next_manifest(self) -> spec.Manifest | None:
-        """What the file declares. A file that Druks cannot read does not say it, so what this
-        process runs stands in for it."""
-        return self.manifest or self.loaded
-
-    def compare(self, manifests: spec.ManifestSet) -> None:
-        """Set ``state``, from what this process runs and what the file declares now.
-        ``manifests`` holds one file of each name that a file gives that Druks can read."""
+    def compare(self, manifests: spec.ManifestSet, catalog: Catalog) -> None:
+        """Set ``state``, from what Druks runs and what the file declares now. ``manifests``
+        holds one file of each name that a file gives that Druks can read."""
         if self.loaded and self.manifest:
             names = {manifest.name for manifest in manifests.values()}
             if self.manifest.list_named_files() - names:
@@ -560,8 +550,8 @@ class RunnableFile(ManifestFile):
                 # leaves out the files that this one names.
                 is_same = self.manifest.get_fingerprint({}) == self.loaded.get_fingerprint({})
             else:
-                fingerprint = registry.workflow_registry.get(self.name)._fingerprint
-                is_same = self.manifest.get_fingerprint(manifests.steps) == fingerprint
+                digest = catalog.workflows[self.name].digest
+                is_same = self.manifest.get_fingerprint(manifests.steps) == digest
             self.state = FileState.LOADED if is_same else FileState.CHANGED
         elif self.loaded:
             self.state = FileState.CHANGED
@@ -629,12 +619,13 @@ class StepFile(ManifestFile):
 
 @dataclass
 class ServiceFile(ManifestFile):
-    """A file that declares a service. Only an operator changes it, on the server."""
+    """A file that declares a service. Only an operator changes it, with ``druks apps
+    install``."""
 
 
 @dataclass
 class WatcherFile(RunnableFile):
-    """A file that declares a watcher. A service can come with one, outside the folder."""
+    """A file that declares a watcher. A service can come with one."""
 
     can_create: ClassVar[bool] = True
 
@@ -659,7 +650,7 @@ class WatcherFile(RunnableFile):
         names = {manifest.name for manifest in manifests.values()}
         return self.name in names or self.manifest.emits.name in manifests.watchers_by_event
 
-    def check_creation(self) -> None:
+    def check_creation(self, file_names: Container[str]) -> None:
         """The code of ``run`` runs inside Druks, where it can reach the database and the vault,
         so only an operator installs it."""
         if self.manifest.run:
@@ -668,7 +659,7 @@ class WatcherFile(RunnableFile):
                 "install it on the server.",
                 key="run",
             )
-        super().check_creation()
+        super().check_creation(file_names)
 
 
 # The class of a YAML file by the ``kind`` of its text, in the order in which a refusal lists

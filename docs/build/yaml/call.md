@@ -82,4 +82,4 @@ steps:
       text: "{{ record.reply }}"
 ```
 
-Druks records the start before calling the client. A restart with no saved answer fails the run. The service might have received zero or one call. **Retry** can call it again. You cannot combine `once` with `repeat`.
+Druks records the start before calling the client. A restart with no saved answer fails the run. The service might have received zero or one call. **Try again** and **Continue on the current file** can call it again. You cannot combine `once` with `repeat`.

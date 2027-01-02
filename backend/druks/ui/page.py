@@ -5,7 +5,7 @@ from itertools import count
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from druks.registry import get_app_by_module
+from druks.registry import find_declaring_app
 
 from .exceptions import PageRouteError
 from .schemas import Page
@@ -32,6 +32,35 @@ def get_route_path(route: str, arguments: dict) -> str:
     return _PARAMETER.sub(lambda match: quote(str(arguments[match[1]]), safe=""), route)
 
 
+class Route:
+    """What ``route``, the whole path of a page, says by itself. The declaration of a page
+    and its record in the catalog share it."""
+
+    @property
+    def parameters(self) -> list[str]:
+        """The names of the route's parameters, in the order the route holds them."""
+        return list_route_parameters(self.route)
+
+    def get_path(self, arguments: dict[str, str]) -> str:
+        """The route with each parameter filled from ``arguments`` and encoded, as
+        the shell fills it."""
+        return get_route_path(self.route, arguments)
+
+    @property
+    def match_key(self) -> tuple[tuple[int, str], ...]:
+        """Sort key that puts literal segments before parameters and catch-alls
+        at every depth, so a match never follows the order an app declared in."""
+        key: list[tuple[int, str]] = []
+        for segment in self.route.strip("/").split("/"):
+            if "{" not in segment:
+                key.append((0, segment))
+            elif ":path}" in segment:
+                key.append((2, ""))
+            else:
+                key.append((1, ""))
+        return tuple(key)
+
+
 # The order the app declared its pages in, which sets tab order. A parent's
 # children all come from one ``pages.py``, and a module runs top to bottom, so
 # the count follows the source.
@@ -43,7 +72,7 @@ _declared = count()
 _CALLABLE_BY_NAME = frozenset({Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY})
 
 
-class PageRoute:
+class PageRoute(Route):
     """One page an app declares: the route it answers, the function that
     projects it, and the parent it hangs under."""
 
@@ -103,14 +132,9 @@ class PageRoute:
         return "{" not in self.path
 
     @property
-    def parameters(self) -> list[str]:
-        """The names of the route's parameters, in the order the route holds them."""
-        return list_route_parameters(self.route)
-
-    def get_path(self, arguments: dict[str, str]) -> str:
-        """The route with each parameter filled from ``arguments`` and encoded, as
-        the shell fills it."""
-        return get_route_path(self.route, arguments)
+    def subject_type(self) -> str | None:
+        """The type of the subject whose questions open this page."""
+        return self.subject.subject_type if self.subject else None
 
     def check(self, app_name: str) -> None:
         """Everything this page decides on its own: its catch-all sits last, and
@@ -152,20 +176,6 @@ class PageRoute:
             "defaults — they are query filters."
         )
 
-    @property
-    def match_key(self) -> tuple[tuple[int, str], ...]:
-        """Sort key that puts literal segments before parameters and catch-alls
-        at every depth, so a match never follows the order an app declared in."""
-        key: list[tuple[int, str]] = []
-        for segment in self.route.strip("/").split("/"):
-            if "{" not in segment:
-                key.append((0, segment))
-            elif ":path}" in segment:
-                key.append((2, ""))
-            else:
-                key.append((1, ""))
-        return tuple(key)
-
 
 def page(
     path: str,
@@ -185,7 +195,7 @@ def page(
 
 def _declare(page_route: PageRoute) -> PageRoute:
     try:
-        app = get_app_by_module(page_route.module)
+        app = find_declaring_app(page_route.module)
     except LookupError:
         raise PageRouteError(
             f"{page_route.module} declares page {page_route.name!r} outside every app "

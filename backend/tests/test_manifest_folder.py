@@ -1,24 +1,20 @@
-"""The files of the manifests folder: how Druks reads each one, what a page may do with it,
-and how each refusal reads."""
+"""The manifest files of a release: how Druks reads each one, what a page may do with it, and
+how each refusal reads."""
 
-import asyncio
 import sys
 from pathlib import Path
 
 import pytest
-from conftest import IDENTITY_HEADER, header_app
+from conftest import IDENTITY_HEADER, header_app, install_manifests, read_installed
 from druks.accounts.models import Account
-from druks.agents.models import Agent
 from druks.apps import loader
-from druks.inbox.schemas import FileUpdate
-from druks.locks import lock
+from druks.catalog import Catalog
+from druks.catalog.files import FOLDER, FileSet
 from druks.manifests.check import check_manifests
-from druks.manifests.constants import FOLDER_LOCK
 from druks.manifests.exceptions import ManifestError, Refusal
 from druks.manifests.files import AgentFile, ManifestFile
-from druks.manifests.folder import ManifestFolder
+from druks.manifests.release_files import ReleaseFiles
 from druks.manifests.workflow_pages import list_files_to_fix
-from druks.registry import get_workflow
 from druks.services import Service, auth
 from druks.testing import asgi_client, seed_run
 from test_agent_files import agent_file
@@ -94,21 +90,24 @@ async def test_a_page_repairs_or_removes_a_broken_file_unless_it_gives_another_k
 
     async with asgi_client(header_app(tmp_path)) as client:
         file.write_text(text)
+        await install_manifests(manifests)
         opened = (await client.get(address, headers=ADMIN)).json()
         saved = await save_file(client, "scan.yaml", SCAN)
-        file.write_text(text)
+        await install_manifests(manifests)
         removed = await client.delete(address, headers=ADMIN)
 
+    installed = await read_installed()
     assert (opened["text"], opened["kind"]) == (text, kind)
     if can_repair:
-        assert (saved.status_code, removed.status_code, file.exists()) == (200, 204, False)
+        assert (saved.status_code, removed.status_code, installed) == (200, 200, {})
     else:
         refusals = [answer.json()["detail"] for answer in (saved, removed)]
         assert refusals == [
-            f"kind: Druks cannot edit a {kind} file here. Change it on the server.",
+            f"kind: Druks cannot edit a {kind} file here. Install the changed file with "
+            "`druks apps install`.",
             "kind: Delete only a Workflow file here.",
         ]
-        assert file.read_text() == text
+        assert installed == {"scan.yaml": text}
 
 
 async def test_a_page_removes_a_broken_copy_of_a_watcher_that_hides_its_kind(
@@ -126,6 +125,7 @@ async def test_a_page_removes_a_broken_copy_of_a_watcher_that_hides_its_kind(
     )
     loader.load_installed_apps()
     file.write_text("watches: [\n")
+    await install_manifests(manifests)
 
     async with asgi_client(api) as client:
         rows = (await client.get("/api/workflows/watchers", headers=ADMIN)).json()
@@ -138,57 +138,15 @@ async def test_a_page_removes_a_broken_copy_of_a_watcher_that_hides_its_kind(
     [row] = [row for row in rows if row["name"] == "mailgun-watch-bounces"]
     assert (row["file"], row["state"]) == (file.name, "changed")
     assert opened.json()["kind"] is None
-    assert (removed.status_code, file.exists()) == (204, False)
-
-
-async def test_a_start_and_a_check_follow_a_link_that_no_page_shows(manifests, druks_db, tmp_path):
-    await Account.get_or_create(druks_db, "admin@example.com")
-    api = header_app(tmp_path)
-    (tmp_path / "hello.yaml").write_text(HELLO)
-    (manifests / "hello.yaml").symlink_to(tmp_path / "hello.yaml")
-    (manifests / "sweep.yaml").write_text(SWEEP)
-    loader.load_installed_apps()
-
-    async with asgi_client(api) as client:
-        client.headers.update(ADMIN)
-        page = (await client.get("/api/workflows/nightly-sweep-repos")).json()
-        check = (
-            await client.post(
-                "/api/workflows/files/check", json={"text": SWEEP, "file": "sweep.yaml"}
-            )
-        ).json()
-        opened = await client.get("/api/workflows/files/hello.yaml")
-
-    assert get_workflow("nightly-sweep-repos")
-    assert opened.status_code == 404
-    assert [problem.partition(" names ")[0] for problem in page["problems"]] == [
-        "steps.0.uses: 'say-hello-once'"
-    ]
-    assert (check["problems"], check["manifest"]["name"]) == ([], "nightly-sweep-repos")
-    assert page["stepFiles"] == check["stepFiles"] == []
-
-
-async def test_a_linked_agent_file_has_one_problem_on_the_pages(manifests, druks_db, tmp_path):
-    target = tmp_path / "release.md"
-    target.write_text(agent_file("release-manager", "Release manager"))
-    link = manifests / "release.md"
-    link.write_text(target.read_text())
-
-    await Agent.load_files(druks_db)
-    link.unlink()
-    link.symlink_to(target)
-    [file] = await Agent.list_files_to_fix(druks_db)
-
-    update = FileUpdate.model_validate(file)
-    assert (update.file, update.kind, update.title) == ("release.md", "Agent", "Release")
-    assert update.problems == ["This is a link to a file. Put the file itself in the folder."]
-    assert check_manifests([link])[link].name == "release-manager"
+    assert removed.status_code == 200
+    assert file.name not in await read_installed()
 
 
 async def test_the_editor_gets_each_refusal_with_its_key_its_line_and_its_file(manifests, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     scan = manifests / "scan.yaml"
     scan.write_text(SCAN)
+    await install_manifests(manifests)
 
     async def check(text, file=None):
         async with read_page_as(admin) as client:
@@ -219,29 +177,9 @@ async def test_the_editor_gets_each_refusal_with_its_key_its_line_and_its_file(m
     (manifests / "stops.yaml").write_text(
         SCAN.replace("osv-scan-deps", "stop-it").replace("steps:", "stops:")
     )
-    assert await check(SCAN, scan.name) == [
-        (None, None, "half.yaml: line 2: expected the node content, but found '<stream end>'"),
-        (None, None, "stops.yaml: steps: Field required"),
-        (
-            None,
-            None,
-            "stops.yaml: stops: The format has no key 'stops' here. Remove the key, or correct "
-            "its name.",
-        ),
-    ]
-
-
-async def test_a_save_that_another_file_stops_names_that_file(manifests, druks_db, tmp_path):
-    await Account.get_or_create(druks_db, "admin@example.com")
-    (manifests / "half.yaml").write_text("kind: Workflow\nsteps: [\n")
-
-    async with asgi_client(header_app(tmp_path)) as client:
-        refused = await client.post("/api/workflows/files", json={"text": SCAN}, headers=ADMIN)
-
-    assert (refused.status_code, refused.json()["detail"]) == (
-        422,
-        "half.yaml: line 3: expected the node content, but found '<stream end>'",
-    )
+    await install_manifests(manifests)
+    # Another file keeps the problem that it has already.
+    assert await check(SCAN, scan.name) == []
 
 
 async def test_a_member_reads_which_steps_are_step_files(manifests, druks_db, tmp_path):
@@ -255,6 +193,7 @@ async def test_a_member_reads_which_steps_are_step_files(manifests, druks_db, tm
     (manifests / "hello.yaml").write_text(HELLO)
     (manifests / "scan.yaml").write_text(SCAN)
     loader.load_installed_apps()
+    await install_manifests(manifests)
 
     async with asgi_client(api) as client:
         client.headers[IDENTITY_HEADER] = "member@example.com"
@@ -279,6 +218,7 @@ async def test_only_a_workflow_file_with_a_name_gives_a_duplicate(manifests, dru
     async with asgi_client(header_app(tmp_path)) as client:
         for name, text in texts.items():
             (manifests / name).write_text(text)
+            await install_manifests(manifests)
             answer = await client.get(
                 f"/api/workflows/files/{name}",
                 params={"duplicate": True},
@@ -299,6 +239,7 @@ async def test_the_check_names_the_file_that_has_the_name_with_no_path_of_the_se
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "scan.yaml").write_text(SCAN)
+    await install_manifests(manifests)
 
     async with read_page_as(admin) as client:
         answer = await client.post("/api/workflows/files/check", json={"text": SCAN, "file": None})
@@ -326,15 +267,15 @@ async def test_the_editor_gets_the_line_of_a_key_with_a_space(manifests, druks_d
     ]
 
 
-def test_a_page_names_the_file_of_a_service_with_no_path_of_the_server(manifests):
+def test_a_page_names_the_file_of_a_service_with_no_path_of_the_server():
     path = Path("/srv/druks/services/gmail/watchers/gmail-new-emails.yaml")
-    refusal = Refusal(f"The holder is {manifests}/scan.yaml.", key="name", path=path)
+    refusal = Refusal("The holder is scan.yaml.", key="name", path=path)
 
-    assert str(refusal) == f"{path}: name: The holder is {manifests}/scan.yaml."
+    assert str(refusal) == f"{path}: name: The holder is scan.yaml."
     assert refusal.page_text == "gmail-new-emails.yaml: name: The holder is scan.yaml."
 
 
-async def test_a_request_reads_each_file_of_the_folder_once_at_most(
+async def test_a_request_reads_each_file_of_the_release_once_at_most(
     manifests,
     druks_db,
     mailgun,  # noqa: F811
@@ -345,18 +286,19 @@ async def test_a_request_reads_each_file_of_the_folder_once_at_most(
     (manifests / "sweep.yaml").write_text(SWEEP)
     (manifests / "watch.yaml").write_text(BOUNCES)
     loader.load_installed_apps()
+    await install_manifests(manifests)
     run = await seed_run(
         druks_db, kind="nightly-sweep-repos", account_id=admin.id, state="finished"
     )
     reads = []
-    load = ManifestFile.load
+    read = ManifestFile.of_source
 
-    def count_read(path, **options):
-        if path.parent == manifests:
-            reads.append(path.name)
-        return load(path, **options)
+    def count_read(source):
+        if source.origin == FOLDER:
+            reads.append(source.file_name)
+        return read(source)
 
-    monkeypatch.setattr(ManifestFile, "load", count_read)
+    monkeypatch.setattr(ManifestFile, "of_source", count_read)
     every_file = ["hello.yaml", "sweep.yaml", "watch.yaml"]
     page = "/api/workflows/nightly-sweep-repos"
     async with read_page_as(admin) as client:
@@ -396,6 +338,7 @@ async def test_the_later_of_two_files_of_one_name_counts_on_the_pages(
     (manifests / "sweep.yaml").write_text(SWEEP)
     loader.load_installed_apps()
     (manifests / copy).write_text(SCAN.replace("osv-scan-deps", "say-hello-once"))
+    await install_manifests(manifests)
 
     async with read_page_as(admin) as client:
         sweep = (await client.get("/api/workflows/nightly-sweep-repos")).json()
@@ -411,6 +354,7 @@ async def test_a_file_with_an_empty_kind_is_not_the_workflow_that_druks_runs(man
     (manifests / "scan.yaml").write_text(SCAN)
     loader.load_installed_apps()
     (manifests / "scan.yaml").write_text("kind:\nname: osv-scan-deps\n")
+    await install_manifests(manifests)
 
     async with read_page_as(admin) as client:
         [row] = (await client.get("/api/workflows")).json()["workflows"]
@@ -438,12 +382,13 @@ async def test_a_key_with_a_line_break_is_in_one_refusal(manifests, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     path = manifests / "scan.yaml"
     path.write_text(f'{SCAN}"a\\nb": 1\n')
+    await install_manifests(manifests)
     rest = "b' here. Remove the key, or correct its name."
 
     with pytest.raises(ManifestError) as refused:
         check_manifests([path])
-    # The list also has each workflow that another test left in the registry, with no file.
-    [file] = [file for file in (await ManifestFolder.check_all()).files if file.file_name]
+    release = await ReleaseFiles.check_all(druks_db, await Catalog.current(druks_db))
+    [file] = [file for file in release.files if file.file_name]
     async with read_page_as(admin) as client:
         answer = await client.post("/api/workflows/files/check", json={"text": path.read_text()})
 
@@ -461,18 +406,19 @@ def test_an_empty_reason_keeps_the_place_of_the_refusal():
     assert Refusal.list_lines("One\nTwo", line=3) == [Refusal("One", line=3), Refusal("Two")]
 
 
-async def test_the_check_of_a_text_leaves_out_the_old_text_of_its_file(manifests):
+async def test_the_check_of_a_text_leaves_out_the_old_text_of_its_file(manifests, druks_db):
     (manifests / "scan.yaml").write_text(SCAN)
     (manifests / "half.yaml").write_text("steps: [\n")
-    folder = await ManifestFolder.read(follows_links=True)
-    half, scan = folder.files
+    await install_manifests(manifests)
+    release = ReleaseFiles.of(await FileSet.current(druks_db))
+    half, scan = release.get("half.yaml"), release.get("scan.yaml")
 
-    checked = await folder.check_text(half, HELLO)
-    with pytest.raises(ManifestError) as refused:
-        await folder.check_text(scan, SCAN)
+    checked = await release.check_text(half, HELLO)
+    # The other file keeps the problem that it has already.
+    same = await release.check_text(scan, SCAN)
 
     assert (checked.path, checked.name) == (half.path, "say-hello-once")
-    assert [refusal.path for refusal in refused.value.refusals] == [half.path]
+    assert (same.path, same.name) == (scan.path, "osv-scan-deps")
 
 
 async def test_the_editor_gets_one_problem_for_a_name_with_a_line_break(manifests, druks_db):
@@ -506,7 +452,7 @@ def test_a_file_says_what_a_page_may_do_with_it(tmp_path):
         file = ManifestFile.from_text(text)
         flags[file.type_name] = (file.can_edit, file.can_remove)
     (tmp_path / "bytes.yaml").write_bytes(b"\xff")
-    file = ManifestFile.load(tmp_path / "bytes.yaml", follows_links=False)
+    file = ManifestFile.load(tmp_path / "bytes.yaml")
     flags["no text"] = (file.can_edit, file.can_remove)
 
     assert flags == {
@@ -534,51 +480,6 @@ def test_the_class_reads_a_text_with_no_path():
     assert (type(other), other.manifest) == (ManifestFile, None)
 
 
-async def test_each_write_waits_for_the_lock_of_the_folder(manifests):
-    path = manifests / "osv-scan-deps.yaml"
-    changed = f"{SCAN}# A change.\n"
-
-    async def update():
-        file = await ManifestFolder.get(path.name)
-        await ManifestFolder.update(path.name, changed, file.changed_at)
-
-    def read():
-        return path.read_text() if path.exists() else None
-
-    for write, text in [
-        (lambda: ManifestFolder.create(SCAN), SCAN),
-        (update, changed),
-        (lambda: ManifestFolder.remove(path.name), None),
-    ]:
-        before = read()
-        async with lock(FOLDER_LOCK):
-            task = asyncio.create_task(write())
-            await asyncio.wait({task}, timeout=0.5)
-            assert (task.done(), read()) == (False, before)
-        await task
-        assert read() == text
-
-
-async def test_a_save_counts_a_linked_file_and_a_remove_does_not(manifests, druks_db, tmp_path):
-    await Account.get_or_create(druks_db, "admin@example.com")
-    linked_sweep = SWEEP.replace("nightly-sweep-repos", "linked-sweep-repos")
-    for name, text in {
-        "hello.yaml": HELLO,
-        "linked.yaml": linked_sweep.replace("say-hello-once", "osv-scan-deps"),
-    }.items():
-        (tmp_path / name).write_text(text)
-        (manifests / name).symlink_to(tmp_path / name)
-    (manifests / "scan.yaml").write_text(SCAN)
-
-    async with asgi_client(header_app(tmp_path)) as client:
-        created = await client.post("/api/workflows/files", json={"text": SWEEP}, headers=ADMIN)
-        saved = await save_file(client, "nightly-sweep-repos.yaml", f"{SWEEP}# A change.\n")
-        # The next start reads the link too, but no page can take the name out of it.
-        removed = await client.delete("/api/workflows/files/scan.yaml", headers=ADMIN)
-
-    assert (created.status_code, saved.status_code, removed.status_code) == (201, 200, 204)
-
-
 async def test_a_member_gets_no_page_of_runs_of_a_workflow_that_they_cannot_open(
     manifests, druks_db, tmp_path
 ):
@@ -588,6 +489,7 @@ async def test_a_member_gets_no_page_of_runs_of_a_workflow_that_they_cannot_open
     (manifests / "hello.yaml").write_text(HELLO)
     (manifests / "sweep.yaml").write_text(SWEEP)
     loader.load_installed_apps()
+    await install_manifests(manifests)
     run = await seed_run(
         druks_db, kind="nightly-sweep-repos", account_id=member.id, state="finished"
     )
@@ -632,6 +534,7 @@ async def test_the_map_links_each_file_to_its_services_and_counts_its_runs(
         "other.yaml": "kind: Foo\nname: foo-bar\n",
     }.items():
         (manifests / name).write_text(text)
+    await install_manifests(manifests)
     await seed_run(druks_db, kind="mailgun-watch-bounces", account_id=admin.id)
 
     async with read_page_as(admin) as client:
@@ -655,38 +558,6 @@ async def test_the_map_links_each_file_to_its_services_and_counts_its_runs(
     }
 
 
-async def test_a_remove_takes_one_of_two_files_of_a_name_that_another_file_uses(
-    manifests, druks_db, tmp_path
-):
-    await Account.get_or_create(druks_db, "admin@example.com")
-    for name in ("copy.yaml", "scan.yaml"):
-        (manifests / name).write_text(SCAN)
-    (manifests / "sweep.yaml").write_text(SWEEP.replace("say-hello-once", "osv-scan-deps"))
-
-    async with asgi_client(header_app(tmp_path)) as client:
-        first = await client.delete("/api/workflows/files/copy.yaml", headers=ADMIN)
-        last = await client.delete("/api/workflows/files/scan.yaml", headers=ADMIN)
-
-    assert (first.status_code, last.status_code) == (204, 422)
-    assert sorted(path.name for path in manifests.iterdir()) == ["scan.yaml", "sweep.yaml"]
-
-
-async def test_a_broken_file_takes_the_place_of_the_service_watcher_of_its_name(
-    manifests, declared_services, monkeypatch
-):
-    for module in ("druks.services.gmail", "druks.services.gmail.services"):
-        monkeypatch.delitem(sys.modules, module, raising=False)
-    loader.register_enabled_services({"gmail"})
-
-    async def list_places():
-        folder = await ManifestFolder.read_all()
-        return [file.file_name for file in folder.files if file.name == "gmail-new-emails"]
-
-    assert await list_places() == [None]
-    (manifests / "mail.yaml").write_text("kind: Watcher\nname: gmail-new-emails\nwatches: [\n")
-    assert await list_places() == ["mail.yaml"]
-
-
 async def test_a_page_names_the_library_that_a_service_of_a_file_needs(
     manifests,
     unloaded_services,  # noqa: F811
@@ -696,11 +567,12 @@ async def test_a_page_names_the_library_that_a_service_of_a_file_needs(
     monkeypatch.setitem(sys.modules, "cloudflare", None)
     (manifests / "hello.yaml").write_text(f"{HELLO}secrets: [cloudflare.api_token]\n")
 
-    [file] = [file for file in (await ManifestFolder.check_all()).files if file.file_name]
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([manifests / "hello.yaml"])
 
-    assert file.problems == [
-        "The service 'cloudflare' needs the package 'cloudflare', which is not installed. "
-        "Install druks[cloudflare]."
+    assert [refusal.page_text for refusal in refused.value.refusals] == [
+        "hello.yaml: The service 'cloudflare' needs the package 'cloudflare', which is not "
+        "installed. Install druks[cloudflare]."
     ]
 
 
@@ -712,6 +584,7 @@ async def test_a_new_watcher_with_run_is_refused_before_its_file_name(
 ):
     await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "mailgun-watch-bounces.yaml").write_text(HELLO)
+    await install_manifests(manifests)
 
     async with asgi_client(header_app(tmp_path)) as client:
         answer = await client.post("/api/workflows/files", json={"text": BOUNCES}, headers=ADMIN)
@@ -724,11 +597,11 @@ async def test_a_new_watcher_with_run_is_refused_before_its_file_name(
 
 
 @pytest.mark.parametrize("line_end", ["\n", "\r\n"])
-async def test_a_broken_agent_file_is_an_agent_file_with_each_line_end(manifests, line_end):
+def test_a_broken_agent_file_is_an_agent_file_with_each_line_end(tmp_path, line_end):
     text = agent_file("release-manager", "Release manager").replace("name:", "no_key: 1\nname:", 1)
-    (manifests / "release.md").write_bytes(text.replace("\n", line_end).encode())
-    (manifests / "notes.md").write_text("# Notes\n")
+    (tmp_path / "release.md").write_bytes(text.replace("\n", line_end).encode())
+    (tmp_path / "notes.md").write_text("# Notes\n")
 
-    files = await ManifestFolder.list_agent_files(set())
+    files = ReleaseFiles.read_folder(tmp_path)
 
     assert [(file.file_name, bool(file.problems)) for file in files] == [("release.md", True)]

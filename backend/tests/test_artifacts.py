@@ -2,6 +2,7 @@ import pytest
 from conftest import installation_key
 from druks.accounts.models import Account
 from druks.api.artifacts import get_artifact
+from druks.catalog import Catalog
 from druks.durable.dbos_state import workflow_status
 from druks.durable.enums import RunState
 from druks.durable.models import AgentCall, Artifact, Run
@@ -179,17 +180,17 @@ async def test_get_latest_for_run_reads_the_runs_it_was_forked_from(druks_db, tm
 async def test_get_ask_resolves_the_review_artifact(druks_db, tmp_path):
     # An in-app ask stores no label/artifact — the read side derives both from
     # the run's latest artifact. A declared ask passes through untouched.
-    run = Run(
-        account_id=(await Account.get_or_create(druks_db, "op@example.com")).id,
-        id="run-1",
+    run = await seed_run(
+        druks_db,
+        run_id="run-1",
         kind=Summarize.kind,
         state=RunState.PARKED.value,
+        input_gate="review",
         input_request={
             "presentation": "in_app",
             "controls": [{"id": "approve", "note_required": False}],
         },
     )
-    druks_db.add(run)
     druks_db.add(
         AgentCall(
             api_key_id=(await installation_key()).id,
@@ -221,16 +222,14 @@ async def test_get_ask_resolves_the_review_artifact(druks_db, tmp_path):
         "artifact_id": (await Artifact.get_for_call(druks_db, "call-1")).id,
     }
 
-    external = Run(
-        account_id=(await Account.get_or_create(druks_db, "op@example.com")).id,
-        id="run-2",
+    external = await seed_run(
+        druks_db,
+        run_id="run-2",
         kind=Summarize.kind,
         state=RunState.PARKED.value,
+        input_gate="review",
         input_request={"presentation": "external", "label": "Review implementation"},
     )
-    druks_db.add(external)
-    await druks_db.flush()
-    await druks_db.refresh(external)
     await druks_db.refresh(external, ["agent_calls"])
     response = await get_run_response(external)
     assert response.input_request == {
@@ -243,7 +242,8 @@ async def test_run_response_projects_the_parked_gate(druks_db):
     run = await seed_run(druks_db, kind=Summarize.kind, run_id="run-gate", input_gate="review")
 
     await druks_db.refresh(run, ["agent_calls"])
-    response = RunResponse.model_validate(run)
+    workflow = (await Catalog.current(druks_db)).workflows[run.kind]
+    response = RunResponse.from_run(run, workflow)
     assert response.gate == "review"
 
 

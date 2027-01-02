@@ -2,13 +2,14 @@ import logging
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from dbos import DBOS, DebouncerClient, EnqueueOptions, StepOptions
+from dbos import EnqueueOptions, StepOptions
 from dbos import error as dbos_error
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.chat.models import Conversation
+from druks.durable import engine
 from druks.durable.constants import NOTIFICATIONS_QUEUE
-from druks.durable.engine import enqueue_in_transaction, get_dbos_client, step_session
+from druks.durable.engine import enqueue_in_transaction, step_session
 from druks.durable.models import Run
 from druks.locks import lock
 from druks.notifications import constants, exceptions
@@ -23,13 +24,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Delivery has its own queue and workflow: a provider endpoint that fails must
-# never retry or block a run's steps. The workflow must exist before
-# DBOS.launch(). Druks registers the queue after the launch.
+# never retry or block a run's steps.
 
 _SEND_RETRIES: StepOptions = {"retries_allowed": True, "max_attempts": 5}
 
 
-@DBOS.workflow(name=constants.SEND_WORKFLOW)
+@engine.workflow(name=constants.SEND_WORKFLOW)
 async def send_notification(notification_id: str) -> None:
     async def _send() -> None:
         async with step_session() as session:
@@ -64,7 +64,7 @@ async def send_notification(notification_id: str) -> None:
             await (await session.get(Notification, notification_id)).mark_delivered(message_id)
 
     try:
-        await DBOS.run_step_async(
+        await engine.run_step(
             StepOptions(name="notifications.send.deliver", **_SEND_RETRIES), _send
         )
     except Exception as error:
@@ -84,7 +84,7 @@ async def send_notification(notification_id: str) -> None:
 
         # Terminal: record the failure and return normally — re-raising would
         # put the workflow into perpetual DBOS recovery for a dead endpoint.
-        await DBOS.run_step_async(StepOptions(name="notifications.send.mark_failed"), _mark_failed)
+        await engine.run_step(StepOptions(name="notifications.send.mark_failed"), _mark_failed)
 
 
 async def send_status(notification_id: str) -> None:
@@ -120,13 +120,16 @@ async def queue_status_send(status: Notification) -> None:
         "workflow_name": constants.SEND_WORKFLOW,
         "queue_name": NOTIFICATIONS_QUEUE,
     }
-    sends = DebouncerClient(
-        get_dbos_client(), options, debounce_timeout_sec=constants.STATUS_DELAY_LIMIT_SECONDS
+    await engine.debounce_workflow(
+        options,
+        status.id,
+        status.id,
+        delay_seconds=constants.STATUS_DELAY_SECONDS,
+        limit_seconds=constants.STATUS_DELAY_LIMIT_SECONDS,
     )
-    await sends.debounce_async(status.id, constants.STATUS_DELAY_SECONDS, status.id)
 
 
-@DBOS.workflow(name=constants.REFRESH_STATUS_WORKFLOW)
+@engine.workflow(name=constants.REFRESH_STATUS_WORKFLOW)
 async def refresh_status(run_id: str) -> None:
     """Show the status of the run again, after a cancel or a retry changed where the run
     stands. A run that retries another takes the status of that run."""
@@ -194,7 +197,7 @@ def get_account_channel() -> "type[Channel]":
     return channel
 
 
-@DBOS.workflow(name=constants.CLOSE_WORKFLOW)
+@engine.workflow(name=constants.CLOSE_WORKFLOW)
 async def close_notifications(run_id: str, parked_at: str) -> None:
     # The claims make a rerun redo only the messages still open, so the body needs no step.
     async with step_session() as session:
@@ -231,10 +234,10 @@ async def close_questions(session: AsyncSession, conversation_id: str) -> None:
             await enqueue_in_transaction(session, options, question.id)
 
 
-@DBOS.workflow(name=constants.CLOSE_QUESTION_WORKFLOW)
+@engine.workflow(name=constants.CLOSE_QUESTION_WORKFLOW)
 async def close_question(notification_id: str) -> None:
     """Take the buttons off the question's message once its send has ended."""
-    await DBOS.get_result_async(f"{constants.SEND_WORKFLOW}:{notification_id}")
+    await engine.get_result(f"{constants.SEND_WORKFLOW}:{notification_id}")
     async with step_session() as session:
         notification = await session.get(Notification, notification_id)
         if notification.message_id:

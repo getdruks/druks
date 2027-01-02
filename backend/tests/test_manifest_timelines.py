@@ -49,7 +49,7 @@ async def test_the_timeline_shows_each_note_in_full_oldest_first(
     )
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/note_timeline/pages/lead_note")).json()
+        page = (await client.get("/api/apps/note_timeline/pages/lead_note")).json()
 
     [timeline] = page["blocks"][0]["blocks"]
     assert page["filters"] == []
@@ -87,7 +87,7 @@ async def test_a_note_without_a_time_has_no_entry(manifests, declared_services, 
     await add_row(druks_db, records.LeadNote, {"code": "A", "text": "Call back."})
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/note_times/pages/lead_note")).json()
+        page = (await client.get("/api/apps/note_times/pages/lead_note")).json()
 
     [empty] = page["blocks"][0]["blocks"]
     assert empty["block"] == "timeline" and not empty["items"]
@@ -109,7 +109,7 @@ async def test_the_notes_tab_shows_only_the_notes_of_its_lead(
         await add_row(druks_db, records.LeadNote, values)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get(f"/api/lead_notes/pages/lead/{lead}/notes")).json()
+        page = (await client.get(f"/api/apps/lead_notes/pages/lead/{lead}/notes")).json()
 
     [timeline] = page["blocks"][0]["blocks"]
     assert page["filters"] == []
@@ -133,8 +133,8 @@ async def test_a_list_keeps_the_newest_100_notes_and_a_tab_keeps_them_all(
         await add_row(druks_db, records.LeadNote, values)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/note_limit/pages/lead_note")).json()
-        tab = (await client.get(f"/api/note_limit/pages/lead/{lead}/notes")).json()
+        page = (await client.get("/api/apps/note_limit/pages/lead_note")).json()
+        tab = (await client.get(f"/api/apps/note_limit/pages/lead/{lead}/notes")).json()
 
     [timeline] = page["blocks"][0]["blocks"]
     assert [item["title"] for item in timeline["items"]] == codes[1:]
@@ -159,7 +159,7 @@ async def test_a_hidden_note_has_no_entry(manifests, declared_services, druks_db
     hide_row(monkeypatch, records.LeadNote, hidden)
 
     async with call_as(ana) as client:
-        page = (await client.get("/api/note_access/pages/lead_note")).json()
+        page = (await client.get("/api/apps/note_access/pages/lead_note")).json()
 
     [timeline] = page["blocks"][0]["blocks"]
     assert [item["title"] for item in timeline["items"]] == ["Call back."]
@@ -173,7 +173,7 @@ async def test_the_switch_opens_the_timeline_by_address(manifests, declared_serv
     await add_row(druks_db, records.LeadNote, values)
 
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/note_views/pages/lead_note?view=timeline")).json()
+        page = (await client.get("/api/apps/note_views/pages/lead_note?view=timeline")).json()
 
     [switch] = page["filters"]
     assert (switch["name"], switch["value"]) == ("view", "timeline")

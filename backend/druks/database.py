@@ -26,21 +26,38 @@ def run_migrations(database_url: str) -> None:
     """Bring the schema to head — the migrate container's job (``druks
     init-db``). Core first, then each installed app's own migrations: an
     external app owns an independent history, so this order is the contract,
-    not a cross-repo revision link. Production schema is owned by Alembic. The
-    tables of the App files come last, in one transaction."""
+    not a cross-repo revision link. Production schema is owned by Alembic. DBOS
+    migrates its own tables, and it is first, because a migration can change what
+    they hold. The tables of the App files come last, in one transaction."""
     from druks.manifests.tables import change_file_tables
 
-    for _, _, config in list_migration_histories(database_url):
-        command.upgrade(config, "head")
+    run_core_migrations(database_url)
+    for name, _, config in list_migration_histories(database_url):
+        if name:
+            command.upgrade(config, "head")
     with create_engine_from_url(database_url).begin() as connection:
         change_file_tables(connection)
 
 
+def run_core_migrations(database_url: str) -> None:
+    """Bring the tables of DBOS and of Druks to head. This needs no App file, so ``druks
+    init-db`` can do it before it reads which ones the database holds. It needs the Python apps:
+    a migration reads their classes."""
+    from druks.durable.engine import migrate_dbos
+
+    migrate_dbos(database_url)
+    command.upgrade(get_core_config(database_url), "head")
+
+
+def get_core_config(database_url: str) -> Config:
+    config = Config(str(_ALEMBIC_INI))
+    config.set_main_option("sqlalchemy.url", database_url)
+    return config
+
+
 def list_migration_histories(database_url: str):
     """Each history ``druks init-db`` upgrades: its app (None for core), version table, config."""
-    core = Config(str(_ALEMBIC_INI))
-    core.set_main_option("sqlalchemy.url", database_url)
-    histories = [(None, "alembic_version", core)]
+    histories = [(None, "alembic_version", get_core_config(database_url))]
     for app in iter_apps():
         if migrations_dir := app.migrations_dir():
             config = Config(str(_ALEMBIC_INI))

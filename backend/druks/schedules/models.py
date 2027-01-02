@@ -5,7 +5,6 @@ from zoneinfo import ZoneInfo
 
 import sqlalchemy
 from croniter import CroniterBadDateError, croniter
-from dbos import DBOS
 from sqlalchemy import CTE, ForeignKey, Index, and_, cast, func, literal, select, tuple_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,8 +14,10 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from druks.accounts.context import current_account_id, current_key_scope
 from druks.accounts.models import Account
 from druks.api.exceptions import InvalidToolArguments
+from druks.catalog import Catalog
 from druks.chat.models import Conversation
 from druks.core.models import SoftDelete, Uuid7Pk
+from druks.durable import engine
 from druks.durable.dbos_state import event_expression, workflow_status
 from druks.durable.models import AgentCall, Run
 from druks.exceptions import ValidationError
@@ -261,7 +262,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
         ).where(
             Run.schedule_id.in_(schedule_ids),
             Run.is_run_of(await account.list_usable_workflows()),
-            Run.is_visible_to(account),
+            Run.is_visible_to(account, await Catalog.current(account.session)),
         )
         # A skip has no run with access rules. Only the owner sees the refusal.
         due_time = workflow_status.c
@@ -343,7 +344,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
         """Mark the schedule deleted and remove its DBOS schedule. The row stays."""
         session = self.session
         await session.execute(select(Schedule.id).where(Schedule.id == self.id).with_for_update())
-        await DBOS.delete_schedule_async(self.schedule_name)
+        await engine.delete_schedule(self.schedule_name)
         self.deleted_at = Base.utc_now()
         await session.flush()
 
@@ -354,8 +355,8 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
         if schedules:
             states = {
                 schedule["schedule_name"]: schedule["status"] == "ACTIVE"
-                for schedule in await DBOS.list_schedules_async(
-                    schedule_name_prefix=[schedule.schedule_name for schedule in schedules]
+                for schedule in await engine.list_schedules(
+                    [schedule.schedule_name for schedule in schedules]
                 )
             }
         return {

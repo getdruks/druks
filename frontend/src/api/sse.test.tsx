@@ -6,9 +6,11 @@ import { useSSE } from './sse'
 
 class FakeEventSource implements EventTarget {
   static instances: FakeEventSource[] = []
+  static CLOSED = 2
 
   url: string
   closed = false
+  readyState = 1
   private listeners = new Map<string, Set<EventListener>>()
 
   constructor(url: string | URL) {
@@ -260,6 +262,23 @@ describe('useSSE', () => {
     )
     // The EventSource keeps its automatic reconnect.
     expect(FakeEventSource.instances[0]?.closed).toBe(false)
+  })
+
+  it('opens a refused stream again after a moment', () => {
+    vi.useFakeTimers()
+    const { unmount } = render(<Harness url="/api/x" handlers={{ 'foo.updated': vi.fn() }} />)
+    const [refused] = FakeEventSource.instances
+
+    act(() => {
+      refused!.readyState = FakeEventSource.CLOSED
+      refused!.emitError()
+    })
+    expect(FakeEventSource.instances).toHaveLength(1)
+    act(() => vi.advanceTimersByTime(3_000))
+    expect(FakeEventSource.instances).toHaveLength(2)
+
+    unmount()
+    vi.useRealTimers()
   })
 
   it('closes the source when identity cannot be resolved — no blind reconnects', async () => {

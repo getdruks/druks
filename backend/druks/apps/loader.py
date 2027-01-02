@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING
 
 from druks import models, registry, services
 from druks.apps import App
+from druks.catalog.files import FileSet, SourceFile
 from druks.manifests import spec
-from druks.manifests.check import check_manifests
+from druks.manifests.check import check_files
+from druks.manifests.files import ManifestFile
 from druks.settings import get_settings
 
 from . import exceptions
@@ -18,68 +20,67 @@ from .settings import field_kind
 if TYPE_CHECKING:
     from types import ModuleType
 
-    from fastapi import FastAPI
+    from fastapi import APIRouter, FastAPI
 
 _GROUP = "druks.apps"
 
 
 def load_installed_apps(checked: spec.ManifestSet | None = None) -> None:
-    """Fill the apps registry with every installed app and every App file of
-    ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
-    of that folder and the watchers of the services as one installation. File the
-    workflow and the instructions of each Workflow file and the workflow of each watcher
-    in the registries of the installation, and register the service of each Service file.
-    ``checked`` holds the files as ``check_manifests`` read them, for a caller that ran
-    the check itself. Check that each secret file of an app names a Secret setting of
-    it. Register each service of ``druks.services`` that druks.toml names. A process
-    calls this once where it starts."""
+    """Fill the apps registry with every installed app and every App file of the current
+    release that druks.toml leaves enabled. Check the manifest files of the release and the
+    watchers of the services as one installation, and make its ``Definitions`` what this
+    process runs. ``checked`` holds the files as ``check_manifests`` read them, for a caller
+    that ran the check itself. Check that each secret file of an app names a Secret setting
+    of it. Register each service of ``druks.services`` that druks.toml names. A process calls
+    this once where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
 
     # druks.workflows imports this module, and the classes of a file are workflows.
     from druks.manifests import loader as manifest_loader
+    from druks.manifests.definitions import Definitions
 
     settings = get_settings()
     tables = settings.apps
     disabled = {name for name, table in tables.items() if not table.get("enabled", True)}
     registry.app_registry.clear()
-    registry.workflow_registry.clear()
-    registry.instruction_registry.clear()
     register_enabled_apps(disabled)
     register_enabled_services(
         {slug for slug, table in settings.services.items() if table.get("enabled", True)}
     )
+    release = FileSet.read_start()
     manifests = checked
     if manifests is None:
         discover_apps()
-        folder = settings.manifests_dir
-        manifests = check_manifests([], installation=folder if folder.is_dir() else None)
+        # A wrong Agent file stops no start: ``Agent.load_files`` leaves its agent as it is.
+        files = [ManifestFile.of_source(file) for file in release.own_files if file.kind != "Agent"]
+        manifests = check_files(files)
+        own_paths = {file.path for file in files}
+        release = release.replace_service_files(
+            SourceFile(
+                kind=manifest.kind,
+                name=manifest.name,
+                file_name=path.name,
+                text=path.read_text(),
+                origin=f"service:{manifest.watches}",
+            )
+            for path, manifest in manifests.items()
+            if path not in own_paths
+        )
     installed = {entry.name for entry in entry_points(group=_GROUP)}
     app_files = manifests.apps
-    for name in tables:
-        if name not in installed | set(app_files):
-            raise exceptions.AppNotFound(
-                f"druks.toml or a secret file configures the app {name!r}, and no installed "
-                f"package and no App file provides it. Remove [apps.{name}] and each file "
-                f"apps.{name}.*."
-            )
+    if missing := [name for name in tables if name not in installed | app_files.keys()]:
+        raise exceptions.AppNotProvided(missing)
+    definitions = Definitions(release, manifests)
+    registry.set_definitions(definitions)
     for name, manifest in app_files.items():
         if name not in disabled:
             manifest_loader.declare_app(manifest, manifests)
-    for manifest in manifests.services.values():
-        manifest_loader.declare_service(manifest)
-    for manifest in manifests.steps.values():
-        manifest_loader.declare_step_file(manifest)
-    for manifest in manifests.workflows.values():
-        manifest_loader.declare_workflow_file(manifest, manifests)
-    watchers = manifests.watchers_by_event
-    if watchers and app_files:
+    if manifests.watchers_by_event and app_files:
         # A watcher runs only when something takes its event. A Python subscriber, also
         # one in the package of an App file, connects when Python imports its module.
         discover_apps()
-    for manifest in watchers.values():
-        manifest_loader.declare_watcher(manifest)
     for name, table in tables.items():
         app = registry.app_registry.get(name)
         fields = app.settings_model.model_fields if app and app.settings_model else {}
@@ -203,9 +204,18 @@ def import_app_models(only: type[App] | None = None) -> None:
 
 
 def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
-    """Mount one discovered app under ``/api/<name>`` and ``/app/<name>``.
+    """Mount one discovered app under ``/api/apps/<name>`` and ``/app/<name>``.
     The prefix and the identity gate are the loader's — no app hook can
     override them."""
+    for router in app.get_routers(modules):
+        _include_router(api, app, router)
+    dist = app.frontend_dist()
+    if dist:
+        # /app, not /api: unknown /api/* paths stay JSON 404s.
+        api.frontend(f"/app/{app.name}", directory=dist)
+
+
+def _include_router(api: "FastAPI", app: type[App], router: "APIRouter") -> None:
     # Local, matching get_routers: the loader stays importable headlessly.
     from fastapi import Depends
 
@@ -213,33 +223,52 @@ def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
     from druks.chat.dependencies import current_conversation
     from druks.teams.dependencies import require_app_access
 
-    prefix = f"/api/{app.name}"
-    for router in app.get_routers(modules):
-        api.include_router(
-            router,
-            prefix=prefix,
-            tags=[app.name],
-            dependencies=[
-                Depends(current_account),
-                Depends(current_conversation),
-                Depends(require_app_access(app)),
-            ],
-        )
-    dist = app.frontend_dist()
-    if dist:
-        # /app, not /api: unknown /api/* paths stay JSON 404s.
-        api.frontend(f"/app/{app.name}", directory=dist)
+    api.include_router(
+        router,
+        prefix=f"/api/apps/{app.name}",
+        tags=[app.name],
+        dependencies=[
+            Depends(current_account),
+            Depends(current_conversation),
+            Depends(require_app_access(app)),
+        ],
+    )
+
+
+def mount_platform_apps(api: "FastAPI") -> set[str]:
+    """Mount in ``web`` the routes that the chat, the skills and the usage of Druks declare,
+    and return the names of these apps. The worker has the rest of each app: its pages, its
+    uploads and the reads of its subjects. It also has all of ``core``, whose routes run the
+    class of a service."""
+    from druks.chat.app import Chat
+
+    # The platform starts the tasks of core, and a task needs its app.
+    from druks.core.app import Core  # noqa: F401
+    from druks.skills.app import Skills
+    from druks.usage.app import Usage
+
+    names = set()
+    for app in (Chat, Skills, Usage):
+        if not get_settings().apps.get(app.name, {}).get("enabled", True):
+            continue
+        # A channel registers when Python imports its module, and a message that web saves
+        # goes out on one.
+        modules = registry.autodiscover(app.package, frozenset({"routes", "channel"}))
+        for router in app._declared_routers(modules):
+            _include_router(api, app, router)
+        names.add(app.name)
+    return names
 
 
 def load(api: "FastAPI") -> None:
     """API boot: for each app — discover, validate subjects and pages, mount. Then mount
-    the start of each Workflow file, for each account that is signed in."""
+    the starts of the Workflow files, for each account that is signed in."""
     # Local, as in mount: the loader stays importable headlessly.
     from fastapi import Depends
 
     from druks.accounts.dependencies import current_account
     from druks.chat.dependencies import current_conversation
-    from druks.manifests.actions import get_workflow_routes
+    from druks.manifests.actions import StartRouter
 
     # The table-prefix check runs here, not just in makemigrations — an author
     # who hand-writes migrations still can't boot with an unprefixed table.
@@ -253,6 +282,6 @@ def load(api: "FastAPI") -> None:
         mount(api, app, modules)
     discover_services()
     api.include_router(
-        get_workflow_routes(),
+        StartRouter(),
         dependencies=[Depends(current_account), Depends(current_conversation)],
     )

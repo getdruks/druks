@@ -41,10 +41,10 @@ Each output becomes a list. A matching record field needs `many: true`.
 
 ## Retry failed calls
 
-The caller waits for all calls. A failed, stopped or refused call fails the step. **Retry** starts only unsuccessful calls. [Request changes](/build/yaml/revisions) reads the current list and repeats every call.
+The caller waits for all calls. A failed, stopped or refused call fails the step. **Try again** starts only unsuccessful calls. [Continue on the current file](/fix/runs#continue-on-the-current-file) repeats every call of the step where the caller stopped. [Request changes](/build/yaml/revisions) reads the current list and repeats every call.
 
 ## Stop a workflow
 
 **Stop** cancels the caller and all unfinished workflows it is waiting for, including nested and parallel calls. Completed results stay available. Independent runs started by a record change or `onWorkflowFinished` continue.
 
-Stopping a called workflow alone fails the waiting step. A stopped workflow has no **Retry**. Start the caller again to repeat its calls.
+Stopping a called workflow alone fails the waiting step. A stopped workflow has no **Try again**. Start the caller again to repeat its calls.

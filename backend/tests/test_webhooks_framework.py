@@ -1,24 +1,32 @@
 import hashlib
 import hmac
+from datetime import UTC, datetime, timedelta
+from importlib import import_module
 
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from conftest import snapshot_webhooks
 from druks.accounts.context import Delivery, current_delivery
+from druks.core.tasks import reap_webhook_deliveries
 from druks.database import configure_session
 from druks.db import db_session
 from druks.exceptions import PermissionDenied
+from druks.models import Base
 from druks.registry import event_registry, webhook_registry
 from druks.settings import Settings, configure_settings
-from druks.signals import subscribe
+from druks.signals import is_following_event, subscribe
 from druks.testing import TEST_DATABASE_URL
 from druks.webhooks import InvalidWebhookError, Webhook, WebhookEvent, verify_hmac_sha256
 from druks.webhooks.exceptions import EventNameTakenError
+from druks.webhooks.models import WebhookDelivery
 from druks.webhooks.router import match_webhook
 from druks.webhooks.router import router as webhooks_router
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.testclient import TestClient
-from sqlalchemy import NullPool, text
+from pydantic import BaseModel
+from sqlalchemy import NullPool, inspect, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from starlette.requests import ClientDisconnect, Request
 
@@ -356,9 +364,7 @@ def test_dedup_first_call_dispatches_second_call_short_circuits(settings):
     assert seen_pings == [1]
 
 
-def test_failed_handler_releases_claim_so_retry_reprocesses(settings):
-    # A handler that raises must not consume the delivery: the claim is released so the
-    # provider's retry runs the handler again instead of short-circuiting as a duplicate.
+def test_the_retry_of_a_delivery_whose_handler_failed_runs_the_handler_again(settings):
     attempts: list[int] = []
 
     class Hook(Webhook):
@@ -382,12 +388,12 @@ def test_failed_handler_releases_claim_so_retry_reprocesses(settings):
 
     with _client_for(Hook, settings=settings) as client:
         r1 = client.post("/_external/flaky/events/", json={"key": "K", "seq": 1})
-        assert r1.status_code == 500  # handler raised; claim released
+        assert r1.status_code == 500
 
         r2 = client.post("/_external/flaky/events/", json={"key": "K", "seq": 2})
         assert r2.status_code == 200
         assert r2.json() == {"ok": True}
-    assert attempts == [1, 2]  # reprocessed, not swallowed as a duplicate
+    assert attempts == [1, 2]
 
 
 def test_a_refused_delivery_is_acknowledged_and_not_reprocessed(settings):
@@ -448,7 +454,7 @@ def test_a_delivery_names_its_person_while_the_handler_runs(settings):
     assert seen == [Delivery("linear", "1", "person-1")]
 
 
-def test_failed_commit_releases_claim_so_retry_reprocesses(settings):
+def test_the_retry_of_a_delivery_whose_commit_failed_runs_the_handler_again(settings):
     # A deferred check fails only at COMMIT, after the handler returned. Its own
     # engine, not druks_db: there a commit only releases a savepoint.
     attempts: list[int] = []
@@ -486,26 +492,163 @@ def test_failed_commit_releases_claim_so_retry_reprocesses(settings):
     assert attempts == [1, 2]
 
 
+async def test_the_task_removes_the_deliveries_older_than_30_days(druks_db):
+    for key, days in (("old", 31), ("recent", 29)):
+        received_at = Base.utc_now() - timedelta(days=days)
+        druks_db.add(WebhookDelivery(provider="acme", key=key, received_at=received_at))
+    await druks_db.flush()
+
+    await reap_webhook_deliveries._function()
+
+    kept = select(WebhookDelivery.key).where(WebhookDelivery.provider == "acme")
+    assert list(await druks_db.scalars(kept)) == ["recent"]
+
+
+async def test_the_migration_removes_the_table_and_adds_it(druks_db):
+    migration = import_module("druks.migrations.versions.a7d3f0c95e18_add_the_webhook_deliveries")
+
+    def run(connection, step) -> bool:
+        with Operations.context(MigrationContext.configure(connection)):
+            step()
+        return inspect(connection).has_table(WebhookDelivery.__tablename__)
+
+    connection = await druks_db.connection()
+    assert not await connection.run_sync(run, migration.downgrade)
+    assert await connection.run_sync(run, migration.upgrade)
+
+    assert await WebhookDelivery.accept(druks_db, "github", "K")
+    assert not await WebhookDelivery.accept(druks_db, "github", "K")
+
+
 # Event classes
+
+
+class Reader(BaseModel):
+    name: str
+    read_at: datetime
 
 
 class ReportApproved(WebhookEvent):
     name = "test.report_approved"
     report_id: int
     approver: str
+    approved_at: datetime | None = None
+    readers: list[Reader] = []
 
 
-async def test_an_event_publishes_its_fields_to_its_subscribers():
+async def test_an_event_publishes_its_fields_to_its_subscribers_in_their_types():
     received = []
+    at = datetime(2026, 8, 8, 12, tzinfo=UTC)
 
     @subscribe("test.report_approved")
     async def record(**facts: object) -> None:
         received.append(facts)
 
-    await ReportApproved(report_id=7, approver="ada").publish()
+    await ReportApproved(
+        report_id=7, approver="ada", approved_at=at, readers=[Reader(name="bo", read_at=at)]
+    ).publish()
 
-    assert received == [{"report_id": 7, "approver": "ada"}]
+    assert received == [
+        {
+            "report_id": 7,
+            "approver": "ada",
+            "approved_at": at,
+            "readers": [{"name": "bo", "read_at": at}],
+        }
+    ]
     assert event_registry["test.report_approved"] is ReportApproved
+
+
+class ApprovalHook(Webhook):
+    """Publishes the approval of a report, and then fails as often as the test asks."""
+
+    provider = "linear"
+    category = "approvals"
+    abstract = True
+    failures = 0
+
+    async def request_is_authentic(self):
+        return True
+
+    def get_delivery_key(self):
+        return self.data["key"]
+
+    def get_actor_id(self):
+        return "person-1"
+
+    def get_action(self):
+        return "approved"
+
+    async def on_approved(self):
+        await ReportApproved(report_id=self.data["report"], approver="ada").publish()
+        if type(self).failures:
+            type(self).failures -= 1
+            raise RuntimeError("down")
+        return JSONResponse({"ok": True})
+
+
+@pytest.fixture
+def approve(druks_redis, druks_client):
+    async def post(key: str, report: int = 7) -> dict:
+        body = {"key": key, "report": report}
+        return (await druks_client.post("/_external/linear/approvals/", json=body)).json()
+
+    return post
+
+
+async def test_a_subscriber_knows_the_delivery_and_runs_after_the_handler_answered(approve):
+    done = []
+
+    class Hook(ApprovalHook):
+        async def on_approved(self):
+            response = await super().on_approved()
+            done.append("handler")
+            return response
+
+    @subscribe("test.report_approved", report_id=7)
+    async def record(**_: object) -> None:
+        done.append((current_delivery.get(), is_following_event.get()))
+
+    assert await approve("K") == {"ok": True}
+
+    assert done == ["handler", (Delivery("linear", "K", "person-1"), True)]
+
+
+async def test_a_handler_that_fails_after_its_publish_sends_nothing_until_the_retry(approve):
+    received = []
+
+    class Hook(ApprovalHook):
+        failures = 1
+
+    @subscribe("test.report_approved")
+    async def record(*, report_id: int, **_: object) -> None:
+        received.append(report_id)
+
+    with pytest.raises(RuntimeError, match="down"):
+        await approve("K")
+    assert received == []
+    await approve("K")
+
+    assert received == [7]
+
+
+async def test_a_delivery_whose_subscriber_failed_is_not_processed_again(approve):
+    tries = []
+
+    class Hook(ApprovalHook):
+        pass
+
+    @subscribe("test.report_approved")
+    async def fail(**_: object) -> None:
+        tries.append("try")
+        raise RuntimeError("never")
+
+    # The harness shows the error of a subscriber, which the provider never sees.
+    with pytest.raises(RuntimeError, match="never"):
+        await approve("K")
+
+    assert await approve("K") == {"accepted": False, "duplicate": True}
+    assert tries == ["try"]
 
 
 def test_a_second_class_of_an_event_is_refused():

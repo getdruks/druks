@@ -41,11 +41,11 @@ const linked: WahaSession = {
 function stubDruks(numbers: WahaSession[]) {
   const fetchMock = vi.fn(async (url: string, request?: RequestInit) => {
     if (url === '/api/settings/apps') return new Response(JSON.stringify(settings))
-    if (url === '/api/chat/services/waha/sessions?app=chat')
+    if (url === '/api/apps/chat/services/waha/sessions?app=chat')
       return new Response(JSON.stringify(numbers))
-    if (url === '/api/chat/connections/number-1/pairing' && request?.method === 'POST')
+    if (url === '/api/apps/chat/connections/number-1/pairing' && request?.method === 'POST')
       return new Response(JSON.stringify({ code: '12345678', expiresIn: 600 }))
-    if (url === '/api/chat/connections/number-1/pairing' && request?.method === 'DELETE') {
+    if (url === '/api/apps/chat/connections/number-1/pairing' && request?.method === 'DELETE') {
       numbers[0] = { ...numbers[0]!, isPhonePaired: false }
       return new Response(null, { status: 204 })
     }
@@ -96,7 +96,7 @@ describe('PhonesPane', () => {
 
     expect(await screen.findByText('12345678')).toBeTruthy()
     expect(fetchMock.mock.calls.some(([url, request]) =>
-      url === '/api/chat/connections/number-1/pairing' && request?.method === 'POST',
+      url === '/api/apps/chat/connections/number-1/pairing' && request?.method === 'POST',
     )).toBe(true)
     await act(async () => {
       client.setQueryData(['wahaSessions', 'chat'], [{ ...linked, isPhonePaired: true }])
@@ -114,7 +114,7 @@ describe('PhonesPane', () => {
 
     expect(await screen.findByRole('button', { name: 'Pair my phone' })).toBeTruthy()
     expect(fetchMock.mock.calls.some(([url, request]) =>
-      url === '/api/chat/connections/number-1/pairing' && request?.method === 'DELETE',
+      url === '/api/apps/chat/connections/number-1/pairing' && request?.method === 'DELETE',
     )).toBe(true)
   })
 

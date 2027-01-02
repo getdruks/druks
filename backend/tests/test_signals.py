@@ -1,9 +1,17 @@
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock
+
 import pytest
-from druks.apps.exceptions import SubscriberDeclarationError
+from druks import registry
+from druks.apps.exceptions import SignalNotJson, SignalValueRefused, SubscriberDeclarationError
 from druks.db import db_session
+from druks.durable import deliveries, engine
+from druks.registry import EventRegistry
 from druks.signals import publish, subscribe
+from druks.webhooks import WebhookEvent
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def _note(body: str = "probe") -> Note:
@@ -11,16 +19,55 @@ async def _note(body: str = "probe") -> Note:
 
 
 @pytest.mark.asyncio
-async def test_subscriber_failure_propagates_to_the_publisher():
-    # The webhook dedup release and the DBOS lifecycle-step retry both rely on
-    # publish failing loudly; a swallowed subscriber error would silently lose
-    # the event (the provider's redelivery would short-circuit as a duplicate).
+async def test_subscriber_failure_propagates_to_the_publisher(monkeypatch):
+    # The DBOS retry of a lifecycle step relies on publish failing loudly in a run; a
+    # swallowed subscriber error would silently lose the event.
+    monkeypatch.setattr(engine, "get_workflow_id", lambda: "run")
+
     @subscribe("test.subscriber_failure")
     async def boom(**_: object) -> None:
         raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError, match="boom"):
-        await publish("test.subscriber_failure")
+        await publish(AsyncSession(), "test.subscriber_failure")
+
+
+@pytest.mark.parametrize("workflow_id", [None, "run"])
+async def test_a_value_that_is_not_json_is_refused_where_it_is_published(monkeypatch, workflow_id):
+    monkeypatch.setattr(engine, "get_workflow_id", lambda: workflow_id)
+    received = []
+
+    @subscribe("test.not_json")
+    async def receive(**published: object) -> None:
+        received.append(published)
+
+    for value in (datetime.now(UTC), float("nan"), {1, 2}):
+        with pytest.raises(SignalNotJson, match=r"test\.not_json"):
+            await publish(AsyncSession(), "test.not_json", value=value)
+
+    assert received == []
+
+
+async def test_a_value_that_does_not_fit_its_event_is_refused_where_it_is_published(monkeypatch):
+    events = EventRegistry()
+    monkeypatch.setattr("druks.webhooks.base.event_registry", events)
+    monkeypatch.setattr(registry, "event_registry", events)
+
+    class Timed(WebhookEvent):
+        name = "test.timed"
+
+        at: datetime
+
+    enqueue = AsyncMock()
+    monkeypatch.setattr(deliveries, "enqueue", enqueue)
+    session = AsyncSession()
+
+    with pytest.raises(SignalValueRefused, match=r"'at' of the event 'test\.timed'"):
+        await publish(session, "test.timed", at="yesterday")
+    enqueue.assert_not_awaited()
+
+    await publish(session, "test.timed", at=datetime(2027, 1, 2, tzinfo=UTC))
+    enqueue.assert_awaited_once_with(session, "test.timed", {"at": "2027-01-02T00:00:00Z"})
 
 
 @pytest.mark.asyncio
@@ -32,7 +79,7 @@ async def test_subject_subscriber_receives_the_row(druks_db):
     async def receive(*, subject: Note) -> None:
         received.append(subject)
 
-    await publish("test.subject_row", subject=item.identity)
+    await publish(druks_db, "test.subject_row", subject=item.identity)
 
     assert received == [item]
 
@@ -49,7 +96,7 @@ async def test_deleted_subject_skips_the_subscriber(druks_db):
 
     await db_session().delete(item)
     await db_session().flush()
-    await publish("test.deleted_subject", subject=identity)
+    await publish(druks_db, "test.deleted_subject", subject=identity)
 
     assert received == []
 
@@ -63,8 +110,8 @@ async def test_another_subjects_event_skips_the_subscriber(druks_db):
     async def receive(*, subject: Note) -> None:
         received.append(subject)
 
-    await publish("test.other_subject", subject={"type": "repo", "id": item.id})
-    await publish("test.other_subject", subject=None)
+    await publish(druks_db, "test.other_subject", subject={"type": "repo", "id": item.id})
+    await publish(druks_db, "test.other_subject", subject=None)
 
     assert received == []
 
@@ -78,7 +125,7 @@ async def test_a_subject_of_another_app_with_the_same_type_and_id_skips_the_subs
     async def receive(*, subject: Note) -> None:
         received.append(subject)
 
-    await publish("test.other_app", subject={**item.identity, "app": "notebook"})
+    await publish(druks_db, "test.other_app", subject={**item.identity, "app": "notebook"})
 
     assert received == []
 
@@ -96,11 +143,17 @@ async def test_workflow_filter_narrows_to_that_workflow(druks_db):
         received.append((subject, ticket))
 
     await publish(
-        "test.workflow_filter", kind="field_notes.other", subject=item.identity, ticket="ENG-1"
+        druks_db,
+        "test.workflow_filter",
+        kind="field_notes.other",
+        subject=item.identity,
+        ticket="ENG-1",
     )
-    await publish("test.workflow_filter", kind=Summarize.kind, subject=None, ticket="ENG-2")
     await publish(
-        "test.workflow_filter", kind=Summarize.kind, subject=item.identity, ticket="ENG-3"
+        druks_db, "test.workflow_filter", kind=Summarize.kind, subject=None, ticket="ENG-2"
+    )
+    await publish(
+        druks_db, "test.workflow_filter", kind=Summarize.kind, subject=item.identity, ticket="ENG-3"
     )
 
     assert received == [(item, "ENG-3")]

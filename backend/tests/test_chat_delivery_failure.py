@@ -72,7 +72,7 @@ async def test_a_failed_delivery_ends_the_turn_and_the_pending_messages_and_says
         return await function(*args)
 
     monkeypatch.setattr(service, "step_session", session_scope)
-    monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
+    monkeypatch.setattr("druks.durable.engine.run_step", run_inline)
     monkeypatch.setattr(service, "get_turn_sandbox", AsyncMock(side_effect=ChatBridgeError("down")))
     monkeypatch.setattr(Conversation, "is_held", AsyncMock(return_value=held))
     show_working = AsyncMock()
@@ -187,7 +187,7 @@ async def test_a_turn_with_no_connected_provider_names_the_fix_to_the_operator_s
         return await function(*args)
 
     monkeypatch.setattr(service, "step_session", session_scope)
-    monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
+    monkeypatch.setattr("druks.durable.engine.run_step", run_inline)
     monkeypatch.setattr(service, "get_agent", AsyncMock(return_value=("chat.bot", "", ())))
     not_connected = HarnessNotConnectedError(
         "connect your Anthropic subscription in Settings → Providers."
@@ -222,12 +222,12 @@ async def test_retry_keeps_the_attachment_and_the_failed_history(druks_db, monke
     message.state = MessageState.FAILED
     await druks_db.commit()
     started = AsyncMock()
-    monkeypatch.setattr("druks.chat.routes.DBOS.start_workflow_async", started)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", started)
     app = configure_app_for_test(settings=make_settings(tmp_path))
 
     async with asgi_client(app) as client:
         response = await client.post(
-            f"/api/chat/conversations/{conversation.id}/messages/{message.id}/retry"
+            f"/api/apps/chat/conversations/{conversation.id}/messages/{message.id}/retry"
         )
 
     assert response.status_code == 202
@@ -255,12 +255,12 @@ async def test_retry_requires_ownership_and_a_retryable_message(
     message.state = state
     await druks_db.commit()
     started = AsyncMock()
-    monkeypatch.setattr("druks.chat.routes.DBOS.start_workflow_async", started)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", started)
     app = configure_app_for_test(settings=make_settings(tmp_path))
 
     async with asgi_client(app) as client:
         response = await client.post(
-            f"/api/chat/conversations/{conversation.id}/messages/{message.id}/retry"
+            f"/api/apps/chat/conversations/{conversation.id}/messages/{message.id}/retry"
         )
 
     assert response.status_code == status
@@ -284,7 +284,7 @@ async def test_a_turn_fails_without_a_retry_once_a_public_agent_turns_private(
         return await function(*args)
 
     monkeypatch.setattr(service, "step_session", session_scope)
-    monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
+    monkeypatch.setattr("druks.durable.engine.run_step", run_inline)
 
     await inspect.unwrap(service.deliver)(conversation.id)
 
@@ -318,7 +318,7 @@ async def test_a_public_agent_turn_with_no_api_key_and_no_unattended_subscriptio
         return await function(*args)
 
     monkeypatch.setattr(service, "step_session", session_scope)
-    monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
+    monkeypatch.setattr("druks.durable.engine.run_step", run_inline)
     monkeypatch.setattr(service, "get_settings", lambda: SimpleNamespace(urls=Urls(endpoint="")))
 
     await inspect.unwrap(service.deliver)(conversation.id)
@@ -350,7 +350,7 @@ async def test_a_public_agent_on_a_harness_with_no_subscription_asks_only_for_th
         return await function(*args)
 
     monkeypatch.setattr(service, "step_session", session_scope)
-    monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
+    monkeypatch.setattr("druks.durable.engine.run_step", run_inline)
     monkeypatch.setattr(service, "get_settings", lambda: SimpleNamespace(urls=Urls(endpoint="")))
 
     await inspect.unwrap(service.deliver)(conversation.id)
@@ -380,7 +380,7 @@ async def test_a_public_agent_never_answers_a_bot_account_on_a_subscription(druk
 
     record_failed = AsyncMock(wraps=service.record_failed)
     monkeypatch.setattr(service, "step_session", session_scope)
-    monkeypatch.setattr(service.DBOS, "run_step_async", run_inline)
+    monkeypatch.setattr("druks.durable.engine.run_step", run_inline)
     monkeypatch.setattr(service, "record_failed", record_failed)
     monkeypatch.setattr(service, "get_agent", AsyncMock(return_value=("chat.bot", "", ())))
 

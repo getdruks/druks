@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import ui
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.chat.forms import get_answer
 from druks.chat.models import Conversation
 from druks.durable.enums import RunState
@@ -31,7 +32,6 @@ from druks.notifications.exceptions import (
     UnknownTokenError,
 )
 from druks.notifications.models import Notification
-from druks.registry import get_app
 from druks.teams.models import Team
 from druks.ui.blocks import iter_parts
 from druks.ui.page import get_route_path, list_route_parameters
@@ -55,10 +55,11 @@ async def get_rendered_ask(session: AsyncSession, run: Run) -> dict:
             # A link names a page or a subject of the run's app. A channel needs its
             # address. The address replaces the page or the subject. The stored
             # link thus names one destination. A Workflow file has no app, so no page.
-            if run.app:
-                pages = get_app(run.app).pages()
+            catalog = await Catalog.current(session)
+            if app := catalog.workflows[run.kind].app:
+                pages = catalog.pages_of(app)
                 for link in iter_parts(stack.blocks, ui.Link):
-                    if address := link.get_address(run.app, pages):
+                    if address := link.get_address(app, pages):
                         link.url, link.page, link.arguments, link.subject = address, "", {}, None
             blocks += stack.blocks
         elif context:
@@ -163,7 +164,10 @@ async def create_park_notification(
 async def get_run_card(run: Run) -> ui.Card:
     """The card that opens a message about ``run``: its app as the dashboard names it, or
     the name of a workflow with no app, then what the run is about."""
-    title = run.app.replace("_", " ").title() if run.app else get_display_label(run.kind)
+    workflow = await Catalog.for_run(run.session, run)
+    title = get_display_label(run.kind)
+    if workflow and workflow.app:
+        title = workflow.app.replace("_", " ").title()
     return ui.Card(title=title, description=await run.get_for_display() or "")
 
 
@@ -198,14 +202,15 @@ async def get_action_request(
             "Only the person of this conversation can run its actions. Ask that person "
             "to run this action."
         )
-    if not run.workflow:
+    workflow = await Catalog.for_run(session, run)
+    if not workflow:
         raise ObjectNotFound("run", {"id": run.id})
-    app = get_app(run.app)
     # The app can lose the route after the run parks.
-    operation = app.operations().get(action["operation"])
+    operations = (await Catalog.current(session)).operations
+    operation = operations.get(f"{workflow.app}.{action['operation']}")
     if not operation:
         raise InvalidChoiceError(
-            f"The app {app.name} has no route for this action at this time. Ask an admin to "
+            f"The app {workflow.app} has no route for this action at this time. Ask an admin to "
             "add the route to the app again."
         )
     fields = notification.list_fields_at(position)
@@ -280,12 +285,13 @@ async def check_answerer(session: AsyncSession, run: Run, account_id: str | None
             "Only the admin of the number that started this run can answer it. Ask that "
             "admin to answer it."
         )
-    workflow = run.workflow
+    catalog = await Catalog.current(session)
+    workflow = catalog.workflows.get(run.kind)
     if not workflow:
         raise ObjectNotFound("run", {"id": run.id})
     # The admin of a number answers the questions of its chats.
     is_asked_of_its_account = not (
-        workflow.subject or approver or conversation and conversation.admin_account_id
+        workflow.subject_type or approver or conversation and conversation.admin_account_id
     )
     is_its_account_or_an_admin = bool(
         account and (account.is_admin or account.id == run.account_id)
@@ -295,7 +301,7 @@ async def check_answerer(session: AsyncSession, run: Run, account_id: str | None
     # A person with no account is on no team.
     if (
         workflow.app
-        and await Team.exists_for_app(session, get_app(workflow.app))
+        and await Team.exists_for_app(session, catalog.apps[workflow.app])
         and not (account and await account.can_use_workflow(workflow))
     ):
         reason = TEAM_ONLY_MESSAGE.format(app=workflow.app)
@@ -394,7 +400,8 @@ async def validate_in_app_answer(
     if control == "continue" and (covered := ask.get("covered_values")):
         edited = reply.get("edits", {})
         shown = {name: value for name, value in covered.items() if name not in edited}
-        if changed_fields := await run.workflow.list_changed_fields(session, run, shown):
+        workflow = await run.load_workflow()
+        if changed_fields := await workflow.list_changed_fields(session, run, shown):
             reply["changed_fields"] = changed_fields
     return reply
 

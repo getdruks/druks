@@ -1,6 +1,5 @@
 import re
 
-from dbos import DBOS
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
@@ -8,6 +7,7 @@ from druks.chat.channels.base import Channel
 from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation, Message
 from druks.chat.service import deliver
+from druks.durable import engine
 from druks.secrets.models import VaultSecret
 from druks.services.github import Github
 from druks.services.github.client import GITHUB_AUTHORITY
@@ -91,7 +91,7 @@ class GitHubChannel(Channel):
         conversation.title = thread_id
         await conversation.create_message(session, payload["body"], source_id=source_id)
         await session.commit()
-        await DBOS.start_workflow_async(deliver, conversation.id)
+        await engine.start_workflow(deliver, conversation.id)
         return conversation
 
     @classmethod

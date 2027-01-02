@@ -210,6 +210,8 @@ class Build(Workflow):
             assignee = await Account.get(id=account_id)
             if sign_ins := await Github.list_for_account(assignee):
                 assignee_github_login = sign_ins[0].row.identity["login"]
+        # In the transaction of the start: the build writes its branch here soon after.
+        await item.start_attempt()
         return await cls.start(
             subject=item,
             account_id=account_id,

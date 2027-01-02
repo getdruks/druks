@@ -3,7 +3,7 @@ title: "Write your first Workflow file"
 sidebarTitle: "First Workflow file"
 ---
 
-This workflow returns a greeting. It needs a sandbox and no external service. Use an admin account on a [local installation](/start/local) or your own server. You need to [restart the server](/operate/install-files) to load this file.
+This workflow returns a greeting. It needs a sandbox and no external service. Use an admin account.
 
 Every account can use this workflow. For team restrictions, use an [App file](/build/first-app).
 
@@ -32,9 +32,8 @@ steps:
       - {name: greeting, type: text}
 ```
 
-1. When the editor shows **Valid**, select **Save**. Druks saves `greet-one-customer.yaml` on the server.
-2. [Load the saved workflow](/operate/install-files).
-3. In **Workflows**, open **Greet one customer**. Under **Start now**, enter `Sam` for **Customer** and select **Greet one customer**.
-4. Open the run and look for `Hello, Sam!` in the result.
+1. When the editor shows **Valid**, select **Save**. Druks saves `greet-one-customer.yaml` on the server and uses it at once.
+2. In **Workflows**, open **Greet one customer**. Under **Start now**, enter `Sam` for **Customer** and select **Greet one customer**.
+3. Open the run and look for `Hello, Sam!` in the result.
 
 If you prefer the command line, save the example as `greet-one-customer.yaml` and [check the file](/build/check) before you [install it](/operate/install-files).

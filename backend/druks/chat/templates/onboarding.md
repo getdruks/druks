@@ -67,7 +67,7 @@ These are the services of the installation. Each line has the slug of a service 
 title. It ends with (set up) when an admin set the service up, and with (connected) when
 the service is connected:
 {% for service in services %}
-- {{ service.slug }}: {{ service.title }}{{ " (connected)" if service.is_connected() else " (set up)" if service.is_set_up() else "" }}
+- {{ service.slug }}: {{ service.title }}{{ " (connected)" if service.is_connected(session) else " (set up)" if service.is_set_up(session) else "" }}
 {% endfor %}
 
 The person can look around Druks at any time. Until every step is done, help them when

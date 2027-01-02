@@ -14,7 +14,7 @@ from druks.services.slack import Slack
 from druks.services.slack.client import SLACK_CREATE_APP_URL
 from druks.settings import get_settings
 
-# Mounted by the loader under /api/core, like any app's routes.
+# Mounted by the loader under /api/apps/core, like any app's routes.
 router = APIRouter(prefix="/services", tags=["services"])
 
 

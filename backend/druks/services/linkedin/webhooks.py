@@ -5,11 +5,11 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.db import db_session
 from druks.services import ServiceNotConnectedError
 from druks.webhooks import Webhook, WebhookEvent, verify_hmac_sha256
-from druks.webhooks.deliveries import mark_delivery, release_delivery
+from druks.webhooks.models import WebhookDelivery
 
 from .client import LinkedinClient
 from .exceptions import LinkedinError
@@ -35,18 +35,6 @@ class CommentReceived(WebhookEvent):
 class LinkedinEvents(Webhook):
     provider = "linkedin"
     category = "events"
-
-    async def respond(self, session: AsyncSession) -> Response:
-        # LinkedIn can send a notification again in another delivery, so the handler claims
-        # each notification, not the delivery. A delivery that fails, in its handler or its
-        # commit, releases them, so that the retry of LinkedIn publishes its comments.
-        self.claimed_notifications: list[str] = []
-        try:
-            return await super().respond(session)
-        except BaseException:
-            for notification_id in self.claimed_notifications:
-                await release_delivery(self.provider, notification_id)
-            raise
 
     async def respond_to_check(self) -> Response:
         challenge = self.request.query_params.get("challengeCode", "")
@@ -88,10 +76,11 @@ class LinkedinEvents(Webhook):
             and notification["organizationalEntity"] == client.organization
         ]
         for notification in notifications:
+            # LinkedIn can send a notification again in another delivery, so Druks accepts
+            # each notification, not the delivery.
             notification_id = str(notification["notificationId"])
-            if not await mark_delivery(self.provider, notification_id):
+            if not await WebhookDelivery.accept(db_session(), self.provider, notification_id):
                 continue
-            self.claimed_notifications.append(notification_id)
             # LinkedIn can leave out the decorated comment, so Druks reads the comment.
             comment = await self.get_comment(
                 client, notification, notification["generatedActivity"]

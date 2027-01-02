@@ -36,7 +36,7 @@ async def link_account(
     card = await Slack.get()
     linked_account = await SlackChannel.lookup_account(session, card, message)
     if not linked_account and not has_connected:
-        link_page = quote(f"/api/chat/services/slack/link/{token}?has_connected=true", safe="")
+        link_page = quote(f"/api/apps/chat/services/slack/link/{token}?has_connected=true", safe="")
         return RedirectResponse(f"/api/oauth/slack/connect?next={link_page}")
     if linked_account and linked_account.id == account.id:
         conversation = await SlackChannel.route_message(session, card, message)

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -7,7 +8,6 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastmcp.utilities.lifespan import combine_lifespans
-from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -21,16 +21,24 @@ from druks.agents.routes import router as agents_router
 from druks.api.artifacts import router as artifacts_router
 from druks.api.dashboard import router as dashboard_router
 from druks.api.dependencies import commit_before_response
-from druks.api.exceptions import AgentApiError
+from druks.api.exceptions import (
+    AgentApiError,
+    VersionMismatchError,
+    WorkerUnavailableError,
+)
+from druks.api.forwarding import forward
 from druks.api.runs import router as runs_router
 from druks.api.subjects import router as subjects_router
 from druks.api.transcripts import router as transcripts_router
-from druks.apps.loader import load, load_installed_apps
+from druks.apps.loader import load, load_installed_apps, mount_platform_apps
 from druks.apps.routes import router as apps_router
 from druks.browser.exceptions import BrowserApiError
 from druks.browser.recording_routes import router as browser_recordings_router
 from druks.browser.routes import agent_browser_router
 from druks.browser.routes import router as browser_profiles_router
+from druks.catalog import writer
+from druks.catalog.exceptions import CatalogMissingError, NoReleaseError, ReleaseMovedError
+from druks.catalog.models import CatalogRecord
 from druks.chat.channels.calls.exceptions import CallsLinkError
 from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError
 from druks.chat.dependencies import current_conversation
@@ -41,10 +49,15 @@ from druks.database import (
     create_async_engine_from_url,
     session_scope,
 )
-from druks.durable.constants import FILE_CHANGED_FAILURE
-from druks.durable.engine import configure_engine, get_dbos_client, init_dbos, launch, shutdown
+from druks.durable import deliveries  # noqa: F401  # registers the workflow of the signals
+from druks.durable.engine import (
+    configure_engine,
+    init_dbos,
+    launch,
+    list_workflow_names,
+    shutdown,
+)
 from druks.durable.exceptions import AgentCallNotFound
-from druks.durable.models import Run
 from druks.events.routes import router as events_router
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files.routes import external_router as files_external_router
@@ -54,17 +67,19 @@ from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
 from druks.inbox.routes import router as inbox_router
 from druks.lessons.routes import router as lessons_router
-from druks.manifests.exceptions import ManifestError
+from druks.manifests.exceptions import BuildFailedError, ManifestError
+from druks.manifests.pointer import ReleaseHeader, pointer
 from druks.manifests.routes import router as workflows_router
 from druks.manifests.tables import check_file_tables
 from druks.mcp.catalog import load_mcp_catalog
 from druks.mcp.gateway import exceptions as gate_errors
 from druks.mcp.gateway.routes import router as gateway_router
 from druks.mcp.routes import router as mcp_router
+from druks.mcp.server import create_mcp_app, set_agent_tools
 from druks.notifications.routes import external_router as notifications_external_router
 from druks.notifications.routes import router as notifications_router
 from druks.redis import close_client
-from druks.registry import iter_apps
+from druks.registry import iter_apps, seal
 from druks.sandbox.routes import agent_rig_router
 from druks.sandbox.routes import router as secrets_router
 from druks.schedules.routes import router as schedules_router
@@ -86,6 +101,7 @@ from druks.tracing import init_tracing, instrument_app
 from druks.ui.exceptions import PageReadError
 from druks.user_settings.routes import router as settings_router
 from druks.webhooks import router as webhooks_router
+from druks.workflows import get_file_entry, get_file_tick
 
 from .routes import router as health_router
 
@@ -100,10 +116,49 @@ def configure_state(app: FastAPI, settings: Settings) -> None:
     configure_engine(app.state.engine)
 
 
+async def start_worker(app: FastAPI) -> None:
+    """Launch DBOS, so that this process runs the workflows and the schedules. Each write
+    that a start makes is here too, because there is one worker."""
+    # A page and a run must not read a table that does not match its App file. No start
+    # changes a table; only druks init-db does.
+    async with app.state.engine.connect() as connection:
+        await connection.run_sync(check_file_tables)
+    # Everything after this reads the catalog. druks init-db wrote it for web, which loads
+    # nothing that a catalog describes. druks.toml or a package can be another one since.
+    async with session_scope(app.state.engine) as session:
+        await writer.install(session, app)
+    await pointer.follow()
+    # Before DBOS launches, because a recovered workflow reads a card, a provider key or an
+    # agent at once.
+    async with session_scope(app.state.engine) as session:
+        await Service.sync_configuration(session)
+        await connections.sync_configuration(session)
+    async with session_scope(app.state.engine) as session:
+        await Agent.load_files(session)
+    # DBOS.launch() recovers each live run at once, also one of a file that went away. The read
+    # ends before the launch, which can change the tables of DBOS.
+    async with session_scope(app.state.engine) as session:
+        kinds = await CatalogRecord.list_file_kinds(session)
+    # A Python class can have the kind of an earlier file.
+    for kind in {*kinds} - list_workflow_names():
+        get_file_entry(kind)
+        get_file_tick(kind)
+    init_dbos()
+    await launch()
+    # Each app converges its own runtime state (e.g. schedules) here, after
+    # DBOS is live. Druks logs a failing hook and goes on. One app cannot stop the
+    # boot.
+    for registered_app in iter_apps():
+        try:
+            await registered_app.on_startup()
+        except Exception:
+            logging.getLogger(__name__).exception("app %r on_startup failed", registered_app.name)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    # Tests pre-populate the engine before lifespan fires. Production creates
-    # its engine here from the settings that assembled this API.
+    # Tests pre-populate the engine before lifespan fires, and drive DBOS through their own
+    # fixtures. Production creates its engine here from the settings that assembled this API.
     created_engine = None
     if not hasattr(app.state, "engine"):
         settings = get_settings()
@@ -119,53 +174,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # the check for drift that happens while Druks runs.
             async with session_scope(app.state.engine) as session:
                 await resolve_single_operator(session)
-        # This runs before DBOS launches, because a recovered workflow reads a card or a
-        # provider key at once.
-        async with session_scope(app.state.engine) as session:
-            await Service.sync_configuration(session)
-            await connections.sync_configuration(session)
-        # Before DBOS launches: a recovered run must not read a table that does not
-        # match its App file. web changes no table; only druks init-db does.
-        async with app.state.engine.connect() as connection:
-            await connection.run_sync(check_file_tables)
-        async with session_scope(app.state.engine) as session:
-            await Agent.load_files(session)
-        # DBOS runs embedded here. This process serves HTTP and also executes
-        # durable workflows. Tests pre-populate app.state.engine and never reach
-        # here. They drive DBOS through their own fixtures.
-        # DBOS.launch() recovers each live run at once, so a run of a file that changed
-        # is cancelled before it. The client cancels with no launch, and DBOS recovers
-        # and dequeues no cancelled run. The first launch makes the tables of DBOS, so a
-        # new database has none, and no run. Each read ends before the launch, which
-        # can change those tables.
-        async with session_scope(app.state.engine) as session:
-            changed = []
-            if await session.scalar(text("SELECT to_regclass('dbos.workflow_status')")):
-                changed = [run.id for run in await Run.list_changed(session)]
-        for run_id in changed:
-            await get_dbos_client().cancel_workflow_async(run_id)
-        init_dbos()
-        await launch()
-        # Run.cancel() needs the launched DBOS. Its DBOS cancel finds the run cancelled
-        # already, and the rest records the failure and tells the person.
-        async with session_scope(app.state.engine) as session:
-            for run_id in changed:
-                run = await session.get_one(Run, run_id)
-                await run.cancel(failure=FILE_CHANGED_FAILURE)
-        # Each app converges its own runtime state (e.g. schedules) here, after
-        # DBOS is live. Druks logs a failing hook and goes on. One app cannot stop the
-        # boot.
-        for registered_app in iter_apps():
-            try:
-                await registered_app.on_startup()
-            except Exception:
-                logging.getLogger(__name__).exception(
-                    "app %r on_startup failed", registered_app.name
-                )
+        if settings.role == "worker":
+            await start_worker(app)
+        listener = asyncio.create_task(pointer.listen())
 
     try:
         yield
     finally:
+        if created_engine:
+            listener.cancel()
         shutdown()
         if created_engine:
             await created_engine.dispose()
@@ -186,12 +203,17 @@ configure_settings(settings)
 setup_logging(settings)
 # This runs before DBOS launches. DBOS spans its workflows on the provider that this sets.
 init_tracing(settings)
-load_installed_apps()
+if settings.role == "worker":
+    load_installed_apps()
+else:
+    seal()
 
 app = FastAPI(
     title="Druks",
-    lifespan=combine_lifespans(lifespan, _mcp_lifespan),
+    lifespan=combine_lifespans(lifespan, _mcp_lifespan) if settings.role == "worker" else lifespan,
     dependencies=[Depends(commit_before_response, scope="function")],
+    # The document names the routes of the installed apps, so web forwards it and its pages.
+    openapi_url="/openapi.json" if settings.role == "worker" else None,
 )
 instrument_app(app)
 
@@ -235,12 +257,21 @@ async def _validation_error_handler(request: Request, error: ValidationError) ->
     return await _http_exception_handler(request, HTTPException(422, str(error)))
 
 
-# The refusals of a Workflow file that an admin saves or removes, one on each line. A
-# file of the manifests folder goes by its name, so no answer shows a path of the server.
+# The refusals of a Workflow file that an admin saves or removes, one on each line.
 @app.exception_handler(ManifestError)
 async def _manifest_error_handler(request: Request, error: ManifestError) -> JSONResponse:
     refusals = "\n".join(refusal.page_text for refusal in error.refusals)
     return await _http_exception_handler(request, HTTPException(422, refusals))
+
+
+@app.exception_handler(BuildFailedError)
+async def _build_failed_handler(request: Request, error: BuildFailedError) -> JSONResponse:
+    return await _http_exception_handler(request, HTTPException(500, str(error)))
+
+
+@app.exception_handler(ReleaseMovedError)
+async def _release_moved_handler(request: Request, error: ReleaseMovedError) -> JSONResponse:
+    return await _http_exception_handler(request, HTTPException(409, str(error)))
 
 
 @app.exception_handler(PermissionDenied)
@@ -262,6 +293,34 @@ async def _auth_configuration_handler(
 ) -> JSONResponse:
     logging.getLogger(__name__).error("auth configuration failure: %s", error)
     return JSONResponse(status_code=503, content={"error": "HTTP_503", "detail": str(error)})
+
+
+@app.exception_handler(WorkerUnavailableError)
+async def _worker_unavailable_handler(
+    request: Request, error: WorkerUnavailableError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"error": "WORKER_UNAVAILABLE", "state": error.state, "detail": str(error)},
+        headers={"Retry-After": "2"},
+    )
+
+
+@app.exception_handler(VersionMismatchError)
+async def _version_mismatch_handler(request: Request, error: VersionMismatchError) -> JSONResponse:
+    return JSONResponse(
+        status_code=503, content={"error": "VERSION_MISMATCH", "detail": str(error)}
+    )
+
+
+# ``druks init-db`` and each start of the worker write the catalog. web has none of a build or
+# a druks.toml that neither of them ran with yet.
+@app.exception_handler(CatalogMissingError)
+@app.exception_handler(NoReleaseError)
+async def _catalog_missing_handler(
+    request: Request, error: CatalogMissingError | NoReleaseError
+) -> JSONResponse:
+    return await _worker_unavailable_handler(request, WorkerUnavailableError("starting"))
 
 
 # A route that resolves a service identity that is not connected raises this,
@@ -375,7 +434,7 @@ async def _unhandled_exception_handler(
 
 
 # Platform-core routers, mounted by hand at their own prefixes. load() finds the app
-# routers (core, software_factory, usage, …) and mounts them under /api/<app>. /api
+# routers (core, software_factory, usage, …) and mounts them under /api/apps/<app>. /api
 # sits behind the identity gate, except the identity and connection surface and the
 # health probe. /_external routes carry their own authentication. /media serves agent
 # pictures at a public address. The boundary test pins the split. The auth and
@@ -388,7 +447,6 @@ app.include_router(health_router)
 # order is the match order.
 app.include_router(files_external_router)
 app.include_router(notifications_external_router)
-app.include_router(webhooks_router)
 app.include_router(auth_router)
 app.include_router(teams_router)
 app.include_router(workflows_router)
@@ -396,15 +454,11 @@ app.include_router(agents_router)
 app.include_router(lessons_router)
 app.include_router(agents_media_router)
 app.include_router(providers_router)
-app.include_router(secrets_router)
 app.include_router(browser_profiles_router)
 app.include_router(browser_recordings_router)
 app.include_router(agent_browser_router, dependencies=_identity_gate)
-app.include_router(agent_rig_router, dependencies=_identity_gate)
 app.include_router(settings_router, dependencies=_identity_gate)
 app.include_router(apps_router, dependencies=_identity_gate)
-app.include_router(service_identities_router, dependencies=_identity_gate)
-app.include_router(oauth_router, dependencies=_identity_gate)
 app.include_router(mcp_router, dependencies=_identity_gate)
 app.include_router(notifications_router, dependencies=_identity_gate)
 app.include_router(events_router, dependencies=_identity_gate)
@@ -418,19 +472,49 @@ app.include_router(artifacts_router, dependencies=_identity_gate)
 app.include_router(transcripts_router, dependencies=_identity_gate)
 app.include_router(files_router, dependencies=_identity_gate)
 app.include_router(chat_sockets_router)
-load(app)
-
-# Tools derive from every route tagged "agent". The endpoint composes after load().
-# The tagged routes of an app then join tools/list too.
-from druks.mcp.server import create_mcp_app  # noqa: E402
-
-# A bare Route at exactly /mcp, because a Mount answers 307 to the no-slash path.
-# It authenticates its own tokens outside the identity gate.
-mcp_app = create_mcp_app(app)
-app.router.routes.extend(route for route in mcp_app.routes if route.path != "/mcp")
-app.router.routes.append(
-    Route("/mcp", mcp_app, methods=["POST", "DELETE"], include_in_schema=False)
-)
+if settings.role == "worker":
+    app.include_router(webhooks_router)
+    app.include_router(secrets_router)
+    app.include_router(agent_rig_router, dependencies=_identity_gate)
+    app.include_router(service_identities_router, dependencies=_identity_gate)
+    app.include_router(oauth_router, dependencies=_identity_gate)
+    load(app)
+    # Tools derive from every route tagged "agent". The endpoint composes after load().
+    # The tagged routes of an app then join tools/list too.
+    mcp_app = create_mcp_app(app)
+    # A bare Route at exactly /mcp, because a Mount answers 307 to the no-slash path.
+    # It authenticates its own tokens outside the identity gate.
+    app.router.routes.extend(route for route in mcp_app.routes if route.path != "/mcp")
+    app.router.routes.append(
+        Route("/mcp", mcp_app, methods=["POST", "DELETE"], include_in_schema=False)
+    )
+else:
+    set_agent_tools(app, mount_platform_apps(app))
+    # What web has no route for, because an installed app or the class of a service answers
+    # it. The worker also answers a path under these that nothing serves.
+    app.router.routes.extend(
+        Route(path, forward, include_in_schema=False)
+        for path in (
+            "/api/apps/{path:path}",
+            "/app/{path:path}",
+            "/api/workflows/{name}/start",
+            "/api/services",
+            "/api/services/{path:path}",
+            "/api/oauth/{path:path}",
+            "/api/secrets/{path:path}",
+            "/api/rig",
+            "/api/rig/{path:path}",
+            "/_external/{path:path}",
+            "/mcp",
+            "/mcp/{path:path}",
+            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-authorization-server/mcp",
+            "/openapi.json",
+            "/docs",
+            "/docs/oauth2-redirect",
+            "/redoc",
+        )
+    )
 
 
 # Unknown API paths must return JSON, never the SPA's index.html.
@@ -514,3 +598,4 @@ class SpaCacheControl:
 
 serve_spa(app)
 app.add_middleware(SpaCacheControl)
+app.add_middleware(ReleaseHeader)

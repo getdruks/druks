@@ -29,7 +29,7 @@ for a workflow change, app settings.
 | New agent schedule | `POST /api/agents/{id}/schedules` |
 | Edit agent schedule | `PUT /api/schedules/{id}` |
 | Change enabled state | `PATCH /api/schedules/{id}` with `isEnabled` |
-| Reminder | `PATCH /api/chat/reminders/{reminder_id}` |
+| Reminder | `PATCH /api/apps/chat/reminders/{reminder_id}` |
 | Run now on a workflow schedule | `POST /api/dashboard/schedules/{kind}/run` |
 
 For a scheduled task from a saved agent, read results with `GET /api/schedules/{id}/runs`, the row number and a
@@ -45,7 +45,7 @@ When channels change, send the full `channels` list, including any without an ad
 | --- | --- |
 | Slack | `roomId` from `/api/agents/rooms` |
 | WhatsApp | `connectionId` of a public Bot’s number |
-| Phone | `connectionId` to keep the current number or `sid` from `/api/chat/services/twilio/numbers/unlinked` |
+| Phone | `connectionId` to keep the current number or `sid` from `/api/apps/chat/services/twilio/numbers/unlinked` |
 
 `AgentPreview` reuses `ConversationThread`. Store the preview ID with the
 draft. Create it with `POST /api/agents/previews`. Read or submit later

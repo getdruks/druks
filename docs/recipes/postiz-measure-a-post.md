@@ -8,7 +8,7 @@ Every account can see results in this standalone workflow. For private reports, 
 
 1. [Connect a Postiz organization](/services/postiz).
 2. In the [workflow editor](/build/editor), select **Postiz → The figures of a published Postiz post are due**. Add a step to compare each result with the previous one.
-3. [Save and load the workflow](/operate/install-files). The [first poll](/fix/triggers#check-the-first-poll) records the starting time. Only measurement times that fall after that poll can trigger a run.
+3. Save the workflow. The [first poll](/fix/triggers#check-the-first-poll) records the starting time. Only measurement times that fall after that poll can trigger a run.
 
 The editor adds an optional input for each field of `postiz.result_due` that a step reads.
 

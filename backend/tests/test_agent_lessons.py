@@ -11,12 +11,15 @@ from conftest import (
     IDENTITY_HEADER,
     connect_anthropic_subscription,
     header_client,
+    install_manifests,
+    read_installed,
     set_endpoint,
 )
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
+from druks.catalog import Catalog
 from druks.chat import service
 from druks.chat.app import Chat
 from druks.chat.constants import (
@@ -765,9 +768,10 @@ async def test_only_the_default_account_sees_a_review_run(druks_db, review):
     )
     await druks_db.flush()
 
+    catalog = await Catalog.current(druks_db)
     seen = {
         account.username: await druks_db.scalar(
-            select(Run.is_visible_to(account)).where(Run.id == "review-1")
+            select(Run.is_visible_to(account, catalog)).where(Run.id == "review-1")
         )
         for account in (default, conversation.account)
     }
@@ -1667,8 +1671,7 @@ async def test_the_inbox_only_shows_lessons_of_visible_active_published_agents(
 async def test_move_adds_the_lessons_text_to_the_end_of_the_instructions(
     tmp_path: Path, manifests, druks_db, agent, owner
 ):
-    path = manifests / "release.md"
-    path.write_text("""\
+    (manifests / "release.md").write_text("""\
 ---
 apiVersion: druks/v1
 kind: Agent
@@ -1679,6 +1682,7 @@ description: Releases apps.
 
 Open the release pull request.
 """)
+    await install_manifests(manifests)
     await Agent.load_files(druks_db)
     owner.role = "member"
     member = await Account.get_or_create(druks_db, "member@example.com")
@@ -1722,7 +1726,7 @@ Open the release pull request.
     await druks_db.refresh(agent)
     tags, elsewhere = await _read(druks_db, tags), await _read(druks_db, elsewhere)
     assert agent.instructions == "Open the release pull request.\n\nTag the release."
-    assert path.read_text().endswith(f"---\n\n{agent.instructions}\n")
+    assert (await read_installed())["release.md"].endswith(f"---\n\n{agent.instructions}\n")
     assert (tags.state, tags.retired_by, tags.decided_by, tags.corrected_by) == (
         LessonState.MOVED,
         owner.id,

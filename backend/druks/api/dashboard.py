@@ -5,7 +5,7 @@ from operator import attrgetter
 from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
@@ -16,11 +16,11 @@ from druks.api.schemas import (
     DashboardSchedules,
     ScheduledRun,
 )
+from druks.catalog import Catalog
 from druks.chat.models import Reminder
 from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import trigger_schedule
 from druks.durable.exceptions import ScheduleUnavailable
-from druks.registry import get_workflow, workflow_registry
 from druks.schedules.models import Schedule
 from druks.schedules.schemas import ScheduleResponse
 from druks.schedules.service import get_details, list_latest_item_results, list_room_names
@@ -32,7 +32,6 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 @router.get("/schedules", response_model=DashboardSchedules)
 async def list_current_schedules(
-    request: Request,
     session: SessionDep,
     response: Response,
     account: Account = Depends(current_account),
@@ -41,13 +40,11 @@ async def list_current_schedules(
     scheduler. The poll of a watcher is not in the list."""
     response.headers["Cache-Control"] = "no-store"
     timezone = get_settings().timezone
-    usable = [
-        workflow for app in await account.list_usable_apps() for workflow in app.workflows.all()
-    ]
+    catalog = await Catalog.current(session)
     declared = [
         workflow
-        for workflow in [*usable, *workflow_registry.all()]
-        if workflow.every and not workflow.watcher
+        for workflow in await account.list_usable_workflows()
+        if workflow.every and not workflow.is_watcher
     ]
     schedules = await Schedule.list_for_account(session, account.id)
     rooms = await list_room_names(schedules)
@@ -89,7 +86,7 @@ async def list_current_schedules(
                 "agent": schedule.agent.name if schedule.agent else None,
                 "channel": schedule.channel_title,
                 "timezone": schedule.account.local_timezone,
-                **get_details(schedule, account, request.app.state.tool_parameters),
+                **get_details(schedule, account, catalog),
                 "room": rooms.get(schedule.id),
                 "next_run_at": schedule.next_run_at if states[schedule.schedule_name] else None,
                 "is_enabled": states[schedule.schedule_name],
@@ -109,15 +106,15 @@ async def list_current_schedules(
     status_code=202,
     dependencies=[Depends(require_schedule_access)],
 )
-async def run_schedule(kind: str) -> dict[str, str | None]:
-    workflow = get_workflow(kind)
+async def run_schedule(session: SessionDep, kind: str) -> dict[str, str | None]:
+    workflow = (await Catalog.current(session)).workflows.get(kind)
     if not workflow or not workflow.every:
         raise HTTPException(404, "The schedule does not exist. Select a declared schedule.")
     try:
         tick = await trigger_schedule(kind)
     except ScheduleUnavailable as error:
         raise HTTPException(503, str(error)) from error
-    if workflow.dispatch:
+    if workflow.has_dispatch:
         # dispatch() starts the runs. The tick is none of them.
         return {"run": None}
     return {"run": tick}

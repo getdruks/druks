@@ -3,7 +3,7 @@ import sys
 
 import pytest
 import yaml
-from conftest import IDENTITY_HEADER, header_app
+from conftest import IDENTITY_HEADER, header_app, install_manifests, read_installed
 from druks import cli
 from druks.accounts.models import Account
 from druks.agents.models import Agent, AgentChannel
@@ -11,7 +11,7 @@ from druks.apps import loader
 from druks.manifests import spec
 from druks.manifests.exceptions import ManifestError
 from druks.manifests.files import AgentFile
-from druks.manifests.folder import ManifestFolder
+from druks.manifests.release_files import ReleaseFiles
 from druks.mcp.enums import IdentityMode
 from druks.mcp.models import McpServer
 from druks.registry import get_workflow
@@ -58,7 +58,7 @@ async def client(tmp_path, druks_db):
 async def file_agent(manifests, druks_db, client):
     (manifests / "release.md").write_text(RELEASE)
     await Account.get_or_create(druks_db, ADMIN)
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
     [agent] = (await client.get("/api/agents")).json()
     return agent
 
@@ -68,8 +68,14 @@ async def circle_agents(manifests, druks_db, client):
     for name, parent in (("a", "b"), ("b", "c"), ("c", "a")):
         (manifests / f"{name}.md").write_text(agent_file(name, name.upper(), f"parent: {parent}"))
     await Account.get_or_create(druks_db, ADMIN)
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
     return {agent["slug"]: agent for agent in (await client.get("/api/agents")).json()}
+
+
+async def load_agents(manifests, session) -> None:
+    """Install the files of ``manifests`` and start Druks."""
+    await install_manifests(manifests)
+    await Agent.load_files(session)
 
 
 async def list_problems(client) -> dict[str, str]:
@@ -78,7 +84,7 @@ async def list_problems(client) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("line_end", ["\n", "\r\n"])
-async def test_an_agent_file_keeps_its_keys_and_its_markdown(manifests, line_end):
+def test_an_agent_file_keeps_its_keys_and_its_markdown(manifests, line_end):
     manifest = spec.Agent(
         apiVersion="druks/v1",
         kind="Agent",
@@ -91,8 +97,8 @@ async def test_an_agent_file_keeps_its_keys_and_its_markdown(manifests, line_end
         instructions="## Check\n\nRead the notes.\n\n---\n\nShip the release.",
     )
     text = manifest.get_text().replace("\n", line_end)
-    AgentFile(path=manifests / "manager.md", text=text).write()
-    [file] = await ManifestFolder.list_agent_files(set())
+    (manifests / "manager.md").write_bytes(text.encode())
+    [file] = ReleaseFiles.read_folder(manifests)
     assert (file.manifest, file.problems) == (manifest, [])
 
 
@@ -161,7 +167,7 @@ async def test_a_new_agent_gets_its_channels_without_addresses(
         )
     )
 
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
 
     agent = await Agent.get_for_slug(druks_db, "front-desk")
     assert {
@@ -198,7 +204,7 @@ async def test_a_file_changes_the_instructions_and_guest_apps_but_keeps_the_numb
         )
     )
 
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
 
     [channel] = agent.channels
     assert (channel.instructions, channel.guest_apps, channel.connection_id) == (
@@ -217,7 +223,7 @@ async def test_a_start_keeps_the_channel_that_the_file_omits(manifests, druks_db
         agent_file("release-manager", "Release manager", "channels: {phone: {}}")
     )
 
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
 
     assert agent.get_channel("call")
     assert agent.get_channel("slack") is slack
@@ -240,7 +246,7 @@ async def test_an_unavailable_guest_app_refuses_the_whole_file(
         )
     )
 
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
 
     [slack] = agent.channels
     assert (agent.name, slack.instructions) == ("Release manager", "Ask first.")
@@ -276,7 +282,7 @@ async def test_updates_lists_a_missing_parent_before_a_missing_number(manifests,
     (manifests / "desk.md").write_text(
         agent_file("front-desk", "Front desk", "parent: lead", "channels: {phone: {}}")
     )
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
 
     [update] = (await client.get("/api/inbox/updates")).json()
 
@@ -304,7 +310,7 @@ async def test_a_save_writes_the_new_channels_without_addresses(
     response = await client.patch(f"/api/agents/{agent.id}", json={"channels": channels})
 
     assert response.is_success
-    keys = yaml.safe_load((manifests / "release.md").read_text().partition("\n---\n")[0])
+    keys = yaml.safe_load((await read_installed())["release.md"].partition("\n---\n")[0])
     assert keys["channels"] == {
         "slack": {"instructions": "Answer in the thread."},
         "whatsapp": {"apps": ["desk_visits"]},
@@ -322,7 +328,7 @@ async def test_a_save_keeps_an_unavailable_guest_app_in_the_file(
     response = await client.patch(f"/api/agents/{agent.id}", json={"description": "Ships."})
 
     assert response.is_success
-    keys = yaml.safe_load((manifests / "release.md").read_text().partition("\n---\n")[0])
+    keys = yaml.safe_load((await read_installed())["release.md"].partition("\n---\n")[0])
     assert keys["channels"] == {"whatsapp": {"apps": ["missing"]}}
 
 
@@ -341,10 +347,11 @@ async def test_files_load_before_the_first_account_and_sign_in_does_not_reload_t
     (manifests / "release.md").write_text(
         agent_file("release-manager", "Release manager", "services: [builds]")
     )
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
     assert len(await Agent.list_public(druks_db)) == 6
     assert not await Agent.list_files_to_fix(druks_db)
     (manifests / "release.md").write_text(RELEASE)
+    await install_manifests(manifests)
 
     agents = (await client.get("/api/agents")).json()
 
@@ -407,7 +414,7 @@ async def test_a_file_changes_the_public_agent_that_has_its_slug(manifests, druk
     (manifests / "release.md").write_text(
         agent_file("release-manager", "Shipper", "skills: [notes, notes]")
     )
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
 
     loaded_agent = await Agent.get_for_slug(druks_db, "release-manager")
     assert loaded_agent.id == agent.id
@@ -435,7 +442,7 @@ async def test_refused_files_keep_the_last_text_and_give_the_admin_the_reasons(
         (manifests / file).write_text(agent_file("copy", "Copy"))
     (manifests / "child.md").write_text(agent_file("child", "Child", "parent: unknown"))
     (manifests / "notes.md").write_text("---\nkind: Notes\n---\nNotes.")
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
 
     agent = await druks_db.get(Agent, file_agent["id"])
     assert (agent.instructions, agent.file_name, agent.file_hash) == (
@@ -471,7 +478,7 @@ async def test_a_file_that_druks_cannot_read_keeps_its_agent_and_gives_a_reason(
 ):
     (manifests / "release.md").write_bytes(b"\xef\xbb\xbf" + RELEASE.encode())
     (manifests / "date.md").write_text(agent_file("dated", "2026-13-01"))
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
 
     agent = await druks_db.get(Agent, file_agent["id"])
     assert agent.file_name == "release.md"
@@ -485,59 +492,61 @@ async def test_a_file_that_names_another_agent_frees_the_first_agent(
 ):
     path = manifests / "release.md"
     path.write_text(agent_file("ship-manager", "Release manager"))
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
 
     agent = await druks_db.get(Agent, file_agent["id"])
     assert agent.file_name is None
     assert "already exists" in (await list_problems(client))["release.md"]
     await client.delete(f"/api/agents/{file_agent['id']}")
-    assert path.exists()
+    assert list(await read_installed()) == ["release.md"]
 
 
 async def test_inbox_lists_a_valid_file_that_druks_has_not_loaded(manifests, client, file_agent):
     (manifests / "release.md").write_text(RELEASE.replace("Check", "Skip"))
     (manifests / "writer.md").write_text(agent_file("writer", "Writer"))
+    await install_manifests(manifests)
     problems = await list_problems(client)
     assert set(problems) == {"release.md", "writer.md"}
     assert all("has not loaded this file" in problem for problem in problems.values())
 
 
 async def test_a_save_writes_the_file_and_the_same_agent_survives_a_restart(
-    manifests, druks_db, client, file_agent
+    druks_db, client, file_agent
 ):
-    path = manifests / "release.md"
     url = f"/api/agents/{file_agent['id']}"
     response = await client.patch(url, json={"instructions": "Check the tag.", "effort": "max"})
-    assert response.json()["fileName"] == path.name
-    assert path.read_text() == RELEASE.replace("Check the build.", "Check the tag.")
-    # The save kept the hash of the bytes that it wrote, so the next save finds its file.
+    assert response.json()["fileName"] == "release.md"
+    edited = RELEASE.replace("Check the build.", "Check the tag.")
+    assert await read_installed() == {"release.md": edited}
+    # The save kept the digest of the text that it wrote, so the next save finds its file.
     response = await client.patch(url, json={"instructions": "Check the notes."})
     assert response.json()["instructions"] == "Check the notes."
     await Agent.load_files(druks_db)
     agent = await druks_db.get(Agent, file_agent["id"])
     assert agent.instructions == "Check the notes."
     assert agent.effort == "max"
-    assert agent.file_hash == hashlib.sha256(path.read_bytes()).hexdigest()
+    text = (await read_installed())["release.md"]
+    assert agent.file_hash == hashlib.sha256(text.encode()).hexdigest()
 
 
 async def test_a_save_keeps_a_parent_that_no_agent_has(manifests, druks_db, client):
-    path = manifests / "child.md"
-    path.write_text(agent_file("child", "Child", "parent: lead"))
+    (manifests / "child.md").write_text(agent_file("child", "Child", "parent: lead"))
     await Account.get_or_create(druks_db, ADMIN)
-    await Agent.load_files(druks_db)
+    await load_agents(manifests, druks_db)
     [child] = (await client.get("/api/agents")).json()
     await client.patch(f"/api/agents/{child['id']}", json={"description": "Ships."})
-    assert "description: Ships.\n" in path.read_text()
-    assert "parent: lead\n" in path.read_text()
+    text = (await read_installed())["child.md"]
+    assert "description: Ships.\n" in text
+    assert "parent: lead\n" in text
 
 
 async def test_a_new_agent_under_the_agent_of_a_file_leaves_the_file(manifests, client, file_agent):
-    path = manifests / "release.md"
-    # A save of the agent would refuse these bytes, so the answer shows that Druks wrote none.
-    path.write_text(RELEASE + "\n")
+    # A save of the agent would refuse this text, so the answer shows that Druks wrote none.
+    (manifests / "release.md").write_text(RELEASE + "\n")
+    await install_manifests(manifests)
     response = await client.post("/api/agents", json={**AGENT, "parentId": file_agent["id"]})
     assert response.status_code == 201
-    assert path.read_text() == RELEASE + "\n"
+    assert await read_installed() == {"release.md": RELEASE + "\n"}
 
 
 @pytest.mark.parametrize("removed", [False, True])
@@ -549,6 +558,7 @@ async def test_a_save_refuses_a_file_that_changed_after_the_load(
         path.unlink()
     else:
         path.write_text(RELEASE + "\n")
+    await install_manifests(manifests)
     response = await client.patch(
         f"/api/agents/{file_agent['id']}", json={"instructions": "Skip the build."}
     )
@@ -557,8 +567,7 @@ async def test_a_save_refuses_a_file_that_changed_after_the_load(
         "The file release.md changed on the server. Druks loads it at its next start. "
         "Then make your change again."
     )
-    texts = [] if removed else [RELEASE + "\n"]
-    assert [file.read_text() for file in manifests.glob("*.md")] == texts
+    assert await read_installed() == ({} if removed else {"release.md": RELEASE + "\n"})
 
 
 async def test_an_agent_of_a_file_cannot_be_private(client, file_agent):
@@ -567,12 +576,10 @@ async def test_an_agent_of_a_file_cannot_be_private(client, file_agent):
     assert "Everyone" in response.json()["detail"]
 
 
-async def test_delete_removes_the_file_and_keeps_the_deleted_agent(
-    manifests, druks_db, client, file_agent
-):
+async def test_delete_removes_the_file_and_keeps_the_deleted_agent(druks_db, client, file_agent):
     response = await client.delete(f"/api/agents/{file_agent['id']}")
     assert response.status_code == 204
-    assert not (manifests / "release.md").exists()
+    assert not await read_installed()
     await Agent.load_files(druks_db)
     assert not await Agent.get_for_slug(druks_db, file_agent["slug"])
     deleted_agent = await druks_db.get(Agent, file_agent["id"], populate_existing=True)
@@ -583,9 +590,8 @@ async def test_delete_removes_the_file_and_keeps_the_deleted_agent(
 async def test_removing_the_file_frees_the_agent_at_the_next_start(
     manifests, druks_db, client, file_agent
 ):
-    path = manifests / "release.md"
-    path.unlink()
-    await Agent.load_files(druks_db)
+    (manifests / "release.md").unlink()
+    await load_agents(manifests, druks_db)
     admin = await Account.get_default(druks_db)
     response = await client.patch(
         f"/api/agents/{file_agent['id']}",
@@ -593,11 +599,11 @@ async def test_removing_the_file_frees_the_agent_at_the_next_start(
     )
     assert response.json()["fileName"] is None
     assert response.json()["isPrivate"]
-    assert not path.exists()
+    assert not await read_installed()
 
 
 async def test_a_save_on_the_page_ends_a_circle_of_parents_that_the_files_give(
-    manifests, client, circle_agents
+    client, circle_agents
 ):
     a_id = circle_agents["a"]["id"]
     page_agent = await client.post("/api/agents", json={**AGENT, "parentId": a_id})
@@ -608,13 +614,14 @@ async def test_a_save_on_the_page_ends_a_circle_of_parents_that_the_files_give(
     )
 
     assert response.json()["parentId"] == a_id
-    assert "parent: a\n" in (manifests / "b.md").read_text()
-    assert "parent:" not in (manifests / "a.md").read_text()
+    installed = await read_installed()
+    assert "parent: a\n" in installed["b.md"]
+    assert "parent:" not in installed["a.md"]
 
 
-async def test_a_refused_save_writes_no_file(manifests, client, circle_agents):
+async def test_a_refused_save_writes_no_file(client, circle_agents):
     await client.post("/api/agents", json=AGENT)
-    texts = {path.name: path.read_text() for path in manifests.glob("*.md")}
+    texts = await read_installed()
 
     response = await client.patch(
         f"/api/agents/{circle_agents['b']['id']}",
@@ -622,4 +629,4 @@ async def test_a_refused_save_writes_no_file(manifests, client, circle_agents):
     )
 
     assert response.status_code == 422
-    assert {path.name: path.read_text() for path in manifests.glob("*.md")} == texts
+    assert await read_installed() == texts

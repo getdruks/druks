@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.dependencies import current_admin_account
 from druks.api.dependencies import SessionDep, SettingsDep
+from druks.api.forwarding import WorkerAwareRoute, served_by_worker
 from druks.files.constants import MAX_UPLOAD_BYTES
 from druks.locks import lock
 
@@ -15,7 +16,7 @@ from .constants import COLLECTION_LOCK_PREFIX
 from .models import UPLOAD_SOURCE_PREFIX, Skill, SkillCollection
 from .schemas import CollectionResponse, SkillResponse
 
-router = APIRouter()
+router = APIRouter(route_class=WorkerAwareRoute)
 
 
 @router.get("", response_model=list[CollectionResponse])
@@ -24,6 +25,7 @@ async def list_collections(session: SessionDep) -> list[SkillCollection]:
 
 
 @router.post("", response_model=CollectionResponse, dependencies=[Depends(current_admin_account)])
+@served_by_worker
 async def install_collection(
     session: SessionDep,
     settings: SettingsDep,
@@ -69,6 +71,7 @@ async def upload_collection(
     response_model=CollectionResponse,
     dependencies=[Depends(current_admin_account)],
 )
+@served_by_worker
 async def sync_collection(
     session: SessionDep, collection_id: str, settings: SettingsDep
 ) -> SkillCollection:

@@ -1,7 +1,12 @@
 """The question that a run of a manifest file waits on, as the Inbox, the pages and the MCP
 server show it."""
 
-from druks import registry, ui
+from typing import Self
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from druks import ui
+from druks.catalog import Catalog
 from druks.durable.models import Run
 from druks.ui.blocks import get_status_word
 
@@ -10,13 +15,19 @@ from .cells import is_picture
 
 
 class Question:
-    """The question of ``run``. ``ask`` is what the run keeps of it since it waits, or what
-    ``Run.get_ask`` gives. A question from before Druks kept the label of each value has no
-    ``step``, and its words then come from the file."""
+    """The question of ``run``, whose workflow ``catalog`` declares and ``label`` names.
+    ``ask`` is what the run keeps of it since it waits, or what ``Run.get_ask`` gives."""
 
-    def __init__(self, run: Run, ask: dict | None = None) -> None:
+    def __init__(self, run: Run, catalog: Catalog, label: str, ask: dict | None = None) -> None:
         self.run = run
+        self.catalog = catalog
+        self.label = label
+        self.workflow = catalog.workflows.get(run.kind)
         self.ask = ask or run.input_request or {}
+
+    @classmethod
+    async def read(cls, session: AsyncSession, run: Run, ask: dict | None = None) -> Self:
+        return cls(run, await Catalog.of_run(session, run), await run.get_label(), ask)
 
     def get_ask(self) -> dict:
         """The question with its words, what it is about and what follows it."""
@@ -27,15 +38,17 @@ class Question:
             return ask | self._get_sign_in_words()
         if ask.get("allows"):
             return ask | self._get_browser_words()
-        workflow = self.run.workflow
+        workflow = self.workflow
         if not workflow or not workflow.manifest:
             return ask
         step = workflow.manifest.find_asked_step(ask)
         if not step:
             return ask
-        if "step" not in ask:
-            ask = ask | self._get_old_words(step)
-        record = workflow.get_record()
+        prompts = [question["prompt"] for question in ask.get("questions", [])]
+        if "step" not in ask and len(prompts) == 1:
+            # The label of a question that does not name its step is the label of the step.
+            ask = ask | {"label": prompts[0]}
+        record = self.catalog.records_of(workflow).get(workflow.manifest.record)
         return ask | {
             "singular": record.get_label() if record else "",
             "description": workflow.manifest.description,
@@ -43,13 +56,14 @@ class Question:
         }
 
     def _get_sign_in_words(self) -> dict:
-        slug = self.ask["sign_in"]
-        service = registry.service_registry.get(slug)
-        title = service.title if service else spec.make_label(slug)
         return {
-            "label": f"Connect your {title} account",
-            "app_title": registry.get_app(self.run.app).title,
+            "label": f"Connect your {self._get_service_title(self.ask['sign_in'])} account",
+            "app_title": self.catalog.apps[self.workflow.app].title,
         }
+
+    def _get_service_title(self, slug: str) -> str:
+        service = self.catalog.services.get(slug)
+        return service.title if service else spec.make_label(slug)
 
     def _get_browser_words(self) -> dict:
         # Earlier browser requests kept the site only in the question.
@@ -61,32 +75,13 @@ class Question:
             site = label.rpartition("browser profile for ")[2].removesuffix("?")
             return {
                 "site": site,
-                "label": f"Allow “{self.run.label}” to use your {site} sign-in?",
+                "label": f"Allow “{self.label}” to use your {site} sign-in?",
             }
         return {}
 
-    def _get_old_words(self, step: spec.WorkflowStep) -> dict:
-        runner = self.run.workflow.runners[step.name]
-        fields = runner.list_fields({})
-        prompts = [question["prompt"] for question in self.ask.get("questions", [])]
-        editable = {field["name"] for field in self.ask.get("editable_texts", [])}
-        names = [
-            field["name"]
-            for field in fields
-            if field["form"] == "text" and field["name"] not in editable
-        ]
-        values = [
-            block["text"] for block in self.ask.get("context", []) if block["block"] == "text"
-        ]
-        # An empty value has no block, so only equal numbers tell which text is which.
-        texts = {}
-        if len(names) == len(values):
-            texts = dict(zip(names, values, strict=True))
-        return {"label": runner.get_heading(fields, prompts, texts), "fields": fields}
-
     def _get_next_line(self, step: spec.WorkflowStep) -> str:
         """What the run does after ``step``."""
-        workflow = self.run.workflow
+        workflow = self.workflow
         steps = workflow.manifest.steps
         following = steps[steps.index(step) + 1 :]
         if not following:
@@ -101,7 +96,7 @@ class Question:
         if next_step.instruction:
             source = workflow.manifest
             if workflow.app:
-                source = registry.get_app(workflow.app).manifest
+                source = self.catalog.apps[workflow.app].manifest
             outputs = source.instructions_by_name[next_step.instruction].outputs
         if not outputs:
             return "The work then goes on."
@@ -110,9 +105,7 @@ class Question:
         if next_step.instruction:
             return f"An agent then writes the {labels}."
         if next_step.call:
-            slug = next_step.call.partition(".")[0]
-            service = registry.service_registry.get(slug)
-            title = service.title if service else spec.make_label(slug)
+            title = self._get_service_title(next_step.call.partition(".")[0])
             return f"{title} then gives the {labels}."
         if next_step.run:
             return f"A script then works out the {labels}."
@@ -120,7 +113,7 @@ class Question:
 
     @property
     def words(self) -> str:
-        return self.get_ask().get("label") or f"Review “{self.run.label}”"
+        return self.get_ask().get("label") or f"Review “{self.label}”"
 
     @property
     def fits_line(self) -> bool:
@@ -174,7 +167,7 @@ class Question:
             asked_at=run.input_requested_at,
         )
         if run.subject_key:
-            item.meta = run.label
+            item.meta = self.label
         if ask.get("questions"):
             item.button = "Answer"
         if is_short and self.fits_line:

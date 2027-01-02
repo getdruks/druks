@@ -2,8 +2,11 @@ import logging
 from zoneinfo import ZoneInfo
 
 from druks.browser.models import BrowserRecording
+from druks.catalog import Catalog
+from druks.catalog.models import Release
 from druks.chat.models import Conversation
 from druks.db import db_session
+from druks.durable import engine
 from druks.durable.constants import STALE_PARKED_FAILURE
 from druks.durable.models import Run
 from druks.files.storage import reap_deleted_file_bytes
@@ -26,6 +29,7 @@ from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceStoppedError
 from druks.services.health import clear_stop, mark_stopped
 from druks.usage.models import UsageScrape
+from druks.webhooks.models import WebhookDelivery
 from druks.workflows import Instruction, task
 
 logger = logging.getLogger(__name__)
@@ -51,6 +55,21 @@ async def reap_browser_recordings() -> None:
 @task(every="0 * * * *")
 async def reap_usage_readings() -> None:
     await UsageScrape.prune_older_than(db_session(), days=30)
+
+
+# Once a day, because each start, save and install makes at most one release.
+@task(every="30 3 * * *")
+async def reap_releases() -> None:
+    catalog = await Catalog.current(db_session())
+    # The worker runs this release until its next start, and it can be older than the current one.
+    held = await Run.list_held_releases(db_session(), catalog) | {catalog.release_id}
+    await Release.reap(db_session(), held=held)
+
+
+@task(every="45 3 * * *")
+async def reap_webhook_deliveries() -> None:
+    # Meta can send a delivery again for up to seven days.
+    await WebhookDelivery.prune_older_than(db_session(), days=30)
 
 
 @task(every="*/15 * * * *")
@@ -160,6 +179,13 @@ async def cancel_stale_parked_runs() -> None:
 async def record_step_changes() -> None:
     for run in await Run.list_step_changed(db_session()):
         await run.record_step_change()
+
+
+@task
+async def apply_schedules() -> None:
+    """Apply a change of a schedule setting now, not at the next start of the worker. web
+    enqueues this in the transaction that saves the setting."""
+    await engine.apply_schedules(db_session())
 
 
 @task(every="17 3 * * *")

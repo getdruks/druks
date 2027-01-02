@@ -5,7 +5,7 @@ title: "Google · Watch Google Drive"
 Use `google-drive-new-files` for new uploads and documents in My Drive and folders shared with the user. It excludes shared drives, folders, trashed files and removed files. Sharing, moving or editing an existing file does not create a new file.
 
 1. As an admin, enable the [Drive API](https://developers.google.com/workspace/drive/api/reference/rest/v3) and [connect Google Drive](/services/google).
-2. In the [workflow editor](/build/editor), choose **Google Drive → A new file is added**. Add a step, such as sorting a receipt by filename. [Save and load the workflow](/operate/install-files).
+2. In the [workflow editor](/build/editor), choose **Google Drive → A new file is added**. Add a step, such as sorting a receipt by filename. Save the workflow.
 3. As the Drive user, sign in under **Settings → Connections → Google Drive**. Allow the workflow. Reconnect if the sign-in lacks `google_drive.read` (`drive.readonly`).
 4. [Check the first poll](/fix/triggers#check-the-first-poll). Upload a new file to test the workflow.
 

@@ -40,6 +40,7 @@ from druks.browser.enums import BrowserSessionStatus
 from druks.browser.login import LoginWindow, is_same_origin, stream_screen
 from druks.browser.models import BrowserPermission, BrowserProfile
 from druks.browser.schemas import BrowserProfileResponse
+from druks.catalog import Catalog
 from druks.chat.dependencies import current_conversation, require_regular_conversation
 from druks.chat.enums import MessageState
 from druks.chat.models import Conversation
@@ -53,7 +54,6 @@ from druks.notifications.datastructures import LoginNoticeReason
 from druks.notifications.models import Notification
 from druks.notifications.outbox import notify_account
 from druks.redis import get_client
-from druks.registry import iter_browser_sessions
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +102,8 @@ async def list_browser_profiles(session: SessionDep, account: Account = Depends(
     }
     sites = {}
     # The pane lists sites, and a session can have none.
-    declarations = [declaration for declaration in iter_browser_sessions() if declaration.site]
+    browser_sessions = (await Catalog.current(session)).browser_sessions.values()
+    declarations = [declaration for declaration in browser_sessions if declaration.site]
     for declaration in declarations:
         profile = await BrowserProfile.lookup(session, account=account, host=declaration.site)
         if profile:

@@ -7,7 +7,7 @@ test.use({ extraHTTPHeaders: { 'X-Forwarded-Email': `schedules-${suffix}@druks.t
 
 // A schedule that stays would start its tasks again on each weekday.
 test.afterEach(async ({ request }) => {
-  for (const path of ['/api/schedules', '/api/chat/reminders']) {
+  for (const path of ['/api/schedules', '/api/apps/chat/reminders']) {
     for (const { id } of await (await request.get(path)).json()) await request.delete(`${path}/${id}`)
   }
 })
@@ -50,13 +50,13 @@ async function createSchedule(request: APIRequestContext, agentId: string, task:
 async function createReminder(
   request: APIRequestContext, data: { body: string, conversation_id: string | null, cron?: string, send_at?: string },
 ): Promise<Reminder> {
-  const response = await request.post('/api/chat/reminders', { data })
+  const response = await request.post('/api/apps/chat/reminders', { data })
   expect(response.status(), await response.text()).toBe(201)
   return response.json()
 }
 
 async function getReminder(request: APIRequestContext, id: string) {
-  const response = await request.get('/api/chat/reminders')
+  const response = await request.get('/api/apps/chat/reminders')
   expect(response.status(), await response.text()).toBe(200)
   const reminders: Reminder[] = await response.json()
   return reminders.find((reminder) => reminder.id === id)
@@ -292,7 +292,7 @@ test('the messages of a deleted reminder', async ({ page, request }) => {
   const { conversationId } = await createSchedule(request, agentId, task)
   const { id } = await createReminder(request, { body, conversation_id: conversationId, cron: '* * * * *' })
   const listMessages = async () => {
-    const response = await request.get(`/api/chat/conversations/${conversationId}`)
+    const response = await request.get(`/api/apps/chat/conversations/${conversationId}`)
     expect(response.status(), await response.text()).toBe(200)
     const { messages }: { messages: { id: string, body: string }[] } = await response.json()
     return messages.map((message) => ({ id: message.id, body: message.body }))

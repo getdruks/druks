@@ -26,6 +26,29 @@ class WorkflowError(DruksError):
     pass
 
 
+class WorkerOnlyError(DruksError):
+    """A process that runs no workflow asked for what only the worker can do. A value that
+    DBOS pickled needs the classes that the worker holds, and the schedules of the
+    installation are the ones that the worker declares."""
+
+    def __init__(
+        self, action: str, *, instead: str = "Read a column of Druks that holds the fact."
+    ) -> None:
+        super().__init__(f"Only the worker {action}. This process is not the worker. {instead}")
+
+
+class ContinueRefusedError(DruksError):
+    """The current file of a workflow does not have what a run of it did, so no run can go on
+    with that work. The text says what is missing."""
+
+
+class DefinitionError(FatalError):
+    """Druks cannot run a run on the version of its file that it started on: Druks does not keep
+    that version any more, or this build of Druks cannot read it. The message says what to do."""
+
+    code = "file_version_gone"
+
+
 class AgentCallNotFound(DruksError):
     def __init__(self, agent_call_id: str) -> None:
         super().__init__(f"No agent call {agent_call_id}.")
@@ -38,6 +61,18 @@ class ArtifactContentMissing(DruksError):
     def __init__(self, artifact_id: str) -> None:
         super().__init__(f"Artifact {artifact_id} has no content in its call's directory.")
         self.artifact_id = artifact_id
+
+
+class ResultNotJson(FatalError):
+    """The body of a workflow returned a value that JSON cannot hold."""
+
+    code = "result_not_json"
+
+    def __init__(self, kind: str, reason: str) -> None:
+        super().__init__(
+            f"The workflow '{kind}' did its work, and it returned a value that is not JSON: "
+            f"{reason}. Return None, a model, or a JSON value."
+        )
 
 
 class GateTimeout(FatalError):

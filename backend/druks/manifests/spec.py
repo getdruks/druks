@@ -31,7 +31,7 @@ from pydantic_core import PydanticCustomError
 from druks.core.utils.numbers import format_number
 from druks.mcp.constants import HEADER_NAME_PATTERN
 from druks.models import snake_name
-from druks.registry import service_registry
+from druks.registry import is_sealed, service_registry
 
 from . import constants, field_types
 from .contracts import named
@@ -329,9 +329,11 @@ class Entry(Part):
             type_class = field_types.TYPES[self.type]
         elif self.type in accounts:
             type_class = field_types.AccountType
-        elif self.find_sign_in_service():
+        # ``web`` has no service. It reads only files that the worker checked, and no check of
+        # this module tells the type of a service from the name of a record.
+        elif not is_sealed() and self.find_sign_in_service():
             type_class = field_types.SignInType
-        elif self.find_account_service():
+        elif not is_sealed() and self.find_account_service():
             type_class = field_types.AccountType
         # A Workflow file has no records, and its empty dict is not the same as no dict.
         # ast-grep-ignore: rule-2

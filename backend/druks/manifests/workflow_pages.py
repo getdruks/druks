@@ -3,16 +3,20 @@
 import contextlib
 from collections.abc import Sequence
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import registry, ui
+from druks import ui
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps.schemas import Operation
+from druks.catalog import Catalog
+from druks.catalog.files import FileSet
+from druks.catalog.models import Release
 from druks.durable import Run
 from druks.durable.dbos_state import workflow_status
 from druks.durable.enums import RunState
@@ -22,39 +26,54 @@ from druks.user_settings.models import SettingsOverride
 
 from . import actions, check, schemas, spec
 from .enums import FileState
-from .exceptions import ManifestError
+from .exceptions import ManifestError, Refusal
 
-# ast-grep-ignore: R21 -- ``files`` is the name of the files of a folder here.
+# ast-grep-ignore: R21 -- ``files`` is the name of the files of a release here.
 from .files import ManifestFile, UntypedFile, WatcherFile, WorkflowFile
-from .folder import ManifestFolder
 from .forms import FormFields
+from .release_files import ReleaseFiles
 from .runs import RUNS_PAGE, WorkflowRuns
 from .workflow_map import WorkflowMap
 
 
 async def list_files_to_fix(session: AsyncSession, account: Account) -> list[ManifestFile]:
-    """Each file of the folder that an admin has to look at: a file with a problem, and the
-    file of a watcher whose event nothing takes."""
-    folder = await ManifestFolder.check_all()
+    """Each file that an admin has to look at: an installed file with a problem, the file of
+    a watcher whose event nothing takes, and each file that Druks refused when it first read
+    the manifests folder and that nobody installed since."""
+    catalog = await Catalog.current(session)
+    release = await ReleaseFiles.check_all(session, catalog)
     idle = set()
-    if any(file.file_name for file in folder.list_files(WatcherFile)):
-        parts = await WorkflowMap(folder).list_parts(session, account)
+    if any(file.file_name for file in release.list_files(WatcherFile)):
+        parts = await WorkflowMap(release, catalog).list_parts(session, account)
         idle = {part.file for part in parts.values() if part.is_idle}
     to_fix = [
         file
-        for file in folder.files
+        for file in release.files
         if file.file_name and (file.refusals or file.file_name in idle)
     ]
+    if refused := await Release.get_refused_folder(session):
+        to_fix += [
+            UntypedFile(
+                # A refusal of no one file has no name.
+                path=Path(name or "manifests"),
+                refusals=[Refusal(problem) for problem in problems],
+                changed_at=refused.created_at,
+            )
+            for name, problems in refused.problems.items()
+            if problems
+        ]
     return to_fix + await Agent.list_files_to_fix(session)
 
 
-async def check_file(text: str, file_name: str | None) -> schemas.WorkflowCheck:
+async def check_file(
+    session: AsyncSession, text: str, file_name: str | None
+) -> schemas.WorkflowCheck:
     """What the editor shows of ``text``, as the text of the file ``file_name`` or of a new
     file."""
-    file = await ManifestFolder.get(file_name) if file_name else UntypedFile()
-    folder = await ManifestFolder.read(follows_links=True, beside=file)
+    release = ReleaseFiles.of(await FileSet.current(session))
+    file = release.get(file_name) if file_name else UntypedFile()
     try:
-        checked = await folder.check_text(file, text)
+        checked = await release.check_text(file, text)
     except ManifestError as error:
         problems = ManifestFile(text=text).locate(error.refusals)
         return schemas.WorkflowCheck.model_validate(
@@ -65,7 +84,7 @@ async def check_file(text: str, file_name: str | None) -> schemas.WorkflowCheck:
         {
             "problems": [],
             "manifest": checked.manifest.model_dump(by_alias=True, exclude_defaults=True),
-            "step_files": checked.list_step_files(folder.step_names),
+            "step_files": checked.list_step_files(release.step_names),
             "timezone": get_settings().timezone,
             "replaced_watchers": [
                 watcher.name
@@ -86,33 +105,36 @@ def list_next_runs(schedule: str, limit: int = 3) -> list[datetime]:
 
 
 class WorkflowReads:
-    """The Workflow files as ``account`` sees them. The Workflows page, the page of a workflow
-    and the Inbox ask the same questions here."""
+    """The Workflow files as ``account`` sees them, in the release of ``catalog``. The Workflows
+    page, the page of a workflow and the Inbox ask the same questions here."""
 
-    def __init__(self, session: AsyncSession, account: Account) -> None:
+    def __init__(self, session: AsyncSession, account: Account, catalog: Catalog) -> None:
         self.session = session
         self.account = account
+        self.catalog = catalog
 
     @property
     def names_with_page(self) -> set[str]:
-        """The name of each workflow that this process runs and whose page the account can
-        open."""
+        """The name of each workflow that Druks runs and whose page the account can open."""
         return {
             workflow.kind
-            for workflow in registry.workflow_registry.all()
-            if workflow.manifest and (self.account.is_admin or workflow.manifest.runs.on_demand)
+            for workflow in self.catalog.workflows.values()
+            # No app owns a Workflow file.
+            if not workflow.app
+            and workflow.manifest
+            and (self.account.is_admin or workflow.manifest.runs.on_demand)
         }
 
-    async def read_folder(self) -> ManifestFolder:
+    async def read_files(self) -> ReleaseFiles:
         """The files that the account can see: for an admin, those of
-        ``ManifestFolder.check_all``. For another account, each workflow that it can start,
+        ``ReleaseFiles.check_all``. For another account, each workflow that it can start,
         with no file."""
         if self.account.is_admin:
-            return await ManifestFolder.check_all()
-        return ManifestFolder(
+            return await ReleaseFiles.check_all(self.session, self.catalog)
+        return ReleaseFiles(
             [
-                WorkflowFile(name=manifest.name, loaded=manifest, state=FileState.LOADED)
-                for _, manifest in actions.list_workflow_files()
+                WorkflowFile(name=name, loaded=self.catalog.get_file(name), state=FileState.LOADED)
+                for name in sorted(self.names_with_page)
             ]
         )
 
@@ -126,7 +148,7 @@ class WorkflowReads:
         reconnects = await self.list_reconnects(manifests, runs)
         waiting = await session.execute(
             select(Run.kind, Run.id)
-            .where(Run.kind.in_(names), Run.needs_answer_from(self.account))
+            .where(Run.kind.in_(names), Run.needs_answer_from(self.account, self.catalog))
             .order_by(Run.created_at)
         )
         # A later row of a kind replaces an earlier one, so each kind keeps its newest
@@ -138,7 +160,7 @@ class WorkflowReads:
         rows = []
         for file in files:
             manifest = file.shown_manifest
-            loaded = registry.get_workflow(manifest.name)
+            loaded = self.catalog.workflows.get(manifest.name)
             source = manifest.agent_source_label
             agent = None
             if source:
@@ -177,24 +199,24 @@ class WorkflowReads:
         the newest run of the workflow is of the account, failed, and took a revoked
         sign-in."""
         failed = {
-            name: newest.id
+            name: newest.input
             for name, [newest, *_] in runs.items()
             if newest.state == RunState.FAILED and newest.account_id == self.account.id
         }
-        started = await Run.list_inputs(list(failed.values()))
         revoked = {
             secret.id: secret.audience_name
             for secret in await VaultSecret.list_owned_by(self.session, self.account.id)
             if not secret.is_live
         }
-        services = registry.service_registry.list_sign_in_services()
         reconnects = {}
         for manifest in manifests:
-            given = started.get(failed.get(manifest.name)) or {}
+            given = failed.get(manifest.name) or {}
             for entry in manifest.inputs:
-                if entry.type in services and revoked.get(given.get(entry.name)) == entry.type:
+                service = self.catalog.services.get(entry.type)
+                is_sign_in = service and service.auth.has_sign_in
+                if is_sign_in and revoked.get(given.get(entry.name)) == entry.type:
                     reconnects.setdefault(
-                        manifest.name, {"slug": entry.type, "title": services[entry.type].title}
+                        manifest.name, {"slug": service.slug, "title": service.title}
                     )
         return reconnects
 
@@ -202,22 +224,24 @@ class WorkflowReads:
 class WorkflowPage(WorkflowReads):
     """The page of the workflow ``name`` of a Workflow file, as ``account`` sees it."""
 
-    def __init__(self, session: AsyncSession, account: Account, name: str) -> None:
-        super().__init__(session, account)
+    def __init__(
+        self, session: AsyncSession, account: Account, catalog: Catalog, name: str
+    ) -> None:
+        super().__init__(session, account, catalog)
         self.name = name
 
     async def read_runs(self, before: str) -> schemas.WorkflowRunPage:
         """The page of the runs of the workflow that came before the run ``before``."""
-        # What this process runs says it with no read of the folder.
+        # What Druks runs says it with no read of the files.
         if self.name in self.names_with_page:
-            manifest = registry.workflow_registry.get(self.name).manifest
+            manifest = self.catalog.get_file(self.name)
         else:
-            manifest = (await self.read_folder()).get_workflow(self.name).shown_manifest
+            manifest = (await self.read_files()).get_workflow(self.name).shown_manifest
         return await WorkflowRuns(self.session, self.account, manifest).get_page(before)
 
     async def read(self) -> schemas.WorkflowDetail:
-        folder = await self.read_folder()
-        file = folder.get_workflow(self.name)
+        release = await self.read_files()
+        file = release.get_workflow(self.name)
         manifest = file.shown_manifest
         [row] = await self.list_rows([file])
         start = None
@@ -241,18 +265,18 @@ class WorkflowPage(WorkflowReads):
         if row.schedule and file.loaded and not row.is_paused:
             next_runs = list_next_runs(row.schedule)
         if not self.account.is_admin:
-            # Its folder has no Step file.
-            folder = await ManifestFolder.read(follows_links=False)
-        services = registry.service_registry.list_sign_in_services()
+            # Its files have no Step file.
+            release = ReleaseFiles.of(await FileSet.current(self.session))
+        services = self.catalog.services
         questions = await self.session.scalars(
             select(Run.id)
-            .where(Run.kind == self.name, Run.needs_answer_from(self.account))
+            .where(Run.kind == self.name, Run.needs_answer_from(self.account, self.catalog))
             .order_by(Run.created_at.desc(), Run.id.desc())
         )
         run_count = (
             select(func.count())
             .select_from(Run)
-            .where(Run.kind == self.name, Run.is_visible_to(self.account))
+            .where(Run.kind == self.name, Run.is_visible_to(self.account, self.catalog))
         )
         return schemas.WorkflowDetail(
             questions=list(questions),
@@ -264,12 +288,12 @@ class WorkflowPage(WorkflowReads):
             sign_ins={
                 entry.type: services[entry.type].title
                 for entry in manifest.inputs
-                if entry.type in services
+                if entry.type in services and services[entry.type].auth.has_sign_in
             },
             last_inputs=last_inputs,
             **await runs.get_details(row.runs),
             next_cursor=next_cursor,
-            step_files=file.list_step_files(folder.step_names),
+            step_files=file.list_step_files(release.step_names),
             changed_at=file.changed_at,
             next_runs=next_runs,
             timezone=get_settings().timezone,
@@ -291,27 +315,30 @@ class WorkflowPage(WorkflowReads):
 
 
 class WatcherReads:
-    """What the Watchers page shows of the watchers of ``folder``, the one of
-    ``ManifestFolder.check_all``."""
+    """What the Watchers page shows of the watchers of ``release``, the files of
+    ``ReleaseFiles.check_all`` in the release of ``catalog``."""
 
-    def __init__(self, session: AsyncSession, folder: ManifestFolder) -> None:
+    def __init__(self, session: AsyncSession, release: ReleaseFiles, catalog: Catalog) -> None:
         self.session = session
-        self.folder = folder
+        self.release = release
+        self.catalog = catalog
 
     async def list_rows(self) -> list[schemas.WatcherRow]:
-        """Each watcher of the folder and of the services, and each watcher that Druks polls
-        until its next start although it has no file now, so that an admin can pause it."""
-        targets = WorkflowMap(self.folder).list_event_targets()
-        watchers = [file for file in self.folder.list_files(WatcherFile) if file.next_manifest]
+        """Each watcher that is installed or that comes with a service, and each watcher that
+        Druks polls until its next start although it has no file now, so that an admin can
+        pause it."""
+        targets = WorkflowMap(self.release, self.catalog).list_event_targets()
+        watchers = [file for file in self.release.list_files(WatcherFile) if file.shown_manifest]
         loaded = [file.name for file in watchers if file.loaded]
         polls = await self.read_latest_polls(loaded)
         authors = await self.read_schedule_overrides(loaded)
-        services = {service.slug: service for service in registry.service_registry.declared()}
         rows = []
         for file in watchers:
-            manifest = file.next_manifest
+            # The file says what the watcher polls after the next start. A file that Druks
+            # cannot read says nothing, so its row shows the watcher that Druks polls now.
+            manifest = file.manifest or file.loaded
             event = manifest.emits.name
-            service = services.get(manifest.watches)
+            service = self.catalog.services.get(manifest.watches)
             row = {
                 "name": file.name,
                 "file": file.file_name,
@@ -334,7 +361,7 @@ class WatcherReads:
         """When Druks polls the loaded watcher ``name`` next, or who paused it. ``authors`` is
         what ``read_schedule_overrides`` gave."""
         overrides = {setting.key: setting for setting in authors}
-        workflow = registry.get_workflow(name)
+        workflow = self.catalog.workflows[name]
         schedule = await workflow.get_schedule(self.session, overrides=overrides)
         if await workflow.has_enabled_schedule(self.session, overrides=overrides):
             next_poll_at = next(iter(list_next_runs(schedule, limit=1)), None)

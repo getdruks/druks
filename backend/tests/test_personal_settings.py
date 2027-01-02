@@ -237,7 +237,7 @@ async def test_personal_api_is_scoped_and_does_not_retime_schedules(
     tmp_path, druks_db, monkeypatch
 ):
     apply_schedules = AsyncMock()
-    monkeypatch.setattr("druks.user_settings.routes.apply_schedules", apply_schedules)
+    monkeypatch.setattr("druks.core.tasks.apply_schedules.enqueue", apply_schedules)
     with header_client(tmp_path) as client:
         alice = {IDENTITY_HEADER: "alice@example.com"}
         bob = {IDENTITY_HEADER: "bob@example.com"}

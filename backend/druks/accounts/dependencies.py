@@ -43,8 +43,11 @@ async def resolve_pat_account(
         request.state.pat = pat
         if pat.allowed_tools is None:
             return pat.account
-        # The MCP surface maps each agent route's endpoint to its tool name at boot.
-        if request.app.state.agent_tools.get(request.scope["endpoint"]) in pat.allowed_tools:
+        # The MCP server imports the accounts.
+        from druks.mcp.server import get_tool_names  # noqa: PLC0415
+
+        tool = get_tool_names(request.app).get(request.scope["endpoint"])
+        if tool in pat.allowed_tools:
             return pat.account
         raise HTTPException(
             status_code=403,

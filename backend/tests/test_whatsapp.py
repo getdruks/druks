@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from conftest import IDENTITY_HEADER, bind_ambient_session, connect_service
+from conftest import IDENTITY_HEADER, InTestModule, bind_ambient_session, connect_service
 from druks import registry
 from druks.accounts.dependencies import current_account, resolve_single_operator
 from druks.accounts.enums import AccountKind
@@ -78,7 +78,7 @@ GROUP = "120363000000000001@g.us"
 
 @pytest.fixture
 def helpdesk(monkeypatch, request, declared_apps):
-    class Helpdesk(App):
+    class Helpdesk(InTestModule, App):
         name = "helpdesk"
         bot = Bot(
             prompt="helpdesk/bot.md",
@@ -252,7 +252,9 @@ async def test_adding_a_number_creates_its_accounts_and_session(
         "waha", identity={"url": "http://waha.test"}, secrets={"api_key": "admin"}
     )
 
-    response = await druks_client.post("/api/chat/services/waha/sessions", json={"app": "helpdesk"})
+    response = await druks_client.post(
+        "/api/apps/chat/services/waha/sessions", json={"app": "helpdesk"}
+    )
 
     assert response.status_code == 201
     connection = await druks_db.get(VaultSecret, response.json()["id"])
@@ -311,7 +313,9 @@ async def test_chat_links_a_number_without_an_admin_account(
         "waha", identity={"url": "http://waha.test"}, secrets={"api_key": "admin"}
     )
 
-    response = await druks_client.post("/api/chat/services/waha/sessions", json={"app": "chat"})
+    response = await druks_client.post(
+        "/api/apps/chat/services/waha/sessions", json={"app": "chat"}
+    )
 
     assert response.status_code == 201
     connection = await druks_db.get(VaultSecret, response.json()["id"])
@@ -425,7 +429,7 @@ async def test_a_group_reaches_the_bot_after_its_admin_tags_it_there(
     connection = await link(druks_db, owner)
     make_admin(connection, ANA)
     enqueue = AsyncMock()
-    monkeypatch.setattr(bot_service.DBOS, "enqueue_workflow_async", enqueue)
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", enqueue)
 
     await receive(connection, group_event(BEN, "@41000000000 is it stock day?", key="G1"))
     await receive(connection, group_event(ANA, "Stock count today.", key="G2"))
@@ -495,7 +499,7 @@ async def test_a_private_number_answers_only_a_paired_phones_tag_in_a_group(
     connection.identity = {**connection.identity, "operators": {ANA: operator.id}}
     waha.answers[("GET", "/api/session_one/lids/900111@lid")] = {"lid": "900111@lid", "pn": ANA}
     waha.answers[("GET", f"/api/session_one/groups/{GROUP}")] = {"subject": "Staff"}
-    monkeypatch.setattr(bot_service.DBOS, "start_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
 
     await receive(connection, group_event(BEN, "@41000000000 is it stock day?", key="G1"))
     await receive(connection, group_event("900111@lid", "@41000000000 what did Ben ask?", key="G2"))
@@ -650,13 +654,13 @@ async def test_a_closed_number_answers_only_its_admin_and_test_phones_until_open
     connection = await link(druks_db, await bot_account(druks_db))
     make_admin(connection, ANA)
     await druks_db.commit()
-    path = f"/api/chat/services/waha/sessions/{connection.id}"
+    path = f"/api/apps/chat/services/waha/sessions/{connection.id}"
     phones = ["+41700000002"]
     await druks_client.patch(path, json={"isOpen": False, "testPhones": phones})
     await druks_db.refresh(connection)
     waha.answers[("GET", "/api/session_one/lids/900222@lid")] = {"lid": "900222@lid", "pn": BEN}
     enqueue = AsyncMock()
-    monkeypatch.setattr(bot_service.DBOS, "enqueue_workflow_async", enqueue)
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", enqueue)
 
     await receive(connection, message_event(ANA, "Requests today?", key="M1"))
     await receive(connection, message_event("900222@lid", "Is my ticket open?", key="M2"))
@@ -776,7 +780,7 @@ async def test_one_turn_answers_every_pending_message_and_knows_its_own_reply(
     monkeypatch.setattr(Bridge, "request", request)
     waha.handlers[("POST", "/api/sendText")] = copy_arrives_first
     pause = AsyncMock()
-    monkeypatch.setattr(bot_service.DBOS, "enqueue_workflow_async", pause)
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", pause)
 
     await service.deliver_pending(druks_db, conversation)
     # The turn queues the send of its reply. DBOS runs this step.
@@ -975,7 +979,7 @@ async def test_member_cannot_open_a_public_number_code(druks_db, tmp_path, helpd
 
     async with asgi_client(api) as client:
         response = await client.post(
-            f"/api/chat/connections/{connection.id}/one-time-code",
+            f"/api/apps/chat/connections/{connection.id}/one-time-code",
             headers={IDENTITY_HEADER: member.username},
         )
 
@@ -1000,7 +1004,7 @@ async def test_pairing_refuses_a_member_outside_the_apps_team(druks_db, tmp_path
 
     async with asgi_client(api) as client:
         response = await client.post(
-            f"/api/chat/connections/{connection.id}/pairing",
+            f"/api/apps/chat/connections/{connection.id}/pairing",
             headers={IDENTITY_HEADER: member.username},
         )
 
@@ -1020,7 +1024,7 @@ async def test_numbers_refuse_a_member_outside_the_apps_team(druks_db, tmp_path,
 
     async with asgi_client(api) as client:
         response = await client.get(
-            "/api/chat/services/waha/sessions?app=helpdesk",
+            "/api/apps/chat/services/waha/sessions?app=helpdesk",
             headers={IDENTITY_HEADER: member.username},
         )
 
@@ -1051,20 +1055,24 @@ async def test_two_operators_pair_to_one_number_under_their_own_accounts(
         authenticated=False,
     )
     delivery = AsyncMock()
-    monkeypatch.setattr(bot_service.DBOS, "start_workflow_async", delivery)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", delivery)
     async with asgi_client(api) as client:
         for operator, sender in zip(operators, (ANA, BEN), strict=True):
             headers = {"X-User": operator.username}
-            before = await client.get("/api/chat/services/waha/sessions?app=chat", headers=headers)
+            before = await client.get(
+                "/api/apps/chat/services/waha/sessions?app=chat", headers=headers
+            )
             assert not before.json()[0]["isPhonePaired"]
             response = await client.post(
-                f"/api/chat/connections/{connection.id}/pairing",
+                f"/api/apps/chat/connections/{connection.id}/pairing",
                 headers=headers,
             )
             assert response.status_code == 200
             code = response.json()["code"]
             await receive(connection, message_event(sender, code, key=f"proof-{operator.id}"))
-            after = await client.get("/api/chat/services/waha/sessions?app=chat", headers=headers)
+            after = await client.get(
+                "/api/apps/chat/services/waha/sessions?app=chat", headers=headers
+            )
             assert after.json()[0]["isPhonePaired"]
             conversations = await Conversation.list_for_connection(druks_db, connection.id)
             [conversation] = [chat for chat in conversations if chat.account_id == operator.id]
@@ -1123,16 +1131,17 @@ async def test_unpair_removes_only_the_signed_in_operators_phones(druks_db, tmp_
         authenticated=False,
     )
     delivery = AsyncMock()
-    monkeypatch.setattr(bot_service.DBOS, "start_workflow_async", delivery)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", delivery)
 
     async with asgi_client(api) as client:
         response = await client.delete(
-            f"/api/chat/connections/{connection.id}/pairing", headers={"X-User": ana.username}
+            f"/api/apps/chat/connections/{connection.id}/pairing", headers={"X-User": ana.username}
         )
         assert response.status_code == 204
         for operator, is_paired in ((ana, False), (ben, True)):
             response = await client.get(
-                "/api/chat/services/waha/sessions?app=chat", headers={"X-User": operator.username}
+                "/api/apps/chat/services/waha/sessions?app=chat",
+                headers={"X-User": operator.username},
             )
             assert response.json()[0]["isPhonePaired"] == is_paired
     await druks_db.refresh(connection)
@@ -1150,7 +1159,7 @@ async def test_unpair_refuses_a_public_number(druks_db, druks_client, helpdesk):
     connection = await link(druks_db, await bot_account(druks_db))
     identity = dict(connection.identity)
 
-    response = await druks_client.delete(f"/api/chat/connections/{connection.id}/pairing")
+    response = await druks_client.delete(f"/api/apps/chat/connections/{connection.id}/pairing")
 
     assert response.status_code == 404
     await druks_db.refresh(connection)
@@ -1165,7 +1174,7 @@ async def test_a_private_number_ignores_strangers_and_pairs_its_own_phone(druks_
     code = await bot_service.create_one_time_code(connection, operator.id)
     save_media, delivery, take_over = AsyncMock(), AsyncMock(), AsyncMock()
     monkeypatch.setattr(WahaEvents, "save_media", save_media)
-    monkeypatch.setattr(bot_service.DBOS, "start_workflow_async", delivery)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", delivery)
     monkeypatch.setattr(bot_service, "take_over", take_over)
 
     for sender, is_from_phone in ((ANA, False), (ANA, True)):
@@ -1396,8 +1405,8 @@ async def test_a_phone_message_pauses_its_chat_and_the_next_one_restarts_the_clo
 ):
     connection = await link(druks_db, await bot_account(druks_db))
     enqueue, send = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(bot_service.DBOS, "enqueue_workflow_async", enqueue)
-    monkeypatch.setattr(bot_service.DBOS, "send_async", send)
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", enqueue)
+    monkeypatch.setattr("druks.durable.engine.send", send)
     typed = message_event(ANA, "I'll call you.", key="PHONE1", from_me=True)
 
     await receive(connection, typed)
@@ -1409,7 +1418,14 @@ async def test_a_phone_message_pauses_its_chat_and_the_next_one_restarts_the_clo
     await druks_db.refresh(conversation, ["messages"])
     assert [message.is_internal for message in conversation.messages] == [True, True]
     assert "I'll call you." in conversation.messages[0].body
-    enqueue.assert_awaited_once_with(bot_service.PAUSE_QUEUE, bot_service.pause, conversation.id)
+    enqueue.assert_awaited_once_with(
+        bot_service.PAUSE_QUEUE,
+        bot_service.pause,
+        conversation.id,
+        workflow_id="PHONE1",
+        attributes={"paused_conversation_id": conversation.id},
+        deduplication_id=f"chat.pause:{conversation.id}",
+    )
     send.assert_awaited_once_with("PHONE1", PauseSignal.EXTEND, topic=PAUSE_TOPIC)
 
 
@@ -1430,7 +1446,7 @@ async def test_the_numbers_agent_answers_each_person_until_it_is_unbound(
 ):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     connection = await link(druks_db, await bot_account(druks_db))
-    monkeypatch.setattr(bot_service.DBOS, "enqueue_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", AsyncMock())
     agent = Agent(
         name="Support",
         slug="support",
@@ -1525,7 +1541,7 @@ async def test_removing_a_number_holds_its_chats_and_relinking_keeps_its_history
     resume = AsyncMock()
     monkeypatch.setattr("druks.chat.channels.whatsapp.services.resume", resume)
 
-    response = await druks_client.delete(f"/api/chat/services/waha/sessions/{first.id}")
+    response = await druks_client.delete(f"/api/apps/chat/services/waha/sessions/{first.id}")
     identity = {"app": "helpdesk", "admin": first.identity["admin"]}
     second = await Waha.link(druks_db, owner, identity=identity)
 
@@ -1560,7 +1576,9 @@ async def test_a_number_that_lost_its_link_takes_a_new_scan_and_keeps_its_chats(
     await receive(connection, message_event(ANA, "Hello", key="M1"))
     [chat] = await Conversation.list_for_connection(druks_db, connection.id)
 
-    response = await druks_client.post(f"/api/chat/services/waha/sessions/{connection.id}/relink")
+    response = await druks_client.post(
+        f"/api/apps/chat/services/waha/sessions/{connection.id}/relink"
+    )
 
     assert response.status_code == 200
     assert response.json()["number"] is None
@@ -1705,7 +1723,7 @@ async def test_a_person_moves_a_reminder_to_another_time(druks_db, tmp_path):
     reminder = Reminder.create(druks_db, chat, operator, body="Trash", delay_seconds=300)
     await druks_db.commit()
     later = datetime(2099, 1, 1, 9, tzinfo=UTC)
-    address = f"/api/chat/reminders/{reminder.id}"
+    address = f"/api/apps/chat/reminders/{reminder.id}"
 
     async with asgi_client(api) as client:
         on_cron = await client.patch(address, json={"cron": "0 9 * * 1"})

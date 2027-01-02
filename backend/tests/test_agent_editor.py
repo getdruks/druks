@@ -193,7 +193,7 @@ async def test_create_accepts_a_picture_and_an_admin_channel(tmp_path: Path, dru
     )
     with header_client(tmp_path) as client:
         picture = client.post(
-            "/api/core/uploads", files={"file": ("face.png", b"png")}, headers=headers
+            "/api/apps/core/uploads", files={"file": ("face.png", b"png")}, headers=headers
         ).json()
         created = client.post(
             "/api/agents",
@@ -358,7 +358,7 @@ async def test_private_save_needs_no_channel_and_stops_other_accounts_schedules(
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     other = await Account.get_or_create(druks_db, "ana@example.com")
     stopped = AsyncMock()
-    monkeypatch.setattr("druks.schedules.models.DBOS.delete_schedule_async", stopped)
+    monkeypatch.setattr("druks.durable.engine.delete_schedule", stopped)
     monkeypatch.setattr(
         "druks.chat.channels.slack.channel.SlackChannel.list_rooms",
         AsyncMock(return_value=[{"id": "C1", "name": "security"}]),

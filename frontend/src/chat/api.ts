@@ -2,7 +2,7 @@ import { deleteRequest, getJSON, patchJSON, postJSON, postNoContent } from '../a
 import type { AgentInput } from '../api/types'
 import type { ActiveRun, Conversation, ConversationSummary, Message, RunStatus } from './state'
 
-const conversations = '/api/chat/conversations'
+const conversations = '/api/apps/chat/conversations'
 
 export const chatApi = {
   getPreview: (agentId: string) => getJSON<Conversation | null>(`/api/agents/previews/${encodeURIComponent(agentId)}`),

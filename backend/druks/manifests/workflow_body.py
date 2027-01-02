@@ -19,7 +19,7 @@ from typing import ClassVar
 from zoneinfo import ZoneInfo
 
 import pydantic
-from dbos import DBOS, WorkflowSerializationFormat
+from dbos import WorkflowSerializationFormat
 from dbos import error as dbos_error
 from pydantic_core import to_jsonable_python
 from sqlalchemy import func, literal, select, update
@@ -31,8 +31,9 @@ from druks.accounts.models import Account
 from druks.agents.constants import AGENT_EVENT
 from druks.agents.models import Agent
 from druks.apps import App
-from druks.durable import FatalError, Run, RunState
+from druks.durable import Run, RunState, engine
 from druks.durable.engine import step_session
+from druks.durable.exceptions import FatalError
 from druks.files.models import FileRecord
 from druks.models import StoredSubject
 from druks.prompts.resolver import TemplateTime
@@ -522,7 +523,7 @@ class ManifestWorkflow(Workflow):
         # Each agent step of the run reads the agent, on each replay too.
         self.agent_id = await self.find_agent(values)
         # The page of an agent reads which workflows worked as the agent.
-        await DBOS.set_event_async(
+        await engine.set_event(
             AGENT_EVENT, self.agent_id, serialization_type=WorkflowSerializationFormat.PORTABLE
         )
         # A run that a chat started has its conversation. The caller of a called run takes
@@ -821,7 +822,7 @@ class TickedWorkflow(ManifestWorkflow):
             "empty_needs": listed["empty_needs"],
             "up_to_date": listed["up_to_date"],
         }
-        await DBOS.set_event_async(
+        await engine.set_event(
             "rows", result, serialization_type=WorkflowSerializationFormat.PORTABLE
         )
 
@@ -862,7 +863,7 @@ class TimedWorkflow(ManifestWorkflow):
         return []
 
 
-@DBOS.workflow(name=constants.TIMER_WORKFLOW)
+@engine.workflow(name=constants.TIMER_WORKFLOW)
 async def run_timer(kind: str, row_id: int, time: str, account_id: str | None) -> None:
     """The timer that ``RecordRow.set_timer`` sets. Run the step ``schedule.time`` of the
     workflow ``kind``, and start the run that the step lists, as

@@ -2,9 +2,9 @@
 title: "Expose a route or tool"
 ---
 
-Put FastAPI routers in `routes.py`. Druks adds `/api/<app>` to each prefix and checks the caller’s session or personal access token. Use the caller’s account to restrict results.
+Put FastAPI routers in `routes.py`. Druks adds `/api/apps/<app>` to each prefix and checks the caller’s session or personal access token. Use the caller’s account to restrict results.
 
-This route lists reviews at `GET /api/night_watch/reviews`. Supply your app’s own `Review` model and `ReviewResponse` schema.
+This route lists reviews at `GET /api/apps/night_watch/reviews`. Supply your app’s own `Review` model and `ReviewResponse` schema.
 
 ```python
 from fastapi import APIRouter, Depends
@@ -53,6 +53,6 @@ To limit a tool to certain settings or connections, add a router dependency. Use
 | `snake_case` | an identity that the platform serves, such as your app name or a subject type |
 | `kebab-case` | a resource that you named, such as your route prefixes or your frontend paths |
 
-For example, Software Factory lists pull request subjects under `/api/software_factory/pull_request`. A `POST` to `/api/software_factory/reviews` starts a review.
+For example, Software Factory lists pull request subjects under `/api/apps/software_factory/pull_request`. A `POST` to `/api/apps/software_factory/reviews` starts a review.
 
 Druks reserves `pages`, `uploads` and `actions` and matches subject types before custom routes. An app fails to load if a subject name or route conflicts with a reserved path. Check catch-all routes too.

@@ -21,6 +21,7 @@ from druks.manifests import spec
 from druks.mcp.enums import IdentityMode, Toolkit
 from druks.mcp.inbound import get_druks_account_token
 from druks.mcp.models import McpServer
+from druks.registry import service_registry
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.constants import SANDBOX_HOST_LEASE_SECONDS
 from druks.sandbox.exceptions import StaleSecretError
@@ -775,7 +776,8 @@ secrets:
 async def test_a_secret_of_a_service_file_fills_its_header_alone_or_else_authorization(
     druks_db, declared_services
 ):
-    manifest_loader.declare_service(spec.Service.model_validate(yaml.safe_load(ORDERS_FILE)))
+    manifest = spec.Service.model_validate(yaml.safe_load(ORDERS_FILE))
+    service_registry.register(manifest_loader.declare_service(manifest))
     await seed_run(db_session(), kind=Summarize.kind, run_id="run-1")
     card = await connect_service(
         "acme_orders", identity={}, secrets={"api_key": "key-1", "partner_token": "tok-1"}

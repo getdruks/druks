@@ -1,4 +1,5 @@
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import Select, and_, case, func, null, or_, select, union_all
@@ -9,6 +10,8 @@ from druks.accounts.models import Account
 from druks.agents.enums import AgentKind
 from druks.agents.models import Agent
 from druks.browser.models import BrowserProfile
+from druks.catalog import Catalog
+from druks.catalog.records import WorkflowRecord
 from druks.chat.enums import ConversationKind, ConversationSource
 from druks.chat.models import Conversation, Message
 from druks.chat.workflows import RunTask
@@ -20,17 +23,15 @@ from druks.harnesses.providers import get_providers, provider_label
 from druks.lessons.enums import LessonState
 from druks.lessons.models import Lesson
 from druks.manifests.questions import Question
-from druks.manifests.reads import AppReads
 from druks.manifests.workflow_pages import WorkflowReads, list_files_to_fix
 from druks.notifications.constants import CREDIT_WAIT_REASON, QUOTA_WAIT_REASON
 from druks.notifications.models import Notification
-from druks.registry import get_workflow, iter_apps, service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.skills.models import SkillCollection
-from druks.workflows import Workflow
 
 from . import schemas
+from .rows import AppFileRows, list_subject_fields
 
 # The phase of a run that waits, and the reason of the notification that tells of that wait.
 _WAIT_REASONS = {
@@ -40,9 +41,10 @@ _WAIT_REASONS = {
 
 
 async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas.WaitingCounts:
+    catalog = await Catalog.current(session)
     workflows = await account.list_usable_workflows()
     owners = {workflow.kind: workflow.app for workflow in workflows}
-    current = Run.get_inbox_runs(account, workflows)
+    current = Run.get_inbox_runs(account, workflows, catalog)
     owner = case(owners, value=current.c.kind) if owners else null()
     waiting = (
         select(
@@ -55,13 +57,15 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
         .cte()
     )
     app_files = {
-        app.name: app for app in iter_apps() if app.has_app_file and app.name in owners.values()
+        name: app
+        for name, app in catalog.apps.items()
+        if app.has_app_file and name in owners.values()
     }
     # Inbox counts every question for the caller, even on a row the caller cannot see.
     counts = [select(waiting.c.app, null().label("page"), func.count()).group_by(waiting.c.app)]
     # An App file gets its tile count from its pages. Each visible row counts once.
     for app in app_files.values():
-        counts.extend(AppReads(session, app, account).list_page_count_queries(waiting))
+        counts.extend(AppFileRows(app, catalog, account).list_page_count_queries(waiting))
     question_count = (
         Message.select_open_questions(account.id)
         .order_by(None)
@@ -95,7 +99,8 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
 async def list_workflow_questions(
     session: AsyncSession, account: Account
 ) -> list[schemas.InboxWorkflowQuestion]:
-    current = Run.get_inbox_runs(account, await account.list_usable_workflows())
+    catalog = await Catalog.current(session)
+    current = Run.get_inbox_runs(account, await account.list_usable_workflows(), catalog)
     unread = Notification.get_unread_id(
         account,
         Notification.reason == "gate.parked",
@@ -134,13 +139,13 @@ async def list_workflow_questions(
         .order_by(current.c.run_id.desc())
     )
     runs = (await session.execute(waiting)).all()
-    subjects = await AppReads.list_run_subjects(session, runs, account)
+    subjects = await list_subject_fields(session, runs, account)
     questions = []
     for run, subject in zip(runs, subjects, strict=True):
-        workflow = get_workflow(run.kind)
+        workflow = catalog.workflows[run.kind]
         question = "Review"
         if run.Run.input_request.get("label"):
-            question = Question(run.Run).words
+            question = (await Question.read(session, run.Run)).words
         elif run.artifact_title:
             question = f"Review: {run.artifact_title}"
         questions.append(
@@ -152,11 +157,9 @@ async def list_workflow_questions(
                     "asked_at": run.input_requested_at,
                     "unread_notification": run.unread_notification,
                     "conversation_id": run.conversation_id,
-                    "title": subject["title"] or workflow.get_label(),
+                    "title": subject["title"] or workflow.label,
                     "question": question,
-                    "subject_label": (
-                        workflow.get_subject_label() if subject["subject_id"] else None
-                    ),
+                    "subject_label": workflow.subject_label if subject["subject_id"] else None,
                 }
             )
         )
@@ -220,11 +223,11 @@ async def list_lesson_proposals(
     return [schemas.InboxLesson.model_validate(row) for row in rows]
 
 
-def join_logins(notices: Select) -> Select:
+def join_logins(notices: Select, catalog: Catalog) -> Select:
     """``notices``, each with the name of its login: the provider of the subscription, the
     service of the sign-in, or the site of the browser profile."""
     labels = {Audience.provider(provider.id): provider.label for provider in get_providers()}
-    labels |= {Audience.service(service.slug): service.title for service in service_registry.all()}
+    labels |= {Audience.service(service.slug): service.title for service in catalog.list_services()}
     # A service that the installation no longer loads has no title.
     slug = func.split_part(VaultSecret.audience, ":", 2)
     name = func.coalesce(BrowserProfile.site, case(labels, value=VaultSecret.audience, else_=slug))
@@ -245,14 +248,16 @@ async def list_login_notices(session: AsyncSession, account: Account) -> list[sc
         Notification.profile_id,
         VaultSecret.refresh_token_expires_at.label("login_expires_at"),
     )
-    rows = await session.execute(join_logins(notices))
+    rows = await session.execute(join_logins(notices, await Catalog.current(session)))
     return [schemas.InboxNotice.model_validate(row) for row in rows]
 
 
-def select_workflow_updates(account: Account, workflows: list[type[Workflow]]) -> Select:
+def select_workflow_updates(
+    account: Account, workflows: Sequence[WorkflowRecord], catalog: Catalog
+) -> Select:
     """The failures that nothing has replaced, and the runs that wait for a quota or for
     credit on an API key."""
-    current = Run.get_inbox_runs(account, workflows)
+    current = Run.get_inbox_runs(account, workflows, catalog)
     waiting = and_(current.c.state == RunState.RUNNING, Run.phase.in_(_WAIT_REASONS))
     failed = and_(
         current.c.state.in_((RunState.FAILED, RunState.ORPHANED)),
@@ -291,26 +296,29 @@ def select_workflow_updates(account: Account, workflows: list[type[Workflow]]) -
 async def list_workflow_updates(
     session: AsyncSession, account: Account
 ) -> list[schemas.WorkflowUpdate]:
-    statement = select_workflow_updates(account, await account.list_usable_workflows())
+    catalog = await Catalog.current(session)
+    workflows = await account.list_usable_workflows()
+    statement = select_workflow_updates(account, workflows, catalog)
     rows = (await session.execute(statement)).all()
-    subjects = await AppReads.list_run_subjects(session, rows, account)
+    subjects = await list_subject_fields(session, rows, account)
     retryable = await Run.list_retryable_ids(session, [row.Run for row in rows], account)
-    reads = WorkflowReads(session, account)
+    reads = WorkflowReads(session, account, catalog)
     names_with_page = reads.names_with_page
     failures = {
         row.kind: [row.Run]
         for row in rows
         if row.kind in names_with_page
         and row.Run.state == RunState.FAILED
-        and row.Run.workflow.manifest.inputs
+        and catalog.workflows[row.kind].manifest.inputs
     }
     reconnects = await reads.list_reconnects(
-        [get_workflow(kind).manifest for kind in failures], failures
+        [catalog.workflows[kind].manifest for kind in failures], failures
     )
-    tasks = await RunTask.list_tasks([row.Run for row in rows])
+    tasks = RunTask.list_tasks([row.Run for row in rows])
     updates = []
     for row, subject in zip(rows, subjects, strict=True):
         run = row.Run
+        workflow = catalog.workflows[row.kind]
         if run.is_running:
             state = {"at": row.phase_started_at or run.updated_at, "phase": run.phase}
             # A run keeps the end of its last timed phase, and a wait for credit has none.
@@ -330,11 +338,9 @@ async def list_workflow_updates(
                     "workflow": run.kind if run.kind in names_with_page else None,
                     "started_at": run.created_at,
                     "started_by": run.started_by,
-                    "app": run.app,
-                    "title": subject["title"] or run.label,
-                    "subject_label": (
-                        run.workflow.get_subject_label() if subject["subject_id"] else None
-                    ),
+                    "app": workflow.app,
+                    "title": subject["title"] or workflow.label,
+                    "subject_label": workflow.subject_label if subject["subject_id"] else None,
                     "unread_notification": row.unread_notification,
                     "reconnect": reconnects.get(run.kind),
                     "can_retry": run.id in retryable,
@@ -353,7 +359,10 @@ async def list_finished_updates(
     results = await session.execute(Notification.select_unread_results(account))
     return [
         schemas.FinishedUpdate(
-            id=notice, conversation=run.conversation_id, title=run.label, at=created_at
+            id=notice,
+            conversation=run.conversation_id,
+            title=await run.get_label(),
+            at=created_at,
         )
         for notice, created_at, run in results
     ]
@@ -373,12 +382,13 @@ async def list_answers(
     session: AsyncSession, account: Account, *, before: tuple[datetime, str] | None, limit: int
 ) -> list[schemas.InboxAnswer]:
     workflows = await account.list_usable_workflows()
-    statement = Run.select_answers(account, workflows, before=before, limit=limit)
+    catalog = await Catalog.current(session)
+    statement = Run.select_answers(account, workflows, catalog, before=before, limit=limit)
     rows = (await session.execute(statement)).all()
-    subjects = await AppReads.list_run_subjects(session, rows, account)
+    subjects = await list_subject_fields(session, rows, account)
     answers = []
     for row, subject in zip(rows, subjects, strict=True):
-        workflow = get_workflow(row.kind)
+        workflow = catalog.workflows[row.kind]
         ask = row.ask
         context = ask.get("context")
         # A saved question must not offer the actions of its context again.
@@ -391,8 +401,8 @@ async def list_answers(
                     **subject,
                     "app": workflow.app,
                     # The item keeps the name that its row had at the answer.
-                    "title": row.subject_key or workflow.get_label(),
-                    "subject_label": workflow.get_subject_label(),
+                    "title": row.subject_key or workflow.label,
+                    "subject_label": workflow.subject_label,
                     "question": ask.get("label"),
                     "context": context or None,
                     "questions": ask.get("questions", []),
@@ -410,5 +420,5 @@ async def list_resolved_notices(
     session: AsyncSession, account: Account, *, before: tuple[datetime, str] | None, limit: int
 ) -> list[schemas.ResolvedNotice]:
     notices = Notification.select_resolved_notices(account, before=before, limit=limit)
-    rows = await session.execute(join_logins(notices))
+    rows = await session.execute(join_logins(notices, await Catalog.current(session)))
     return [schemas.ResolvedNotice.model_validate(row) for row in rows]

@@ -75,6 +75,16 @@ class AppsNotRegisteredError(DruksError):
         super().__init__("Apps are not registered. Register them when the process starts.")
 
 
+class RegistryUnavailableError(DruksError):
+    """``web`` read the registry of the installed code."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            f"This process loads no installed app, so it cannot read its {name}. Read the "
+            "record in druks.catalog, or mark the route with @served_by_worker."
+        )
+
+
 class ObjectNotFound(DruksError):
     """Nothing matches the values a read asked for."""
 

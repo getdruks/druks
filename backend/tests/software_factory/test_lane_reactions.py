@@ -14,7 +14,7 @@ from druks.durable import Run
 from druks.durable.enums import WorkflowEvent
 from druks.events.models import Event
 from druks.signals import publish
-from druks.testing import seed_dbos_status
+from druks.testing import seed_dbos_status, seed_run
 from sqlalchemy import select
 from uuid_utils import uuid7
 
@@ -23,28 +23,13 @@ from software_factory.factories import make_test_work_item
 pytestmark = pytest.mark.asyncio
 
 
-async def test_new_build_claims_the_item(druks_db):
-    # A resume replays the body without passing through start(), so this topic —
-    # not RUNNING — is the one that fires once per attempt.
-    item = await make_test_work_item(
-        repo="acme/widget", title="t", source="linear", ticket_key="ACME-1"
-    )
-    await item.update(pr_number=7, branch="agent/old")
-    await item.resolve(Resolution.CLOSED, at=datetime.now(UTC))
-
-    await publish(WorkflowEvent.SCHEDULED, subject=item.identity, kind=Build.kind)
-
-    refreshed = await WorkItem.get_or_none(id=item.id)
-    assert (refreshed.branch, refreshed.pr_number) == (None, None)
-    assert (refreshed.resolution, refreshed.resolved_at) == (None, None)
-
-
 async def test_cancelled_build_settles_the_item(druks_db):
     item = await make_test_work_item(
         repo="acme/widget", title="t", source="linear", ticket_key="ACME-2"
     )
 
     await publish(
+        druks_db,
         WorkflowEvent.CANCELLED,
         subject=item.identity,
         kind=Build.kind,
@@ -58,6 +43,24 @@ async def test_cancelled_build_settles_the_item(druks_db):
     assert str(item.id) not in {summary.id for summary in await WorkItem.list_summaries(None)}
 
 
+async def test_a_cancel_that_arrives_after_the_next_build_started_keeps_the_item_open(druks_db):
+    item = await make_test_work_item(
+        repo="acme/widget", title="t", source="linear", ticket_key="ACME-2"
+    )
+    await seed_run(druks_db, kind=Build.kind, subject=item, state="cancelled")
+    await seed_run(druks_db, kind=Build.kind, subject=item, state="running")
+
+    await publish(
+        druks_db,
+        WorkflowEvent.CANCELLED,
+        subject=item.identity,
+        kind=Build.kind,
+        failure="operator cancelled",
+    )
+
+    assert not (await WorkItem.get_or_none(id=item.id)).resolution
+
+
 @pytest.mark.parametrize("resolution", [Resolution.MERGED, Resolution.CLOSED])
 async def test_cancelled_build_preserves_an_existing_resolution(druks_db, resolution):
     item = await make_test_work_item(
@@ -67,6 +70,7 @@ async def test_cancelled_build_preserves_an_existing_resolution(druks_db, resolu
     await item.resolve(resolution, at=resolved_at)
 
     await publish(
+        druks_db,
         WorkflowEvent.CANCELLED,
         subject=item.identity,
         kind=Build.kind,
@@ -84,6 +88,7 @@ async def test_failed_build_remains_unresolved_on_the_board(druks_db):
     )
 
     await publish(
+        druks_db,
         WorkflowEvent.FAILED,
         subject=item.identity,
         kind=Build.kind,
@@ -108,11 +113,15 @@ async def test_build_lifecycle_reaches_the_tracker(druks_db, monkeypatch):
     )
     subject = item.identity
 
-    await publish(WorkflowEvent.RUNNING, subject=subject, kind=Build.kind)
-    await publish(WorkflowEvent.PARKED, subject=subject, kind=Build.kind, gate="review_work")
+    await publish(druks_db, WorkflowEvent.RUNNING, subject=subject, kind=Build.kind)
+    await publish(
+        druks_db, WorkflowEvent.PARKED, subject=subject, kind=Build.kind, gate="review_work"
+    )
     # Other gates and other kinds don't push.
-    await publish(WorkflowEvent.PARKED, subject=subject, kind=Build.kind, gate="review_plan")
-    await publish(WorkflowEvent.RUNNING, subject=subject, kind="software_factory.profile")
+    await publish(
+        druks_db, WorkflowEvent.PARKED, subject=subject, kind=Build.kind, gate="review_plan"
+    )
+    await publish(druks_db, WorkflowEvent.RUNNING, subject=subject, kind="software_factory.profile")
 
     assert pushed == [TicketStatus.IN_PROGRESS, TicketStatus.IN_REVIEW]
 
@@ -158,6 +167,7 @@ async def test_pr_review_answers_through_the_review_gate(
     monkeypatch.setattr(ReviewWork, "answer", answer)
 
     await publish(
+        druks_db,
         "github.pr_review_submitted",
         repo=item.repo,
         pr_number=item.pr_number,
@@ -184,6 +194,7 @@ async def test_github_pr_open_records_the_pr_of_the_items_branch(druks_db):
     # GitHub redelivers.
     for _ in range(2):
         await publish(
+            druks_db,
             "github.pr_opened",
             repo="acme/widget",
             pr_number=12,
@@ -205,6 +216,7 @@ async def test_a_fork_pr_on_the_items_branch_leaves_the_item_alone(druks_db):
     await item.update(branch="agent/ACME-9")
 
     await publish(
+        druks_db,
         "github.pr_opened",
         repo="acme/widget",
         pr_number=13,
@@ -221,6 +233,7 @@ async def test_merged_reply_keeps_done_before_resolution_commit(druks_db, monkey
     monkeypatch.setattr(WorkItem, "set_ticket_status", push)
 
     await publish(
+        druks_db,
         WorkflowEvent.RUNNING,
         subject=item.identity,
         kind=Build.kind,
@@ -239,6 +252,7 @@ async def test_merge_before_park_answers_review(druks_db, monkeypatch):
     monkeypatch.setattr(ReviewWork, "answer", answer)
 
     await publish(
+        druks_db,
         WorkflowEvent.PARKED,
         subject=item.identity,
         kind=Build.kind,
@@ -273,6 +287,7 @@ async def test_a_finished_review_answers_the_build_of_its_pull_request(druks_db,
     result = {"decision": "approve", "summary": "Looks right.", "findings": [], "context_repos": []}
 
     await publish(
+        druks_db,
         WorkflowEvent.FINISHED,
         subject=PullRequest(id="acme/widget#42").identity,
         kind=PullRequestReview.kind,
@@ -288,6 +303,7 @@ async def test_a_stopped_review_fails_the_build_with_its_failure(druks_db, monke
     answers = await _answers_to_the_build(monkeypatch)
 
     await publish(
+        druks_db,
         event,
         subject=PullRequest(id="acme/widget#43").identity,
         kind=PullRequestReview.kind,
@@ -301,6 +317,7 @@ async def test_a_review_of_a_pull_request_no_build_owns_answers_no_one(druks_db,
     answers = await _answers_to_the_build(monkeypatch)
 
     await publish(
+        druks_db,
         WorkflowEvent.FINISHED,
         subject=PullRequest(id="acme/widget#99").identity,
         kind=PullRequestReview.kind,
@@ -315,6 +332,7 @@ async def test_a_finished_check_wakes_the_build_of_its_branch(druks_db, monkeypa
     answers = await _answers_to_the_build(monkeypatch)
 
     await publish(
+        druks_db,
         "github.check_suite_completed",
         repo="acme/widget",
         head_sha="0f3a2c1d",
@@ -329,6 +347,7 @@ async def test_a_push_to_its_pr_wakes_the_build(druks_db, monkeypatch):
     answers = await _answers_to_the_build(monkeypatch)
 
     await publish(
+        druks_db,
         "github.pr_synchronized",
         repo="acme/widget",
         pr_number=45,
@@ -344,6 +363,7 @@ async def test_a_settled_status_wakes_the_build_of_its_branch(druks_db, monkeypa
     answers = await _answers_to_the_build(monkeypatch)
 
     await publish(
+        druks_db,
         "github.commit_status_updated",
         repo="acme/widget",
         head_sha="0f3a2c1d",
@@ -360,6 +380,7 @@ async def test_a_pending_status_wakes_no_build(druks_db, monkeypatch):
     answers = await _answers_to_the_build(monkeypatch)
 
     await publish(
+        druks_db,
         "github.commit_status_updated",
         repo="acme/widget",
         head_sha="0f3a2c1d",

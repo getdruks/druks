@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.core.models import Uuid7Pk
 from druks.mcp.catalog import mcp_server_registry
 from druks.mcp.constants import (
@@ -105,9 +106,10 @@ class McpServer(Base, Uuid7Pk):
     ) -> list[McpServerAccess]:
         default_account = await Account.get_default(session)
         is_default = bool(default_account) and default_account.id == account_id
+        catalog = await Catalog.current(session)
         accesses = []
         for server in (await cls.list_merged(session)).values():
-            service = get_host_service(server["url"])
+            service = get_host_service(server["url"], catalog)
             uses_service_sign_in = bool(
                 server["is_oauth"] and service and await service.has_sign_in(session)
             )

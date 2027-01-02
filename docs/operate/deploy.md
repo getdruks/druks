@@ -22,6 +22,6 @@ docker compose ps
 curl -fsS http://127.0.0.1:8001/health
 ```
 
-Look for `{"status":"ok"}`. Sign in through the proxy. Verify your account in **Settings → People** before [giving the team access](/operate/teams).
+Look for `{"status":"ok"}` from `web` and for a `worker` that is up. Sign in through the proxy. Verify your account in **Settings → People** before [giving the team access](/operate/teams).
 
 [Test a sandbox](/fix/agent#check-a-self-hosted-sandbox) (about one VM minute) · [Create your first agent](/start/first-run) · [Check a failed start](/fix/startup)

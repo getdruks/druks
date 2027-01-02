@@ -2,7 +2,7 @@
 title: "Zendesk · Watch new tickets"
 ---
 
-Both tests require a [local installation](/start/local) or your own server. The [Cloud portal](/operate/install-files#on-druks-cloud) cannot install the app or restart Druks to load a workflow.
+The refund app needs a [local installation](/start/local) or your own server, because the [Cloud editor cannot install App files](/operate/install-files#on-druks-cloud). The test without an app also works on Cloud.
 
 [Connect Zendesk](/services/zendesk) with a test account. The watcher sees [every ticket that account can read](https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#list-tickets). Limit access to sample tickets. Choose one test.
 
@@ -19,7 +19,7 @@ Start with [`refunds.yaml`](/build/first-app). On a shared server, [restrict the
             request: "{{ event.subject }}"
 ```
 
-[Check](/build/check) and [load the file](/operate/install-files). [Check the first poll](/fix/triggers#check-the-first-poll), then create a ticket with the subject `Sam returned an unopened jacket after 10 days.`
+[Check](/build/check) and [install the file](/operate/install-files). [Check the first poll](/fix/triggers#check-the-first-poll), then create a ticket with the subject `Sam returned an unopened jacket after 10 days.`
 
 After the next poll, open **Refunds**. Druks [saves the ticket](/build/yaml/save-event) and `onRecordAdd` starts the draft. This test uses the subject only. For the full request, use [`get_ticket` or `list_comments`](/clients/zendesk) before drafting.
 
@@ -29,7 +29,7 @@ After the next poll, open **Refunds**. Druks [saves the ticket](/build/yaml/save
 
 1. In the [workflow editor](/build/editor), choose **Zendesk → A new ticket arrives**.
 2. Select **Add a step → Agent**. In **Instructions**, enter `Classify this ticket as a refund or another request.` Under **Insert**, select **Subject**.
-3. [Save and load the workflow](/operate/install-files). [Check the first poll](/fix/triggers#check-the-first-poll). Create a ticket with the subject `Refund for an unopened jacket`.
+3. Save the workflow. [Check the first poll](/fix/triggers#check-the-first-poll). Create a ticket with the subject `Refund for an unopened jacket`.
 4. Open the latest run in **Studio → Workflows**. Look for a refund classification.
 
 ## Ticket fields

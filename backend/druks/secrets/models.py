@@ -663,6 +663,7 @@ class VaultSecret(Base, Uuid7Pk):
             if self.kind == SecretKind.OAUTH:
                 await VaultSecret.revoke_tokens(self.session, Audience.oauth(self.id))
                 await publish(
+                    self.session,
                     "oauth.disconnected",
                     # A service goes by its slug. An MCP server keeps its namespace.
                     provider=self.audience.removeprefix(Audience.service("")),
@@ -692,7 +693,6 @@ class VaultSecret(Base, Uuid7Pk):
         # A grant that the vault migration made can hold no refresh token.
         if self.kind != SecretKind.OAUTH or not self.secrets.get("refresh_token"):
             return {}
-        service = service_registry.get(self.audience_name)
         client = {}
         if self.audience.startswith("mcp:"):
             # The grant holds the client of its consent.
@@ -702,7 +702,9 @@ class VaultSecret(Base, Uuid7Pk):
                 "client_secret": await self.get_client_secret(),
                 "basic_auth": self.secrets.get("basic_auth", False),
             }
-        elif service and service.Authentication.get_client().revocation_endpoint:
+        elif (
+            service := service_registry.get(self.audience_name)
+        ) and service.Authentication.get_client().revocation_endpoint:
             # The card can change before the task runs, so the grant keeps the client.
             oauth_client = await service.get_oauth_client()
             client = {

@@ -8,7 +8,7 @@ title: "Notion · Watch page edits"
 
 1. As an admin, [configure Notion](/services/notion) with **Read content**. In the [workflow editor](/build/editor), choose **Notion → A page in a Notion database is edited**.
 2. Add a **Question**. Under **Shown with the question**, select **Title**.
-3. [Save and load](/operate/install-files). Share the database with the internal connection or [sign in](/services/notion#sign-in-to-notion) and allow this workflow.
+3. Save the workflow. Share the database with the internal connection or [sign in](/services/notion#sign-in-to-notion) and allow this workflow.
 4. [Check the first poll](/fix/triggers#check-the-first-poll). Edit a page title. Check the new title in the run under **Studio → Workflows**.
 
 Standalone pages do not trigger this workflow. To filter by database, copy only the [`when` condition](/recipes/notion-watch-new-pages) under `notion.page_edited`.

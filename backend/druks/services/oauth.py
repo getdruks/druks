@@ -10,11 +10,13 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
 import httpx
-from dbos import DBOS, StepOptions
+from dbos import StepOptions
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from druks.catalog import Catalog
 from druks.database import get_session
+from druks.durable import engine
 from druks.durable.engine import step_session
 from druks.exceptions import LockHeldError
 from druks.locks import lock
@@ -361,10 +363,9 @@ class OauthClient:
                 # A refresh for other scopes can end the row first, and it tells the person.
                 is_first = await revoked_row.revoke("invalid_grant")
                 is_sign_in = revoked_row.audience == Audience.service(self.provider)
-                service = service_registry.get(self.provider)
+                service = (await Catalog.current(own)).get_service(self.provider)
                 if is_first and is_sign_in and revoked_row.account_id and service:
-                    profile = service.get_profile(revoked_row.identity)
-                    login = profile.get("login") or profile.get("email")
+                    login = service.auth.get_login(revoked_row.identity)
                     await outbox.notify_account(
                         own,
                         revoked_row.account_id,
@@ -455,8 +456,11 @@ async def complete_connect(
     exchange forwards the callback's ``installation_id``."""
     pending = await consume_connect(state)
     provider = pending["provider"]
-    # A manager answers as RFC 6749 says, for each provider that it manages.
-    service = service_registry.get(provider)
+    # A manager answers as RFC 6749 says, for each provider that it manages. So does the
+    # authorization server of an MCP server, which is no service.
+    service = None
+    if not provider.startswith("mcp:"):
+        service = service_registry.get(provider)
     if service and not service.is_managed():
         post = service.Authentication.post_token
     else:
@@ -526,17 +530,15 @@ _REVOKE_RETRIES: StepOptions = {
 }
 
 
-@DBOS.workflow(name=REVOKE_GRANT_WORKFLOW)
+@engine.workflow(name=REVOKE_GRANT_WORKFLOW)
 async def revoke_grant_at_provider(grant_id: str) -> None:
     """End a revoked grant at its provider, after the revoke commits. The call runs
     again while the provider does not confirm, and the workflow fails when its attempts
     run out. In both cases the row then loses what it kept for the call."""
     try:
-        await DBOS.run_step_async(_REVOKE_RETRIES, post_revocation, grant_id)
+        await engine.run_step(_REVOKE_RETRIES, post_revocation, grant_id)
     finally:
-        await DBOS.run_step_async(
-            StepOptions(name="forget_revocation"), forget_revocation, grant_id
-        )
+        await engine.run_step(StepOptions(name="forget_revocation"), forget_revocation, grant_id)
 
 
 async def post_revocation(grant_id: str) -> None:

@@ -38,6 +38,25 @@ class SubscriberDeclarationError(DruksError):
     inside the durable step that publishes the signal."""
 
 
+class SignalNotJson(DruksError):
+    """A signal was published with a value that is not JSON. Raised at the publish, because
+    the worker runs the subscribers later and no caller would see it there."""
+
+    def __init__(self, name: str, reason: object) -> None:
+        super().__init__(
+            f"The signal {name!r} has a value that is not JSON: {reason}. Publish text, numbers, "
+            "booleans, None, lists and dicts."
+        )
+
+
+class SignalValueRefused(DruksError):
+    """A signal was published with a value that its event class does not take. Raised at the
+    publish, as ``SignalNotJson`` is."""
+
+    def __init__(self, name: str, field: str, reason: str) -> None:
+        super().__init__(f"The field {field!r} of the event {name!r} does not fit: {reason}.")
+
+
 class AppLoadError(DruksError):
     """An app could not be loaded, headlessly or at full boot. The concrete
     subclass names the failed stage; nothing raises this base directly."""
@@ -46,6 +65,22 @@ class AppLoadError(DruksError):
 class AppNotFound(AppLoadError):
     """No installed app declares the requested name under the
     ``druks.apps`` entry-point group — the package isn't installed."""
+
+
+class AppNotProvided(AppNotFound):
+    """druks.toml or a secret file configures ``names``, and no installed package and no App
+    file provides these apps."""
+
+    def __init__(self, names: list[str]) -> None:
+        self.names = names
+        super().__init__(
+            "\n".join(
+                f"druks.toml or a secret file configures the app {name!r}, and no installed "
+                f"package and no App file provides it. Remove [apps.{name}] and each file "
+                f"apps.{name}.*."
+                for name in names
+            )
+        )
 
 
 class MalformedApp(AppLoadError):

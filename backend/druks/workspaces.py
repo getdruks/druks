@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.db import db_session
 from druks.durable.engine import step_session
 from druks.durable.exceptions import FatalError, WorkflowError
@@ -18,7 +19,6 @@ from druks.mcp.enums import Credential, IdentityMode, Toolkit
 from druks.mcp.exceptions import MissingGrantError, MissingTokenError
 from druks.mcp.helpers import get_bearer_token_env_var
 from druks.mcp.inbound import get_druks_account_token
-from druks.registry import service_registry
 from druks.sandbox import repo as checkout
 from druks.sandbox.client import sandbox_client
 from druks.sandbox.datastructures import (
@@ -227,6 +227,7 @@ class Workspace:
             accesses = [
                 access for access in accesses if (access.service or access.name) in services
             ]
+        catalog = await Catalog.current(session)
         for access in accesses:
             name = access.name
             if name in workspace_names:
@@ -239,7 +240,7 @@ class Workspace:
             bearer_token_env_var = ""
             secret_headers = access.secret_headers
             pasted_login = access.credential == Credential.SERVICE_LOGIN and not (
-                await service_registry.get(access.service).get_grant()
+                await catalog.services[access.service].get_grant(session)
             )
             if pasted_login:
                 login = await mcp_models.McpServer.store_login(

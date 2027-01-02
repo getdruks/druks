@@ -11,7 +11,7 @@ update without that token. See
 Druks publishes each update as `telegram.update_received`, with these fields:
 
 - `update_id`: the id of the update. Telegram sends an update again when Druks
-  answers it with an error. Druks publishes an `update_id` once in 24 hours.
+  answers it with an error. Druks publishes an `update_id` once.
 - `update_type`: the one optional field that the update holds, such as
   `message` or `callback_query`
 - `chat_id` and `message_id`: the chat and the message of the update. A

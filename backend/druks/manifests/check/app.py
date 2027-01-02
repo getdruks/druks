@@ -99,8 +99,8 @@ class AppCheck(FileCheck):
         if app.name in RESERVED_NAMES:
             yield self.refuse(
                 "name",
-                f"An app cannot take the name '{app.name}'. Druks keeps that name for "
-                "its own routes. Give the app another name.",
+                f"An app cannot take the name '{app.name}'. The dashboard has its own page "
+                f"at /{app.name}. Give the app another name.",
             )
         if app.name in self.installation.python_apps:
             yield self.refuse(

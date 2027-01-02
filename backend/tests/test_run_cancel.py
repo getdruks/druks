@@ -23,7 +23,7 @@ async def test_cancel_frees_subject_immediately(druks_db, monkeypatch):
             .values(status="CANCELLED")
         )
 
-    monkeypatch.setattr("dbos.DBOS.cancel_workflow_async", _dbos_cancel)
+    monkeypatch.setattr("druks.durable.engine.cancel_workflow", _dbos_cancel)
     note = await Note.create(body="cancelled while parked")
     run = await seed_run(
         druks_db,

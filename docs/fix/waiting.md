@@ -10,6 +10,8 @@ A `parked` run needs an answer. If the app names an approver, only that person c
 
 For a provider quota wait, [check the next attempt](/use/limits).
 
+A waiting run keeps the version of the file that it started on. To ask again from a corrected file, [continue on the current file](/fix/runs#continue-on-the-current-file).
+
 ## No notification arrived
 
 Check the conversation that started the run or the [notification destination](/use/notifications). A failed notification leaves the question open.
@@ -28,7 +30,7 @@ Check whether the pull request still needs review. If the review is complete, [c
 
 ## Files disappeared after a provider limit
 
-Check [what survives a wait](/use/limits#what-survives-a-wait). Search the [web log](/operate/logs) for the stopped agent call ID.
+Check [what survives a wait](/use/limits#what-survives-a-wait). Search the [worker log](/operate/logs) for the stopped agent call ID.
 
 - “Druks kept no files of agent call” can indicate more than 100 MiB of files outside the checkouts or a failure to read the old sandbox.
 - “Druks could not put back the files of agent call” indicates a failure to restore files in the new sandbox. Read the reason that follows.

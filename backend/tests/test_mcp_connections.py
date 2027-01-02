@@ -1,5 +1,5 @@
 import pytest
-from conftest import ConfigOutput
+from conftest import ConfigOutput, InTestModule
 from druks import registry
 from druks.accounts.enums import AccountKind, Role
 from druks.accounts.models import Account
@@ -17,7 +17,7 @@ from druks.user_settings.models import InstallationSettings, SettingsOverride
 from druks.workflows import Instruction
 from sqlalchemy import func, select
 
-CONNECTIONS = "/api/chat/services/mcp/connections"
+CONNECTIONS = "/api/apps/chat/services/mcp/connections"
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def sign_in(monkeypatch):
 
 @pytest.fixture
 async def helpdesk(druks_db, monkeypatch, declared_apps, sign_in):
-    class Helpdesk(App):
+    class Helpdesk(InTestModule, App):
         name = "helpdesk"
         bot = Bot(prompt="helpdesk/bot.md")
         review = Instruction(prompt="review.md", contract=ConfigOutput)

@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
 import pytest
-from dbos import DBOS
 from druks.accounts.models import Account
 from druks.api import dashboard
+from druks.catalog import Catalog
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Conversation, Reminder
 from druks.durable.dbos_state import workflow_events, workflow_status
@@ -206,23 +206,34 @@ async def test_run_now_triggers_a_paused_schedule_without_changing_overrides(
     # The tick of a workflow with no dispatch() is the run itself.
     monkeypatch.setattr(Summarize, "dispatch", None)
     await SettingsOverride.set_workflow_setting(druks_db, Summarize.kind, "schedule_enabled", False)
-    monkeypatch.setattr(DBOS, "get_schedule_async", AsyncMock(return_value={"status": "PAUSED"}))
+    monkeypatch.setattr(
+        "druks.durable.engine.get_schedule", AsyncMock(return_value={"status": "PAUSED"})
+    )
     trigger = Mock(return_value=Mock(get_workflow_id=Mock(return_value="scheduled-invocation")))
-    monkeypatch.setattr(DBOS, "trigger_schedule", trigger)
+    # web runs no DBOS, so the client queues the tick.
+    monkeypatch.setattr(
+        "druks.durable.engine.get_dbos_client", lambda: Mock(trigger_schedule=trigger)
+    )
 
     response = client.post(f"/api/dashboard/schedules/{Summarize.kind}/run")
 
     assert response.status_code == 202
     assert response.json() == {"run": "scheduled-invocation"}
     trigger.assert_called_once_with(Summarize.kind)
-    assert not await Summarize.has_enabled_schedule(druks_db)
+    workflow = (await Catalog.current(druks_db)).workflows[Summarize.kind]
+    assert not await workflow.has_enabled_schedule(druks_db)
 
 
 async def test_run_now_names_no_run_for_a_workflow_with_dispatch(client, monkeypatch):
     monkeypatch.setattr(Summarize, "every", "0 9 * * *")
-    monkeypatch.setattr(DBOS, "get_schedule_async", AsyncMock(return_value={"status": "ACTIVE"}))
+    monkeypatch.setattr(
+        "druks.durable.engine.get_schedule", AsyncMock(return_value={"status": "ACTIVE"})
+    )
     trigger = Mock(return_value=Mock(get_workflow_id=Mock(return_value="tick")))
-    monkeypatch.setattr(DBOS, "trigger_schedule", trigger)
+    # web runs no DBOS, so the client queues the tick.
+    monkeypatch.setattr(
+        "druks.durable.engine.get_dbos_client", lambda: Mock(trigger_schedule=trigger)
+    )
 
     response = client.post(f"/api/dashboard/schedules/{Summarize.kind}/run")
 
@@ -237,7 +248,7 @@ async def test_run_now_rejects_unknown_unscheduled_and_unavailable_workflows(cli
     monkeypatch.setattr(Summarize, "every", None)
     assert client.post(f"/api/dashboard/schedules/{Summarize.kind}/run").status_code == 404
     monkeypatch.setattr(Summarize, "every", "0 9 * * *")
-    monkeypatch.setattr(DBOS, "get_schedule_async", AsyncMock(return_value=None))
+    monkeypatch.setattr("druks.durable.engine.get_schedule", AsyncMock(return_value=None))
     assert client.post(f"/api/dashboard/schedules/{Summarize.kind}/run").status_code == 503
 
 
@@ -292,8 +303,7 @@ async def test_the_schedules_hold_the_agent_schedules_and_the_reminders_of_the_c
         )
         Reminder.create(druks_db, chat, owner, body="Call Fabrikam", cron="30 8 * * *")
     monkeypatch.setattr(
-        DBOS,
-        "list_schedules_async",
+        "druks.durable.engine.list_schedules",
         AsyncMock(return_value=[{"schedule_name": schedules[0].schedule_name, "status": "PAUSED"}]),
     )
     await druks_db.flush()
@@ -328,7 +338,7 @@ async def test_the_dashboard_names_the_room_of_a_schedule_without_a_chat(
         cron="0 9 * * *",
         tool_names=["list_schedules"],
     )
-    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     monkeypatch.setattr(SlackChannel, "list_channel_names", AsyncMock(return_value={"C1": "eng"}))
 
     [schedule] = client.get("/api/dashboard/schedules").json()["schedules"]
@@ -372,7 +382,7 @@ async def test_an_agent_schedule_gives_the_newest_result_of_each_item_not_its_du
     run.schedule_id = schedule.id
     run.conversation_id = chat.id
     run.schedule_item = items[0]
-    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     await druks_db.flush()
 
     [shown] = client.get("/api/dashboard/schedules").json()["schedules"]
@@ -425,7 +435,7 @@ async def test_an_agent_schedule_gives_the_outcome_of_a_due_time_that_left_no_re
         run.schedule_id = schedule.id
         run.conversation_id = chat.id
         run.created_at = due_at - timedelta(days=1)
-    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     await druks_db.flush()
 
     [shown] = client.get("/api/dashboard/schedules").json()["schedules"]

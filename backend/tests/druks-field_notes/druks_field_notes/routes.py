@@ -8,7 +8,7 @@ from druks_field_notes.models import Note
 from druks_field_notes.schemas import NoteSummary
 from druks_field_notes.workflows import Summarize
 
-# Every APIRouter that this module declares mounts under /api/field_notes.
+# Every APIRouter that this module declares mounts under /api/apps/field_notes.
 router = APIRouter(prefix="/notes")
 
 

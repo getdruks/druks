@@ -352,6 +352,8 @@ def test_pool_settings_reach_the_app_engine_and_dbos(tmp_path, monkeypatch):
 
     assert (pool.size(), pool._max_overflow) == (3, 4)
     assert configs[0]["sys_db_pool_size"] == 5
+    # More threads at once than this can use up what the machine gives a process.
+    assert configs[0]["max_executor_threads"] == 32
 
 
 def test_dbos_logging_hides_only_expected_workflow_failures(tmp_path, monkeypatch, caplog):

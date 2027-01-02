@@ -77,7 +77,7 @@ async def test_usage_today_counts_calls_whose_model_no_picker_claims(client, dru
     call.cost_usd = 2.5
     await druks_db.flush()
 
-    body = client.get("/api/usage/today").json()
+    body = client.get("/api/apps/usage/today").json()
     bucket = _provider(body, "unattributed")
     assert bucket["runs"] == 1
     assert bucket["spendUsd"] == 2.5
@@ -95,7 +95,7 @@ async def test_usage_today_splits_the_shared_keys_spend_from_the_viewers(client,
     keyed.cost_usd = 4.0
     await druks_db.flush()
 
-    body = client.get("/api/usage/today").json()
+    body = client.get("/api/apps/usage/today").json()
     anthropic = _provider(body, "anthropic")
     assert anthropic["spendUsd"] == 1.5
     assert anthropic["keySpendUsd"] == 4.0
@@ -139,7 +139,7 @@ async def test_usage_today_counts_ended_chat_turns_apart_from_runs(client, druks
     keyed.cost_usd = 4.0
     await druks_db.flush()
 
-    anthropic = _provider(client.get("/api/usage/today").json(), "anthropic")
+    anthropic = _provider(client.get("/api/apps/usage/today").json(), "anthropic")
     assert (anthropic["spendUsd"], anthropic["runs"]) == (1.5, 1)
     assert (anthropic["chatSpendUsd"], anthropic["chatTokens"], anthropic["chatTurns"]) == (
         0.25,
@@ -160,7 +160,7 @@ async def test_usage_today_gives_a_provider_added_by_key_its_own_row(client, dru
     turn.token_count = 1200
     await druks_db.flush()
 
-    body = client.get("/api/usage/today").json()
+    body = client.get("/api/apps/usage/today").json()
 
     assert [entry["id"] for entry in body["providers"]] == ["anthropic", "openai", "infomaniak"]
     infomaniak = _provider(body, "infomaniak")
@@ -174,7 +174,7 @@ async def test_usage_today_gives_a_provider_added_by_key_its_own_row(client, dru
 
 
 def test_get_usage_empty_returns_available_false(client) -> None:
-    response = client.get("/api/usage")
+    response = client.get("/api/apps/usage")
     assert response.status_code == 200
     body = response.json()
     # One entry per registered provider, none available pre-first-poll.
@@ -203,7 +203,7 @@ async def test_get_usage_serializes_latest_per_provider(client, app_settings) ->
         ],
     )
 
-    response = client.get("/api/usage")
+    response = client.get("/api/apps/usage")
     assert response.status_code == 200
     body = response.json()
 
@@ -235,7 +235,7 @@ async def test_get_usage_flags_stale_after_24h(client, app_settings) -> None:
         ],
     )
 
-    body = client.get("/api/usage").json()
+    body = client.get("/api/apps/usage").json()
     assert _provider(body, "anthropic")["stale"] is True
 
 
@@ -257,7 +257,7 @@ async def test_get_usage_exposes_unlimited_flag(client, app_settings) -> None:
         ],
     )
 
-    body = client.get("/api/usage").json()
+    body = client.get("/api/apps/usage").json()
     assert _provider(body, "openai")["unlimited"] is True
     assert _provider(body, "openai")["fiveHour"]["percentLeft"] == 100
     assert _provider(body, "anthropic")["unlimited"] is False
@@ -266,18 +266,18 @@ async def test_get_usage_exposes_unlimited_flag(client, app_settings) -> None:
 async def test_the_quota_of_a_login_goes_with_it(client, druks_db) -> None:
     login = await connect_anthropic_subscription("op@example.com")
     await _seed([UsageScrape(provider="anthropic", parse_ok=True, five_hour_percent_left=0)])
-    claude = _provider(client.get("/api/usage").json(), "anthropic")
+    claude = _provider(client.get("/api/apps/usage").json(), "anthropic")
     assert (claude["connected"], claude["fiveHour"]["percentLeft"]) == (True, 0)
 
     await login.revoke("user")
-    claude = _provider(client.get("/api/usage").json(), "anthropic")
+    claude = _provider(client.get("/api/apps/usage").json(), "anthropic")
     assert (claude["connected"], claude["available"], claude["fiveHour"]) == (False, False, None)
 
     # A pasted token has no quota of its own.
     await connect_provider(
         AnthropicProvider, {"claudeAiOauth": {"accessToken": "oat", "scopes": ["user:inference"]}}
     )
-    claude = _provider(client.get("/api/usage").json(), "anthropic")
+    claude = _provider(client.get("/api/apps/usage").json(), "anthropic")
     assert (claude["connected"], claude["available"], claude["fiveHour"]) == (True, False, None)
 
 
@@ -315,7 +315,7 @@ async def test_usage_history_serializes_series_oldest_first(client, app_settings
     )
     await _seed(snaps)
 
-    body = client.get("/api/usage/history").json()
+    body = client.get("/api/apps/usage/history").json()
 
     assert [p["pct"] for p in _provider(body, "anthropic")["fiveHour"]] == [60, 40, 20]
     assert [series["model"] for series in _provider(body, "anthropic")["weeks"]] == [None, "Fable"]
@@ -372,7 +372,7 @@ async def test_usage_today_aggregates_spend_and_tokens_by_provider(
     await _seed_agent_call(druks_db, model="openai/gpt-5.5")
     await druks_db.flush()
 
-    body = client.get("/api/usage/today").json()
+    body = client.get("/api/apps/usage/today").json()
 
     codex = _provider(body, "openai")
     assert codex["spendUsd"] == 1.25
@@ -395,9 +395,9 @@ async def test_usage_excludes_another_accounts_scrape(client, druks_db) -> None:
     snap.account_id = (await Account.get_or_create(druks_db, "other@example.com")).id
     await snap.save(druks_db)
 
-    body = client.get("/api/usage").json()
+    body = client.get("/api/apps/usage").json()
     assert _provider(body, "anthropic")["available"] is False
-    history = client.get("/api/usage/history").json()
+    history = client.get("/api/apps/usage/history").json()
     assert _provider(history, "anthropic")["fiveHour"] == []
 
 
@@ -411,7 +411,7 @@ async def test_usage_reports_viewers_subscription_identity(client, druks_db) -> 
         identity={"email": "other-seat@example.com"},
         expires_at=None,
     )
-    body = client.get("/api/usage").json()
+    body = client.get("/api/apps/usage").json()
     assert _provider(body, "anthropic")["connected"] is False
     assert _provider(body, "anthropic")["providerEmail"] is None
 
@@ -424,7 +424,7 @@ async def test_usage_reports_viewers_subscription_identity(client, druks_db) -> 
         identity={"email": "subscription@example.com"},
         expires_at=None,
     )
-    body = client.get("/api/usage").json()
+    body = client.get("/api/apps/usage").json()
     assert _provider(body, "anthropic")["connected"] is True
     assert _provider(body, "anthropic")["providerEmail"] == "subscription@example.com"
 
@@ -449,7 +449,7 @@ async def test_usage_today_counts_only_the_viewers_calls(client, druks_db) -> No
     background.finished_at = datetime.now(UTC)
     await druks_db.flush()
 
-    body = client.get("/api/usage/today").json()
+    body = client.get("/api/apps/usage/today").json()
     assert _provider(body, "anthropic")["spendUsd"] == 2.0
     assert _provider(body, "anthropic")["runs"] == 1
 
@@ -480,7 +480,7 @@ async def test_refresh_scrapes_only_the_viewers_logins(client, druks_db, monkeyp
     fetched: list[str] = []
     monkeypatch.setattr(AnthropicProvider, "fetch_usage", _fake_fetch(fetched))
 
-    assert client.post("/api/usage/refresh").status_code == 200
+    assert client.post("/api/apps/usage/refresh").status_code == 200
     assert fetched == [viewer.account_id]
     assert (
         await UsageScrape.latest_for(druks_db, "anthropic", viewer.account_id)
@@ -498,7 +498,7 @@ async def test_refresh_never_scrapes_a_key(client, druks_db, monkeypatch) -> Non
     poll_usage = AsyncMock()
     monkeypatch.setattr(AnthropicProvider, "poll_usage", poll_usage)
 
-    assert client.post("/api/usage/refresh").status_code == 200
+    assert client.post("/api/apps/usage/refresh").status_code == 200
     poll_usage.assert_not_awaited()
 
 
@@ -507,6 +507,6 @@ async def test_refresh_floors_repeat_scrapes(client, druks_db, monkeypatch) -> N
     fetched: list[str] = []
     monkeypatch.setattr(AnthropicProvider, "fetch_usage", _fake_fetch(fetched))
 
-    client.post("/api/usage/refresh")
-    client.post("/api/usage/refresh")
+    client.post("/api/apps/usage/refresh")
+    client.post("/api/apps/usage/refresh")
     assert len(fetched) == 1

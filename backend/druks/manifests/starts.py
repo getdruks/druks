@@ -14,14 +14,18 @@ from typing import TYPE_CHECKING, Annotated, ClassVar, Self
 
 import jinja2
 import pydantic
-from dbos import DBOS, StepOptions
+from dbos import StepOptions
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import registry
+from druks.accounts.models import Account
 from druks.apps import App
-from druks.durable import FatalError
+from druks.catalog import Catalog
+from druks.chat.service import get_start_question, require_start_confirmation
+from druks.durable import FatalError, engine
 from druks.durable.engine import bound_session, step_session
+from druks.durable.exceptions import DefinitionError
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.models import StoredSubject, snake_name
@@ -30,7 +34,7 @@ from druks.prompts.resolver import TemplateTime, get_template_from_text
 from druks.services.base import Connection
 from druks.webhooks import WebhookEvent
 
-from . import python_types, schemas, spec
+from . import constants, python_types, schemas, spec
 from .exceptions import RowNotReadError, RowRefusedError, StartRefusedError
 from .models import Changes, EmptyNeed, RecordRow
 from .spec import get_field_reads
@@ -41,6 +45,21 @@ if TYPE_CHECKING:
     from .workflow_body import ManifestWorkflow
 
 logger = logging.getLogger(__name__)
+
+
+async def get_definitions(release_id: str | None) -> registry.Definitions:
+    """The definitions of the release that a run or a start names. A start from before it
+    named its release, and one whose release Druks does not keep, get the current ones."""
+    # The definitions make the classes of this module.
+    from .definitions import Definitions  # noqa: PLC0415
+
+    if release_id:
+        try:
+            async with step_session() as session:
+                return await Definitions.of(session, release_id)
+        except DefinitionError:
+            logger.info("Druks does not keep the release %s any more.", release_id)
+    return registry.get_definitions()
 
 
 class BaseStart:
@@ -91,15 +110,17 @@ class BaseStart:
 class Start(BaseStart):
     """One start of ``listener``, the workflow of an App file or a Workflow file, on ``row``, a
     row or a sign-in, or on no row. ``label`` is how a feed line names it. When empty needs are
-    the reason that there is no run, ``needs`` holds them."""
+    the reason that there is no run, ``needs`` holds them. ``listener`` is of the release
+    ``definitions``, which the run keeps, also when a replay makes the start after someone saved
+    a file. It is None for a start of ``from_dict`` whose workflow the files no longer have."""
 
     # An account that cannot use the workflow, and a chain of runs that is too long.
     refusals = (PermissionDenied, FatalError)
-    listener: "type[ManifestWorkflow]"
+    listener: "type[ManifestWorkflow] | None"
 
     def __init__(
         self,
-        listener: "type[ManifestWorkflow]",
+        listener: "type[ManifestWorkflow] | None",
         row: StoredSubject | Connection | None = None,
         *,
         inputs: dict | None = None,
@@ -107,6 +128,7 @@ class Start(BaseStart):
         label: str | None = None,
     ) -> None:
         super().__init__(listener, inputs=inputs, account_id=account_id)
+        self.definitions = registry.get_definitions()
         self._row = row
         self.row_id = row.id if row else None
         self.key = row.key if row else None
@@ -118,18 +140,25 @@ class Start(BaseStart):
         self.name: str | None = None
 
     @classmethod
-    def from_dict(cls, held: dict) -> Self:
+    async def from_dict(cls, held: dict) -> Self:
         """The start that ``as_dict`` gave as ``held``. It reads no row, so a replay makes the
         same starts when a row is gone."""
+        kind = held["workflow"]
+        definitions = await get_definitions(held.get("release"))
+        with registry.pin(definitions):
+            listener = registry.get_workflow(kind)
         start = cls(
-            registry.get_workflow(held["workflow"]),
+            listener,
             inputs=held["inputs"],
             account_id=held["account"],
             label=held.get("label"),
         )
+        start.definitions = definitions
         start.row_id = held["row"]
         start.key = held["key"]
         start.reason = held.get("reason")
+        if not listener and not start.is_refused:
+            start.reason = f"Druks has no workflow {kind} any more."
         start.actor = held.get("actor")
         start.name = held.get("name")
         return start
@@ -139,6 +168,7 @@ class Start(BaseStart):
         version of Druks reads it, so its keys stay as they are."""
         held = {
             "workflow": self.listener.kind,
+            "release": self.definitions.release_id,
             "row": self.row_id,
             "key": self.key,
             "inputs": self.inputs,
@@ -174,6 +204,9 @@ class Start(BaseStart):
         starts = []
         for workflow, row_id in await changed.list_listening_rows(session, app):
             listener = app.get_workflow(workflow.name)
+            # A tick or a run of an earlier App file does not have each workflow of this one.
+            if not listener:
+                continue
             row = await session.get(listener.subject, row_id)
             # Another transaction can remove a row that links to a changed row.
             if row and (workflow.record, row_id) != new_row:
@@ -237,6 +270,10 @@ class Start(BaseStart):
         start.actor = actor
         return start
 
+    async def try_run(self, **options) -> None:
+        with registry.pin(self.definitions):
+            await super().try_run(**options)
+
     async def run(self) -> str:
         """Start the run as the caller, a person who waits for the answer, and give its id.
         Whatever refuses the start goes to that person as an error."""
@@ -253,7 +290,7 @@ class Start(BaseStart):
         In a body, DBOS records each start as a child of the run, so a replay finds the run and
         starts nothing again. In a delivery, the run enters the queue in the transaction of the
         delivery."""
-        starts = [cls.from_dict(held) for held in listed]
+        starts = [await cls.from_dict(held) for held in listed]
         for start in starts:
             if not start.is_refused:
                 await start.try_run(actor=start.actor, is_called=is_called)
@@ -278,8 +315,8 @@ class Start(BaseStart):
     async def report(self, session: AsyncSession, trigger: str) -> None:
         """Write why there is no run as one line: ``workflow.not_started`` in the feed of the
         row, or, with no row or on a sign-in, a line of the log that names ``trigger``."""
-        row_class = self.listener.subject
-        if self.row_id and row_class is not Connection:
+        row_class = self.listener and self.listener.subject
+        if self.row_id and row_class and row_class is not Connection:
             # A row that is gone has no feed.
             if row := await session.get(row_class, self.row_id):
                 await Event.announce(session, row, "workflow.not_started", {"summary": self.line})
@@ -297,8 +334,8 @@ async def run_recorded(name: str, work: Callable[[AsyncSession], Awaitable]):
         async with step_session() as session:
             return await work(session)
 
-    if DBOS.workflow_id and not DBOS.step_status:
-        return await DBOS.run_step_async(StepOptions(name=name), checkpoint)
+    if engine.get_workflow_id() and not engine.is_in_step():
+        return await engine.run_step(StepOptions(name=name), checkpoint)
     async with bound_session() as session:
         return await work(session)
 
@@ -312,9 +349,19 @@ class EventDelivery:
         self.session = session
         self.name = name
         self.published = published
-        fields = registry.event_registry[name].model_fields
-        self.event = {field: value for field, value in published.items() if field in fields}
+        self.event = self.read_event()
         self.given = {"event": self.event, "now": TemplateTime.now(UTC)}
+
+    def read_event(self) -> dict:
+        fields = registry.get_event(self.name).model_fields
+        return {field: value for field, value in self.published.items() if field in fields}
+
+    @staticmethod
+    def is_dropped(published: dict) -> bool:
+        """Whether Druks drops the event, because it is of a kind in ``DROPPED_EVENTS``."""
+        return any(
+            published.get(field) is value for field, value in constants.DROPPED_EVENTS.items()
+        )
 
     @classmethod
     async def take(cls, session: AsyncSession, name: str, published: dict) -> list[dict]:
@@ -640,7 +687,7 @@ class SignInDelivery(EventDelivery):
     ) -> None:
         super().__init__(session, name, published)
         self.connection = connection
-        event_class = registry.event_registry[name]
+        event_class = registry.get_event(name)
         # Only a Watcher file names the key and the title of the item of its event.
         self.emits = None if issubclass(event_class, WebhookEvent) else event_class.emits
 
@@ -716,3 +763,51 @@ class SignInDelivery(EventDelivery):
         [user] = users
         columns = columns | {user: self.connection.account_id}
         return await model.save_columns(self.session, columns, identity, kept=user)
+
+
+class RequestedDelivery(EventDelivery):
+    """The delivery of an event that the request of a chat's agent publishes, before the worker
+    takes it. The request can be in ``web``, which has the records of the files and no class of
+    an event, so the templates read each value that the request published."""
+
+    def read_event(self) -> dict:
+        return self.published
+
+    async def require_confirmation(self) -> None:
+        """Refuse the event until the person of the chat confirms what the files start for it,
+        as ``Workflow.start`` does. The worker takes the event after the request ended, where
+        no person can confirm. Druks asks for each workflow whose ``onEvent`` takes the event,
+        and for each one that follows a row which the event saves. It reads no row, so it also
+        asks when the event then finds or changes none."""
+        if self.is_dropped(self.published):
+            return
+        catalog = await Catalog.current(self.session)
+        changed = set()
+        for app in catalog.apps.values():
+            for record in app.manifest.list_saving_records(self.name) if app.manifest else []:
+                if await self.can_match(record.saves.on_event[self.name]):
+                    # A row in the list of an owner row changes that one too.
+                    owner = record.saves.list_name.partition(".")[0]
+                    changed |= {(app.name, record.name), (app.name, owner)}
+        account = await Account.get_current(self.session)
+        for workflow in catalog.workflows.values():
+            if not workflow.manifest:
+                continue
+            runs = workflow.manifest.runs
+            follows_row = (workflow.app, workflow.manifest.record) in changed and (
+                runs.on_record_add or runs.on_record_change
+            )
+            entry = runs.on_event.get(self.name)
+            if not follows_row and not (entry and await self.can_match(entry)):
+                continue
+            # Druks starts nothing for an account that cannot use the workflow.
+            if not account or await account.can_use_workflow(workflow):
+                question = get_start_question(workflow.label, workflow.description)
+                await require_start_confirmation(self.session, question)
+
+    async def can_match(self, entry: spec.OnEvent) -> bool:
+        """``matches``, where a ``when`` that fails takes no event."""
+        try:
+            return await self.matches(entry)
+        except TEMPLATE_ERRORS:
+            return False

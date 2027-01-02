@@ -52,7 +52,10 @@ async def test_stored_subject_announces_with_its_app(druks_db):
     assert event.payload == {"revision": 2}
 
 
-async def test_subject_delivery_error_rolls_back_with_the_domain_transaction(druks_db):
+async def test_subject_delivery_error_in_a_run_rolls_back_with_the_domain_transaction(
+    druks_db, monkeypatch
+):
+    monkeypatch.setattr("druks.durable.engine.get_workflow_id", lambda: "run")
     # The savepoint below is the fixture session's, so the announce must run on it.
     db_session.registry.set(druks_db)
     note = await Note.create(body="An observation")

@@ -2,7 +2,7 @@
 title: "Write a poll method"
 ---
 
-**Only run trusted poll code.** It runs inside `web` with access to the database and vault. Use a read-only poll. Each attempt can execute the code again.
+**Only run trusted poll code.** It runs inside `worker` with access to the database and vault. Use a read-only poll. Each attempt can execute the code again.
 
 ## Define the event
 

@@ -18,8 +18,8 @@ async def sync_labels(pull_request_id: int) -> None:
 
 Call `await sync_labels.enqueue(pull_request_id=7)` from a route, a webhook's
 subscriber, or a workflow body. Never call it inside a `@step`, or in a subscriber
-of a `WorkflowEvent` or of an announced event. Druks notifies those subscribers
-inside a step of the run.
+of a `WorkflowEvent` or of an event that a run announces. Druks notifies those
+subscribers inside a step of the run.
 
 As with a workflow, the task's signature is the input contract. Each parameter
 carries a type annotation. `enqueue()` validates the parameters and stores JSON. A

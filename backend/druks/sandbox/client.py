@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import asyncssh
-from dbos import DBOS, StepOptions
+from dbos import StepOptions
 from drukbox_sdk import DeletedSandboxHost, Issuer, SandboxAPI, SandboxHost, Secret
 from drukbox_sdk.exceptions import (
     SandboxAPIError,
@@ -22,6 +22,7 @@ from drukbox_sdk.exceptions import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid_utils import uuid7
 
+from druks.durable import engine
 from druks.durable.activity import set_run_phase
 from druks.durable.engine import _step_engine, step_session
 from druks.harnesses.exceptions import HarnessSandboxProvisioningError
@@ -529,9 +530,9 @@ _REFRESH_RETRIES: StepOptions = {
 }
 
 
-@DBOS.workflow(name=REFRESH_SANDBOX_SECRETS_WORKFLOW)
+@engine.workflow(name=REFRESH_SANDBOX_SECRETS_WORKFLOW)
 async def refresh_sandbox_secrets(secret_id: str) -> None:
     """Refresh a vault row's secret in the live sandboxes that hold an older value,
     after a change to the row commits. The step runs again while a sandbox is still stale.
     The workflow fails when its attempts run out."""
-    await DBOS.run_step_async(_REFRESH_RETRIES, sandbox_client.refresh_sandbox_secrets, secret_id)
+    await engine.run_step(_REFRESH_RETRIES, sandbox_client.refresh_sandbox_secrets, secret_id)

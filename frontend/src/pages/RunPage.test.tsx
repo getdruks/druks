@@ -11,7 +11,7 @@ import { RunPage } from './RunPage'
 
 vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/client')>()),
-  api: { readWorkflow: vi.fn(), callOperation: vi.fn(), listApps: vi.fn(async () => []), getGate: vi.fn(), getRun: vi.fn(), retryRun: vi.fn(), artifact: vi.fn() },
+  api: { readWorkflow: vi.fn(), callOperation: vi.fn(), listApps: vi.fn(async () => []), getGate: vi.fn(), getRun: vi.fn(), retryRun: vi.fn(), continueRun: vi.fn(), artifact: vi.fn() },
 }))
 
 registerAppUI({
@@ -31,6 +31,7 @@ const failed: RunDetail = {
   documents: [],
   texts: {},
   steps: [],
+  canContinue: false,
 }
 const step: Omit<RunStep, 'name'> = { state: 'finished', error: null, agentCalls: [], gave: {}, tries: [], runs: [] }
 
@@ -169,6 +170,33 @@ it('opens the new run after a retry', async () => {
   const location = mount()
   fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
   await waitFor(() => expect(location.history.at(-1)).toBe('/runs/run-2'))
+})
+
+it('opens the new run after a person continues a run on the changed file', async () => {
+  getRun.mockResolvedValue({ ...failed, canContinue: true })
+  vi.mocked(api.continueRun).mockResolvedValue({ run: 'run-2', message: '**Digest** continues on the current file.' })
+  const location = mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue on the current file' }))
+  await waitFor(() => expect(location.history.at(-1)).toBe('/runs/run-2'))
+  expect(api.continueRun).toHaveBeenCalledWith('run-1')
+})
+
+it('says why a run cannot continue on the changed file', async () => {
+  const reason = "Run run-1 cannot continue on the current file: the workflow has the new input 'topic'."
+  getRun.mockResolvedValue({ ...failed, canContinue: true })
+  vi.mocked(api.continueRun).mockRejectedValue(new ApiError(reason, 409, null))
+  mount()
+  const button = await screen.findByRole('button', { name: 'Continue on the current file' })
+  fireEvent.click(button)
+  expect((await screen.findByText(reason)).getAttribute('role')).toBe('alert')
+  expect((button as HTMLButtonElement).disabled).toBe(false)
+})
+
+it('offers only a retry while the file of the run is the same', async () => {
+  getRun.mockResolvedValue(failed)
+  mount()
+  expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Continue on the current file' })).toBeNull()
 })
 
 it('reads the run again from Try again after a failed read', async () => {

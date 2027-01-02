@@ -22,7 +22,7 @@ test.beforeEach(() => {
 test.afterEach(async ({ request }) => {
   rmSync(temporaryFolder, { recursive: true })
   for (const { id } of await listFolders(request)) {
-    const response = await request.delete(`/api/skills/${id}`)
+    const response = await request.delete(`/api/apps/skills/${id}`)
     expect(response.status(), await response.text()).toBe(204)
   }
 })
@@ -56,7 +56,7 @@ async function expectCardSkills(page: Page, folder: string, skills: string[]) {
 
 /** The uploaded folders of this run. */
 async function listFolders(request: APIRequestContext) {
-  const response = await request.get('/api/skills')
+  const response = await request.get('/api/apps/skills')
   expect(response.status(), await response.text()).toBe(200)
   const collections: SkillCollection[] = await response.json()
   return collections

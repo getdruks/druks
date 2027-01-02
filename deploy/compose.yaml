@@ -1,5 +1,5 @@
-# The Druks stack: web, Postgres, Redis, the drukbox sandbox control plane, its
-# secrets exchange, and the secrets proxy. This one file applies to all install
+# The Druks stack: web, the worker, Postgres, Redis, the drukbox sandbox control
+# plane, its secrets exchange, and the secrets proxy. This one file applies to all install
 # shapes. install.sh writes COMPOSE_PROFILES to .env. The "hosted" profile
 # starts the Caddy edge. The "proxy" profile starts the secrets
 # proxy, on every provider but docker-sbx. The docker-sbx provider adds one
@@ -32,7 +32,7 @@ x-druks: &druks
     - ${DRUKS_DATA_HOST_DIR:-${DRUKS_DATA_DIR:-${HOME}/druks-data}}:/app/data
     # Each harness owns one directory here. Provider credentials stay in the DB.
     - ${DRUKS_HARNESS_CONFIG_ROOT:-${HOME}/.config/druks/harnesses}:/harnesses:ro
-    # Shared so a reattaching worker reads the key the acquirer wrote.
+    # Shared, because the worker makes the key of a sandbox and web opens its browser.
     - druks_sandbox_keys:/app/sandbox-keys
   depends_on:
     redis:
@@ -62,8 +62,8 @@ x-drukbox: &drukbox
     - ./.env
   environment:
     DATABASE_URL: postgresql+psycopg://${DRUKS_POSTGRES_USER:-druks}:${DRUKS_POSTGRES_PASSWORD}@127.0.0.1:5432/drukbox
-    # Only web calls drukbox. The call stays on loopback, also on Docker
-    # Desktop, where the services share the VM host network. Use the override
+    # Only web and the worker call drukbox. The call stays on loopback, also on
+    # Docker Desktop, where the services share the VM host network. Use the override
     # variable only for a future multi-host split. SERVICE_TOKENS has no
     # default here on purpose. The value comes from .env. Without a value,
     # drukbox does not start. A known default token is not safe.
@@ -96,11 +96,10 @@ x-drukbox: &drukbox
 services:
   web:
     <<: *druks
-    # DBOS runs embedded here: this one process serves HTTP and executes durable
-    # workflows + schedules (concurrency is bounded by the DBOS queue, not the
-    # process count — host networking pins it to one port). A redeploy interrupts
-    # in-flight workflows, which recover durably. If execution outgrows one
-    # process, add a port-free worker tier of DBOS executors.
+    # Serves the dashboard and loads no installed app. It sends each request for an app, a
+    # webhook, a service or /mcp to the worker, which listens on a free port of the
+    # loopback and writes its address to Redis. A start goes into a queue in Postgres,
+    # and the worker takes it.
     #
     # Schema is applied out of band, not on boot: install.sh runs
     # ``docker compose run --rm web druks init-db`` on install and upgrade.
@@ -113,6 +112,14 @@ services:
         "--port",
         "${DRUKS_WEB_PORT:-8001}",
       ]
+
+  # Runs the installed apps, every workflow and every schedule. Run exactly one. A restart
+  # interrupts the workflows in flight, and they go on when it is back. Until then, web
+  # answers 503 to what only the worker can answer.
+  worker:
+    <<: *druks
+    command: ["druks", "worker"]
+    stop_grace_period: 2m
 
   drukbox:
     <<: *drukbox
@@ -221,8 +228,9 @@ services:
     network_mode: host
     # On the host network the image default listens on every host address,
     # which a tailnet peer or a sandbox behind the secrets proxy can reach.
-    # Every service connects on 127.0.0.1.
-    command: ["postgres", "-c", "listen_addresses=127.0.0.1"]
+    # Every service connects on 127.0.0.1. The image default is 100 connections.
+    # web and the worker each hold their own pools, so the two can need more.
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: ${DRUKS_POSTGRES_USER:-druks}
       POSTGRES_PASSWORD: ${DRUKS_POSTGRES_PASSWORD}

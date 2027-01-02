@@ -24,7 +24,7 @@ const inbox: AgentListEntry = {
 }
 const writer: AgentListEntry = {
   ...reviewer, id: 'agent-3', name: 'Release notes', description: 'Writes security release notes', ownerId: coworker.id, owner: coworker,
-  channels: [], channelName: null, picture: { id: 'picture', name: 'agent.png', size: 12, contentType: 'image/png', url: '/api/core/files/picture' },
+  channels: [], channelName: null, picture: { id: 'picture', name: 'agent.png', size: 12, contentType: 'image/png', url: '/api/apps/core/files/picture' },
   activity: { runs: 1, costUsd: 0.4, people: 1, lastAskAt: '2026-11-17T11:00:00Z' },
 }
 const parent = { ...writer, id: 'parent', name: 'Review coordinator', description: 'Checks the report', activity: inbox.activity }

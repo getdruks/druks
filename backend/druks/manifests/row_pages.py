@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks import ui
 from druks.accounts.models import Account
 from druks.apps import App
+from druks.catalog import Catalog
 from druks.core.utils.time import format_time
 from druks.durable.enums import ACTIVE_STATES, STOPPED_STATES, RunState
 from druks.durable.models import AgentCall, Run
@@ -239,7 +240,7 @@ class RowPage(AppPage):
         if self.asks_account:
             await self._add_own_question()
         elif work.gate:
-            words = Question(self.run).words
+            words = (await Question.read(self.session, self.run)).words
             title = cells.get_status_text(self.row, work)
             self.boxes.append(ui.Callout(words, title=title, tone="warning"))
         elif work.state in (*STOPPED_STATES, RunState.SCHEDULED, RunState.RUNNING):
@@ -379,16 +380,15 @@ class RowPage(AppPage):
                 asked.append((row, status))
             elif status.state in STOPPED_STATES:
                 stopped.append((row, status))
-        runs = await self.get_requests([status.run for _, status in [*asked, *waiting]])
+        requests = await self.get_requests([status.run for _, status in [*asked, *waiting]])
         titles = await self.get_row_titles([row for row, _ in [*asked, *waiting, *stopped]])
         is_short = len(asked) <= constants.SHORT_QUESTIONS
         items = [
-            Question(runs[status.run]).get_item(titles[row], is_short=is_short)
-            for row, status in asked
+            requests[status.run].get_item(titles[row], is_short=is_short) for row, status in asked
         ]
         for row, status in waiting:
             item = self._get_work_item(row, status, titles[row], "warning")
-            item.detail = Question(runs[status.run]).words
+            item.detail = requests[status.run].words
             items.append(item)
         for row, status in stopped:
             item = self._get_work_item(row, status, titles[row], "danger")
@@ -701,7 +701,10 @@ class RowOverview(RowPage):
         if not workflows:
             return []
         runs = Run.get_open_subjects(
-            workflows=workflows, states=ACTIVE_STATES, account=self.account
+            await Catalog.current(self.session),
+            workflows=workflows,
+            states=ACTIVE_STATES,
+            account=self.account,
         ).subquery()
         kinds = await self.session.scalars(
             select(runs.c.kind)
@@ -936,13 +939,13 @@ class RowOverview(RowPage):
         if not has_title:
             self.page_fields["edit_title"] = record.get_label()
         self.page_fields["edit_aside"] = self.aside.list_blocks(list(self.edit_metrics.values()))
-        self.page_fields["edit_boxes"] = self._list_edit_boxes()
+        self.page_fields["edit_boxes"] = await self._list_edit_boxes()
         save = ui.Action(label="Save changes", operation=operation, arguments=self.arguments)
         if self.question_count != 1:
             save.tone = "primary"
         self.page_fields["edit_form"] = ui.Form(layout="inplace", fields=inputs, action=save)
 
-    def _list_edit_boxes(self) -> list[ui.Block]:
+    async def _list_edit_boxes(self) -> list[ui.Block]:
         """The boxes above the edit. The question is one line there."""
         if not self.asks_account:
             return self.boxes.copy()
@@ -952,7 +955,8 @@ class RowOverview(RowPage):
             image=self.page_fields.get("image"),
         )
         is_short = self.question_count <= constants.SHORT_QUESTIONS
-        item = Question(self.run).get_item(title, is_short=is_short)
+        question = await Question.read(self.session, self.run)
+        item = question.get_item(title, is_short=is_short)
         return [ui.List([item]), *self.boxes[1:]]
 
     @property

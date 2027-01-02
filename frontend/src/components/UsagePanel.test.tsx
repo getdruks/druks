@@ -65,10 +65,10 @@ function stubFetch(
   vi.stubGlobal(
     'fetch',
     vi.fn<(url: string) => Promise<Response>>(async (url) => {
-      if (url === '/api/usage') return Response.json(summary)
-      if (url === '/api/usage/history') return Response.json(usageHistory)
-      if (url === '/api/usage/today') return Response.json(usageToday)
-      if (url === '/api/usage/refresh') return Response.json(null)
+      if (url === '/api/apps/usage') return Response.json(summary)
+      if (url === '/api/apps/usage/history') return Response.json(usageHistory)
+      if (url === '/api/apps/usage/today') return Response.json(usageToday)
+      if (url === '/api/apps/usage/refresh') return Response.json(null)
       return new Response('{}', { status: 404 })
     }),
   )

@@ -37,14 +37,14 @@ describe('WhatsAppNumbersPane', () => {
   it('links a number for the app and shows its QR code', async () => {
     const numbers: WahaSession[] = []
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/api/chat/services/waha/sessions' && init?.method === 'POST') {
+      if (url === '/api/apps/chat/services/waha/sessions' && init?.method === 'POST') {
         numbers.push(waiting)
         return new Response(JSON.stringify(waiting), { status: 201 })
       }
-      if (url === '/api/chat/services/waha/sessions?app=helpdesk') {
+      if (url === '/api/apps/chat/services/waha/sessions?app=helpdesk') {
         return new Response(JSON.stringify(numbers), { status: 200 })
       }
-      if (url === '/api/chat/services/waha/sessions/number-1/qr') {
+      if (url === '/api/apps/chat/services/waha/sessions/number-1/qr') {
         return new Response(JSON.stringify({ mimetype: 'image/png', data: 'qr' }), { status: 200 })
       }
       return new Response('{}', { status: 404 })
@@ -64,9 +64,9 @@ describe('WhatsAppNumbersPane', () => {
   it('closes the used one-time code once the sender is the admin', async () => {
     const number = { ...waiting, number: '+41000000000', identityStatus: 'resolved' as const }
     const fetchMock = vi.fn(async (url: string, request?: RequestInit) => {
-      if (url === '/api/chat/services/waha/sessions?app=helpdesk')
+      if (url === '/api/apps/chat/services/waha/sessions?app=helpdesk')
         return new Response(JSON.stringify([number]))
-      if (url === '/api/chat/connections/number-1/one-time-code' && request?.method === 'POST')
+      if (url === '/api/apps/chat/connections/number-1/one-time-code' && request?.method === 'POST')
         return new Response(JSON.stringify({ code: '12345678', expiresIn: 600 }))
       return new Response('{}', { status: 404 })
     })
@@ -115,12 +115,12 @@ describe('WhatsAppNumbersPane', () => {
           .map(([url, init]) => [url, init?.method, JSON.parse(String(init?.body))]),
       ).toEqual([
         [
-          '/api/chat/services/waha/sessions/number-1',
+          '/api/apps/chat/services/waha/sessions/number-1',
           'PATCH',
           { isOpen: false, testPhones: ['+41700000001', '+41700000002'] },
         ],
         [
-          '/api/chat/services/waha/sessions/number-1',
+          '/api/apps/chat/services/waha/sessions/number-1',
           'PATCH',
           { isOpen: true, testPhones: ['+41700000001', '+41700000002'] },
         ],
@@ -143,13 +143,13 @@ describe('WhatsAppNumbersPane', () => {
     const dropped = { ...waiting, number: '+41000000000', identityStatus: 'unavailable' as const }
     const numbers: WahaSession[] = [dropped]
     const fetchMock = vi.fn(async (url: string, request?: RequestInit) => {
-      if (url === '/api/chat/services/waha/sessions/number-1/relink' && request?.method === 'POST') {
+      if (url === '/api/apps/chat/services/waha/sessions/number-1/relink' && request?.method === 'POST') {
         numbers[0] = waiting
         return new Response(JSON.stringify(waiting))
       }
-      if (url === '/api/chat/services/waha/sessions?app=helpdesk')
+      if (url === '/api/apps/chat/services/waha/sessions?app=helpdesk')
         return new Response(JSON.stringify(numbers))
-      if (url === '/api/chat/services/waha/sessions/number-1/qr')
+      if (url === '/api/apps/chat/services/waha/sessions/number-1/qr')
         return new Response(JSON.stringify({ mimetype: 'image/png', data: 'qr' }))
       return new Response('{}', { status: 404 })
     })

@@ -17,15 +17,15 @@ import type {
 } from './types'
 import { PROJECT_REPO, SOFTWARE_FACTORY } from '../api'
 
-// Projects are Software Factory-owned, under its own ``/api/software_factory/projects`` namespace.
-const root = `/api/${SOFTWARE_FACTORY}/projects`
+// Projects are Software Factory-owned, under its own ``/api/apps/software_factory/projects`` namespace.
+const root = `/api/apps/${SOFTWARE_FACTORY}/projects`
 
 export const projectsApi = {
   list: () => getJSON<ProjectsResponse>(root),
   // Where each repo's profiling stands — the platform's board for the subject
   // Profile runs are about, keyed by the same repo id the projects list carries.
   repoBoard: () =>
-    getJSON<{ rows: SubjectRow<ProjectRepo>[] }>(`/api/${SOFTWARE_FACTORY}/${PROJECT_REPO}`),
+    getJSON<{ rows: SubjectRow<ProjectRepo>[] }>(`/api/apps/${SOFTWARE_FACTORY}/${PROJECT_REPO}`),
   get: (id: number) => getJSON<Project>(`${root}/${id}`),
   create: (body: CreateProjectRequest) => postJSON<Project>(root, body),
   update: (id: number, body: UpdateProjectRequest) =>

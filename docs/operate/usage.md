@@ -8,7 +8,7 @@ From the Compose directory, select a range of UTC days.
 docker compose exec -T web druks usage --since 2026-12-01 --until 2026-12-24
 ```
 
-An admin can also request `GET /api/usage/installation?since=2026-12-01&until=2026-12-24`. The JSON includes both dates. Omitting `--until` or entering a future date ends the report today.
+An admin can also request `GET /api/apps/usage/installation?since=2026-12-01&until=2026-12-24`. The JSON includes both dates. Omitting `--until` or entering a future date ends the report today.
 
 ## Read the totals
 

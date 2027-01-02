@@ -223,7 +223,7 @@ async def test_person_has_no_operator_tools_or_identity_requests(tokens, sign_in
 
 async def test_person_token_cannot_read_costs(wire, tokens):
     response = await wire.get(
-        "/api/chat/services/mcp/costs",
+        "/api/apps/chat/services/mcp/costs",
         headers={"Authorization": f"Bearer {tokens['access_token']}"},
     )
 

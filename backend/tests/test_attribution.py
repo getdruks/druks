@@ -1,4 +1,5 @@
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.durable.models import Run
 from druks.durable.schemas import RunResponse
 from druks.testing import seed_run
@@ -13,7 +14,8 @@ async def test_run_projects_its_account(druks_db):
     run = await druks_db.get(Run, "run-attr-1")
     await druks_db.refresh(run, ["agent_calls"])
     assert run.account_id == account.id
-    response = RunResponse.model_validate(run)
+    workflow = (await Catalog.current(druks_db)).workflows[run.kind]
+    response = RunResponse.from_run(run, workflow)
     assert response.account_username == "dev@example.com"
 
 
@@ -24,5 +26,6 @@ async def test_a_run_projects_the_default_account(druks_db):
     run = await druks_db.get(Run, "run-attr-2")
     await druks_db.refresh(run, ["agent_calls"])
     assert run.account_id == (await Account.get_default(druks_db)).id
-    response = RunResponse.model_validate(run)
+    workflow = (await Catalog.current(druks_db)).workflows[run.kind]
+    response = RunResponse.from_run(run, workflow)
     assert response.account_username == "op@example.com"

@@ -471,6 +471,10 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
 
+    # What this process does. ``druks worker`` starts the one process that launches DBOS
+    # and runs the workflows and the schedules. Every other process is ``web``.
+    role: Literal["web", "worker"] = Field(default="web", alias="DRUKS_ROLE")
+
     timezone: Annotated[str, AfterValidator(validate_timezone)] = "UTC"
     # The Connections page names the manager on each managed card.
     manager: Manager = Manager()
@@ -580,6 +584,13 @@ class Settings(BaseSettings):
                 )
         return tuple(keys)
 
+    def get_configured_settings(self, app: str) -> dict[str, str]:
+        """The secret settings of ``app`` that configuration sets. Each one is the file
+        ``apps.<name>.<field>`` in DRUKS_SECRETS_DIR, which Druks reads at startup. The
+        settings form cannot change them."""
+        table = self.apps.get(app, {})
+        return {field: value for field, value in table.items() if field != "enabled"}
+
     @property
     def logs_dir(self) -> Path:
         return self.data_dir / "logs"
@@ -594,6 +605,7 @@ class Settings(BaseSettings):
 
     @property
     def manifests_dir(self) -> Path:
+        # Only the first ``druks init-db`` reads it.
         return self.data_dir / "manifests"
 
     @property
@@ -697,4 +709,3 @@ def ensure_data_dirs(settings: Settings) -> None:
     settings.artifacts_dir.mkdir(parents=True, exist_ok=True)
     settings.files_dir.mkdir(parents=True, exist_ok=True)
     settings.skills_dir.mkdir(parents=True, exist_ok=True)
-    settings.manifests_dir.mkdir(parents=True, exist_ok=True)

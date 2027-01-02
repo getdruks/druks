@@ -204,7 +204,7 @@ async def test_other_refresh_failures_leave_the_connection_live(
     token_endpoint.response = response
     published = []
 
-    async def record(name, **kwargs):
+    async def record(_session, name, **kwargs):
         published.append(name)
 
     monkeypatch.setattr("druks.secrets.models.publish", record)
@@ -222,7 +222,7 @@ async def test_a_service_reads_its_own_revoked_answer(token_endpoint, monkeypatc
     client = _client(is_grant_revoked=Github.Authentication.is_grant_revoked)
     published = []
 
-    async def record(name, **kwargs):
+    async def record(_session, name, **kwargs):
         published.append(name)
 
     monkeypatch.setattr("druks.secrets.models.publish", record)

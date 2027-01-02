@@ -2,13 +2,11 @@
 title: "Notion · Watch new pages"
 ---
 
-Use [local Druks](/start/local) or your server. New workflows [require a restart](/operate/install-files#on-druks-cloud).
-
 **Use a test database.** Everyone can see standalone runs with a shared token. Only the owner sees personal runs. [Saved records](/build/yaml/save-event#save-from-a-sign-in) are visible to everyone with app access.
 
 1. As an admin, [configure Notion](/services/notion) with **Read content**.
 2. In the [workflow editor](/build/editor), choose **Notion → A new page is added to a Notion database**. Add a **Question** and select **Title** under **Shown with the question**.
-3. [Save and load](/operate/install-files). Share the database with the internal connection or [sign in](/services/notion#sign-in-to-notion) and allow the workflow.
+3. Save the workflow. Share the database with the internal connection or [sign in](/services/notion#sign-in-to-notion) and allow the workflow.
 4. [Check the first poll](/fix/triggers#check-the-first-poll). Add a page to the database. Check the title in the run under **Studio → Workflows**.
 
 ## Event inputs
@@ -67,4 +65,4 @@ with:
   database: 8e2b6f0a4c1d4a5e9b3f2d7c1e6a9f40
 ```
 
-Remove the file and restart Druks to watch all shared databases again.
+[Remove the file](/operate/install-files#read-remove-or-restore-files) to watch all shared databases again.

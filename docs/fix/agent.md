@@ -25,4 +25,4 @@ docker compose logs --tail=200 drukbox
 
 ## A sandbox appears stuck
 
-Check the transcript and stderr, then the [web and Drukbox logs](/operate/logs). Druks reconnects over SSH for up to five minutes after temporary errors. A worker restart follows [workflow recovery rules](/build/recovery) and may start a new agent process.
+Check the transcript and stderr, then the [worker and Drukbox logs](/operate/logs). Druks reconnects over SSH for up to five minutes after temporary errors. A worker restart follows [workflow recovery rules](/build/recovery) and may start a new agent process.

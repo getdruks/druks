@@ -23,7 +23,6 @@ from druks.ui import constants as ui_constants
 from . import cells, constants, schemas, spec
 from .app_page import AppPage
 from .models import RecordRow
-from .questions import Question
 
 
 def get_view_status(row: RecordRow, status: SubjectStatus | None) -> ui.StatusValue | None:
@@ -151,7 +150,7 @@ class ListView:
 
     async def _list_questions(self) -> list[ui.List]:
         page = self.page
-        work = page.select_attention([self.model.subject_type])
+        work = await page.select_attention([self.model.subject_type])
         statement = (
             select(self.model, work.c.run_id)
             .join(work, work.c.subject_id == cast(self.model.id, Text))
@@ -162,22 +161,21 @@ class ListView:
         if not waiting:
             return []
         self.page_fields["question_count"] = len(waiting)
-        runs = await page.get_requests([run_id for _, run_id in waiting])
+        requests = await page.get_requests([run_id for _, run_id in waiting])
         titles = await page.get_row_titles([row for row, _ in waiting])
         is_short = len(waiting) <= constants.SHORT_QUESTIONS
         items = [
-            Question(runs[run_id]).get_item(titles[row], is_short=is_short)
-            for row, run_id in waiting
+            requests[run_id].get_item(titles[row], is_short=is_short) for row, run_id in waiting
         ]
         return [ui.List(items)]
 
     async def get_block(self) -> ui.Block:
         raise NotImplementedError
 
-    def select_work(self) -> Subquery:
+    async def select_work(self) -> Subquery:
         """The work on the rows, which gives a list its order."""
         # A record with no page is no subject, so its class has no ``subject_type``.
-        return self.page.select_attention([models.snake_name(self.record.name)])
+        return await self.page.select_attention([models.snake_name(self.record.name)])
 
     def list_columns(self, rows: Sequence[RecordRow]) -> list[str]:
         """The columns for ``rows`` by name. The title always leads. Rows with no page show the
@@ -381,9 +379,10 @@ class TableView(ListView):
         is_capped = not self.owner and self.total > models.BOARD_LIMIT
         related = None
         if is_capped and not table.group and page.manifest.list_listed_subjects(self.record):
-            related = select(page.select_listed_work(self.model).subquery().c.owner_id)
+            related = select((await page.select_listed_work(self.model)).subquery().c.owner_id)
+        work = await self.select_work()
         statement = self.model.select_list_rows(
-            page.account, self.select_work(), table, self.owner, capped=is_capped, related=related
+            page.account, work, table, self.owner, capped=is_capped, related=related
         )
         if is_capped:
             statement = statement.limit(models.BOARD_LIMIT)
@@ -404,7 +403,7 @@ class TableView(ListView):
             if len(self.waiting) <= constants.SHORT_QUESTIONS:
                 for row in rows:
                     if row.id in self.waiting:
-                        question = Question(self.requests[self.waiting[row.id].run])
+                        question = self.requests[self.waiting[row.id].run]
                         if question.fits_line:
                             item = question.get_item(self.titles[row.id], is_short=True)
                             self.short[row.id] = item
@@ -525,7 +524,7 @@ class TableView(ListView):
             return
         if row.id in self.waiting and not self.owner:
             if row.id not in self.short:
-                ask = self.requests[status.run].input_request or {}
+                ask = self.requests[status.run].ask
                 title.button = "Answer" if ask.get("questions") else "Review"
                 if self.view.table.group:
                     title.work = status
@@ -749,7 +748,7 @@ class ChartView(ListView):
         page = self.page
         chart = self.view.chart
         self.rows = self.model.select_chart_rows(
-            page.account, chart, self.select_work(), self.get_table(), self.owner
+            page.account, chart, await self.select_work(), self.get_table(), self.owner
         )
         self.numbers = [self.rows.c[f"n{index}"] for index in range(len(chart.series))]
         self.groups = (
