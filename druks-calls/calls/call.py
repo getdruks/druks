@@ -68,7 +68,15 @@ def get_model(
     if vendor == "openai":
         # OpenAI gives the caller's words as text only when the session names a model to
         # transcribe them.
-        transcription = InputAudioTranscription(model=voice["transcription_model"])
+        # Without the languages of the callers, the transcription model guesses one for
+        # each line, and a short line can come out in another alphabet. Every transcription
+        # model takes one language, and only some take several.
+        languages = voice.get("languages", "").split(", ") if voice.get("languages") else []
+        transcription = InputAudioTranscription(
+            model=voice["transcription_model"],
+            language=languages[0] if len(languages) == 1 else None,
+            languages=languages if len(languages) > 1 else None,
+        )
         audio = AudioConfiguration(
             # OpenAI's default ends a turn after half a second of silence, so a pause
             # inside a sentence splits it. This one goes by what the caller says.

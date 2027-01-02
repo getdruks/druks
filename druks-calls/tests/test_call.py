@@ -117,6 +117,29 @@ def test_the_voice_name_picks_the_voice(card, openai_voice, google_voice):
     assert google.settings.voice == google_voice
 
 
+@pytest.mark.parametrize(
+    "card, language, languages",
+    [
+        ({}, None, None),
+        ({"languages": "pl"}, "pl", None),
+        ({"languages": "pl, en"}, None, ["pl", "en"]),
+    ],
+)
+def test_the_languages_of_the_callers_go_to_the_transcription(card, language, languages):
+    voice = {
+        "model": "openai/gpt-realtime-mini",
+        "api_key": "a-key",
+        "transcription_model": "gpt-transcribe",
+        **card,
+    }
+    pickup = {"prompt": "Help with tickets.", "facts": {}, "limits": {"no_speech_seconds": 15}}
+
+    model, _, _ = get_model(pickup={**pickup, "voice": voice}, tools=ToolsSchema(standard_tools=[]))
+
+    transcription = model.settings.session_properties.audio.input.transcription
+    assert (transcription.language, transcription.languages) == (language, languages)
+
+
 def test_an_openai_call_loads_no_local_turn_model(monkeypatch):
     load_turn_model = Mock(return_value=None)
     monkeypatch.setattr(LocalSmartTurnAnalyzerV3, "__init__", load_turn_model)
