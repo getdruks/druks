@@ -1,8 +1,22 @@
+import re
 from typing import ClassVar
 
 import pydantic
+from pydantic_core import PydanticCustomError
 
 from druks.schemas import InstructionOutput
+
+
+def named(pattern: str, fix: str) -> pydantic.AfterValidator:
+    """The check of a text that must match ``pattern``. The refusal says ``fix`` after the
+    text."""
+
+    def check(name: str) -> str:
+        if not re.fullmatch(pattern, name):
+            raise PydanticCustomError("name", "'{name}' {fix}", {"name": name, "fix": fix})
+        return name
+
+    return pydantic.AfterValidator(check)
 
 
 class ManifestOutput(InstructionOutput):

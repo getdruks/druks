@@ -12,7 +12,7 @@ from druks.durable.models import AgentCall, Artifact, Run
 from druks.durable.reads import read_ask, read_slice
 from druks.durable.schemas import AgentCallResponse
 from druks.harnesses.providers import Provider, get_providers
-from druks.manifests import pages
+from druks.manifests.questions import Question
 from druks.mcp.gateway import exceptions, schemas
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import check_answerer, validate_in_app_answer
@@ -59,7 +59,7 @@ async def get_gate(session: AsyncSession, run_id: str) -> schemas.GateResponse:
         run=run.id,
         gate=run.input_gate,  # type: ignore[arg-type]
         parked_at=run.input_requested_at,  # type: ignore[arg-type]
-        ask=pages.describe_question(run, ask),
+        ask=Question(run, ask).get_ask(),
         artifact=await _artifact_content(session, artifact),
     )
 

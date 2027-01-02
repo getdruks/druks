@@ -349,7 +349,7 @@ async def test_note_activity_reads_the_review_and_the_workflows_summary(
     activity = ui.SubjectActivity.model_validate(page["blocks"][0])
     assert [line["text"] for line in activity.lines] == [
         "Sent to the printer.",
-        "sam@example.com approved the note.",
+        "sam@example.com approved the Note.",
         "Druks asked a question.",
     ]
     assert activity.lines[0]["workflow"] == "Summarize"

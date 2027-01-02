@@ -1,16 +1,62 @@
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from druks.durable.exceptions import FatalError
-from druks.exceptions import DruksError
+from druks.exceptions import DruksError, ValidationError
+from druks.settings import get_settings
 
 if TYPE_CHECKING:
-    from .datastructures import EmptyNeed
+    from druks import ui
+
+    from .models import EmptyNeed
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """One reason that Druks refuses a manifest file. ``path`` is the file, and ``None`` when
+    the reader has the file already. ``key`` is the place of the wrong value, such as
+    ``steps.0.run``. ``line`` is the line that YAML names, and such a refusal has no key."""
+
+    reason: str
+    key: str = ""
+    line: int | None = None
+    path: Path | None = None
+
+    @classmethod
+    def list_lines(cls, reason: str, *, key: str = "", line: int | None = None) -> list[Self]:
+        """A refusal for each line of ``reason``, which can quote a text of more than one line.
+        Only the first one has the place. An empty reason gives one refusal too, so that the
+        place is not lost."""
+        first, *others = reason.splitlines() or [reason]
+        return [cls(first, key=key, line=line), *map(cls, others)]
+
+    def __str__(self) -> str:
+        line = f"line {self.line}" if self.line else None
+        places = [str(place) for place in (self.path, line, self.key) if place]
+        return ": ".join([*places, self.reason])
+
+    @property
+    def page_text(self) -> str:
+        """The text for a page. Each file goes by its name, so that no page shows a path of
+        the server."""
+        # The reason can name another file of the folder, such as the holder of a name.
+        reason = self.reason.replace(f"{get_settings().manifests_dir}/", "")
+        return str(replace(self, reason=reason, path=self.path and Path(self.path.name)))
 
 
 class ManifestError(DruksError):
-    """One or more manifest files failed the check. The message has one line for each
-    problem: the file, the key, and the reason. When the lint needs a tool that is not
+    """One or more manifest files failed the check. ``refusals`` holds each problem, and the
+    message has one line for each: the file, the key, and the reason. One refusal with no
+    file needs only its ``reason`` and ``key``. When the lint needs a tool that is not
     installed, the message names the tool."""
+
+    def __init__(
+        self, reason: str = "", *, key: str = "", refusals: Sequence[Refusal] = ()
+    ) -> None:
+        self.refusals = list(refusals) or [Refusal(reason, key=key)]
+        super().__init__("\n".join(map(str, self.refusals)))
 
 
 class TableChangeError(DruksError):
@@ -33,9 +79,26 @@ class StartRefusedError(DruksError):
         self.needs = needs
 
 
+class RowNotReadError(DruksError):
+    """Code asked for the row of a start that holds only the id of its row."""
+
+    def __init__(self, label: str) -> None:
+        super().__init__(f"The start '{label}' did not read its row. Read the row first.")
+
+
 class StepCheckError(DruksError):
     """``druks check manifest --step`` did not run the step, because the step, the sample,
     or the person to run it as is wrong. The message says why."""
+
+
+class StepAsksPersonError(StepCheckError):
+    """A check named an ``ask`` step. ``name`` is ``<workflow>.<step>``."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            f"The step '{name}' asks a person, and nobody answers it at a command line. "
+            "Name a step with 'run', 'instruction', 'uses' or 'call'."
+        )
 
 
 class ServiceFileError(DruksError):
@@ -54,7 +117,68 @@ class StepStoppedError(DruksError):
         self.answered_by = answered_by
 
 
+class ChangesRequestedError(DruksError):
+    """A person asked for changes at a step that waited for them, so the run goes back to an
+    earlier step. ``answered_by`` is the username of that person, or empty, and ``note`` is
+    what they want changed."""
+
+    def __init__(self, answered_by: str, note: str) -> None:
+        super().__init__(f"Changes requested by {answered_by or 'a person'}: {note}")
+        self.answered_by = answered_by
+        self.note = note
+
+
+class NothingToAskError(DruksError):
+    """Each value that an ``ask`` step names is empty, so the run ends at that step and asks
+    nobody."""
+
+    def __init__(self, step_name: str) -> None:
+        super().__init__(f"The step '{step_name}' has nothing to ask.")
+
+
 class WatcherNotConnectedError(FatalError):
     """A poll ended because the service of its watcher is not connected."""
 
     code = "service_not_connected"
+
+
+class RowRefusedError(ValidationError):
+    """Druks refused a value that a person, an event or a step gave for a row or a start.
+    The message says why. ``name`` is the value of the form to correct, when the form
+    marks it. ``links`` holds what the form offers beside the message, by name. A route
+    answers ``status_code`` with ``detail``."""
+
+    status_code: ClassVar[int] = 422
+
+    def __init__(
+        self, reason: str, *, name: str = "", links: "dict[str, ui.Link] | None" = None
+    ) -> None:
+        super().__init__(reason)
+        self.name = name
+        self.links = links or {}
+
+    @property
+    def detail(self) -> str | list[dict]:
+        """The message, or with a name or a link what FastAPI answers for a value that does
+        not fit, so that the form marks the value."""
+        if not self.name and not self.links:
+            return str(self)
+        issue = {"msg": str(self)}
+        if self.name:
+            issue["loc"] = ["body", self.name]
+        for name, link in self.links.items():
+            issue[name] = link.model_dump(mode="json", by_alias=True)
+        return [issue]
+
+
+class RowNotFoundError(RowRefusedError):
+    """The id names no row that the caller sees. The message does not tell whether the row
+    exists."""
+
+    status_code = 404
+
+
+class KeyTakenError(RowRefusedError):
+    """Another row of the record has the key of the row that a form adds or edits."""
+
+    status_code = 409

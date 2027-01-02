@@ -4,13 +4,15 @@ a name that points to another part."""
 
 import hashlib
 import math
-import re
-from datetime import UTC, datetime
-from typing import Annotated, Literal
+from collections.abc import Container, Iterable, Iterator
+from functools import cached_property
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Literal, get_args
 
 import jinja2
 import pydantic
 import yaml
+from croniter import croniter
 from jinja2 import nodes
 from pydantic import (
     AfterValidator,
@@ -31,18 +33,12 @@ from druks.mcp.constants import HEADER_NAME_PATTERN
 from druks.models import snake_name
 from druks.registry import service_registry
 
-from . import constants
-from .contracts import StoredFile
+from . import constants, field_types
+from .contracts import named
 from .exceptions import ManifestError
 
-
-def named(pattern: str, fix: str) -> AfterValidator:
-    def check(name: str) -> str:
-        if not re.fullmatch(pattern, name):
-            raise PydanticCustomError("name", "'{name}' {fix}", {"name": name, "fix": fix})
-        return name
-
-    return AfterValidator(check)
+if TYPE_CHECKING:
+    from druks import services
 
 
 def at_least(least: int) -> AfterValidator:
@@ -109,11 +105,26 @@ def choice_label(choice: str) -> str:
     return words[:1].upper() + words[1:]
 
 
+def join_labels(labels: list[str]) -> str:
+    """The labels inside a sentence, such as "Title, Text and 2 more"."""
+    words = [f"“{label}”" if len(label.split()) >= 3 else label for label in labels]
+    if len(words) > 3:
+        words = [*words[:2], f"{len(words) - 2} more"]
+    if len(words) == 1:
+        return words[0]
+    return f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def is_cron(text: str) -> bool:
+    # DBOS reads a sixth field as seconds at the start, croniter as seconds at the end.
+    return len(text.split()) == 5 and croniter.is_valid(text)
+
+
 TypeName = Annotated[
     str,
     named(
         constants.RECORD_NAME,
-        f"is not a type. Use {', '.join(constants.TYPES)}, or the name of a record or a service.",
+        f"is not a type. Use {', '.join(field_types.TYPES)}, or the name of a record or a service.",
     ),
 ]
 RecordName = Annotated[
@@ -181,6 +192,17 @@ def split_read(read) -> tuple[str, list[str]]:
                 return "", []
 
 
+def get_field_reads(template: nodes.Template, root: str) -> set[str]:
+    """The fields that the template reads from ``root`` by name."""
+    fields = set()
+    for read in template.find_all((nodes.Getattr, nodes.Getitem)):
+        name, path = split_read(read)
+
+        if name == root and len(path) == 1:
+            fields.add(path[0])
+    return fields
+
+
 def refuse_a_value_of_the_run(name: str) -> str:
     # An ``ask`` step gives ``workflow.answers`` too.
     if name in constants.FACTS | {"answers"}:
@@ -215,6 +237,9 @@ HeaderName = Annotated[
     ),
 ]
 Shell = Literal["bash", "python"]
+# The keys that say what a step of a workflow does. A step has at most one of them, and a
+# step with none only fills the ``value`` of its outputs.
+WayKey = Literal["run", "instruction", "ask", "uses", "call", "fail", "remove"]
 
 
 class Part(BaseModel):
@@ -254,12 +279,150 @@ class Entry(Part):
     def uses_choice_label(self) -> bool:
         return bool(self.choices)
 
+    @property
+    def held_type(self) -> str:
+        """The type of the value: ``type``, or ``text`` for an entry that gives none, such
+        as one with only ``choices``."""
+        return self.type or "text"
+
+    def holds_one(self, type_name: str) -> bool:
+        """Whether the entry holds one value of the type ``type_name``, and no list of
+        them."""
+        return not self.many and self.held_type == type_name
+
+    def lists_rows(self, records: Container[str]) -> bool:
+        """Whether the entry holds rows of a record: it has ``many`` and the name of one of
+        ``records`` as its type. Such a field of a record is no column of its table."""
+        return self.many and self.type in records
+
+    def links_to_row(self, records: Container[str]) -> bool:
+        """Whether the entry names one row of a record of ``records``, by the key of the
+        row."""
+        return not self.many and self.type in records
+
+    def has_endless_rows(self, records: dict[str, "Record"], above: tuple[str, ...] = ()) -> bool:
+        """Whether the entry holds rows that list each other with no end, so that its value has
+        no type. ``above`` holds the records on the way down to the entry."""
+        fields = self.fields
+        if self.lists_rows(records):
+            if self.type in above:
+                return True
+            fields, above = records[self.type].stored_fields, (*above, self.type)
+        return any(field.has_endless_rows(records, above) for field in fields)
+
+    def get_type(
+        self, records: "dict[str, Record] | None" = None, accounts: Container[str] = ()
+    ) -> field_types.FieldType:
+        """What Druks does with a value of this entry, by its type. Ask again at each use: the
+        services that can type an entry change while Druks runs.
+
+        ``records`` are the records of the App file by name. A name that is none of them is the
+        slug of a service that Druks lost after it loaded the file, and the value is then read
+        as the row holds it. Without ``records``, each name that Druks does not know counts as
+        the name of a record, and the type answers only what needs no record.
+
+        ``accounts`` are the services whose account names a run keeps. An entry typed with one
+        holds an account, also when Druks no longer has the service."""
+        if not self.type:
+            type_class = field_types.UntypedType
+        elif self.type in field_types.TYPES:
+            type_class = field_types.TYPES[self.type]
+        elif self.type in accounts:
+            type_class = field_types.AccountType
+        elif self.find_sign_in_service():
+            type_class = field_types.SignInType
+        elif self.find_account_service():
+            type_class = field_types.AccountType
+        # A Workflow file has no records, and its empty dict is not the same as no dict.
+        # ast-grep-ignore: rule-2
+        elif records is not None and self.type not in records:
+            type_class = field_types.FieldType
+        elif self.many:
+            type_class = field_types.RowsType
+        else:
+            type_class = field_types.LinkType
+        return type_class(self, records)
+
+    def list_items(self, value) -> list:
+        """The single values of ``value``, a value of this entry: each item with ``many``,
+        or else the one value, also when it is empty."""
+        return value if self.many else [value]
+
+    def list_row_columns(self, records: "dict[str, Record]") -> "list[Entry]":
+        """The fields of each row that a value of this entry holds and that a person gives: its
+        ``fields``, or the fields of the record whose rows it lists."""
+        if self.lists_rows(records):
+            stored = records[self.type].stored_fields
+            return [field for field in stored if field.get_type(records).is_given]
+        return self.fields
+
+    def list_limits(self) -> list[str]:
+        """The limits of the value, each in words for the person who gives it."""
+        limits = []
+        # ast-grep-ignore: rule-2 -- Either end of a range can be zero.
+        if self.minimum is not None and self.maximum is not None:
+            limits.append(f"From {self.minimum:g} to {self.maximum:g}.")
+        elif self.minimum:
+            limits.append(f"At least {self.minimum:g}.")
+        # ast-grep-ignore: rule-2 -- A maximum of zero rules out positive numbers.
+        elif self.maximum is not None:
+            limits.append(f"At most {self.maximum:g}.")
+        if self.max_length:
+            limits.append(f"Up to {self.max_length:,} characters.")
+        # ast-grep-ignore: rule-2 -- A limit of zero allows only an empty list.
+        if self.max_items is not None:
+            limits.append(f"At most {self.max_items}.")
+        return limits
+
+    def takes_named_value(self, published: Container[str]) -> bool:
+        """Whether the entry takes the value of an event, ``published``, that has its name. Only
+        a template gives an agent, because the name of a value says nothing about an agent."""
+        return self.type != "agent" and self.name in published
+
+    @property
+    def takes_typed_value(self) -> bool:
+        """Whether a template gives the entry a value with a type, such as a number or a list,
+        and not a text."""
+        return bool(self.many or self.fields or self.get_type().is_typed_by_template)
+
+    def find_sign_in_service(self) -> "type[services.Service] | None":
+        """The service whose sign-in the entry holds: the one that types it, when people
+        sign in to it. The check refuses a record with the name of a service."""
+        service = service_registry.get_declared(self.type)
+        if service and service.Authentication.has_sign_in():
+            return service
+
+    def find_account_service(self) -> "type[services.Service] | None":
+        """The service whose accounts the entry names by their ids: the one that types it,
+        when it lists accounts that the install has there."""
+        service = service_registry.get_declared(self.type)
+        if service and service.has_granted_accounts():
+            return service
+
+    def find_declaration(self, givers: "Iterable[Entry]") -> "Entry | None":
+        """The part that gives the type of this entry: the entry itself when it is typed,
+        or else the first of ``givers`` with its name. An entry with only a name takes its
+        type, choices, ``many`` and limits from that part. It is None when no part gives
+        the type."""
+        if self.is_typed:
+            return self
+        return next((giver for giver in givers if giver.name == self.name), None)
+
+    def get_asked_form(self, records: "dict[str, Record]") -> str:
+        """How an ``ask`` step shows a value of this entry. Each item of a ``many`` text is
+        one of the ``questions``. Each other value is context: ``rows`` of a record or of
+        ``fields``, a ``markdown``, a ``file`` or a ``text``. It is empty for a type that an
+        ``ask`` step cannot show without an approval."""
+        if self.many and (self.type in records or self.fields):
+            return "rows"
+        return self.get_type(records).get_asked_form()
+
     def get_label(self) -> str:
         return self.label or make_label(self.name)
 
     @model_validator(mode="after")
     def refuse_choices_of_a_type_with_no_text(self) -> "Entry":
-        if self.choices and self.type in constants.TYPES_WITH_NO_TEXT:
+        if self.choices and not self.get_type().holds_text:
             raise PydanticCustomError(
                 "choices_with_no_text",
                 "'{name}' has 'choices' and the type '{type}'. Each choice is a text, and "
@@ -270,28 +433,23 @@ class Entry(Part):
 
     @model_validator(mode="after")
     def refuse_many_of_a_single_type(self) -> "Entry":
-        contents = {
-            "user": "one user of Druks",
-            "guest": "one guest",
-            "file": "one file",
-            "approval": "one approval",
-        }
-        if self.many and self.type in contents:
+        held = self.get_type().single
+        if self.many and held:
             raise PydanticCustomError(
                 "many_of_a_single_type",
                 "'{name}' has the type '{type}' and 'many'. A value of the type '{type}' "
                 "holds {held}. Remove 'many'.",
-                {"name": self.name, "type": self.type, "held": contents[self.type]},
+                {"name": self.name, "type": self.type, "held": held},
             )
         return self
 
     @model_validator(mode="after")
     def refuse_a_limit_that_nothing_reads(self) -> "Entry":
-        is_number = self.type == "number"
-        holds_text = bool(self.type) and self.type not in constants.TYPES_WITH_NO_TEXT
+        field_type = self.get_type()
+        holds_text = bool(self.type) and field_type.holds_text
         limits = [
-            ("minimum", self.minimum, is_number, "a value of the type 'number'"),
-            ("maximum", self.maximum, is_number, "a value of the type 'number'"),
+            ("minimum", self.minimum, field_type.has_range, "a value of the type 'number'"),
+            ("maximum", self.maximum, field_type.has_range, "a value of the type 'number'"),
             ("maxLength", self.max_length, holds_text and not self.choices, "a text"),
             ("maxItems", self.max_items, self.many, "a 'many' value"),
         ]
@@ -372,17 +530,7 @@ class Field(Entry):
     def holds_one_plain_value(self) -> bool:
         """Whether the field holds one text, number, true or false, or time. The line
         under a number of ``metrics`` reads such a field by its name."""
-        return not self.many and (self.type or "text") in (
-            "text",
-            "markdown",
-            "slug",
-            "repository",
-            "agent",
-            "number",
-            "boolean",
-            "time",
-            *service_registry.list_granted_account_services(),
-        )
+        return not self.many and self.get_type().is_plain
 
     @property
     def path(self) -> str:
@@ -412,7 +560,7 @@ class Field(Entry):
         for index, name in enumerate(names):
             field = record.fields_by_name.get(name)
 
-            if field and field.many and field.type in records:
+            if field and field.lists_rows(records):
                 record = records[field.type]
                 visited.append(record)
             elif field and visited and index == len(names) - 1:
@@ -422,7 +570,7 @@ class Field(Entry):
                     f"'{name}' in '{self.path}' names no list of '{record.name}'. "
                     "Follow a 'many' field that lists a record, or end at a field of that record."
                 )
-        if not self.count and (not last_field or last_field.type != "number" or last_field.many):
+        if not self.count and not (last_field and last_field.holds_one("number")):
             raise ManifestError(
                 f"'{self.path}' gives no single number per row. End at a field of type 'number'."
             )
@@ -485,9 +633,7 @@ class Field(Entry):
         """Whether an event can give this field a value."""
         if self.is_counted:
             return False
-        return self.type not in ("user", "file", "approval") and not (
-            self.many and self.type in records
-        )
+        return self.get_type(records).takes_events and not self.lists_rows(records)
 
     def model_post_init(self, context: object) -> None:
         if self.title and "type" not in self.model_fields_set:
@@ -538,38 +684,32 @@ class Field(Entry):
         return self
 
     @model_validator(mode="after")
-    def refuse_a_key_with_many(self) -> "Field":
-        if self.key and self.many:
-            raise PydanticCustomError(
+    def refuse_a_wrong_key(self) -> "Field":
+        rules = [
+            (
                 "key_with_many",
+                self.many,
                 "The field '{name}' has 'key' and 'many'. A key holds one value. Remove "
                 "one of the two.",
-                {"name": self.name},
-            )
-        return self
-
-    @model_validator(mode="after")
-    def refuse_a_user_as_key(self) -> "Field":
-        if self.key and self.type == "user":
-            raise PydanticCustomError(
+            ),
+            (
                 "key_with_user",
+                self.type == "user",
                 "The field '{name}' has 'key' and the type 'user'. A row belongs to each "
                 "person who can use the app, and no user names it. Remove 'key', and give "
                 "the record a key of another type.",
-                {"name": self.name},
-            )
-        return self
-
-    @model_validator(mode="after")
-    def refuse_a_file_as_key(self) -> "Field":
-        if self.key and self.type == "file":
-            raise PydanticCustomError(
+            ),
+            (
                 "key_with_file",
+                self.type == "file",
                 "The field '{name}' has 'key' and the type 'file'. A key names the row in "
                 "a text, and a file is no text. Remove 'key', and give the record a key of "
                 "another type.",
-                {"name": self.name},
-            )
+            ),
+        ]
+        for code, is_wrong, reason in rules:
+            if self.key and is_wrong:
+                raise PydanticCustomError(code, reason, {"name": self.name})
         return self
 
     @field_validator("name")
@@ -757,8 +897,71 @@ class Record(Part):
         return view
 
     @property
+    def view_names(self) -> tuple[str, ...]:
+        """The names of the views that the address of the list of this record can give."""
+        return tuple(view.kind for view in self.views) or ("table",)
+
+    @property
     def fields_by_name(self) -> dict[str, Field]:
         return {field.name: field for field in self.fields}
+
+    def find_field(self, path: list[str], records: dict[str, "Record"]) -> Field | None:
+        """The field that ``path`` names, its parts as ``split_read`` gives them: a field of
+        this record, or a field that links of ``records`` to one row reach. None when a part
+        names no field, and after a ``many`` field: a step reads no field through a list."""
+        field = None
+        record = self
+        for name in path:
+            field = record.fields_by_name.get(name) if record else None
+            record = records.get(field.type) if field and not field.many else None
+        return field
+
+    def has_path(self, path: list[str], records: dict[str, "Record"]) -> bool:
+        """Whether a template can read ``path`` of a row, its parts as ``split_read`` gives
+        them. Unlike ``find_field``, it also goes through a ``many`` field, and it takes each
+        part after a field that holds no row: a file cannot tell what such a value holds."""
+        record = self
+        for name in path:
+            if not record:
+                return True
+            fields = record.fields_by_name
+            if name not in fields:
+                return False
+            record = records.get(fields[name].type)
+        return True
+
+    def find_listed_field(
+        self, path: str, records: dict[str, "Record"]
+    ) -> tuple[Field | None, Field | None]:
+        """The two fields that ``path``, ``<list>.<field>``, names: the field of this record
+        that lists rows, and the field of those rows. Both are None when ``path`` names a
+        field of this record alone, or a field that lists no rows."""
+        list_name, dot, name = path.partition(".")
+        holder = self.fields_by_name.get(list_name)
+        if dot and holder and holder.lists_rows(records):
+            return holder, records[holder.type].fields_by_name.get(name)
+        return None, None
+
+    def list_link_fields(self, records: Container[str]) -> list[Field]:
+        """The fields that name one row of a record of ``records``. Each is a column with
+        the id of that row."""
+        return [field for field in self.fields if field.links_to_row(records)]
+
+    def list_column_fields(self, records: Container[str]) -> list[Field]:
+        """The fields that the table of the record has a column for: each stored field but
+        those that list rows, because a listed row names the row that lists it."""
+        return [field for field in self.stored_fields if not field.lists_rows(records)]
+
+    def holds_a_sign_in(self, records: Container[str]) -> bool:
+        """Whether a row holds a sign-in: its key is typed with a service that people sign
+        in to. The check refuses each other field typed with such a service, so the key is
+        the only one."""
+        key = self.key_field
+        return bool(key and key.type not in records and key.find_sign_in_service())
+
+    def list_fields_of(self, type_name: str) -> list[Field]:
+        """The fields of the type ``type_name``, also those with ``many``."""
+        return [field for field in self.fields if field.type == type_name]
 
     @property
     def image_field(self) -> Field | None:
@@ -805,7 +1008,7 @@ class Record(Part):
 
     @property
     def guest_field(self) -> Field | None:
-        return next((field for field in self.fields if field.type == "guest"), None)
+        return next(iter(self.list_fields_of("guest")), None)
 
     @property
     def title_field(self) -> Field | None:
@@ -829,7 +1032,7 @@ class Record(Part):
             field = self.fields_by_name.get(name)
             if field and field.is_hidden:
                 continue
-            if value and field and field.many and field.type in records:
+            if value and field and field.lists_rows(records):
                 listed = records[field.type]
                 value = [listed.drop_hidden_fields(row, records) for row in value]
             shown[name] = value
@@ -844,7 +1047,7 @@ class Record(Part):
     def find_list_of(self, listed: "Record") -> Field | None:
         """The ``many`` field of this record that lists rows of ``listed``."""
         for field in self.fields:
-            if field.many and field.type == listed.name:
+            if field.lists_rows([listed.name]):
                 return field
 
     def get_editable_fields(self, approval_field: Field) -> dict[str, Field]:
@@ -856,29 +1059,17 @@ class Record(Part):
             for field in self.fields
             if field.name in approval_field.covers
             and field.editable
-            and field.type in ("text", "markdown")
+            and field.get_type().is_prose
             and not (field.many or field.choices)
         }
 
     def get_covered_values(self, approval_field: Field, values: dict) -> dict:
-        """What ``values`` holds for each field that the approval covers. Only the id
-        identifies a file."""
-        covered = {}
-        for field in self.fields:
-            if field.name not in approval_field.covers:
-                continue
-            value = values[field.name]
-            if field.type == "file" and value:
-                value = StoredFile.model_validate(value).id
-            elif field.type == "time" and value:
-                # The run and the row can give the same time with different offsets.
-                times = [
-                    time and datetime.fromisoformat(str(time)).astimezone(UTC).isoformat()
-                    for time in (value if field.many else [value])
-                ]
-                value = times if field.many else times[0]
-            covered[field.name] = value
-        return covered
+        """What the approval keeps of ``values`` for each field that it covers."""
+        return {
+            field.name: field.get_type().get_covered_value(values[field.name])
+            for field in self.fields
+            if field.name in approval_field.covers
+        }
 
     def get_approval(self, approval_field: Field, row) -> dict | None:
         """Only the person and the time of an approval that still matches the row."""
@@ -890,7 +1081,7 @@ class Record(Part):
     @field_validator("name")
     @classmethod
     def refuse_the_name_of_a_type(cls, name: str) -> str:
-        if name in constants.TYPES:
+        if name in field_types.TYPES:
             raise PydanticCustomError(
                 "reserved_name",
                 "A record cannot take the name '{name}'. It is a type of a field. Give "
@@ -906,72 +1097,57 @@ class Record(Part):
         return name
 
     @model_validator(mode="after")
-    def refuse_two_keys(self) -> "Record":
-        keys = [field.name for field in self.fields if field.key]
-        if len(keys) > 1:
-            raise PydanticCustomError(
+    def refuse_two_of_one_kind(self) -> "Record":
+        fields = self.fields
+        rules = [
+            (
                 "two_keys",
+                [field.name for field in fields if field.key],
                 "The fields {names} each have 'key'. A record has at most one key. Keep "
                 "one of them.",
-                {"names": " and ".join(keys)},
-            )
-        return self
-
-    @model_validator(mode="after")
-    def refuse_two_guest_fields(self) -> "Record":
-        guests = [field.name for field in self.fields if field.type == "guest"]
-        if len(guests) > 1:
-            raise PydanticCustomError(
+            ),
+            (
                 "two_guest_fields",
+                [field.name for field in self.list_fields_of("guest")],
                 "The fields {names} each have the type 'guest'. Keep one guest field.",
-                {"names": " and ".join(guests)},
-            )
-        return self
-
-    @model_validator(mode="after")
-    def refuse_two_titles(self) -> "Record":
-        titles = [field.name for field in self.fields if field.title]
-        if len(titles) > 1:
-            raise PydanticCustomError(
+            ),
+            (
                 "two_titles",
+                [field.name for field in fields if field.title],
                 "The fields {names} each have 'title'. Keep 'title' on one field.",
-                {"names": " and ".join(titles)},
-            )
-        return self
-
-    @model_validator(mode="after")
-    def refuse_two_statuses(self) -> "Record":
-        statuses = [field.name for field in self.fields if field.is_status]
-        if len(statuses) > 1:
-            raise PydanticCustomError(
+            ),
+            (
                 "two_statuses",
-                "'{name}' already has 'status'. Keep 'status' on one field.",
-                {"name": statuses[0]},
-            )
-        return self
-
-    @model_validator(mode="after")
-    def refuse_two_images(self) -> "Record":
-        images = [field for field in self.fields if field.is_image]
-        if len(images) > 1:
-            raise PydanticCustomError(
+                [field.name for field in fields if field.is_status],
+                "'{first}' already has 'status'. Keep 'status' on one field.",
+            ),
+            (
                 "two_images",
-                "'{name}' has two pictures. Keep 'image: true' on one file field.",
-                {"name": self.name},
-            )
-        return self
-
-    @model_validator(mode="after")
-    def refuse_two_repositories(self) -> "Record":
-        repositories = [field.name for field in self.fields if field.type == "repository"]
-        if len(repositories) > 1:
-            raise PydanticCustomError(
+                [field.name for field in fields if field.is_image],
+                "'{record}' has two pictures. Keep 'image: true' on one file field.",
+            ),
+            (
                 "two_repositories",
+                [field.name for field in self.list_fields_of("repository")],
                 "The fields {names} each have the type 'repository'. A record has at "
                 "most one. Keep one of them.",
-                {"names": " and ".join(repositories)},
-            )
+            ),
+        ]
+        for code, names, reason in rules:
+            if len(names) > 1:
+                raise PydanticCustomError(
+                    code,
+                    reason,
+                    {"names": " and ".join(names), "first": names[0], "record": self.name},
+                )
         return self
+
+    def get_link_keys(self, records: dict[str, "Record"]) -> dict[str, str]:
+        """The name of the key of the record that each link names, by the name of the link."""
+        return {
+            field.name: records[field.type].key_field.name
+            for field in self.list_link_fields(records)
+        }
 
 
 class Value(Entry):
@@ -985,7 +1161,8 @@ class Value(Entry):
     @field_validator("type")
     @classmethod
     def refuse_record_only_types(cls, type_name: str | None) -> str | None:
-        if type_name in ("approval", "guest"):
+        type_class = field_types.TYPES.get(type_name)
+        if type_class and not type_class.is_given:
             raise PydanticCustomError(
                 f"{type_name}_outside_record",
                 "Only a field of a record can have the type '{type}'. Use another type.",
@@ -1005,6 +1182,11 @@ class Value(Entry):
 class Input(Value):
     name: ValueName
     default: JsonValue = None
+
+    @property
+    def has_default(self) -> bool:
+        """Whether the file gives a ``default``. ``default: null`` is one."""
+        return "default" in self.model_fields_set
 
 
 RowValue = Annotated[dict[str, str | bool | int | float], pydantic.Field(min_length=1)]
@@ -1090,7 +1272,16 @@ class Repeat(Part):
     times: int = pydantic.Field(ge=2)
 
 
-class WorkflowStep(Part):
+class TakesAccess:
+    """What the parts with ``access`` share: a step of a workflow, a Step file and a Watcher
+    file. It has no field, because the order of the fields is part of a fingerprint."""
+
+    def list_access_services(self) -> set[str]:
+        """The slug of each service that ``access`` names: ``gmail`` for ``gmail.read``."""
+        return {entry.partition(".")[0] for entry in self.access}
+
+
+class WorkflowStep(TakesAccess, Part):
     # A run keeps the checkpoints ``step.<name>``, ``step.<name>.read`` and
     # ``step.<name>.write``, so a name with a dot could be the checkpoint of another step.
     name: Slug
@@ -1133,21 +1324,25 @@ class WorkflowStep(Part):
         list[StepOutput], AfterValidator(refuse_a_name_twice), AfterValidator(refuse_writes)
     ] = []
 
+    @property
+    def given_ways(self) -> list[WayKey]:
+        """Each key of ``WayKey`` that the step has. ``refuse_a_wrong_mix`` refuses a step
+        with more than one, and a step with none unless each output has a ``value``."""
+        return [way for way in get_args(WayKey) if getattr(self, way)]
+
+    @property
+    def way(self) -> WayKey | Literal["value"]:
+        """What the step does: the one key of ``WayKey`` that it has, or ``value`` for a step
+        that only fills the ``value`` of its outputs."""
+        [way] = self.given_ways or ["value"]
+        return way
+
     def get_label(self) -> str:
         return make_label(self.name)
 
     @model_validator(mode="after")
     def refuse_a_wrong_mix(self) -> "WorkflowStep":
-        given = {
-            "run": self.run,
-            "instruction": self.instruction,
-            "ask": self.ask,
-            "uses": self.uses,
-            "call": self.call,
-            "fail": self.fail,
-            "remove": self.remove,
-        }
-        ways = [way for way, value in given.items() if value]
+        ways = self.given_ways
         if len(ways) > 1:
             raise PydanticCustomError(
                 "step_ways",
@@ -1328,6 +1523,20 @@ class Runs(Part):
     on_demand: bool = False
     skip_unchanged: bool = False
 
+    @property
+    def cron(self) -> str | None:
+        """The cron that starts the workflow. None without ``onSchedule``, and when
+        ``onSchedule`` names a field."""
+        if self.on_schedule and is_cron(self.on_schedule):
+            return self.on_schedule
+
+    @property
+    def time_field(self) -> str | None:
+        """What ``onSchedule`` names when it is no cron: the ``time`` field of the record
+        whose time starts the workflow on the row."""
+        if self.on_schedule and not is_cron(self.on_schedule):
+            return self.on_schedule
+
 
 class WorkflowPart(Part):
     """What a workflow of an App file and a Workflow file share. Only the first has a
@@ -1400,6 +1609,71 @@ class WorkflowPart(Part):
         """The text of a button that only starts this workflow."""
         return self.label or (self.get_label() if len(self.get_label()) <= 30 else "Start now")
 
+    def uses_instruction(self, name: str) -> bool:
+        """Whether a step asks an agent with the instruction ``name`` of the same file."""
+        return any(step.instruction == name for step in self.steps)
+
+    def list_user_sign_ins(self) -> frozenset[str]:
+        """The services whose sign-in a step takes from the user that its ``actor`` names:
+        each service of the ``access`` of such a step."""
+        return frozenset(
+            slug for step in self.steps if step.actor for slug in step.list_access_services()
+        )
+
+    def list_input_declarations(self, records: dict[str, Record]) -> dict[str, Entry | None]:
+        """The part that types each input, by the name of the input: the input itself, or
+        else the field of the record with its name. It is None when neither gives a type,
+        which the check refuses. ``records`` are those of the file, by name."""
+        fields = records[self.record].fields if self.record else []
+        return {entry.name: entry.find_declaration(fields) for entry in self.inputs}
+
+    def find_asked(
+        self, name: str, records: dict[str, Record], givers: list[Entry]
+    ) -> Entry | None:
+        """The part that gives the type of the value that ``name`` of an ``ask`` names: one
+        of ``givers`` or an input with that name, or else, for a name with a dot, the field
+        that the name reaches through a link of the record to one row. It is None when no
+        part gives the type."""
+        path = name.split(".")
+        if len(path) == 1:
+            return next(
+                (
+                    entry
+                    for entry in [*givers, *self.inputs]
+                    if entry.name == name and entry.is_typed
+                ),
+                None,
+            )
+        if record := records.get(self.record):
+            return record.find_field(path, records)
+
+    def list_text_outputs(self, instructions: "Iterable[Instruction]") -> list[str]:
+        """The name of each output that is one text and that this file types. An output that a
+        Step file or a called Workflow file types is not among them."""
+        typed = {
+            output.name: output
+            for holder in [*self.steps, *instructions, self]
+            for output in holder.outputs
+            if output.is_typed
+        }
+        return [
+            output.name
+            for output in self.outputs
+            if output.name in typed
+            and typed[output.name].get_type().is_prose
+            and not typed[output.name].many
+        ]
+
+    def find_asked_step(self, ask: dict) -> WorkflowStep | None:
+        """The step that asked ``ask``, which a run keeps of its question."""
+        for step in self.steps:
+            # Before a question kept the name of its step, the label of the step was its heading.
+            name, asked = step.name, ask.get("step")
+            if "step" not in ask:
+                name, asked = step.get_label(), ask.get("label")
+            if step.ask and name == asked:
+                return step
+
     @model_validator(mode="after")
     def refuse_a_start_that_cannot_happen(self) -> "WorkflowPart":
         if self.runs.on_record_add and not self.record:
@@ -1454,69 +1728,6 @@ class AppWorkflow(WorkflowPart):
         )
 
 
-def list_text_answers(workflow, instructions, step_files) -> list[str]:
-    """The name of each answer of a step of ``workflow`` that is one text: a text output,
-    or a markdown output of a step with no agent. The markdown answer of an agent is the
-    document of its call. ``instructions`` and ``step_files`` hold those parts by name."""
-    names = []
-    for step in workflow.steps:
-        instruction = instructions.get(step.instruction)
-        step_file = step_files.get(step.uses)
-        outputs = [
-            *step.outputs,
-            *(instruction.outputs if instruction else []),
-            *(step_file.outputs if step_file else []),
-        ]
-        has_agent = instruction or (step_file and step_file.prompt)
-        forms = ("text",) if has_agent else ("text", "markdown")
-        names += [output.name for output in outputs if output.type in forms and not output.many]
-    return names
-
-
-def list_typed_values(workflow, records, instructions, step_files, workflow_files) -> list[Entry]:
-    """What gives a type to an output with only a name in ``workflow``: each field of its
-    record, and each typed output of the workflow, of its steps, of their instructions,
-    of their Step files and of the Workflow files that they call. ``records``,
-    ``instructions``, ``step_files`` and ``workflow_files`` hold those parts by name."""
-    givers = [*(records[workflow.record].fields if workflow.record else []), *workflow.outputs]
-    for step in workflow.steps:
-        givers += step.outputs
-        if step.instruction in instructions:
-            givers += instructions[step.instruction].outputs
-        if step.uses in step_files:
-            givers += step_files[step.uses].outputs
-        if step.uses in workflow_files:
-            outputs = workflow_files[step.uses].list_typed_outputs(step_files, workflow_files)
-            if step.for_each:
-                # The step gives a list of each output, and one joined list of an
-                # output that has ``many`` itself. ``maxItems`` limits the list of one
-                # called workflow, so the list of the step has no limit.
-                outputs = [
-                    output.model_copy(update={"many": True, "max_items": None})
-                    for output in outputs
-                ]
-            givers += outputs
-    return [giver for giver in givers if giver.is_typed]
-
-
-def holds_a_sign_in(record: "Record", records: dict[str, "Record"]) -> bool:
-    """Whether a row of ``record`` holds a sign-in: its key is typed with a service that
-    people sign in to. The check refuses each other field typed with such a service, so the
-    key is the only one."""
-    key = record.key_field
-    return bool(
-        key and key.type not in records and key.type in service_registry.list_sign_in_services()
-    )
-
-
-def list_user_sign_ins(workflow: "WorkflowPart") -> frozenset[str]:
-    """The services whose sign-in a step of ``workflow`` takes from the user that its
-    ``actor`` names: each service of the ``access`` of such a step."""
-    return frozenset(
-        entry.partition(".")[0] for step in workflow.steps if step.actor for entry in step.access
-    )
-
-
 def get_fingerprint(parts: list[Part]) -> str:
     """The fingerprint of a workflow: of ``parts``, the workflow and each Step file that
     it uses, which together decide the checkpoints of a run. It leaves out each key
@@ -1525,88 +1736,24 @@ def get_fingerprint(parts: list[Part]) -> str:
     return hashlib.sha256(declared.encode()).hexdigest()
 
 
-def find_declaration(entry: Entry, givers: list[Entry]) -> Entry | None:
-    """The part that gives the type of ``entry``: the entry itself when it is typed,
-    or else the first of ``givers`` with its name. An entry with only a name takes its
-    type, choices, ``many`` and limits from that part. It is None when no part gives
-    the type."""
-    if entry.is_typed:
-        return entry
-    return next((giver for giver in givers if giver.name == entry.name), None)
-
-
-def find_asked(
-    name: str, workflow, records: dict[str, "Record"], givers: list[Entry]
-) -> Entry | None:
-    """The part that gives the type of the value that ``name`` of an ``ask`` names: one
-    of ``givers`` or an input of ``workflow`` with that name, or else, for a name with a
-    dot, the field that the name reaches through a link of the record to one row. It is
-    None when no part gives the type."""
-    path = name.split(".")
-    if len(path) == 1:
-        return next(
-            (
-                entry
-                for entry in [*givers, *workflow.inputs]
-                if entry.name == name and entry.is_typed
-            ),
-            None,
-        )
-    return find_field(records.get(workflow.record), records, path)
-
-
-def find_field(
-    record: "Record | None", records: dict[str, "Record"], path: list[str]
-) -> "Field | None":
-    """The field of ``record`` that ``path`` names, also through a link of the record to
-    one row, or None."""
-    field = None
-    for part in path:
-        field = next(
-            (each for each in (record.fields if record else []) if each.name == part), None
-        )
-        # A ``many`` field holds rows, and a step reads no field through them.
-        record = records.get(field.type) if field and not field.many else None
-    return field
-
-
-def get_asked_form(declaration: Entry, records: dict[str, "Record"]) -> str:
-    """How an ``ask`` step shows a value of the type of ``declaration``. Each item of a
-    ``many`` text is one of the ``questions``. Each other value is context: ``rows`` of a
-    record or of ``fields``, a ``markdown``, a ``file`` or a ``text``. It is empty for a
-    type that an ``ask`` step cannot show without an approval."""
-    fields = declaration.fields
-    # An entry with only ``choices`` holds text.
-    holds_text = declaration.type == "text" or not (declaration.type or fields)
-    if declaration.many:
-        if declaration.type in records or fields:
-            return "rows"
-        return "questions" if holds_text else ""
-    if declaration.type in ("markdown", "file"):
-        return declaration.type
-    return "text" if holds_text else ""
-
-
-def list_declarations(
-    output, instruction, workflows, records, instructions, step_files, workflow_files
-) -> list[Entry]:
-    """The parts that give the type of ``output`` of ``instruction``: the output itself
-    when it is typed, or else the part with its name in each of ``workflows`` that has
-    a step with the instruction. A contract has one type for each output, so the
-    check refuses parts that differ."""
-    if output.is_typed:
-        return [output]
-    return [
-        declaration
-        for workflow in workflows
-        if any(step.instruction == instruction.name for step in workflow.steps)
-        and (
-            declaration := find_declaration(
-                output,
-                list_typed_values(workflow, records, instructions, step_files, workflow_files),
-            )
-        )
-    ]
+def iterate_service_names(value: JsonValue, key: str) -> Iterator[str]:
+    """What each key of ``constants.SERVICE_KEYS`` and each event gives inside ``value``, a
+    part of the dump of a manifest under ``key``, up to the first dot."""
+    match value:
+        case str() if key in constants.SERVICE_KEYS:
+            yield value.partition(".")[0]
+        case dict():
+            if key == "on_event":
+                yield from (name.partition(".")[0] for name in value)
+            for name, inner_value in value.items():
+                # The arguments of a call, the maps of a ``value`` and the filter of a
+                # counted field hold the data of the author. A key such as ``type`` names
+                # no service there.
+                if name not in ("arguments", "value", "where"):
+                    yield from iterate_service_names(inner_value, name)
+        case list():
+            for inner_value in value:
+                yield from iterate_service_names(inner_value, key)
 
 
 class Manifest(Part):
@@ -1621,6 +1768,45 @@ class Manifest(Part):
         """The name of each Step file and each Workflow file that this file names. Only an App
         file and a Workflow file name one."""
         return set()
+
+    def list_named_services(self) -> set[str]:
+        """Each name of this file that can be the slug of a service: each type, call,
+        access, secret, watched service and event, up to its first dot. Not each one is a
+        service: ``text`` is a type, and an event can belong to an app."""
+        return set(iterate_service_names(self.model_dump(), ""))
+
+    def list_workflows(self) -> dict[str, WorkflowPart]:
+        """The workflows of this file by their full name, the kind of their runs:
+        ``<app>.<name>`` for a workflow of an App file, and the name of a Workflow file."""
+        return {}
+
+    def list_instructions(self) -> "dict[str, Instruction | Step]":
+        """What an agent answers of this file, by its id in the registry:
+        ``<file>.<name>`` for an instruction of an App file or a Workflow file, and the
+        name of a Step file with a ``prompt``."""
+        return {}
+
+    @property
+    def records_by_name(self) -> dict[str, Record]:
+        """The records of this file. Only an App file has records."""
+        return {}
+
+    @property
+    def instructions_by_name(self) -> dict[str, Instruction]:
+        """The instructions that a step of this file can name in ``instruction``. Only an
+        App file and a Workflow file have instructions."""
+        return {}
+
+
+class HoldsInstructions:
+    """What the two kinds with ``instructions`` share: an App file and a Workflow file."""
+
+    def list_instructions(self) -> dict[str, Instruction]:
+        return {f"{self.name}.{instruction.name}": instruction for instruction in self.instructions}
+
+    @property
+    def instructions_by_name(self) -> dict[str, Instruction]:
+        return {instruction.name: instruction for instruction in self.instructions}
 
 
 class Channel(Part):
@@ -1666,7 +1852,7 @@ class Agent(Manifest):
         return f"---\n{frontmatter}---\n\n{self.instructions}\n"
 
 
-class App(Manifest):
+class App(HoldsInstructions, Manifest):
     kind: Literal["App"]
     name: Slug
     version: str | None = None
@@ -1685,6 +1871,21 @@ class App(Manifest):
     def list_named_files(self) -> set[str]:
         return {name for workflow in self.workflows for name in workflow.list_named_files()}
 
+    def list_named_services(self) -> set[str]:
+        # A type can be a record, and a record can have the slug of a service.
+        return super().list_named_services() - self.records_by_name.keys()
+
+    def list_workflows(self) -> dict[str, WorkflowPart]:
+        return {f"{self.name}.{workflow.name}": workflow for workflow in self.workflows}
+
+    @property
+    def records_by_name(self) -> dict[str, Record]:
+        return {record.name: record for record in self.records}
+
+    @property
+    def fields_by_name(self) -> dict[str, Field]:
+        return {field.name: field for field in self.fields}
+
     @property
     def subjects(self) -> set[str]:
         return {workflow.record for workflow in self.workflows if workflow.record}
@@ -1694,7 +1895,7 @@ class App(Manifest):
         the order of their tabs. A row of ``record`` names the first of its listed rows
         that waits for the caller or failed."""
         subjects = self.subjects
-        return [field.type for field in record.fields if field.many and field.type in subjects]
+        return [field.type for field in record.fields if field.lists_rows(subjects)]
 
     def has_activity(self, record: Record) -> bool:
         """Whether the page of a row of ``record`` has the Activity tab: a workflow of the
@@ -1716,7 +1917,7 @@ class App(Manifest):
     def records_counted_by_days(self) -> set[str]:
         """The records that a counted field with ``days`` ends at. Such a field reads
         when Druks added each row."""
-        records = {record.name: record for record in self.records}
+        records = self.records_by_name
         holders = [(None, self.fields), *((record, record.fields) for record in self.records)]
         ends = set()
         for holder, fields in holders:
@@ -1770,13 +1971,45 @@ class App(Manifest):
             if workflow.record == record.name and workflow.runs.on_demand
         ]
 
+    def list_add_workflows(self, record: Record) -> list[AppWorkflow]:
+        """The workflows that each new row of ``record`` starts."""
+        return [
+            workflow
+            for workflow in self.workflows
+            if workflow.record == record.name and workflow.runs.on_record_add
+        ]
+
+    def list_saving_records(self, event: str) -> list[Record]:
+        """The records whose ``saves`` names the event ``event``."""
+        return [
+            record for record in self.records if record.saves and event in record.saves.on_event
+        ]
+
+    def list_record_actions(self, record: Record) -> list[str]:
+        """What a person can do with the rows of ``record``, in the order of its
+        operations. ``add`` and ``remove`` need a workflow that works on the record, and only
+        events add the rows of a record with ``saves``. ``edit`` needs an ``editable`` field
+        that lists no rows, because such rows have an edit of their own. Each record has
+        ``list``."""
+        records = self.records_by_name
+        is_subject = record.name in self.subjects
+        given = {
+            "add": is_subject and not record.saves,
+            "edit": any(
+                field.editable and not field.lists_rows(records) for field in record.fields
+            ),
+            "remove": is_subject,
+            "list": True,
+        }
+        return [action for action, is_given in given.items() if is_given]
+
     @property
     def has_overview(self) -> bool:
         """Whether the app opens on Overview before its lists and views."""
         return len(self.navigation_names) > 1 or bool(self.overview_workflows)
 
 
-class Workflow(WorkflowPart, Manifest):
+class Workflow(WorkflowPart, HoldsInstructions, Manifest):
     """A Workflow file keeps nothing between two starts, so it has no record. It refuses
     each key that needs one where the file gives it, before the rules of ``WorkflowPart``
     run, so that the refusal says what a Workflow file can do about it."""
@@ -1830,26 +2063,11 @@ class Workflow(WorkflowPart, Manifest):
                 )
         return steps
 
-    def list_typed_outputs(
-        self, step_files: dict[str, "Step"], workflow_files: dict[str, "Workflow"]
-    ) -> list[Entry]:
-        """Each output as the part that gives its type, or the output itself when no part
-        does."""
-        givers = list_typed_values(
-            self,
-            records={},
-            instructions={instruction.name: instruction for instruction in self.instructions},
-            step_files=step_files,
-            # A file that calls itself through other files would be read with no end.
-            # Each file is read once on the way down.
-            workflow_files={
-                name: other for name, other in workflow_files.items() if name != self.name
-            },
-        )
-        return [find_declaration(output, givers) or output for output in self.outputs]
+    def list_workflows(self) -> dict[str, WorkflowPart]:
+        return {self.name: self}
 
 
-class Step(Manifest):
+class Step(TakesAccess, Manifest):
     kind: Literal["Step"]
     name: PoolName
     description: str | None = None
@@ -1864,6 +2082,9 @@ class Step(Manifest):
     prompt: str | None = None
     skills: list[str] = []
     browser: Browser | None = None
+
+    def list_instructions(self) -> "dict[str, Step]":
+        return {self.name: self} if self.prompt else {}
 
     @model_validator(mode="after")
     def refuse_a_wrong_mix(self) -> "Step":
@@ -2027,7 +2248,7 @@ class Emits(Part):
         return self
 
 
-class Watcher(Manifest):
+class Watcher(TakesAccess, Manifest):
     """A Watcher file polls with the client of the watched service: with a call of the
     client in ``call``, or with the function ``poll`` that the Python of ``run`` defines.
     ``with`` gives the other arguments of either by name."""
@@ -2065,3 +2286,191 @@ class Watcher(Manifest):
 
 
 MANIFEST = TypeAdapter(Annotated[App | Workflow | Step | Service | Watcher, Discriminator("kind")])
+
+
+class ManifestSet(dict[Path, Manifest]):
+    """The manifest files of one installation by their path. It answers each question that
+    needs more than one file. It reads no registry and no disk, so a service, an event, or
+    an app that only Python defines is not in it.
+
+    The parts that one file holds by itself come from the caller: ``records`` and
+    ``instructions`` are those of the file of a workflow, by name.
+
+    The set does not change after it is built: each index is made once, at its first read, and
+    does not see a later change. For other files, build another set."""
+
+    @cached_property
+    def apps(self) -> dict[str, App]:
+        return self._list_by_name("App")
+
+    @cached_property
+    def workflows(self) -> dict[str, Workflow]:
+        """The Workflow files. ``list_workflows`` gives the workflows of App files too."""
+        return self._list_by_name("Workflow")
+
+    @cached_property
+    def steps(self) -> dict[str, Step]:
+        return self._list_by_name("Step")
+
+    @cached_property
+    def services(self) -> dict[str, Service]:
+        return self._list_by_name("Service")
+
+    def _list_by_name(self, kind: str) -> dict[str, Manifest]:
+        return {manifest.name: manifest for manifest in self.values() if manifest.kind == kind}
+
+    @cached_property
+    def watchers_by_event(self) -> dict[str, Watcher]:
+        """The Watcher files by the event that each one emits. The check refuses a second
+        file of one event, and the first one counts."""
+        watchers = {}
+        for manifest in self.values():
+            if manifest.kind == "Watcher":
+                watchers.setdefault(manifest.emits.name, manifest)
+        return watchers
+
+    def list_workflows(self) -> dict[str, WorkflowPart]:
+        """Each workflow of the installation by its full name, as
+        ``Manifest.list_workflows`` gives it."""
+        return {
+            name: workflow
+            for manifest in self.values()
+            for name, workflow in manifest.list_workflows().items()
+        }
+
+    def find_used(self, step: WorkflowStep) -> Step | Workflow | None:
+        """The file that ``uses`` of ``step`` names. None for a step with no ``uses`` and for
+        a name that no file has."""
+        return self.steps.get(step.uses) or self.workflows.get(step.uses)
+
+    def list_step_outputs(
+        self, step: WorkflowStep, instructions: dict[str, Instruction]
+    ) -> list[Output]:
+        """The outputs that ``step`` gives the run, as the files write them: its own, those of
+        its instruction, and those of the file that it uses."""
+        givers = [step, instructions.get(step.instruction), self.find_used(step)]
+        return [output for giver in givers if giver for output in giver.outputs]
+
+    def list_readable_names(
+        self, workflow: WorkflowPart, instructions: dict[str, Instruction]
+    ) -> list[set[str]]:
+        """The names under ``workflow`` that each step of ``workflow`` can read: the facts of
+        the run, the inputs, ``note`` in a workflow with ``requestChanges``, and what the
+        steps before it give. The last set holds what the workflow has after its last
+        step."""
+        names = constants.FACTS | {entry.name for entry in workflow.inputs}
+        if workflow.can_request_changes:
+            names.add("note")
+        readable = [names]
+        for step in workflow.steps:
+            names = names | {output.name for output in self.list_step_outputs(step, instructions)}
+            if step.ask:
+                names.add("answers")
+            readable.append(names)
+        return readable
+
+    def list_typed_values(
+        self,
+        workflow: WorkflowPart,
+        records: dict[str, Record],
+        instructions: dict[str, Instruction],
+    ) -> list[Entry]:
+        """What gives a type to an output with only a name in ``workflow``: each field of its
+        record, and each typed output of the workflow, of its steps, of their instructions,
+        of their Step files and of the Workflow files that they call."""
+        steps = self.steps
+        workflows = self.workflows
+        givers = [*(records[workflow.record].fields if workflow.record else []), *workflow.outputs]
+        for step in workflow.steps:
+            givers += step.outputs
+            if step.instruction in instructions:
+                givers += instructions[step.instruction].outputs
+            if step.uses in steps:
+                givers += steps[step.uses].outputs
+            if step.uses in workflows:
+                outputs = self.list_typed_outputs(workflows[step.uses])
+                if step.for_each:
+                    # The step gives a list of each output, and one joined list of an
+                    # output that has ``many`` itself. ``maxItems`` limits the list of one
+                    # called workflow, so the list of the step has no limit.
+                    outputs = [
+                        output.model_copy(update={"many": True, "max_items": None})
+                        for output in outputs
+                    ]
+                givers += outputs
+        return [giver for giver in givers if giver.is_typed]
+
+    def list_typed_outputs(self, workflow: Workflow) -> list[Entry]:
+        """Each output of the Workflow file ``workflow`` as the part that gives its type, or
+        the output itself when no part does."""
+        # A file that calls itself through other files would be read with no end. Each file
+        # is read once on the way down.
+        others = ManifestSet(
+            {
+                path: manifest
+                for path, manifest in self.items()
+                if (manifest.kind, manifest.name) != (workflow.kind, workflow.name)
+            }
+        )
+        givers = others.list_typed_values(workflow, {}, workflow.instructions_by_name)
+        return [output.find_declaration(givers) or output for output in workflow.outputs]
+
+    def can_give_empty_items(self, step: WorkflowStep, name: str) -> bool:
+        """Whether the list ``name`` that ``step`` gives can hold an empty item: the step has
+        ``forEach``, and the output ``name`` of its Workflow file is ``optional``. A called
+        workflow that gave no value for the output has a null at its place in the list. The
+        step joins the lists of an output with ``many``, so that list has no null."""
+        called = self.workflows.get(step.uses)
+        if not (step.for_each and called):
+            return False
+        is_optional = any(output.name == name and output.optional for output in called.outputs)
+        return is_optional and not any(
+            output.name == name and output.many for output in self.list_typed_outputs(called)
+        )
+
+    def get_output_declaration(
+        self, manifest: App | Workflow | Step, instruction: Instruction | Step, output: Output
+    ) -> Entry:
+        """The part that gives the type of ``output`` of ``instruction`` of the file
+        ``manifest``: the output itself when it is typed, or else the part with its name in a
+        workflow of the file that has a step with the instruction. A contract has one type for
+        each output, so the check refuses parts that differ and an output with none, and the
+        first part counts. ``IndexError`` when no part gives the type."""
+        if output.is_typed:
+            return output
+        records = manifest.records_by_name
+        instructions = manifest.instructions_by_name
+        # A list and not ``next``: an iterator takes ``StopIteration`` as its own end.
+        declarations = [
+            declaration
+            for workflow in manifest.list_workflows().values()
+            if workflow.uses_instruction(instruction.name)
+            and (
+                declaration := output.find_declaration(
+                    self.list_typed_values(workflow, records, instructions)
+                )
+            )
+        ]
+        return declarations[0]
+
+    def list_text_answers(
+        self, workflow: WorkflowPart, instructions: dict[str, Instruction]
+    ) -> list[str]:
+        """The name of each answer of a step of ``workflow`` that is one text: a text output,
+        or a markdown output of a step with no agent. The markdown answer of an agent is the
+        document of its call. The answers of a called Workflow file belong to its own
+        run."""
+        steps = self.steps
+        names = []
+        for step in workflow.steps:
+            instruction = instructions.get(step.instruction)
+            step_file = steps.get(step.uses)
+            givers = [step, instruction, step_file]
+            outputs = [output for giver in givers if giver for output in giver.outputs]
+            has_agent = instruction or (step_file and step_file.prompt)
+            for output in outputs:
+                output_type = output.get_type()
+                is_text = output_type.is_prose and not (has_agent and output_type.is_document)
+                if is_text and not output.many:
+                    names.append(output.name)
+        return names

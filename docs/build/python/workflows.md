@@ -40,6 +40,8 @@ class Sweep(Workflow):
 
 Keep `@step` off both entry methods. Druks checkpoints `run()` as one step. In `run_multistep()`, put side effects in separate `@step` methods.
 
+Workflows that repeat a body or its steps can share a `Workflow` base with `abstract = True`. Druks registers only the subclasses that do not set it. Each of them has the body, the steps, `subject`, `every`, `dispatch` and `sandbox` of the base as its own, and the checkpoint of an inherited step takes the kind of the subclass. A method that overrides a step needs `@step` too. Without it, Druks refuses the class.
+
 A direct instruction call in `run_multistep()` gets its own checkpoint, `<kind>.agent.<instruction id>`. Each pass through a [revision loop](/build/python/activity) can reuse the same name. To distinguish two different tasks using one instruction, name each call.
 
 ```python

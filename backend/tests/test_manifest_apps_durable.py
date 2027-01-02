@@ -12,7 +12,7 @@ from functools import wraps
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, create_autospec
+from unittest.mock import ANY, AsyncMock, create_autospec
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -60,6 +60,7 @@ from druks.durable.engine import (
     init_dbos,
     launch,
     shutdown,
+    step_session,
     trigger_schedule,
 )
 from druks.durable.enums import AgentCallStatus
@@ -72,11 +73,13 @@ from druks.harnesses.exceptions import HarnessSandboxError
 from druks.harnesses.providers import AnthropicProvider
 from druks.inbox import reads
 from druks.inbox.schemas import FinishedUpdate
-from druks.manifests import actions, constants, pages, schemas, steps
+from druks.manifests import constants, pages, schemas, starts, steps, workflow_body
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import StepCheckError
 from druks.manifests.models import WatcherPosition
-from druks.manifests.workflow_pages import list_texts
+from druks.manifests.questions import Question
+from druks.manifests.runs import RunSteps
+from druks.manifests.starts import Start
 from druks.mcp.gateway import routes as gate_routes
 from druks.models import Base
 from druks.notifications.buttons import decode_button
@@ -85,6 +88,7 @@ from druks.notifications.constants import RUN_FINISHED_REASON
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
+from druks.prompts.resolver import TemplateTime
 from druks.redis import get_client
 from druks.registry import (
     app_registry,
@@ -94,7 +98,7 @@ from druks.registry import (
     workflow_registry,
 )
 from druks.sandbox.constants import SHARED_SANDBOX_ENDED_KEY, SHARED_SANDBOX_KEY
-from druks.sandbox.datastructures import McpServer
+from druks.sandbox.datastructures import McpServer, SandboxSecret
 from druks.sandbox.exceptions import HostGone, SandboxDownloadError
 from druks.sandbox.host import Host
 from druks.sandbox.layout import get_files_root, get_repo_root, get_work_root
@@ -628,6 +632,10 @@ instructions:
     prompt: "Read the code in {{ workspace.repo_path }}."
     outputs:
       - {name: summary, type: text}
+  - name: tell
+    prompt: "Tell of the repositories."
+    outputs:
+      - {name: told, type: text}
 workflows:
   - name: sum_up
     record: Codebase
@@ -652,6 +660,12 @@ workflows:
     runs: {onDemand: true}
     steps:
       - {name: list, run: gh repo list, access: [github.read]}
+  - name: tell_repos
+    record: GithubAccount
+    runs: {onDemand: true}
+    steps:
+      - {name: tell, instruction: tell, access: [github.read]}
+      - {name: after, run: cat}
 """
 # The tick of review_site starts a run on each row of Website, so only its own tests add one.
 REPO_SCHEDULE_APP_FILE = """
@@ -736,6 +750,102 @@ workflows:
           - {name: summary, optional: true}
           - {name: rivals, optional: true}
       - {name: tell, run: tell}
+"""
+
+# A book is in the list of a shelf and in the list of a room, and its two links name both.
+# ``stock_shelf`` writes the floor that its start gives, reads the shelf, writes the shelf
+# and its books, and removes a book.
+SHELF_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: stock_shelves
+records:
+  - name: Room
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: books, type: Book, many: true}
+  - name: Shelf
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: floor, type: number}
+      - {name: label, type: text}
+      - {name: books, type: Book, many: true}
+  - name: Book
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: stage, type: text}
+      - {name: shelf, type: Shelf}
+      - {name: room, type: Room}
+workflows:
+  - name: stock_shelf
+    record: Shelf
+    inputs:
+      - {name: floor, optional: true}
+    steps:
+      - name: stock
+        run: stock
+        outputs:
+          - {name: label, optional: true}
+          - {name: books, optional: true}
+      - name: drop
+        remove: books
+        where: "{{ row.stage == 'old' }}"
+  - name: count_shelf
+    record: Shelf
+    runs:
+      onRecordChange: [Shelf.floor, Shelf.books]
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: count_room
+    record: Room
+    runs:
+      onRecordChange: [Room.books]
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: read_book
+    record: Book
+    runs:
+      onRecordChange: [Book.stage]
+    steps:
+      - {name: read, outputs: [{name: total, type: number, value: "1"}]}
+"""
+
+# A room lists its parcels and its shelves, and a shelf lists its parcels too. So the two
+# answers of ``sort`` write one parcel, and ``weigh_parcel`` listens to what the first writes.
+PARCEL_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: sort_parcels
+records:
+  - name: Room
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: parcels, type: Parcel, many: true}
+      - {name: shelves, type: Shelf, many: true}
+  - name: Shelf
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: parcels, type: Parcel, many: true}
+  - name: Parcel
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: weight, type: number}
+      - {name: color, type: text}
+workflows:
+  - name: sort_room
+    record: Room
+    steps:
+      - name: sort
+        run: sort
+        outputs:
+          - {name: parcels, optional: true}
+          - {name: shelves, optional: true}
+  - name: weigh_parcel
+    record: Parcel
+    runs:
+      onRecordChange: [Parcel.weight]
+    steps:
+      - {name: weigh, outputs: [{name: total, type: number, value: "1"}]}
 """
 
 # ``compare_team`` runs after ``score_team`` on the same Squad, and ``report_scans`` runs
@@ -1775,6 +1885,341 @@ workflows:
           - {name: clips}
 """
 
+# ``plan_trip`` has each way of a step that asks no person, and each of its steps reads what a
+# step above it gave: an output of its own, of a Step file and of a called Workflow file.
+TRIP_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: plan_trips
+instructions:
+  - name: suggest
+    prompt: "Suggest a place for {{ workflow.summary }}."
+    outputs:
+      - {name: place}
+      - {name: tip, type: text, optional: true}
+records:
+  - name: Trip
+    fields:
+      - {name: name, type: text, key: true}
+      - {name: place, type: text, editable: true}
+      - {name: cost, type: number}
+      - {name: approval, type: approval, of: [place]}
+workflows:
+  - name: plan_trip
+    record: Trip
+    inputs:
+      - {name: budget, type: number}
+      - {name: stops, type: text, many: true}
+    outputs:
+      - name: seen
+    steps:
+      - name: prepare
+        announce: "Prepared {{ workflow.title }}."
+        outputs:
+          - {name: title, type: text, value: "{{ record.name }} for {{ workflow.budget }}"}
+      - {name: price, uses: price-a-trip}
+      - {name: describe, uses: describe-a-trip}
+      - {name: suggest, instruction: suggest}
+      - {name: rate, uses: rate-a-place}
+      - name: visit
+        uses: visit-a-place
+        forEach:
+          stop: "{{ workflow.stops }}"
+      - {name: warn, when: "{{ workflow.rating > 9 }}", run: warn}
+      - {name: tell, needs: [tip, seen], run: tell}
+  - name: approve_trip
+    record: Trip
+    inputs:
+      - {name: budget, type: number}
+    steps:
+      - name: draft
+        outputs:
+          - {name: place, value: "{{ workflow.note or 'Oslo' }}"}
+      - name: hint
+        when: "{{ workflow.note is none }}"
+        outputs:
+          - {name: cost, value: "{{ workflow.budget }}"}
+      - {name: review, ask: [place], approves: approval, requestChanges: draft}
+      - {name: book, needs: [approval], fail: "No seat to {{ record.place }}."}
+"""
+# ``check_code`` has each checkpoint of a run that is not of a step.
+CODE_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: check_codes
+records:
+  - name: Code
+    fields:
+      - {name: repo, type: repository, key: true}
+workflows:
+  - name: check_code
+    record: Code
+    agent: peer-scout
+    runs:
+      onSchedule: "0 0 1 1 *"
+      skipUnchanged: true
+    steps:
+      - {name: check, run: check}
+  - name: note_code
+    record: Code
+    runs:
+      onWorkflowFinished: [check_code]
+    steps:
+      - {name: note, run: note}
+"""
+PRICE_TRIP_FILE = """
+apiVersion: druks/v1
+kind: Step
+name: price-a-trip
+inputs:
+  - {name: title, type: text}
+  - {name: days, type: number, default: 2}
+outputs:
+  - {name: cost, type: number}
+  - {name: currency, type: text, value: EUR}
+run: price
+"""
+DESCRIBE_TRIP_FILE = """
+apiVersion: druks/v1
+kind: Step
+name: describe-a-trip
+inputs:
+  - {name: title, type: text}
+  - {name: cost, type: number}
+outputs:
+  - {name: summary, type: text}
+prompt: "Describe {{ workflow.title }} at {{ workflow.cost }}."
+"""
+RATE_PLACE_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: rate-a-place
+inputs:
+  - {name: place, type: text}
+outputs:
+  - {name: rating}
+steps:
+  - name: rate
+    outputs:
+      - {name: rating, type: number, value: "{{ workflow.place | length }}"}
+"""
+VISIT_PLACE_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: visit-a-place
+inputs:
+  - {name: stop, type: text}
+  - {name: rating, type: number}
+outputs:
+  - {name: seen}
+steps:
+  - name: visit
+    outputs:
+      - {name: seen, type: text, value: "{{ workflow.stop }}: {{ workflow.rating }}"}
+"""
+# The workflows of this file start in each way that a workflow of a file can start. Each step
+# only fills a value, so a run asks for no box. The events ``desk.saved`` and ``desk.heard``
+# go only to this file.
+DESK_APP_FILE = """
+apiVersion: druks/v1
+kind: App
+name: run_desks
+records:
+  - name: Desk
+    fields:
+      - {name: code, type: text, key: true}
+      - {name: note, type: text, editable: true}
+      - {name: size, type: number}
+      - {name: due, type: time, editable: true}
+      - {name: parts, type: Part, many: true}
+    saves:
+      onEvent:
+        desk.saved: {}
+  - name: Part
+    fields:
+      - {name: number, type: number, key: true}
+      - {name: desk, type: Desk}
+workflows:
+  - name: set_desk
+    record: Desk
+    runs: {onDemand: true, onRecordChange: [Desk]}
+    needs: [note]
+    inputs:
+      - {name: note, optional: true}
+      - {name: helper, type: user, optional: true}
+    steps:
+      - {name: set, outputs: [{name: size, type: number, value: "7"}]}
+  - name: count_part
+    record: Part
+    runs: {onRecordChange: [Desk]}
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: bill_part
+    record: Part
+    runs: {onRecordChange: [Desk]}
+    needs: [desk.due]
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: greet_desk
+    record: Desk
+    runs: {onRecordAdd: true}
+    inputs:
+      - {name: color, type: text, optional: true}
+      - {name: extra, type: text, optional: true}
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: staff_desk
+    record: Desk
+    runs: {onRecordAdd: true}
+    needs: [note]
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: place_part
+    record: Part
+    runs: {onRecordAdd: true}
+    inputs:
+      - {name: desk, optional: true}
+      - {name: helper, type: user, optional: true}
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: check_part
+    record: Part
+    runs: {onRecordAdd: true}
+    needs: [desk.due]
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: close_desk
+    record: Desk
+    inputs:
+      - {name: size, optional: true}
+    outputs:
+      - {name: color}
+    steps:
+      - {name: paint, outputs: [{name: color, type: text, value: "red"}]}
+  - name: rate_desk
+    record: Desk
+    runs: {onWorkflowFinished: [close_desk]}
+    inputs:
+      - {name: size, optional: true}
+      - {name: color, type: text, optional: true}
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: price_desk
+    record: Desk
+    runs: {onWorkflowFinished: [close_desk]}
+    needs: [due]
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: sum_up_desks
+    runs: {onWorkflowFinished: [close_desk]}
+    inputs:
+      - {name: color, type: number, optional: true}
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: sweep_desk
+    record: Desk
+    runs: {onSchedule: "0 0 1 1 *"}
+    needs: [note]
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: remind_desk
+    record: Desk
+    runs: {onSchedule: due}
+    needs: [note]
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: hear_desk
+    record: Desk
+    runs: {onEvent: {desk.heard: {}}}
+    inputs:
+      - {name: color, type: text, optional: true}
+      - {name: note, optional: true}
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: assign_desk
+    record: Desk
+    runs:
+      onEvent:
+        desk.heard:
+          subject: "{{ event.code }}"
+          actor: "{{ event.people }}"
+          inputs: {color: "{{ event.color | upper }}"}
+    inputs:
+      - {name: color, type: text, optional: true}
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: paint_desk
+    record: Desk
+    runs:
+      onEvent:
+        desk.heard:
+          inputs: {color: "{{ event.color.name.first }}"}
+    inputs:
+      - {name: color, type: text, optional: true}
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: invoice_desk
+    record: Desk
+    runs: {onEvent: {desk.heard: {}}}
+    needs: [due]
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: move_part
+    record: Part
+    runs: {onEvent: {desk.heard: {subject: "{{ event.part }}"}}}
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: judge_desk
+    runs: {onEvent: {desk.heard: {when: "{{ event.is_open }}"}}}
+    inputs:
+      - {name: code, type: text}
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: log_desk
+    runs: {onEvent: {desk.heard: {}}}
+    inputs:
+      - {name: color, type: number, optional: true}
+    steps:
+      - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+  - name: call_desk
+    record: Desk
+    steps:
+      - {name: check, uses: check-a-size}
+  - name: call_sizes
+    record: Desk
+    inputs:
+      - {name: sizes, type: text, many: true}
+    steps:
+      - name: check
+        uses: check-a-size
+        forEach:
+          size: "{{ workflow.sizes }}"
+"""
+CHECK_SIZE_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: check-a-size
+inputs:
+  - {name: size, type: number, optional: true}
+needs: [size]
+outputs:
+  - {name: total}
+steps:
+  - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+"""
+# The cron of a workflow with no record starts one run with no input.
+COUNT_DESKS_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: count-all-desks
+runs:
+  onSchedule: "0 0 1 1 *"
+inputs:
+  - {name: limit, type: number, optional: true}
+steps:
+  - {name: count, outputs: [{name: total, type: number, value: "1"}]}
+"""
+
 
 class MediaClient:
     calls = ("upload", "download", "list_clips")
@@ -1852,6 +2297,8 @@ async def runtime(tmp_path_factory):
     (data_dir / "manifests" / "read-mail.yaml").write_text(MAIL_APP_FILE)
     (data_dir / "manifests" / "lead-desk.yaml").write_text(LEAD_DESK_APP_FILE)
     (data_dir / "manifests" / "track-brands.yaml").write_text(CHANGE_APP_FILE)
+    (data_dir / "manifests" / "stock-shelves.yaml").write_text(SHELF_APP_FILE)
+    (data_dir / "manifests" / "sort-parcels.yaml").write_text(PARCEL_APP_FILE)
     (data_dir / "manifests" / "watch-contenders.yaml").write_text(SCHEDULE_APP_FILE)
     (data_dir / "manifests" / "sort-inboxes.yaml").write_text(SIGN_IN_SCHEDULE_APP_FILE)
     (data_dir / "manifests" / "follow-teams.yaml").write_text(FINISH_APP_FILE)
@@ -1892,6 +2339,15 @@ async def runtime(tmp_path_factory):
     )
     (data_dir / "manifests" / "post-creatives.yaml").write_text(CREATIVE_APP_FILE)
     (data_dir / "manifests" / "keep-clips.yaml").write_text(CLIPS_APP_FILE)
+    (data_dir / "manifests" / "plan-trips.yaml").write_text(TRIP_APP_FILE)
+    (data_dir / "manifests" / "check-codes.yaml").write_text(CODE_APP_FILE)
+    (data_dir / "manifests" / "price-a-trip.yaml").write_text(PRICE_TRIP_FILE)
+    (data_dir / "manifests" / "describe-a-trip.yaml").write_text(DESCRIBE_TRIP_FILE)
+    (data_dir / "manifests" / "rate-a-place.yaml").write_text(RATE_PLACE_FILE)
+    (data_dir / "manifests" / "visit-a-place.yaml").write_text(VISIT_PLACE_FILE)
+    (data_dir / "manifests" / "run-desks.yaml").write_text(DESK_APP_FILE)
+    (data_dir / "manifests" / "check-a-size.yaml").write_text(CHECK_SIZE_FILE)
+    (data_dir / "manifests" / "count-all-desks.yaml").write_text(COUNT_DESKS_FILE)
     for name, call in (
         (REPLY_IN_PRIVATE, "instagram.send_private_reply"),
         (REPLY_IN_PUBLIC, "instagram.reply_to_comment"),
@@ -1967,6 +2423,21 @@ async def runtime(tmp_path_factory):
         comment_id: object
         text: object
         author: object
+
+    class DeskSaved(WebhookEvent):
+        name = "desk.saved"
+        code: object
+        note: object
+        color: object
+
+    class DeskHeard(WebhookEvent):
+        name = "desk.heard"
+        code: object
+        note: object
+        color: object
+        people: object
+        part: object
+        is_open: object
 
     class Pushes(Webhook):
         """Publishes the event ``event`` of the body with its ``facts``, as the GitHub user
@@ -2070,9 +2541,20 @@ async def runtime(tmp_path_factory):
         kind = "call-listed"
 
         async def run_multistep(self, called: list[dict], independent: list[dict]) -> None:
-            await steps.start_listed(independent)
-            for started in await steps.start_listed(called, is_called=True):
-                await (await DBOS.retrieve_workflow_async(started["run"])).get_result()
+            await Start.run_listed(independent)
+            for started in await Start.run_listed(called, is_called=True):
+                await (await DBOS.retrieve_workflow_async(started.run_id)).get_result()
+
+    class Publisher(Workflow):
+        """Publishes the event ``name`` with the values ``facts`` in its body, as the run of a
+        watcher does."""
+
+        app = ""
+        kind = "publish-an-event"
+
+        async def run_multistep(self, name: str, facts: dict) -> None:
+            async with step_session():
+                await publish(name, **facts)
 
     schema_engine = create_engine(URL)
     init_db(schema_engine)
@@ -2107,6 +2589,7 @@ async def runtime(tmp_path_factory):
             relay=Relay,
             hold=Hold,
             caller=Caller,
+            publisher=Publisher,
             media=media,
         )
     finally:
@@ -2693,6 +3176,144 @@ async def test_an_answer_replaces_the_rows_of_a_listed_record_with_no_key(runtim
     ]
 
 
+async def test_a_run_that_reads_and_writes_rows_keeps_the_name_and_the_answer_of_each_checkpoint(
+    runtime, box
+):
+    """A replay finds the answer of a checkpoint by its place and its name, so a change of
+    one of them breaks each run that goes on.
+
+    The starts of a write name no start of ``count_room``: a step reports only the row
+    that lists the books for it, and each of these books is in the list of a room too."""
+    stock = get_workflow("stock_shelves.stock_shelf")
+    records = sys.modules[stock.__module__]
+    attic = await add_row(runtime.engine, records.Room, code="attic")
+    shelf = await add_row(runtime.engine, records.Shelf, code="a1", label="Old")
+    on_shelf = {"shelf": shelf.id, "_shelf_id": shelf.id}
+    in_room = {"room": attic.id, "_room_id": attic.id}
+    await add_row(runtime.engine, records.Book, title="Dune", stage="old", **on_shelf, **in_room)
+    emma = await add_row(runtime.engine, records.Book, title="Emma", stage="new", **on_shelf)
+    given = [
+        {"title": "Emma", "stage": "read", "room": "attic"},
+        {"title": "Ulysses", "stage": "new", "shelf": "a1", "room": "attic"},
+    ]
+    box.script = AsyncMock(return_value=printing({"label": "Top", "books": given}))
+
+    run_id = await stock.start({"floor": 2}, subject=shelf)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    columns = ("id", "title", "stage", "shelf", "_shelf_id", "room", "_room_id")
+    books = await list_rows(runtime.engine, records.Book, *columns)
+    ulysses_id = books[-1][0]
+    in_both = (shelf.id, shelf.id, attic.id, attic.id)
+    assert books == [
+        (emma.id, "Emma", "read", *in_both),
+        (ulysses_id, "Ulysses", "new", *in_both),
+    ]
+    assert await list_rows(runtime.engine, records.Shelf, "floor", "label", id=shelf.id) == [
+        (2, "Top")
+    ]
+
+    def starts(name, row_id, key):
+        return {
+            "workflow": f"stock_shelves.{name}",
+            "row": row_id,
+            "key": key,
+            "inputs": {},
+            "account": None,
+            "label": f"{name} on row {row_id}",
+        }
+
+    def is_started(name):
+        kind = f"stock_shelves.{name}"
+        return [f"{kind}.can_use_app", f"{kind}.join_waiting", kind]
+
+    told = ["fields.written", "fields.written:propagate"]
+    count_shelf = starts("count_shelf", shelf.id, "a1")
+    recorded = await get_dbos_client().list_workflow_steps_async(run_id)
+    assert [step["function_name"] for step in recorded] == [
+        "run.running",
+        "run.running:propagate",
+        "stock_shelves.stock_shelf.run.values",
+        *told,
+        *is_started("count_shelf"),
+        "stock_shelves.stock_shelf.step.stock",
+        "stock_shelves.stock_shelf.step.stock.write",
+        *told,
+        *is_started("count_shelf"),
+        *is_started("read_book"),
+        *is_started("read_book"),
+        "stock_shelves.stock_shelf.step.drop",
+        "stock_shelves.stock_shelf.step.drop.write",
+        *told,
+        *is_started("count_shelf"),
+        "run.finished",
+        "run.finished:propagate",
+    ]
+    assert [
+        step["output"]
+        for step in recorded
+        if step["function_name"].startswith("stock_shelves.stock_shelf.")
+    ] == [
+        {
+            "values": {"floor": 2} | await get_times(runtime.engine, run_id),
+            "written": ["floor"],
+            "starts": [count_shelf],
+        },
+        {
+            "record": {
+                "code": "a1",
+                "floor": 2,
+                "label": "Old",
+                "books": [
+                    {"title": "Dune", "stage": "old", "shelf": shelf.id, "room": attic.id},
+                    {"title": "Emma", "stage": "new", "shelf": shelf.id, "room": None},
+                ],
+            },
+            "answers": [{"label": "Top", "books": given}],
+        },
+        {
+            "answer": {"label": "Top", "books": given},
+            "left_out": [],
+            "written": ["label", "books (1 added, 1 updated)"],
+            "starts": [
+                count_shelf,
+                starts("read_book", emma.id, "Emma"),
+                starts("read_book", ulysses_id, "Ulysses"),
+            ],
+        },
+        {"keys": ["Dune"]},
+        {"answer": {}, "written": ["books (1 removed)"], "starts": [count_shelf]},
+    ]
+
+
+async def test_a_change_by_one_answer_starts_its_workflow_when_another_answer_writes_the_row_too(
+    runtime, box
+):
+    sort = get_workflow("sort_parcels.sort_room")
+    records = sys.modules[sort.__module__]
+    room = await add_row(runtime.engine, records.Room, code="attic")
+    shelf = await add_row(runtime.engine, records.Shelf, code="a1", _room_id=room.id)
+    parcel = await add_row(
+        runtime.engine, records.Parcel, title="Dune", _room_id=room.id, _shelf_id=shelf.id
+    )
+    answer = {
+        "parcels": [{"title": "Dune", "weight": 2}],
+        "shelves": [{"code": "a1", "parcels": [{"title": "Dune", "color": "red"}]}],
+    }
+    box.script = AsyncMock(return_value=printing(answer))
+
+    run_id = await sort.start(subject=room)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert await list_rows(runtime.engine, records.Parcel, "id", "weight", "color") == [
+        (parcel.id, 2, "red")
+    ]
+    [weighed] = await list_ended_runs(runtime, "sort_parcels.weigh_parcel", parcel)
+    assert weighed.state == RunState.FINISHED
+
+
 async def start_pricing(runtime, repo, **inputs):
     """Start ``price_peer`` for a new Peer, and give the row and the ended run."""
     price = get_workflow("run_peers.price_peer")
@@ -2762,7 +3383,7 @@ async def test_the_page_of_a_run_shows_no_value_of_a_hidden_field(runtime, box):
     assert (run.state, run.failure) == (RunState.FINISHED, None)
     [step] = await list_shown_steps(run.id)
     assert step["gave"] == {"summary": "A map.", "visits": [{"name": "First"}]}
-    assert await list_texts(read, run.id) == {"summary": "A map."}
+    assert (await RunSteps.read(read, run.id)).list_texts() == {"summary": "A map."}
     assert await list_rows(runtime.engine, read.subject, "script", id=place.id) == [("read()",)]
 
 
@@ -3129,17 +3750,18 @@ async def test_a_run_that_stops_in_the_write_of_a_script_step_runs_its_script_on
 ):
     peer = await add_row(runtime.engine, runtime.workflow.subject, repo="getdruks/script-write")
     box.script = AsyncMock(side_effect=[printing({"note": "busy"}), printing({"stars": 12})])
-    get_link_columns = actions.get_link_columns
+    peers = runtime.workflow.subject
+    get_link_columns = peers.get_link_columns
     # The process stops in the write of the step that writes 'stars', after its script
     # printed.
     stopped = AsyncMock(side_effect=[asyncio.CancelledError()])
-    monkeypatch.setattr(actions, "get_link_columns", stopped)
+    monkeypatch.setattr(peers, "get_link_columns", stopped)
 
     run_id = await runtime.workflow.start({"title": "Druks"}, subject=peer)
     deadline = asyncio.get_event_loop().time() + 15
     while not stopped.await_count and asyncio.get_event_loop().time() < deadline:
         await asyncio.sleep(0.1)
-    monkeypatch.setattr(actions, "get_link_columns", get_link_columns)
+    monkeypatch.setattr(peers, "get_link_columns", get_link_columns)
     await DBOS.resume_workflow_async(run_id)
     await get_result(runtime.engine, run_id)
 
@@ -3512,7 +4134,7 @@ async def test_a_remove_cancels_the_live_runs_of_the_row_and_of_its_listed_rows_
 
     runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
     assert [(run.state, run.failure) for run in runs] == [
-        (RunState.CANCELLED, "The product was removed.")
+        (RunState.CANCELLED, "The Product was removed.")
     ] * 2
     async with get_session(runtime.engine) as session:
         assert not await session.get(peers, peer.id)
@@ -4013,7 +4635,7 @@ async def test_activity_shows_the_approval_and_announcements_without_skips_or_wr
     assert [(line["text"], line["mark"]) for line in lines] == [
         ("Sent to the printer.", "app"),
         ("op@example.com approved the Memo.", "person"),
-        ("Approve this memo?", "app"),
+        ("Approve this Memo?", "app"),
         ("Drafted Poster: First.", "app"),
     ]
     assert lines[0]["workflow"] == "Review memo"
@@ -4127,7 +4749,7 @@ async def test_a_failure_leaves_the_three_newest_lines_under_the_failure_card(ru
     assert [line["text"] for line in history["lines"]] == [
         failed.failure,
         "op@example.com approved the Memo.",
-        "Approve this memo?",
+        "Approve this Memo?",
         "Drafted Flyer: First.",
     ]
 
@@ -4294,7 +4916,7 @@ async def test_an_answer_without_a_row_names_the_workflow(runtime, box):
     assert detail["inputs"] == {"reply": "Thanks"}
     assert detail["canStart"]
     [rounds] = detail["answers"].values()
-    assert rounds[0]["label"] == "Check the reply"
+    assert rounds[0]["label"] == "Check the Reply"
     assert rounds[0]["action"] == "continue"
 
 
@@ -4426,7 +5048,8 @@ async def test_a_new_answer_takes_back_the_rows_and_the_texts_of_the_earlier_one
     assert await list_rows(runtime.engine, sighting_class, "place", _product_id=product.id) == [
         ("Oslo",)
     ]
-    assert await list_texts(visit, run_id) == {"summary": "Seen in Oslo", "verdict": "Good"}
+    steps = await RunSteps.read(visit, run_id)
+    assert steps.list_texts() == {"summary": "Seen in Oslo", "verdict": "Good"}
 
     answering_scripts(box, look={"sightings": None})
     await answer_the_ask(runtime.engine, run_id, "request_changes", {}, note="Look again.")
@@ -4434,7 +5057,7 @@ async def test_a_new_answer_takes_back_the_rows_and_the_texts_of_the_earlier_one
 
     # The script gives a null list and no summary, and the note skips the verdict.
     assert await list_rows(runtime.engine, sighting_class, "place", _product_id=product.id) == []
-    assert await list_texts(visit, run_id) == {}
+    assert (await RunSteps.read(visit, run_id)).list_texts() == {}
     await answer_the_ask(runtime.engine, run_id, "stop", {})
     await wait_for_the_end(runtime.engine, run_id)
 
@@ -4995,7 +5618,7 @@ async def test_a_start_of_druks_sets_one_timer_for_a_row_that_holds_a_time_ahead
     runtime, box, caplog
 ):
     box.script = AsyncMock(return_value=printing({}))
-    caplog.set_level(logging.INFO, logger=steps.__name__)
+    caplog.set_level(logging.INFO, logger=workflow_body.__name__)
     due = get_time_ahead()
     held = await add_row(
         runtime.engine, get_workflow(REMIND).subject, repo="getdruks/timed-start", due=due
@@ -5011,7 +5634,9 @@ async def test_a_start_of_druks_sets_one_timer_for_a_row_that_holds_a_time_ahead
         default = await Account.get_default(session)
     assert (run.state, run.account_id) == (RunState.FINISHED, default.id)
     assert not await is_unattended(run.id)
-    logged = [record.getMessage() for record in caplog.records if record.name == steps.__name__]
+    logged = [
+        record.getMessage() for record in caplog.records if record.name == workflow_body.__name__
+    ]
     assert any(line.startswith(f"{REMIND}: ") for line in logged)
 
 
@@ -5200,7 +5825,7 @@ async def test_a_run_of_a_changed_file_stops_its_called_runs_with_a_reason_of_th
 async def test_a_stop_of_a_caller_leaves_a_run_that_it_started_with_no_wait(runtime, box):
     answering_scripts(box)
     review = get_workflow("review-a-reply")
-    listed = steps.get_listed_start(review, None, inputs={"reply": "Hello"}, account_id=None)
+    listed = Start(review, inputs={"reply": "Hello"}).as_dict()
     run_id = await runtime.caller.start(subject=None, called=[listed], independent=[listed])
     independent_id, called_id = await wait_for_the_calls(run_id, review.kind, count=2)
     for started_id in (independent_id, called_id):
@@ -5222,7 +5847,7 @@ async def test_a_stop_of_a_caller_leaves_the_run_of_a_row_that_another_start_sha
     peer = await add_row(runtime.engine, hold.subject, repo=f"getdruks/shared-by-{first}")
     called = [
         {"workflow": hold.kind, "row": peer.id, "key": peer.key, "inputs": {}, "account": None},
-        steps.get_listed_start(review, None, inputs={"reply": "Hello"}, account_id=None),
+        Start(review, inputs={"reply": "Hello"}).as_dict(),
     ]
     # The start of the caller gets the run that the person started, or the start of the
     # person gets the run that the caller started.
@@ -6383,7 +7008,7 @@ async def test_a_request_for_a_team_starts_no_review(runtime, monkeypatch):
 
 async def test_an_unknown_reviewer_and_sender_do_not_stop_a_team_member(runtime, box, caplog):
     answering_scripts(box)
-    caplog.set_level(logging.INFO, logger=steps.__name__)
+    caplog.set_level(logging.INFO, logger=starts.__name__)
     reviewer = await link_github_user(runtime, "lee@example.com", "42")
     before = await list_run_ids(runtime, REVIEW)
     async with session_scope(runtime.engine) as session:
@@ -6539,7 +7164,7 @@ async def test_only_the_workflow_that_includes_bots_takes_their_events(runtime, 
 async def test_an_empty_need_a_value_that_does_not_fit_and_a_refused_account_are_lines(
     runtime, box, monkeypatch, caplog
 ):
-    caplog.set_level(logging.INFO, logger=steps.__name__)
+    caplog.set_level(logging.INFO, logger=starts.__name__)
     answering_scripts(box)
     site = await add_site(runtime, "acme/skips")
     sites = type(site).__table__
@@ -6569,7 +7194,7 @@ async def test_an_empty_need_a_value_that_does_not_fit_and_a_refused_account_are
         f"publish_site on row {site.id}: A person with no account cannot use the app hear_pushes"
     )
     assert len(lines) == 3
-    logged = [record.getMessage() for record in caplog.records if record.name == steps.__name__]
+    logged = [record.getMessage() for record in caplog.records if record.name == starts.__name__]
     assert [line.split(":")[0] for line in logged] == [
         "The event site.pushed did not start note_push"
     ] * 2
@@ -6778,7 +7403,7 @@ async def test_an_event_starts_a_run_on_a_linked_row_only_for_the_named_field_of
 
 
 async def test_an_event_without_a_matching_owner_saves_no_row_and_logs_why(runtime, caplog):
-    caplog.set_level(logging.INFO, logger=steps.__name__)
+    caplog.set_level(logging.INFO, logger=starts.__name__)
     module = sys.modules[get_workflow(READ_COMMENTS).__module__]
 
     response = await deliver("comment.edited", issue_url="missing", comment_id=3, text="Edit")
@@ -6786,13 +7411,13 @@ async def test_an_event_without_a_matching_owner_saves_no_row_and_logs_why(runti
     assert response.status_code == 200
     assert await list_rows(runtime.engine, module.Comment, "body", number=3) == []
     [line] = [message for message in caplog.messages if "saved no Comment" in message]
-    assert "comment.edited" in line and "missing" in line and "no row of 'entry'" in line
+    assert "comment.edited" in line and "missing" in line and "no row of 'Entry'" in line
 
 
 async def test_a_key_or_a_value_that_does_not_fit_saves_nothing_and_gives_a_log_line(
     runtime, box, caplog
 ):
-    caplog.set_level(logging.INFO, logger=steps.__name__)
+    caplog.set_level(logging.INFO, logger=starts.__name__)
     answering_scripts(box)
     long_url = "https://issues/long"
     link_url = "https://issues/no-board"
@@ -6815,7 +7440,7 @@ async def test_a_key_or_a_value_that_does_not_fit_saves_nothing_and_gives_a_log_
     )
     assert logged == [
         "The event issue.filed saved no Issue: 'board' gives the key 'nowhere', and it names "
-        "no row of 'board'. Give the key of one row.",
+        "no row of 'Board'. Give the key of one row.",
         "The event issue.saved saved no Entry: its key 'url' is empty.",
         "The event issue.saved saved no Entry: url: Input should be a valid string",
         "The event issue.saved saved no Issue: its key 'url' is empty.",
@@ -7258,6 +7883,33 @@ async def test_an_event_of_a_sign_in_adds_a_row_with_its_person_whose_sign_in_a_
     ]
 
 
+async def test_the_event_of_a_second_person_leaves_the_row_with_the_first_person(
+    runtime, box, inboxes
+):
+    people = []
+    for name in ("ana", "bo"):
+        account, sign_in = await sign_in_to(
+            runtime, "mailhost", f"{name}-host@example.com", ["mail.read", "mail.compose"]
+        )
+        async with session_scope(runtime.engine) as session:
+            (await session.get(VaultSecret, sign_in)).apps = ["meeting_notes"]
+        people.append((account.id, sign_in))
+    [(ana, ana_sign_in), (_, bo_sign_in)] = people
+    meetings = get_workflow(SEND_MINUTES).subject
+    empty = await add_row(runtime.engine, meetings, sender="no-host")
+    before = await list_run_ids(runtime, SEND_MINUTES)
+
+    for sign_in in (ana_sign_in, bo_sign_in):
+        for sender in ("first-host", "no-host"):
+            async with session_scope(runtime.engine):
+                await publish("mailhost.mail_received", sign_in=sign_in, sender=sender)
+
+    # Ana's event adds one row and fills the empty host of the other, and Bo's changes neither.
+    assert await get_host(runtime, "first-host") == ana
+    assert await list_rows(runtime.engine, meetings, "host", id=empty.id) == [(ana,)]
+    assert len(await list_new_runs(runtime, SEND_MINUTES, before)) == 1
+
+
 @pytest.mark.parametrize("refusal", ["revoked", "off_the_team"])
 async def test_an_event_of_a_revoked_sign_in_or_of_a_person_off_the_team_saves_no_row(
     runtime, inboxes, monkeypatch, refusal
@@ -7632,6 +8284,21 @@ async def test_check_step_refuses_a_sample_with_names_that_the_step_cannot_read(
     with pytest.raises(StepCheckError, match="has no record, so the sample has no 'record'"):
         await check_step("check-any-peer.look", {"record": {}}, file="check-any-peer.yaml")
     assert box.log == []
+
+
+async def test_a_direct_try_of_an_ask_step_gets_the_refusal_of_check_step(runtime):
+    workflow = get_workflow("plan_trips.approve_trip")()
+
+    with pytest.raises(StepCheckError) as of_workflow:
+        await workflow.try_step("review", {})
+    with pytest.raises(StepCheckError) as of_command:
+        await check_step("approve_trip.review", file="plan-trips.yaml")
+
+    assert str(of_workflow.value) == str(of_command.value)
+    assert str(of_command.value) == (
+        "The step 'approve_trip.review' asks a person, and nobody answers it at a command "
+        "line. Name a step with 'run', 'instruction', 'uses' or 'call'."
+    )
 
 
 async def test_check_step_reads_the_note_of_a_request(runtime):
@@ -8529,7 +9196,7 @@ async def test_an_approval_gives_the_shell_the_account_of_the_row_to_draw(
         await service_registry.get(service).disconnect(session)
         run = await session.get(Run, run_id)
         title = schemas.RowTitle(row.get_title(UTC))
-        item = pages.question_item(run, title, is_short=True)
+        item = Question(run).get_item(title, is_short=True)
         assert item.image.url == cover.url
         assert item.button == "Review" and not item.question
         message = await get_rendered_ask(session, run)
@@ -8732,7 +9399,7 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
 
     async def cell():
         async with session_scope(runtime.engine):
-            page = await pages.get_record_page(app, record, post.id)
+            page = await pages.PageDeclarer(app).read_page(pages.RowOverview, record, post.id)
         return next(fact.value for fact in page.iter_parts(ui.Fact) if fact.label == "Approval")
 
     async with asgi_client(admin_api()) as client:
@@ -8949,3 +9616,1411 @@ async def test_a_reply_that_meta_refuses_fails_the_run_with_the_reason_of_meta(
         "https://graph.facebook.com/v27.0/ig-1/messages with HTTP 400: (#10) This message is "
         "sent outside of allowed window.",
     )
+
+
+async def list_checkpoints(run_id, kind) -> list:
+    """Each checkpoint of a run of the workflow ``kind`` in its order: a checkpoint of the
+    workflow as its name and its answer, and a checkpoint of the platform as its name."""
+    listed = []
+    for recorded in await get_dbos_client().list_workflow_steps_async(run_id):
+        name = recorded["function_name"]
+        if name.startswith(f"{kind}."):
+            listed.append((name.removeprefix(f"{kind}."), recorded["output"]))
+        else:
+            listed.append(name)
+    return listed
+
+
+WRITTEN = ["fields.written", "fields.written:propagate"]
+SKIPPED = ["step.skipped", "step.skipped:propagate"]
+STARTED = ["run.running", "run.running:propagate"]
+FINISHED = ["run.finished", "run.finished:propagate"]
+ASKED = [
+    "ask._on_wait",
+    "run.parked",
+    "run.parked:propagate",
+    "notifications.gate_park",
+    "notifications.send",
+    "DBOS.recv",
+    "DBOS.sleep",
+    *STARTED,
+]
+
+
+def saved(answer, *written, **more):
+    """What the write of a step answers that gave ``answer`` and changed ``written``."""
+    return {"answer": answer, "left_out": [], "written": [*written], "starts": []} | more
+
+
+# A run that Druks started on another version reads each answer below from its checkpoint, by
+# the place and the name. So a change of one of them breaks each run that goes on.
+async def test_each_way_of_a_step_keeps_the_name_and_the_answer_of_each_checkpoint(runtime, box):
+    plan = get_workflow("plan_trips.plan_trip")
+    trip = await add_row(runtime.engine, plan.subject, name="Norway")
+    answering_scripts(box, price={"cost": 40})
+    box.run_agent = answering({"summary": "Fjords"}, {"place": "Bergen", "tip": None})
+
+    run_id = await plan.start({"budget": 50, "stops": ["Pier", "Hill"]}, subject=trip)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    times = await get_times(runtime.engine, run_id)
+    read = {"budget": 50, "stops": ["Pier", "Hill"]} | times
+    title = {"title": "Norway for 50"}
+    row = {"name": "Norway", "place": None, "cost": None, "approval": None}
+
+    def calls(name, **inputs):
+        return {
+            "workflow": name,
+            "row": None,
+            "key": None,
+            "inputs": inputs,
+            "account": None,
+            "label": name,
+        }
+
+    visits = [calls("visit-a-place", rating=6, stop=stop) for stop in ("Pier", "Hill")]
+    checkpoints = await list_checkpoints(run_id, plan.kind)
+    assert checkpoints == [
+        *STARTED,
+        ("run.values", {"values": read, "written": [], "starts": []}),
+        ("step.prepare", {"record": row, "answers": [title]}),
+        ("step.prepare.write", saved(title)),
+        ("step.prepare.announce", "Prepared Norway for 50."),
+        "step.announced",
+        "step.announced:propagate",
+        ("step.price", {"record": None, "answers": [{"currency": "EUR"}, {"cost": 40}]}),
+        ("step.price.write", saved({"currency": "EUR", "cost": 40}, "cost")),
+        *WRITTEN,
+        (
+            "step.describe.read",
+            {"record": None, "workflow": {**times, **title, "cost": 40}, "now": ANY},
+        ),
+        ("step.describe", {"summary": "Fjords"}),
+        ("step.describe.write", saved({"summary": "Fjords"})),
+        (
+            "step.suggest.read",
+            {
+                "record": row | {"cost": 40},
+                "workflow": read | title | {"currency": "EUR", "cost": 40, "summary": "Fjords"},
+                "now": ANY,
+            },
+        ),
+        ("step.suggest", {"place": "Bergen", "tip": None}),
+        ("step.suggest.write", saved({"place": "Bergen"}, "place")),
+        *WRITTEN,
+        ("step.rate.read", [calls("rate-a-place", place="Bergen")]),
+        "rate-a-place.can_use_app",
+        "rate-a-place",
+        "DBOS.getResult",
+        ("step.rate.write", saved({"rating": 6})),
+        ("step.visit.read", visits),
+        ("step.visit.for_each", {"caller": run_id, "starts": visits}),
+        *["visit-a-place.can_use_app", "visit-a-place"] * 2,
+        *["DBOS.getResult"] * 2,
+        ("step.visit.write", saved({"seen": ["Pier: 6", "Hill: 6"]})),
+        ("step.warn", None),
+        *SKIPPED,
+        ("step.tell", None),
+        *SKIPPED,
+        *FINISHED,
+    ]
+    # The prompt of an agent reads this time on a replay too, so DBOS keeps the time itself.
+    [read_by_describe] = [each[1] for each in checkpoints if each[0] == "step.describe.read"]
+    assert type(read_by_describe["now"]) is TemplateTime
+
+
+async def test_an_ask_and_the_steps_after_a_request_keep_the_name_and_the_answer_of_each_checkpoint(
+    runtime, box
+):
+    approve = get_workflow("plan_trips.approve_trip")
+    trip = await add_row(runtime.engine, approve.subject, name="Sweden")
+
+    run_id = await approve.start({"budget": 50}, subject=trip)
+    run, _ = await wait_for_the_ask(runtime.engine, run_id)
+    await answer_the_ask(runtime.engine, run_id, "request_changes", {}, note="Malmo")
+    await wait_for_the_ask(runtime.engine, run_id, after=run.input_requested_at)
+    await answer_the_ask(runtime.engine, run_id, "continue", {}, edits={"place": "Lund"})
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FAILED, "No seat to Lund.")
+    read = {"budget": 50} | await get_times(runtime.engine, run_id)
+    row = {"name": "Sweden", "place": None, "cost": None, "approval": None}
+    oslo = {"place": "Oslo"}
+    malmo = {"place": "Malmo"}
+    assert await list_checkpoints(run_id, approve.kind) == [
+        *STARTED,
+        ("run.values", {"values": read, "written": [], "starts": []}),
+        ("step.draft", {"record": row, "answers": [oslo]}),
+        ("step.draft.write", saved(oslo, "place")),
+        *WRITTEN,
+        ("step.hint", {"record": row | oslo, "answers": [{"cost": "50"}]}),
+        ("step.hint.write", saved({"cost": "50"}, "cost")),
+        *WRITTEN,
+        (
+            "step.review.read",
+            {
+                "record": row | oslo | {"cost": 50},
+                "workflow": read | oslo | {"note": None, "cost": "50"},
+                "now": ANY,
+                "accounts": {},
+            },
+        ),
+        *ASKED,
+        "changes.requested",
+        "changes.requested:propagate",
+        ("step.draft", {"record": row | oslo | {"cost": 50}, "answers": [malmo]}),
+        ("step.draft.write", saved(malmo, "place")),
+        *WRITTEN,
+        ("step.hint", None),
+        ("step.hint.left_out", saved({}, "cost", left_out=["cost"])),
+        *WRITTEN,
+        *SKIPPED,
+        (
+            "step.review.read",
+            {
+                "record": row | malmo,
+                "workflow": read | malmo | {"note": "Malmo", "cost": None},
+                "now": ANY,
+                "accounts": {},
+            },
+        ),
+        *ASKED,
+        ("step.review.write", saved({"place": "Lund"}, "approval", "place", by="op@example.com")),
+        *WRITTEN,
+        ("step.book", None),
+        "run.failed",
+        "run.failed:propagate",
+        "notifications.run_failed",
+        "notifications.send",
+    ]
+
+
+async def test_a_call_with_an_actor_and_repeat_keeps_the_name_and_the_answer_of_each_checkpoint(
+    runtime, box, inboxes, monkeypatch
+):
+    get_mail = create_autospec(
+        MailClient.get_mail, side_effect=[{"body": "Pending"}, {"body": "Ready"}]
+    )
+    monkeypatch.setattr(MailClient, "get_mail", get_mail)
+    reader = "pin-letter@example.com"
+
+    _, sign_in, run = await read_letter(runtime, reader)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    read = {"folder": None, "archive": None} | await get_times(runtime.engine, run.id)
+    row = {"mail_id": reader, "label_ids": [], "reader": reader, "body": None}
+    pending = {"body": "Pending", "original_body": "Pending"}
+    ready = {"body": "Ready", "original_body": "Ready"}
+    assert await list_checkpoints(run.id, READ_LETTER) == [
+        *STARTED,
+        ("run.values", {"values": read, "written": [], "starts": []}),
+        ("step.read.actor", {"username": reader, "sign_ins": {"mailhost": sign_in}}),
+        ("step.read", {"record": row, "answers": [pending]}),
+        ("step.read.write", saved(pending, "body", is_ready=False)),
+        *WRITTEN,
+        # The phase of the wait, and the wait.
+        "DBOS.setEvent",
+        "DBOS.setEvent",
+        "DBOS.sleep",
+        ("step.read", {"record": row | {"body": "Pending"}, "answers": [ready]}),
+        ("step.read.write", saved(ready, "body", is_ready=True)),
+        *WRITTEN,
+        ("step.file", {"record": row | {"body": "Ready"}, "answers": []}),
+        ("step.file.write", saved({})),
+        ("step.archive_letter.actor", None),
+        *SKIPPED,
+        *FINISHED,
+    ]
+
+
+async def test_a_call_with_once_keeps_the_name_and_the_answer_of_each_checkpoint(
+    runtime, postiz_api
+):
+    postiz_api.answers = [httpx.Response(201, json=CREATED_POSTS)]
+    publish = get_workflow("publish-a-post-once")
+
+    run_id = await publish.start(POSTED, subject=None)
+    await (await get_dbos_client().retrieve_workflow_async(run_id)).get_result()
+
+    posts = [
+        {"post_id": "cm4post1", "integration": "li-1"},
+        {"post_id": "cm4post2", "integration": "x-1"},
+    ]
+    read = POSTED | await get_times(runtime.engine, run_id)
+    assert await list_checkpoints(run_id, publish.kind) == [
+        "run.running",
+        ("run.values", {"values": read, "written": [], "starts": []}),
+        ("step.publish", {"record": None, "answers": [{"posts": posts}]}),
+        ("step.publish.write", saved({"posts": posts})),
+        "run.finished",
+    ]
+    assert await DBOS.get_event_async(run_id, "step.publish.started", timeout_seconds=0) == "Postiz"
+
+
+async def test_an_agent_with_a_github_sign_in_keeps_the_name_and_the_answer_of_each_checkpoint(
+    runtime, box, github_app, monkeypatch
+):
+    owner, sign_in = await sign_in_to(runtime, "github", "pin-tell@example.com")
+    payload = {"claudeAiOauth": {"accessToken": "token"}}
+    async with session_scope(runtime.engine):
+        await connect_provider(AnthropicProvider, payload, provider_email=owner.username)
+    tell = get_workflow("sum_sites.tell_repos")
+    row = await add_row(runtime.engine, tell.subject, account=sign_in)
+    accounts = AsyncMock(return_value=("acme",))
+    monkeypatch.setattr(GitHubAppClient, "list_installation_accounts", accounts)
+    box.run_agent = answering({"told": "One repository"}, agent="sum_sites.tell")
+    answering_scripts(box)
+
+    run_id = await tell.start({}, subject=row, account_id=owner.id)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    read = await get_times(runtime.engine, run_id)
+    record = {"account": sign_in}
+    told = {"told": "One repository"}
+    assert await list_checkpoints(run_id, tell.kind) == [
+        *STARTED,
+        ("run.values", {"values": read, "written": [], "starts": []}),
+        ("step.tell.read", {"record": record, "workflow": read, "now": ANY}),
+        # The body calls the agent, so the token that the agent gets has its own checkpoint.
+        (
+            "step.tell.github",
+            SandboxSecret(
+                name="github",
+                secret_id=sign_in,
+                resources=("acme",),
+                host=service_registry.get("github").host,
+                access="read",
+            ),
+        ),
+        ("step.tell", told),
+        ("step.tell.write", saved(told)),
+        ("step.after", {"record": record, "answers": []}),
+        ("step.after.write", saved({})),
+        *FINISHED,
+    ]
+
+
+async def test_what_a_run_reads_and_lists_around_its_steps_keeps_its_order(
+    runtime, box, scout, monkeypatch
+):
+    answering_scripts(box)
+    check = get_workflow("check_codes.check_code")
+    code = await add_row(runtime.engine, check.subject, repo="acme/pin")
+    get_head = AsyncMock(return_value="a1b2c3")
+    monkeypatch.setattr("druks.services.github.client.get_public_head_commit", get_head)
+
+    run_id = await check.start({}, subject=code)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    read = await get_times(runtime.engine, run_id)
+    start = {
+        "workflow": "check_codes.note_code",
+        "row": code.id,
+        "key": "acme/pin",
+        "inputs": {},
+        "account": None,
+        "label": "note_code",
+    }
+    assert await list_checkpoints(run_id, check.kind) == [
+        *STARTED,
+        ("run.values", {"values": read, "written": [], "starts": []}),
+        ("run.agent", scout.id),
+        "DBOS.setEvent",
+        ("run.repository", {"repo": "acme/pin", "commit": "a1b2c3", "covered": False}),
+        ("step.check", {"record": {"repo": "acme/pin"}, "answers": []}),
+        ("step.check.write", saved({})),
+        ("run.version", None),
+        ("run.listeners", [start]),
+        "check_codes.note_code.can_use_app",
+        "check_codes.note_code.join_waiting",
+        "check_codes.note_code",
+        *FINISHED,
+    ]
+    [noted] = await list_ended_runs(runtime, "check_codes.note_code", code)
+    assert noted.state == RunState.FINISHED
+
+
+async def test_an_event_run_of_an_agent_keeps_the_name_and_the_answer_of_each_checkpoint(
+    runtime, scout, turns
+):
+    run = await review_push(runtime, "late")
+
+    assert (run.state, run.failure) == (RunState.FAILED, "The check came late.")
+    read = {"repo": "late"} | await get_times(runtime.engine, run.id)
+    report = {"report": "late passed."}
+    assert await list_checkpoints(run.id, "review-a-push") == [
+        "run.running",
+        ("run.values", {"values": read, "written": [], "starts": []}),
+        ("run.agent", scout.id),
+        "DBOS.setEvent",
+        "chat.start_workflow_conversation",
+        "report",
+        ("step.check", None),
+        *SKIPPED,
+        "report",
+        ("step.summarize", {"record": None, "answers": [report]}),
+        ("step.summarize.write", saved(report)),
+        "report",
+        ("step.warn", None),
+        "run.failed",
+        "chat.report_failure",
+        "notifications.run_failed",
+        "notifications.send",
+    ]
+
+
+async def test_a_tick_and_its_run_keep_the_name_and_the_answer_of_each_checkpoint(
+    runtime, box, monkeypatch
+):
+    answering_scripts(box)
+    workflow = get_workflow("review_sites.review_site")
+    site = await add_row(runtime.engine, workflow.subject, repo="acme/pin")
+    get_head = AsyncMock(return_value="a1b2c3")
+    monkeypatch.setattr("druks.services.github.client.get_public_head_commit", get_head)
+    async with get_session(runtime.engine) as session:
+        default = await Account.get_default(session)
+
+    async def fire() -> list:
+        tick_id = await trigger_schedule(workflow.kind)
+        await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+        # Another test can leave a row in the table.
+        [(name, listed), *rest] = await list_checkpoints(tick_id, workflow.kind)
+        listed = {
+            part: [row for row in rows if "acme/pin" in row.values()]
+            for part, rows in listed.items()
+        }
+        return [(name, listed), *rest]
+
+    first = await fire()
+    [run] = await list_ended_runs(runtime, workflow.kind, site)
+    second = await fire()
+
+    start = {
+        "workflow": workflow.kind,
+        "row": site.id,
+        "key": "acme/pin",
+        "inputs": {},
+        "account": default.id,
+        "label": f"review_site on row {site.id}",
+        "name": "acme/pin",
+    }
+    unchanged = {"id": site.id, "key": "acme/pin", "version": "a1b2c3"}
+    assert first[0] == ("schedule.tick", {"starts": [start], "empty_needs": [], "up_to_date": []})
+    assert first[-4:] == [
+        ("can_use_app", True),
+        ("join_waiting", None),
+        workflow.kind,
+        "DBOS.setEvent",
+    ]
+    assert second[0] == (
+        "schedule.tick",
+        {"starts": [], "empty_needs": [], "up_to_date": [unchanged]},
+    )
+    assert second[-1] == "DBOS.setEvent"
+    read = await get_times(runtime.engine, run.id)
+    assert await list_checkpoints(run.id, workflow.kind) == [
+        *STARTED,
+        ("run.values", {"values": read, "written": [], "starts": []}),
+        ("run.repository", {"repo": "acme/pin", "commit": "a1b2c3", "covered": False}),
+        ("step.read", {"record": {"repo": "acme/pin"}, "answers": []}),
+        ("step.read.write", saved({})),
+        ("run.version", None),
+        *FINISHED,
+    ]
+
+
+async def test_a_timer_keeps_the_name_and_the_answer_of_each_checkpoint(runtime, box):
+    answering_scripts(box)
+    contender = await add_row(runtime.engine, get_workflow(REMIND).subject, repo="pin/timer")
+    due = get_time_ahead(3)
+    async with asgi_client(admin_api()) as client:
+        path = f"/api/watch_contenders/actions/records/contender/{contender.id}/edit"
+        await client.patch(path, json={"due": due.isoformat()})
+    async with get_session(runtime.engine) as session:
+        default = await Account.get_default(session)
+
+    await run_the_timer(REMIND, contender.id, due)
+
+    timer_id = f"druks.manifest_timer:{REMIND}:{contender.id}:{due.isoformat()}"
+    start = {
+        "workflow": REMIND,
+        "row": contender.id,
+        "key": "pin/timer",
+        "inputs": {},
+        "account": default.id,
+        "label": f"remind_contender on row {contender.id}",
+    }
+    assert await list_checkpoints(timer_id, REMIND) == [
+        ("schedule.time", [start]),
+        ("can_use_app", True),
+        ("join_waiting", None),
+        REMIND,
+    ]
+    timer = await DBOS.retrieve_workflow_async(timer_id)
+    assert (await timer.get_status()).name == "druks.manifest_timer"
+    [run] = await list_ended_runs(runtime, REMIND, contender)
+    assert run.state == RunState.FINISHED
+
+
+async def test_a_watcher_keeps_the_name_and_the_answer_of_each_checkpoint(
+    runtime, box, inboxes, monkeypatch
+):
+    ana, sign_in = await list_two_mails(runtime, monkeypatch, "pin-bills@example.com", "file_bills")
+
+    tick_id = await trigger_schedule(LIST)
+    await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+
+    # An earlier test can leave a sign-in, which the tick polls too.
+    [(name, polled), *_] = await list_checkpoints(tick_id, LIST)
+    subject = {"app": "core", "type": "connection", "id": sign_in}
+    assert name == "watcher.tick"
+    assert {"subject": subject, "subject_key": sign_in, "account_id": ana.id} in polled
+    async with get_session(runtime.engine) as session:
+        [run] = await Run.list_for_subject(
+            session, "core", Connection.subject_type, sign_in, kind=LIST
+        )
+    await wait_for_the_end(runtime.engine, run.id)
+
+    def starts(mail_id, title):
+        item = f"{sign_in}/{mail_id}"
+        return {
+            "workflow": "file_bills.file_mail",
+            "row": item,
+            "key": title,
+            "inputs": {"account": sign_in},
+            "account": ana.id,
+            "label": f"file_mail on row {item}",
+        }
+
+    recorded = await get_dbos_client().list_workflow_steps_async(run.id)
+    rows = [
+        step["output"] for step in recorded if step["function_name"] == "mailhost.mail_listed.rows"
+    ]
+    assert rows == [[starts("m1", "First bill")], [starts("m2", "m2")]]
+    mails = [
+        {"mail_id": "m1", "sender": "a@example.com", "topic": "First bill"},
+        {"mail_id": "m2", "sender": "a@example.com", "topic": ""},
+    ]
+    published = [
+        "mailhost.mail_listed.rows",
+        "file_bills.file_mail.can_use_app",
+        "file_bills.file_mail",
+    ]
+    assert await list_checkpoints(run.id, LIST) == [
+        *STARTED,
+        ("watcher.read", {"secret_id": sign_in, "position": None, "run_id": None}),
+        ("watcher.run", {"position": "42", "events": mails}),
+        ("watcher.save", True),
+        *published * 2,
+        *FINISHED,
+    ]
+
+
+async def test_only_the_steps_that_read_or_start_get_more_attempts(runtime):
+    retries = {}
+    for kind in ("plan_trips.plan_trip", "review_sites.review_site", REMIND, LIST):
+        for each in vars(get_workflow(kind)).values():
+            method = getattr(each, "__wrapped__", None)
+            if getattr(method, "_durable_step", False) and method._step_retries:
+                retries[each.__name__] = method._step_retries
+
+    assert retries == {
+        "run.repository": 4,
+        "run.listeners": 4,
+        "schedule.time": 4,
+        "watcher.run": 2,
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "unread"),
+    [
+        ("prepare", "cost, currency, later, place, rating, seen, summary, tip, title"),
+        ("price", "cost, currency, later, place, rating, seen, summary, tip"),
+        ("describe", "later, place, rating, seen, summary, tip"),
+        ("suggest", "later, place, rating, seen, tip"),
+        ("rate", "later, rating, seen"),
+        ("visit", "later, seen"),
+        ("warn", "later"),
+        ("tell", "later"),
+    ],
+)
+async def test_check_step_lets_a_step_read_only_what_the_steps_before_it_give(
+    runtime, name, unread
+):
+    """``price`` and ``describe`` give the outputs of a Step file, and ``rate`` and ``visit``
+    those of a called Workflow file."""
+    inputs = ["budget", "stops"]
+    outputs = ["title", "cost", "currency", "summary", "place", "tip", "rating", "seen", "later"]
+
+    with pytest.raises(StepCheckError) as refused:
+        await check_step(
+            f"plan_trip.{name}",
+            {"workflow": dict.fromkeys([*inputs, *outputs], "x")},
+            file="plan-trips.yaml",
+        )
+
+    assert str(refused.value) == (
+        "The workflow 'plan_trips.plan_trip' has no input and no output before the step "
+        f"'{name}' named {unread}. Name only these in the 'workflow' of the sample."
+    )
+
+
+def list_logged(caplog) -> list[str]:
+    """What the manifest files logged. DBOS logs too when a step of its own runs again."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("druks.manifests.")
+    ]
+
+
+async def read_arguments(run_id) -> tuple:
+    """What DBOS holds of the start of a run: its subject and its inputs, with the marks of
+    Druks."""
+    [status] = await get_dbos_client().list_workflows_async(workflow_ids=[run_id])
+    return status.input["args"]
+
+
+async def read_names_and_answers(run_id) -> list:
+    """Each checkpoint of a run in its order: one that gave an answer as its name and the
+    answer, and each other one as its name."""
+    listed = []
+    for recorded in await get_dbos_client().list_workflow_steps_async(run_id):
+        name, answer = recorded["function_name"], recorded["output"]
+        listed.append((name, answer) if name.endswith(".rows") else name)
+    return listed
+
+
+def get_desk_start(name, row=None, /, **more):
+    """The start of the workflow ``name`` of ``run_desks``, as a checkpoint holds it. Its
+    keys have this order."""
+    return {
+        "workflow": f"run_desks.{name}",
+        "row": row.id if row else None,
+        "key": row.key if row else None,
+        "inputs": {},
+        "account": None,
+        "label": f"{name} on row {row.id}" if row else name,
+    } | more
+
+
+def show_order(starts):
+    """``starts`` with the order of the keys of each, which a dict that is equal can lack."""
+    return [list(start.items()) for start in starts]
+
+
+async def add_desk(runtime, code, **fields):
+    model = get_workflow("run_desks.set_desk").subject
+    return await add_row(runtime.engine, model, code=code, **fields)
+
+
+async def add_part(runtime, number, desk):
+    """Add a Part that names ``desk`` and is in its list."""
+    model = get_workflow("run_desks.count_part").subject
+    return await add_row(runtime.engine, model, number=number, desk=desk.id, _desk_id=desk.id)
+
+
+async def call_desks(account, method, path, body=None) -> httpx.Response:
+    """Call an action of ``run_desks`` as ``account``."""
+    token = current_account_id.set(account.id)
+    try:
+        async with asgi_client(admin_api()) as client:
+            return await client.request(method, f"/api/run_desks/actions/{path}", json=body)
+    finally:
+        current_account_id.reset(token)
+
+
+async def add_person(runtime, username):
+    async with session_scope(runtime.engine) as session:
+        return await Account.get_or_create(session, username)
+
+
+async def list_starts_of(runtime, kind, before) -> list:
+    """The arguments of each new run of the workflow ``kind`` of ``run_desks``, in the order
+    of the starts."""
+    runs = await list_new_runs(runtime, f"run_desks.{kind}", before)
+    return [await read_arguments(run.id) for run in runs]
+
+
+async def publish_in_a_run(runtime, name, *, account=None, **facts):
+    """Publish an event in the body of a run, and give the checkpoints of the run."""
+    run_id = await runtime.publisher.start(
+        subject=None, account_id=account and account.id, name=name, facts=facts
+    )
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    return await read_names_and_answers(run_id)
+
+
+NO_NUMBER = (
+    "{0}int: Input should be a valid integer, unable to parse string as an integer; "
+    "{0}float: Input should be a valid number, unable to parse string as a number"
+)
+ONE = {"total": 1}
+COUNTED = [
+    ("step.count", {"record": ANY, "answers": [ONE]}),
+    ("step.count.write", saved(ONE)),
+]
+NOT_STARTED = ["workflow.not_started", "workflow.not_started:propagate"]
+
+
+def started_in_a_body(name, *, is_joinable=True):
+    """What the start of a run of ``run_desks`` records in the body that starts it."""
+    kind = f"run_desks.{name}"
+    return [f"{kind}.can_use_app", *([f"{kind}.join_waiting"] if is_joinable else []), kind]
+
+
+async def test_a_start_of_a_person_and_what_its_input_and_its_step_start(runtime, box):
+    ana = await add_person(runtime, "ana-desks@example.com")
+    desk = await add_desk(runtime, "start", note="Old")
+    part = await add_part(runtime, 11, desk)
+    before = await list_run_ids(runtime, "run_desks.count_part")
+
+    answer = await call_desks(
+        ana, "POST", f"records/desk/{desk.id}/workflows/set_desk/start", {"note": "New"}
+    )
+
+    assert (answer.status_code, answer.json()) == (
+        202,
+        {"id": ANY, "message": "“Set desk” started for “start”."},
+    )
+    run_id = answer.json()["id"]
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure, run.account_id) == (RunState.FINISHED, None, ana.id)
+    marks = {"__account_id__": ana.id}
+    assert await read_arguments(run_id) == (desk.identity, {"note": "New", "helper": None} | marks)
+    read = {"note": "New", "helper": None} | await get_times(runtime.engine, run_id)
+    # A change lists what it refuses first, and never the workflow of the run that made it.
+    changed = [
+        get_desk_start("bill_part", part, reason="empty needs desk.due"),
+        get_desk_start("count_part", part),
+    ]
+    size = {"size": 7}
+    checkpoints = await list_checkpoints(run_id, "run_desks.set_desk")
+    # The second start joins the run of the first one when that run still waits.
+    counting = [each for each in checkpoints if each == "run_desks.count_part"]
+    assert checkpoints == [
+        *STARTED,
+        ("run.values", {"values": read, "written": ["note"], "starts": changed}),
+        *WRITTEN,
+        *started_in_a_body("count_part"),
+        *NOT_STARTED,
+        ("step.set", {"record": ANY, "answers": [size]}),
+        ("step.set.write", saved(size, "size", starts=changed)),
+        *WRITTEN,
+        *started_in_a_body("count_part")[:2],
+        *counting[1:],
+        *NOT_STARTED,
+        *FINISHED,
+    ]
+    answers = dict(each for each in checkpoints if type(each) is tuple)
+    for name in ("run.values", "step.set.write"):
+        assert show_order(answers[name]["starts"]) == show_order(changed)
+    # The feed of the run holds each line, and the run is on its own row.
+    line = f"bill_part on row {part.id}: empty needs desk.due"
+    assert await list_feed_lines(runtime, "workflow.not_started", desk) == [line, line]
+    assert await list_feed_lines(runtime, "workflow.not_started", part) == []
+    counted = await list_starts_of(runtime, "count_part", before)
+    assert counted == [(part.identity, marks)] * len(counting)
+
+
+async def test_the_end_of_a_run_lists_each_workflow_that_follows_it(runtime, box):
+    ana = await add_person(runtime, "ana-desks@example.com")
+    desk = await add_desk(runtime, "end", size=7)
+    before = await list_run_ids(runtime, "run_desks.rate_desk")
+    close = get_workflow("run_desks.close_desk")
+
+    run_id = await close.start({"size": 7}, subject=desk, account_id=ana.id)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    wrong_number = NO_NUMBER.format("color.")
+    red = {"inputs": {"color": "red"}}
+    # The order is that of the names. An input that is a field of the record takes nothing.
+    ended = [
+        get_desk_start("price_desk", desk, label="price_desk", reason="empty needs due"),
+        get_desk_start("rate_desk", desk, **red, label="rate_desk"),
+        get_desk_start("sum_up_desks", **red, reason=wrong_number),
+    ]
+    checkpoints = await list_checkpoints(run_id, close.kind)
+    assert checkpoints[-9:] == [
+        ("run.listeners", ended),
+        *started_in_a_body("rate_desk", is_joinable=False),
+        *NOT_STARTED * 2,
+        *FINISHED,
+    ]
+    assert show_order(checkpoints[-9][1]) == show_order(ended)
+    assert await list_feed_lines(runtime, "workflow.not_started", desk) == [
+        "price_desk: empty needs due",
+        f"sum_up_desks: {wrong_number}",
+    ]
+    assert await list_starts_of(runtime, "rate_desk", before) == [
+        (desk.identity, {"size": None, "color": "red", "__account_id__": ana.id})
+    ]
+
+
+async def test_a_start_that_druks_refuses_to_a_person_is_a_422_and_starts_nothing(runtime, box):
+    ana = await add_person(runtime, "ana-desks@example.com")
+    desk = await add_desk(runtime, "refused")
+    before = await list_run_ids(runtime, "run_desks.set_desk")
+    path = f"records/desk/{desk.id}/workflows/set_desk/start"
+
+    empty = await call_desks(ana, "POST", path, {})
+    nobody = await call_desks(
+        ana, "POST", path, {"note": "New", "helper": "nobody-desks@example.com"}
+    )
+
+    [issue] = empty.json()["detail"]
+    assert (empty.status_code, issue["msg"]) == (422, "“Set desk” needs the Note of the Desk.")
+    assert issue["edit"]["arguments"] == {"row_id": str(desk.id), "edit": "1"}
+    assert (nobody.status_code, nobody.json()["detail"]) == (
+        422,
+        "'helper' gives the username 'nobody-desks@example.com', and no user of Druks has it. Give "
+        "the username of a user who can use the app.",
+    )
+    assert await list_run_ids(runtime, "run_desks.set_desk") == before
+
+
+async def test_an_add_starts_its_workflows_and_then_what_the_change_of_its_owner_starts(
+    runtime, box
+):
+    ana = await add_person(runtime, "ana-desks@example.com")
+    desk = await add_desk(runtime, "owner", note="Ready")
+    part = await add_part(runtime, 21, desk)
+
+    answer = await call_desks(ana, "POST", "records/part/add", {"number": 22, "desk": "owner"})
+
+    assert answer.status_code == 201
+    added = answer.json()
+    # The change of the desk starts no workflow on the new part.
+    assert added == {
+        "id": ANY,
+        "key": "22",
+        "message": "**22** added.",
+        "started": [
+            {"workflow": "place_part", "run": ANY},
+            {"workflow": "set_desk", "run": ANY},
+            {"workflow": "count_part", "run": ANY},
+        ],
+        "not_started": [
+            {"workflow": "check_part", "row": added["id"], "needs": ["desk.due"]},
+            {"workflow": "bill_part", "row": part.id, "needs": ["desk.due"]},
+        ],
+    }
+    marks = {"__account_id__": ana.id}
+    new_part = {"app": "run_desks", "type": "part", "id": added["id"]}
+    arguments = [
+        (new_part, {"desk": "owner", "helper": None} | marks),
+        (desk.identity, {"note": None, "helper": None} | marks),
+        (part.identity, marks),
+    ]
+    for entry, expected in zip(added["started"], arguments, strict=True):
+        run = await wait_for_the_end(runtime.engine, entry["run"])
+        assert (run.state, run.kind) == (RunState.FINISHED, f"run_desks.{entry['workflow']}")
+        assert await read_arguments(entry["run"]) == expected
+    place_id = added["started"][0]["run"]
+    read = {"desk": "owner", "helper": None} | await get_times(runtime.engine, place_id)
+    assert await list_checkpoints(place_id, "run_desks.place_part") == [
+        *STARTED,
+        ("run.values", {"values": read, "written": [], "starts": []}),
+        *COUNTED,
+        *FINISHED,
+    ]
+
+
+async def test_an_add_with_a_value_that_no_start_takes_adds_nothing(runtime, box):
+    ana = await add_person(runtime, "ana-desks@example.com")
+    before = await list_run_ids(runtime, "run_desks.place_part")
+
+    refused = await call_desks(
+        ana, "POST", "records/part/add", {"number": 31, "helper": "nobody-desks@example.com"}
+    )
+
+    assert (refused.status_code, refused.json()["detail"]) == (
+        422,
+        "'helper' gives the username 'nobody-desks@example.com', and no user of Druks has it. Give "
+        "the username of a user who can use the app.",
+    )
+    assert await list_run_ids(runtime, "run_desks.place_part") == before
+    listed = await call_desks(ana, "GET", "records/part?key=31")
+    assert listed.json()["rows"] == []
+
+
+async def test_an_edit_and_a_remove_start_what_the_change_starts_with_no_input(runtime, box):
+    ana = await add_person(runtime, "ana-desks@example.com")
+    desk = await add_desk(runtime, "edited")
+    part, removed_part = [await add_part(runtime, number, desk) for number in (41, 42)]
+
+    edited = await call_desks(ana, "PATCH", f"records/desk/{desk.id}/edit", {"note": "Edited"})
+    for entry in edited.json()["started"]:
+        await wait_for_the_end(runtime.engine, entry["run"])
+    removed = await call_desks(ana, "DELETE", f"records/part/{removed_part.id}")
+
+    def lists(*parts):
+        return {
+            "started": [
+                {"workflow": "set_desk", "run": ANY},
+                *[{"workflow": "count_part", "run": ANY} for _ in parts],
+            ],
+            "not_started": [
+                {"workflow": "bill_part", "row": each.id, "needs": ["desk.due"]} for each in parts
+            ],
+        }
+
+    both = lists(part, removed_part)
+    assert edited.json() == {"id": desk.id, "message": "**edited** saved.", **both}
+    assert removed.json() == {"message": "**42** removed.", **lists(part)}
+    marks = {"__account_id__": ana.id}
+    for answer in (edited, removed):
+        set_id, count_id = [entry["run"] for entry in answer.json()["started"]][:2]
+        assert await read_arguments(set_id) == (
+            desk.identity,
+            {"note": None, "helper": None} | marks,
+        )
+        assert await read_arguments(count_id) == (part.identity, marks)
+    # The answer of the action names each refusal, and no feed of a row does.
+    assert await list_feed_lines(runtime, "workflow.not_started", part) == []
+
+
+async def test_an_event_that_saves_a_row_lists_what_the_row_starts(runtime, box):
+    ana = await add_person(runtime, "ana-desks@example.com")
+    before = await list_run_ids(runtime, "run_desks.greet_desk")
+    model = get_workflow("run_desks.set_desk").subject
+
+    async def get_desk(code):
+        async with get_session(runtime.engine) as session:
+            return await session.scalar(select(model).where(model.__table__.c.code == code))
+
+    # ``extra`` is no field of the event, and the start on a new row takes it all the same.
+    added = await publish_in_a_run(
+        runtime, "desk.saved", account=ana, code="saved", color="blue", extra="yes"
+    )
+    desk = await get_desk("saved")
+    part = await add_part(runtime, 51, desk)
+    changed = await publish_in_a_run(
+        runtime, "desk.saved", account=ana, code="saved", note="Ready", color=None
+    )
+    same = await publish_in_a_run(runtime, "desk.saved", account=ana, code="saved", note="Ready")
+    not_fitting = await publish_in_a_run(
+        runtime, "desk.saved", account=ana, code="saved-too", note="Ready", color=["blue"]
+    )
+    other = await get_desk("saved-too")
+
+    def rows_of(published, rows):
+        started, (name, listed), *after = published
+        assert (started, name, after.pop()) == ("run.running", "desk.saved.rows", "run.finished")
+        return [show_order(listed) == show_order(rows), *after]
+
+    # A new row lists in the order of the file.
+    assert rows_of(
+        added,
+        [
+            get_desk_start("greet_desk", desk, inputs={"color": "blue", "extra": "yes"}),
+            get_desk_start("staff_desk", desk, reason="empty needs note"),
+        ],
+    ) == [
+        True,
+        *started_in_a_body("greet_desk", is_joinable=False),
+        "manifest.not_started",
+    ]
+    # A change lists what it refuses first.
+    assert rows_of(
+        changed,
+        [
+            get_desk_start("bill_part", part, reason="empty needs desk.due"),
+            get_desk_start("set_desk", desk),
+            get_desk_start("count_part", part),
+        ],
+    ) == [
+        True,
+        *started_in_a_body("set_desk"),
+        *started_in_a_body("count_part"),
+        "manifest.not_started",
+    ]
+    assert rows_of(same, []) == [True]
+    wrong_text = "color: Input should be a valid string"
+    assert rows_of(
+        not_fitting,
+        [
+            get_desk_start("greet_desk", other, inputs={"color": ["blue"]}, reason=wrong_text),
+            get_desk_start("staff_desk", other),
+        ],
+    ) == [True, *started_in_a_body("staff_desk"), "manifest.not_started"]
+    # The feed of the row of the start holds each line.
+    feeds = [
+        await list_feed_lines(runtime, "workflow.not_started", row) for row in (desk, part, other)
+    ]
+    assert feeds[0][0] == f"staff_desk on row {desk.id}: empty needs note"
+    assert feeds[1][0] == f"bill_part on row {part.id}: empty needs desk.due"
+    assert feeds[2][0] == f"greet_desk on row {other.id}: {wrong_text}"
+    assert await list_starts_of(runtime, "greet_desk", before) == [
+        (desk.identity, {"color": "blue", "extra": "yes", "__account_id__": ana.id})
+    ]
+
+
+async def test_an_event_lists_a_start_for_each_workflow_that_takes_it(runtime, box, caplog):
+    caplog.set_level(logging.INFO, logger="druks.manifests")
+    ana = await add_person(runtime, "ana-desks@example.com")
+    desk = await add_desk(runtime, "heard")
+    part = await add_part(runtime, 61, desk)
+
+    published = await publish_in_a_run(
+        runtime, "desk.heard", account=ana,
+        code="heard", color="blue", note="Ready", people=[7, "8"], part=61, is_open=True,
+    )  # fmt: skip
+
+    wrong_number = NO_NUMBER.format("color.")
+    blue = {"inputs": {"color": "BLUE"}}
+    # The order is that of the names of the workflows.
+    rows = [
+        get_desk_start("assign_desk", desk, **blue, actor="7"),
+        get_desk_start("assign_desk", desk, **blue, actor="8"),
+        # The run reads an input that is a field from the row.
+        get_desk_start("hear_desk", desk, inputs={"color": "blue"}),
+        get_desk_start("invoice_desk", desk, reason="empty needs due"),
+        get_desk_start("judge_desk", inputs={"code": "heard"}),
+        get_desk_start("log_desk", inputs={"color": "blue"}, reason=wrong_number),
+        get_desk_start("move_part", part),
+        get_desk_start("paint_desk", desk, reason=ANY),
+    ]
+    assert published == [
+        "run.running",
+        ("desk.heard.rows", rows),
+        # A start with an ``actor`` outside a delivery ends before its first checkpoint.
+        *started_in_a_body("hear_desk", is_joinable=False),
+        *started_in_a_body("judge_desk", is_joinable=False),
+        *started_in_a_body("move_part"),
+        "manifest.not_started",
+        "run.finished",
+    ]
+    assert show_order(published[1][1]) == show_order(rows)
+    lines = await list_feed_lines(runtime, "workflow.not_started", desk)
+    on_desk = f"desk on row {desk.id}: "
+    no_delivery = (
+        "No webhook delivered the event, so no service gives the id {} of 'actor'. Remove "
+        "'actor' from the event."
+    )
+    assert lines == [
+        f"assign_{on_desk}{no_delivery.format(7)}",
+        f"assign_{on_desk}{no_delivery.format(8)}",
+        f"invoice_{on_desk}empty needs due",
+        ANY,
+    ]
+    assert lines[3].startswith(f"paint_{on_desk}") and "has no attribute" in lines[3]
+    assert "\n" not in lines[3]
+    assert list_logged(caplog) == [f"The event desk.heard did not start log_desk: {wrong_number}"]
+
+
+async def test_a_delivery_starts_as_its_person_or_as_each_actor(runtime, box, caplog):
+    caplog.set_level(logging.INFO, logger="druks.manifests")
+    bo = await link_github_user(runtime, "bo-desks@example.com", "7001")
+    cy = await link_github_user(runtime, "cy-desks@example.com", "7002")
+    desk = await add_desk(runtime, "delivered")
+    before = {
+        name: await list_run_ids(runtime, f"run_desks.{name}")
+        for name in ("hear_desk", "assign_desk", "judge_desk")
+    }
+
+    delivered = await deliver(
+        "desk.heard", person="7001", code="delivered", color="blue", people=[7002, 7999],
+        is_open=True,
+    )  # fmt: skip
+
+    assert delivered.status_code == 200
+    on_desk = {"app": "run_desks", "type": "desk", "id": desk.id}
+    assert await list_starts_of(runtime, "hear_desk", before["hear_desk"]) == [
+        (on_desk, {"color": "blue", "note": None, "__account_id__": bo.id})
+    ]
+    assert await list_starts_of(runtime, "assign_desk", before["assign_desk"]) == [
+        (on_desk, {"color": "BLUE", "__account_id__": cy.id})
+    ]
+    assert await list_starts_of(runtime, "judge_desk", before["judge_desk"]) == [
+        (None, {"code": "delivered", "__account_id__": bo.id})
+    ]
+    lines = await list_feed_lines(runtime, "workflow.not_started", desk)
+    assert [line.partition(":")[0] for line in lines] == [
+        f"{name} on row {desk.id}" for name in ("assign_desk", "invoice_desk", "paint_desk")
+    ]
+    assert lines[0].partition(": ")[2] == (
+        "No account has a sign-in to GitHub with the id 7999. Ask that person to sign in to "
+        "GitHub in Druks."
+    )
+    # Druks says what it cannot read while it takes the event, and what it refuses after.
+    assert [line.partition(":")[0] for line in list_logged(caplog)] == [
+        "The event desk.heard did not start move_part",
+        "The event desk.heard did not start log_desk",
+    ]
+
+
+async def test_an_event_that_a_workflow_cannot_read_starts_nothing_and_is_one_line(
+    runtime, box, caplog
+):
+    caplog.set_level(logging.INFO, logger="druks.manifests")
+    await add_desk(runtime, "unread")
+
+    wrong = await publish_in_a_run(
+        runtime, "desk.heard", code="unread", color=None, people=[1.5], part="x", is_open="maybe"
+    )
+    named = list_logged(caplog)
+    caplog.clear()
+    # An ``actor`` that gives nobody, and a key that names no row, start nothing.
+    nobody = await publish_in_a_run(
+        runtime, "desk.heard", code="no desk", people=[], part=None, is_open=False
+    )
+
+    assert [start["workflow"] for start in wrong[1][1]] == [
+        "run_desks.hear_desk",
+        "run_desks.invoice_desk",
+        "run_desks.log_desk",
+        "run_desks.paint_desk",
+    ]
+    assert named == [
+        "The event desk.heard did not start assign_desk: 'actor' did not give an id or a list "
+        "of ids.",
+        "The event desk.heard did not start judge_desk: 'when' did not give true or false.",
+        f"The event desk.heard did not start move_part: {NO_NUMBER.format('')}",
+    ]
+    assert [start["workflow"] for start in nobody[1][1]] == ["run_desks.log_desk"]
+    assert list_logged(caplog) == []
+
+
+async def test_an_event_of_a_sign_in_starts_only_the_workflows_on_a_sign_in(
+    runtime, box, inboxes, caplog
+):
+    caplog.set_level(logging.INFO, logger="druks.manifests")
+    _, sign_in = await sign_in_to(runtime, "mailhost", "ana-desks@example.com", ["mail.read"])
+    async with session_scope(runtime.engine) as session:
+        (await session.get(VaultSecret, sign_in)).apps = ["file_bills"]
+    await add_desk(runtime, "signed")
+
+    heard = await publish_in_a_run(runtime, "desk.heard", code="signed", people=[], sign_in=sign_in)
+    # The sign-in allows another app only, so its event saves no row.
+    unsaved = await publish_in_a_run(runtime, "desk.saved", code="signed-too", sign_in=sign_in)
+    no_key = await publish_in_a_run(
+        runtime, "mailhost.mail_listed", sender="a@example.com", topic="Bill", sign_in=sign_in
+    )
+    no_sign_in = await publish_in_a_run(runtime, "mailhost.mail_listed", mail_id="m9")
+
+    for published in (heard, unsaved, no_key, no_sign_in):
+        assert published[1][1] == []
+    kinds = [
+        f"run_desks.{name}"
+        for name in (
+            "assign_desk",
+            "hear_desk",
+            "invoice_desk",
+            "judge_desk",
+            "log_desk",
+            "move_part",
+            "paint_desk",
+        )
+    ]
+    assert list_logged(caplog) == [
+        *[
+            f"The event desk.heard carries a sign-in. Druks skipped {kind} because other people "
+            "can see its runs."
+            for kind in kinds
+        ],
+        "The event mailhost.mail_listed did not start file_mail: it gives no key of an item.",
+    ]
+
+
+async def test_a_tick_names_a_row_with_an_empty_need_and_a_start_that_druks_refused(
+    runtime, box, monkeypatch
+):
+    sweep = get_workflow("run_desks.sweep_desk")
+    empty, ready = await add_desk(runtime, "no note"), await add_desk(runtime, "note", note="Yes")
+    async with get_session(runtime.engine) as session:
+        default = await Account.get_default(session)
+
+    async def fire(kind, *rows):
+        tick_id = await trigger_schedule(kind)
+        await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+        [(name, listed), *rest] = await list_checkpoints(tick_id, kind)
+        event = await DBOS.get_event_async(tick_id, "rows", timeout_seconds=0)
+        ids = {row.id for row in rows}
+        # Another test can leave a row in the table.
+        listed, event = (
+            {
+                part: [each for each in entries if (each.get("id") or each.get("row")) in ids]
+                for part, entries in lists.items()
+            }
+            for lists in (listed, event)
+        )
+        assert name == "schedule.tick"
+        return tick_id, listed, event, rest
+
+    _, listed, event, rest = await fire(sweep.kind, empty, ready)
+
+    start = get_desk_start("sweep_desk", ready, account=default.id, name="note")
+    not_started = [{"id": empty.id, "key": "no note", "needs": ["note"]}]
+    assert listed == {"starts": [start], "empty_needs": not_started, "up_to_date": []}
+    assert show_order(listed["starts"]) == show_order([start])
+    assert event == {
+        "started": [{"id": ready.id, "key": "note", "run": ANY}],
+        "empty_needs": not_started,
+        "up_to_date": [],
+    }
+    assert rest[-4:] == [("can_use_app", True), ("join_waiting", None), sweep.kind, "DBOS.setEvent"]
+    assert await list_feed_lines(runtime, "workflow.not_started", empty) == []
+    [run] = await list_ended_runs(runtime, sweep.kind, ready)
+    assert run.account_id == default.id
+    assert await read_arguments(run.id) == (
+        ready.identity,
+        {"__account_id__": default.id},
+    )
+
+    # A row of a person shows no login, and a refused start of it is a line of its feed.
+    sort = get_workflow("sort_inboxes.sort_inbox")
+    answering_scripts(box)
+    ana, ana_sign_in = await sign_in_to(runtime, "linear", "ana-tick@example.com")
+    bo, bo_sign_in = await sign_in_to(runtime, "linear", "bo-tick@example.com")
+    ana_row = await add_row(runtime.engine, sort.subject, account=ana_sign_in)
+    bo_row = await add_row(runtime.engine, sort.subject, account=bo_sign_in)
+
+    async def can_use_workflow(self, workflow):
+        return self.id != bo.id
+
+    monkeypatch.setattr(Account, "can_use_workflow", can_use_workflow)
+
+    _, listed, event, rest = await fire(sort.kind, ana_row, bo_row)
+
+    starts = [
+        {
+            "workflow": sort.kind,
+            "row": row.id,
+            "key": row.key,
+            "inputs": {},
+            "account": owner.id,
+            "label": f"sort_inbox on row {row.id}",
+            "name": f"row {row.id}",
+        }
+        for row, owner in ((ana_row, ana), (bo_row, bo))
+    ]
+    assert show_order(listed["starts"]) == show_order(starts)
+    assert event["started"] == [{"id": ana_row.id, "key": f"row {ana_row.id}", "run": ANY}]
+    assert rest[-3:] == [("can_use_app", False), "manifest.not_started", "DBOS.setEvent"]
+
+
+async def test_a_cron_with_no_record_runs_as_the_default_account_with_no_check(runtime, box):
+    async with get_session(runtime.engine) as session:
+        default = await Account.get_default(session)
+
+    run_id = await trigger_schedule("count-all-desks")
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    assert (run.state, run.failure, run.account_id) == (RunState.FINISHED, None, default.id)
+    read = {"limit": None} | await get_times(runtime.engine, run_id)
+    assert await list_checkpoints(run_id, "count-all-desks") == [
+        ("can_use_app", True),
+        *STARTED[:1],
+        ("run.values", {"values": read, "written": [], "starts": []}),
+        *COUNTED,
+        *FINISHED[:1],
+    ]
+
+
+async def test_a_timer_starts_as_the_person_of_its_write_and_holds_why_it_did_not_start(
+    runtime, box
+):
+    remind = get_workflow("run_desks.remind_desk")
+    ana = await add_person(runtime, "ana-desks@example.com")
+    due = get_time_ahead(4)
+
+    async def run_timer(desk):
+        path = f"records/desk/{desk.id}/edit"
+        await call_desks(ana, "PATCH", path, {"due": due.isoformat()})
+        await run_the_timer(remind.kind, desk.id, due)
+        timer_id = f"druks.manifest_timer:{remind.kind}:{desk.id}:{due.isoformat()}"
+        return await list_checkpoints(timer_id, remind.kind)
+
+    ready = await add_desk(runtime, "timed", note="Yes")
+    empty = await add_desk(runtime, "timed-empty")
+
+    start = get_desk_start("remind_desk", ready, account=ana.id)
+    checkpoints = await run_timer(ready)
+    assert checkpoints == [
+        ("schedule.time", [start]),
+        ("can_use_app", True),
+        ("join_waiting", None),
+        remind.kind,
+    ]
+    assert show_order(checkpoints[0][1]) == show_order([start])
+    [run] = await list_ended_runs(runtime, remind.kind, ready)
+    assert await read_arguments(run.id) == (ready.identity, {"__account_id__": ana.id})
+
+    refused = get_desk_start("remind_desk", empty, account=ana.id, reason="empty needs note")
+    checkpoints = await run_timer(empty)
+    assert checkpoints == [("schedule.time", [refused]), "manifest.not_started"]
+    assert show_order(checkpoints[0][1]) == show_order([refused])
+    assert await list_ended_runs(runtime, remind.kind, empty) == []
+    feed = await list_feed_lines(runtime, "workflow.not_started", empty)
+    assert feed[-1] == f"remind_desk on row {empty.id}: empty needs note"
+
+
+async def test_a_watcher_goes_on_after_a_refused_account_and_stops_at_each_other_error(
+    runtime, box, inboxes, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO, logger="druks.manifests")
+    accounts = {}
+    for name in ("one", "two"):
+        account, sign_in = await sign_in_to(
+            runtime, "mailhost", f"{name}-watch@example.com", ["mail.read"]
+        )
+        async with session_scope(runtime.engine) as session:
+            (await session.get(VaultSecret, sign_in)).apps = ["file_bills"]
+        accounts[sign_in] = account
+    asked = []
+
+    def refuse(error):
+        async def start(cls, input_, **kwargs):
+            # What a start leaves out has the default of ``_start``.
+            asked.append((input_, {name: each for name, each in kwargs.items() if each}))
+            raise error
+
+        monkeypatch.setattr(get_workflow(LIST), "_start", classmethod(start))
+
+    refuse(PermissionDenied("not you"))
+    tick_id = await trigger_schedule(LIST)
+    await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+
+    [(name, polled)] = await list_checkpoints(tick_id, LIST)
+    assert name == "watcher.tick"
+    assert asked == [({}, start) for start in polled]
+    expected = [
+        [
+            ("subject", {"app": "core", "type": "connection", "id": sign_in}),
+            ("subject_key", sign_in),
+            ("account_id", account.id),
+        ]
+        for sign_in, account in accounts.items()
+    ]
+    assert [each for each in show_order(polled) if each in expected] == expected
+    line = f"The tick of {LIST} did not start a run: not you"
+    assert list_logged(caplog) == [line] * len(polled)
+
+    asked.clear()
+    refuse(FatalError("too many runs"))
+    tick_id = await trigger_schedule(LIST)
+    with pytest.raises(FatalError, match="too many runs"):
+        await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+    assert len(asked) == 1
+
+
+async def test_a_uses_step_holds_the_start_that_it_checked_and_fails_with_its_reason(runtime, box):
+    call = get_workflow("run_desks.call_desk")
+    sized = await add_desk(runtime, "sized", size=3)
+    bare = await add_desk(runtime, "bare")
+
+    def checks(size, **more):
+        return {
+            "workflow": "check-a-size",
+            "row": None,
+            "key": None,
+            "inputs": {"size": size},
+            "account": None,
+            "label": "check-a-size",
+        } | more
+
+    run_id = await call.start({}, subject=sized)
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    checkpoints = await list_checkpoints(run_id, call.kind)
+    assert checkpoints[3:] == [
+        ("step.check.read", [checks(3)]),
+        "check-a-size.can_use_app",
+        "check-a-size",
+        "DBOS.getResult",
+        ("step.check.write", saved(ONE)),
+        *FINISHED,
+    ]
+    assert show_order(checkpoints[3][1]) == show_order([checks(3)])
+    [called_id] = await wait_for_the_calls(run_id, "check-a-size")
+    assert await read_arguments(called_id) == (
+        None,
+        {"size": 3, "__account_id__": run.account_id, "__called__": True, "__unattended__": True},
+    )
+
+    run_id = await call.start({}, subject=bare)
+    run = await wait_for_the_end(runtime.engine, run_id)
+    assert (run.state, run.failure) == (
+        RunState.FAILED,
+        f"The step 'check' of the workflow '{call.kind}' did not start the workflow "
+        "'check-a-size': empty needs size",
+    )
+    checkpoints = await list_checkpoints(run_id, call.kind)
+    refused = checks(None, reason="empty needs size")
+    assert checkpoints[3] == ("step.check.read", [refused])
+    assert show_order(checkpoints[3][1]) == show_order([refused])
+    assert "check-a-size" not in checkpoints
+
+
+async def test_a_for_each_step_checks_each_start_in_its_pass_and_names_each_item(runtime, box):
+    call = get_workflow("run_desks.call_sizes")
+    desk = await add_desk(runtime, "sizes")
+
+    run_id = await call.start({"sizes": ["3", "x", ""]}, subject=desk)
+    run = await wait_for_the_end(runtime.engine, run_id)
+
+    def checks(size, **more):
+        return {
+            "workflow": "check-a-size",
+            "row": None,
+            "key": None,
+            "inputs": {"size": size},
+            "account": None,
+            "label": "check-a-size",
+        } | more
+
+    wrong = NO_NUMBER.format("size.")
+    checkpoints = await list_checkpoints(run_id, call.kind)
+    listed = [checks("3"), checks("x"), checks("")]
+    passed = [checks("3"), checks("x", reason=wrong), checks("", reason=wrong)]
+    assert checkpoints[3:] == [
+        ("step.check.read", listed),
+        ("step.check.for_each", {"caller": run_id, "starts": passed}),
+        "check-a-size.can_use_app",
+        "check-a-size",
+        "DBOS.getResult",
+        "run.failed",
+        "run.failed:propagate",
+        "notifications.run_failed",
+        "notifications.send",
+    ]
+    assert list(checkpoints[4][1]) == ["caller", "starts"]
+    assert show_order(checkpoints[3][1]) == show_order(listed)
+    assert show_order(checkpoints[4][1]["starts"]) == show_order(passed)
+    failure = (
+        f"The step 'check' of the workflow '{call.kind}' did not start the workflow "
+        f"'check-a-size': {wrong}"
+    )
+    assert run.failure == f"size 'x': {failure}\nsize '': {failure}"
+
+
+@pytest.mark.parametrize("error", [PermissionDenied, FatalError])
+async def test_a_refusal_with_no_text_is_a_refusal_in_a_run_and_after_an_event(
+    runtime, box, monkeypatch, error
+):
+    count = get_workflow("run_desks.count_part")
+    desk = await add_desk(runtime, f"wordless {error.__name__}")
+    part = await add_part(runtime, 71 if error is FatalError else 72, desk)
+
+    async def refuse(cls, input_, **kwargs):
+        raise error("")
+
+    monkeypatch.setattr(count, "_start", classmethod(refuse))
+
+    run_id = await get_workflow("run_desks.set_desk").start({"note": "New"}, subject=desk)
+    run = await wait_for_the_end(runtime.engine, run_id)
+    published = await publish_in_a_run(runtime, "desk.saved", code=desk.key, note="Newer")
+
+    assert (run.state, run.failure) == (RunState.FINISHED, None)
+    assert published[-2:] == ["manifest.not_started", "run.finished"]
+    line = f"count_part on row {part.id}: "
+    # The run told of both of its changes on its own row, and the event on the row of the start.
+    assert (await list_feed_lines(runtime, "workflow.not_started", desk)).count(line) == 2
+    assert line in await list_feed_lines(runtime, "workflow.not_started", part)

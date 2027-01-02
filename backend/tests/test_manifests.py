@@ -9,13 +9,15 @@ from types import SimpleNamespace
 import druks.settings
 import pytest
 import yaml
+from cloudflare import AsyncCloudflare
 from druks import cli
 from druks.durable import FatalError
 from druks.files import File
 from druks.manifests import constants, spec
-from druks.manifests.check import check_manifests
+from druks.manifests.check import Installation, check_manifests
 from druks.manifests.datastructures import NoBox
 from druks.manifests.exceptions import ManifestError
+from druks.manifests.files import AgentFile
 from druks.manifests.loader import list_scopes
 from druks.prompts.resolver import TemplateTime, get_template_from_text
 from druks.registry import service_registry
@@ -482,6 +484,15 @@ def test_the_check_refuses_writes_that_an_agent_cannot_write(tmp_path, change, k
     assert str(refused.value) == f"{path}: {key}: {reason}"
 
 
+TWO_DOCUMENTS = [{"name": "plan", "type": "markdown"}, {"name": "report", "type": "markdown"}]
+
+
+def answer_two_documents(manifest):
+    """The Step file has a prompt in place of its script."""
+    del manifest["run"], manifest["secrets"]
+    manifest.update(prompt="Plan the next release.", outputs=TWO_DOCUMENTS)
+
+
 @pytest.mark.skipif(
     not os.environ.get("DRUKS_TEST_APP_FILE"),
     reason="DRUKS_TEST_APP_FILE names no App file to check",
@@ -927,6 +938,32 @@ def fields(manifest):
             lambda manifest: manifest.update(browser={"headless": True}),
             "",
             "The step has 'browser' and 'run'",
+        ),
+        (
+            "wrangler-deploy-repo.yaml",
+            answer_two_documents,
+            "outputs",
+            "The instruction 'wrangler-deploy-repo' has 2 'markdown' outputs: 'plan' and 'report'.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: manifest["instructions"].append(
+                {"name": "sum_up", "prompt": "Sum up.", "outputs": TWO_DOCUMENTS}
+            ),
+            "instructions.1.outputs",
+            "The instruction 'sum_up' has 2 'markdown' outputs: 'plan' and 'report'.",
+        ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: manifest["instructions"].append(
+                {
+                    "name": "sum_up",
+                    "prompt": "Sum up.",
+                    "outputs": [{"name": "summary", "type": "text", "writes": ["company"]}],
+                }
+            ),
+            "instructions.1.outputs.0.writes",
+            "The output 'summary' has 'writes', and it is no 'many' output of a record",
         ),
     ],
 )
@@ -1844,6 +1881,35 @@ def call(manifest, name, **arguments):
             "People do not sign in to 'ledger', so Druks makes the call with the client of its "
             "card. Remove 'access'.",
         ),
+        (
+            "lead-desk.yaml",
+            lambda manifest: step(manifest, "draft").update(
+                outputs=[{"name": "subject", "type": "text", "value": "{{ workflow.sender }}"}]
+            ),
+            "workflows.0.steps.0.outputs.0.value",
+            "'workflow.sender' names a value that no input, field or earlier output gives.",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest.update(
+                instructions=[{"name": "sum_up", "prompt": "Sum up {{ workflow.report }}."}],
+                steps=[{"name": "scan", "instruction": "sum_up"}],
+            ),
+            "instructions.0.prompt",
+            "'workflow.report' names a value that no input, field or earlier output gives.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: schedule(manifest, runs={"onSchedule": "0 9 30 2 *"}),
+            "workflows.3.runs.onSchedule",
+            "'0 9 30 2 *' never comes due",
+        ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["steps"][0].update(announce="Scanned."),
+            "steps.0.announce",
+            "Only an App file takes 'announce'. Remove 'announce'.",
+        ),
     ],
 )
 def test_the_check_refuses_a_name_that_nothing_gives(tmp_path, name, change, key, reason):
@@ -1963,6 +2029,12 @@ def test_the_check_refuses_a_watcher_of_a_client_that_druks_cannot_make(
             "steps.0.outputs",
             "ledger.delete_item gives no answer. Remove 'outputs'.",
         ),
+        (
+            {"call": "ledger.get_item", "with": {"item_id": "x"}},
+            {"type": "file", "value": "Invoice"},
+            "steps.0",
+            "The output 'label' is a file and has a 'value'. Remove the 'value'.",
+        ),
     ],
 )
 def test_the_check_refuses_an_output_that_the_step_cannot_take(
@@ -2012,6 +2084,25 @@ def test_a_file_argument_needs_one_expression_that_reads_a_file(tmp_path, value)
     )
 
 
+def test_a_file_argument_reads_no_output_of_a_later_step(tmp_path):
+    def upload(manifest):
+        inputs(manifest).append({"name": "poster", "type": "text", "optional": True})
+        manifest["workflows"][0]["steps"] += [
+            {"name": "send_it", "call": "ledger.upload", "with": {"file": "{{ workflow.poster }}"}},
+            {"name": "draw", "run": "true", "outputs": [{"name": "poster", "type": "file"}]},
+        ]
+
+    path = write_manifest(tmp_path, "lead-desk.yaml", upload)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: workflows.0.steps.3.with.file: ledger.upload takes a file for 'file'. Give "
+        "one expression that reads a file field, a file input or an earlier file output."
+    )
+
+
 def test_the_check_refuses_a_step_call_of_a_client_that_druks_cannot_make(tmp_path, monkeypatch):
     get_client = classmethod(make_a_client_from_a_sign_in)
     monkeypatch.setattr(service_registry.get("ledger"), "get_client", get_client)
@@ -2026,6 +2117,54 @@ def test_the_check_refuses_a_step_call_of_a_client_that_druks_cannot_make(tmp_pa
         "with the client that get_client() makes. The get_client of 'ledger' takes connection. "
         "Call another service."
     )
+
+
+class ZonesClient(AsyncCloudflare):
+    """The client of a library. In the library itself, ``calls`` is a part of its API."""
+
+    calls = ("count_zones",)
+
+    async def count_zones(self) -> dict:
+        return {}
+
+
+async def make_the_client_of_a_library(cls) -> AsyncCloudflare:
+    return AsyncCloudflare(api_token="token")
+
+
+async def make_a_client_of_a_library_that_names_a_call(cls) -> ZonesClient:
+    return ZonesClient(api_token="token")
+
+
+def call_cloudflare(manifest):
+    manifest["workflows"].append(
+        {"name": "count_zones", "steps": [{"name": "count", "call": "cloudflare.count_zones"}]}
+    )
+
+
+def test_the_check_finds_no_call_on_the_client_of_a_library(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        service_registry.get("cloudflare"), "get_client", classmethod(make_the_client_of_a_library)
+    )
+    path = write_manifest(tmp_path, "lead-desk.yaml", call_cloudflare)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: workflows.1.steps.0.call: The client of 'cloudflare' has no step call "
+        "'count_zones'. A client names each call that a file can make. Its step calls are: none."
+    )
+
+
+def test_the_check_takes_a_call_that_the_client_of_a_library_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        service_registry.get("cloudflare"),
+        "get_client",
+        classmethod(make_a_client_of_a_library_that_names_a_call),
+    )
+
+    check_manifests([write_manifest(tmp_path, "lead-desk.yaml", call_cloudflare)])
 
 
 def test_the_check_reads_the_annotations_of_get_client_only_for_a_call(tmp_path, monkeypatch):
@@ -2124,6 +2263,13 @@ def use_a_step_file_as_a_user(manifest):
     step(manifest, "draft").update(uses="wrangler-deploy-repo", actor="owner")
 
 
+def call_as_a_user(manifest):
+    send = step(manifest, "send")
+    del send["run"]
+    send.update(call="acme.get_item", access=["acme.read"], actor="boss")
+    send["with"] = {"item_id": "1"}
+
+
 def act_as_a_user_with_no_record(manifest):
     workflow = manifest["workflows"][0]
     del workflow["record"]
@@ -2136,6 +2282,13 @@ def act_as_a_user_with_no_record(manifest):
         (
             "lead-desk.yaml",
             lambda manifest: step(manifest, "send").update(actor="boss"),
+            "workflows.0.steps.2.actor",
+            "'boss' names no field of the record and no input of the workflow. Name a field "
+            "or an input of the type 'user'.",
+        ),
+        (
+            "lead-desk.yaml",
+            call_as_a_user,
             "workflows.0.steps.2.actor",
             "'boss' names no field of the record and no input of the workflow. Name a field "
             "or an input of the type 'user'.",
@@ -2379,6 +2532,27 @@ def test_the_check_refuses_an_approval_that_the_person_cannot_give(tmp_path, cha
     assert reason in str(refused.value)
 
 
+def test_an_output_that_names_an_approval_takes_no_refusal_of_its_type(tmp_path):
+    """The step cannot write the approval at all, so its type and its value do not matter."""
+
+    def write_the_approval(manifest):
+        fields(manifest).append({"name": "approval", "type": "approval", "of": ["reply"]})
+        step(manifest, "review").update(approves="approval")
+        step(manifest, "send").update(
+            outputs=[{"name": "approval", "type": "file", "value": "{{ record.company }}"}]
+        )
+
+    path = write_manifest(tmp_path, "lead-desk.yaml", write_the_approval)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: workflows.0.steps.2: The output 'approval' names an approval field. Only a "
+        "script can empty it. Give the output only a name and print null."
+    )
+
+
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
@@ -2546,6 +2720,22 @@ def test_a_workflow_with_request_changes_takes_no_record_with_a_field_named_note
         check_manifests([path])
 
 
+def test_a_start_reads_no_note_of_request_changes(tmp_path):
+    def need_the_note(app):
+        step(app, "review").update(requestChanges="draft")
+        app["workflows"][0]["needs"] = ["note"]
+
+    path = write_manifest(tmp_path, "lead-desk.yaml", need_the_note)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: workflows.0.needs: 'note' names a value that no input and no field gives. "
+        "Name an input of the workflow or a field of its record."
+    )
+
+
 def test_each_step_reads_the_note_only_in_the_workflow_with_request_changes(tmp_path):
     def use_note(app):
         app["instructions"][0]["prompt"] = "Read {{ workflow.note }}."
@@ -2700,7 +2890,7 @@ def test_github_access_needs_a_name_and_adds_no_consent_scope(tmp_path, source):
     path.write_text(yaml.safe_dump(manifest))
     checked = check_manifests([path])[path]
     workflows = [checked] if source == "repository" else checked.workflows
-    assert list_scopes(workflows, [], {}, [])["github"] == set()
+    assert list_scopes(workflows, [], spec.ManifestSet())["github"] == set()
 
     workflow["steps"][0]["access"] = ["github"]
     path.write_text(yaml.safe_dump(manifest))
@@ -3202,6 +3392,101 @@ def test_the_check_refuses_each_reader_of_a_for_each_list_that_takes_no_empty_it
     assert "The edit form of the field 'verdict' takes no empty item." in refusals[-1]
 
 
+def test_a_list_that_a_later_step_gives_reaches_an_ask_step_after_request_changes(tmp_path):
+    called = tmp_path / "review-a-change.yaml"
+    called.write_text(FOR_EACH_READERS["review-a-change.yaml"])
+    path = tmp_path / "review-all-changes.yaml"
+    path.write_text("""
+apiVersion: druks/v1
+kind: Workflow
+name: review-all-changes
+inputs:
+  - {name: reviewers, type: text, many: true}
+  - {name: rows, many: true, fields: [{name: title, type: text}]}
+steps:
+  - {name: read, run: "true"}
+  - {name: show, ask: [rows], requestChanges: read}
+  - {name: review, uses: review-a-change, forEach: {reviewer: "{{ workflow.reviewers }}"}}
+""")
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([called, path])
+
+    assert str(refused.value) == (
+        f"{path}: steps.1.ask: 'rows' can hold an empty item, because 'review' has 'forEach' and "
+        "'review-a-change' does not always give it. The table of an 'ask' step takes no empty "
+        "item. Remove 'optional' from the output 'rows' of the Workflow file 'review-a-change'."
+    )
+
+
+TWO_KINDS = {
+    "a-step.yaml": """
+apiVersion: druks/v1
+kind: Step
+name: two-kinds
+outputs: [{name: STEP_OUTPUT, type: text}]
+run: "true"
+""",
+    "a-workflow.yaml": """
+apiVersion: druks/v1
+kind: Workflow
+name: two-kinds
+inputs: [{name: item, type: text}]
+outputs: [{name: WORKFLOW_OUTPUT}]
+steps:
+  - {name: work, run: "true", outputs: [{name: WORKFLOW_OUTPUT, type: text}]}
+""",
+    "boards.yaml": """
+apiVersion: druks/v1
+kind: App
+name: boards
+records:
+  - name: Board
+    fields:
+      - {name: title, type: text, key: true}
+      - {name: items, type: text, many: true}
+      - {name: rows, type: Row, many: true}
+  - name: Row
+    fields: [{name: title, type: text}]
+workflows:
+  - name: fill
+    record: Board
+    steps:
+      - {name: each, uses: two-kinds, forEach: {item: "{{ record.items }}"}}
+      - {name: review, ask: [title], requestChanges: each}
+""",
+}
+
+
+@pytest.mark.parametrize(
+    ("step_output", "workflow_output", "keys"),
+    [
+        ("rows", "other", []),
+        # The called Workflow file still types what a forEach step writes to a field.
+        ("other", "rows", ["workflows.0.steps.0", "records.0.fields.2"]),
+        ("note", "other", ["workflows.0.steps.0", "records.0.fields.2"]),
+        ("other", "note", ["records.0.fields.2"]),
+    ],
+)
+def test_a_for_each_step_on_a_name_of_two_files_gives_the_outputs_of_the_step_file(
+    tmp_path, step_output, workflow_output, keys
+):
+    """Nothing writes the list 'rows', the field 2, when the Step file does not give it. The
+    step cannot give 'note' in a workflow with 'requestChanges'."""
+    paths = []
+    for name, text in TWO_KINDS.items():
+        text = text.replace("STEP_OUTPUT", step_output).replace("WORKFLOW_OUTPUT", workflow_output)
+        paths.append(tmp_path / name)
+        paths[-1].write_text(text)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    found = [refusal.key for refusal in refused.value.refusals]
+    # The second file of the name and 'forEach' on a Step file take a refusal in each case.
+    assert sorted(found) == sorted(["name", "workflows.0.steps.0.forEach", *keys])
+
+
 def test_the_check_refuses_a_call_of_a_workflow_file_when_nothing_gives_a_required_input(
     tmp_path,
 ):
@@ -3550,6 +3835,17 @@ def triage_mails(manifest):
             "workflows.3.inputs.0",
             "The workflow 'triage_mail' runs 'onRecordAdd' on 'Mail', which the event "
             "'cloudflare.deployed' saves, and requires the input 'urgency'",
+        ),
+        (
+            lambda manifest: (
+                triage_mails(manifest),
+                manifest["workflows"][3].update(
+                    inputs=[{"name": "peers", "type": "Peer", "many": True}]
+                ),
+            ),
+            "workflows.3.inputs.0",
+            "The workflow 'triage_mail' runs 'onRecordAdd' and requires the input 'peers', "
+            "which holds rows of 'Peer'.",
         ),
     ],
 )
@@ -4005,6 +4301,22 @@ def list_records_in_a_circle(manifest):
         )
 
 
+def default_to_rows_in_a_circle(manifest):
+    list_records_in_a_circle(manifest)
+    default_to_rows_of(manifest, "Alpha")
+
+
+def default_to_rows_of_their_own_record(manifest):
+    fields(manifest).append({"name": "peers", "type": "Peer", "many": True})
+    default_to_rows_of(manifest, "Peer")
+
+
+def default_to_rows_of(manifest, record):
+    inputs(manifest).append(
+        {"name": "rows", "type": record, "many": True, "optional": True, "default": []}
+    )
+
+
 def list_features_in_two_fields(manifest):
     list_features(manifest, key=True)
     fields(manifest).append({"name": "extras", "type": "Feature", "many": True})
@@ -4117,6 +4429,12 @@ def rank_two_records_with_one_instruction(manifest):
             "'Alpha', 'Alpha' lists 'Beta'. Remove one of these 'many' fields.",
         ),
         (
+            default_to_rows_in_a_circle,
+            "records.3",
+            "These records list each other with no end: 'Beta' lists 'Gamma', 'Gamma' lists "
+            "'Alpha', 'Alpha' lists 'Beta'. Remove one of these 'many' fields.",
+        ),
+        (
             rank_two_records_with_one_instruction,
             "instructions.1.outputs.0",
             "The output 'rank' has only a name, and the workflows that use the "
@@ -4134,6 +4452,12 @@ def rank_two_records_with_one_instruction(manifest):
             lambda manifest: fields(manifest).append(
                 {"name": "peers", "type": "Peer", "many": True}
             ),
+            "records.0.fields.5",
+            "The field 'peers' lists the record 'Peer' that holds it. A row cannot belong "
+            "to a row of its own record. List another record.",
+        ),
+        (
+            default_to_rows_of_their_own_record,
             "records.0.fields.5",
             "The field 'peers' lists the record 'Peer' that holds it. A row cannot belong "
             "to a row of its own record. List another record.",
@@ -4552,6 +4876,70 @@ def test_the_check_reports_every_refusal_of_every_file(tmp_path):
         str(tmp_path / "missing.yaml"),
         str(not_yaml),
         str(step_file),
+    ]
+
+
+def start_with_an_unknown_record(manifest):
+    manifest["workflows"][0]["runs"]["onRecordChange"] = ["Deal"]
+    inputs(manifest).append({"name": "urgency", "type": "text"})
+
+
+def type_an_input_twice_and_never_start(manifest):
+    manifest["workflows"][1]["inputs"][0].update(type="number")
+    schedule(manifest, runs={"onSchedule": "0 9 30 2 *"})
+
+
+@pytest.mark.parametrize(
+    ("change", "keys"),
+    [
+        (
+            start_with_an_unknown_record,
+            ["workflows.0.inputs.1", "workflows.0.runs.onRecordChange"],
+        ),
+        # The add form comes after each workflow that gives it an input.
+        (
+            type_an_input_twice_and_never_start,
+            ["workflows.3.runs.onSchedule", "workflows.1.inputs.0"],
+        ),
+    ],
+)
+def test_the_check_reports_the_refusals_of_an_app_file_in_the_order_of_its_rules(
+    tmp_path, change, keys
+):
+    paths = write_installation(tmp_path, "peer-tracker.yaml", change)
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests(paths)
+
+    assert [refusal.key for refusal in refused.value.refusals] == keys
+
+
+def test_the_check_names_a_kind_that_it_has_no_rules_for(tmp_path):
+    """An Agent file has its own pool of names, so ``check_files`` keeps it out of the set."""
+    path = tmp_path / "scout.md"
+    agent = AgentFile.parse(
+        "---\napiVersion: druks/v1\nkind: Agent\nname: scout\nlabel: Scout\n"
+        "description: Finds leads.\n---\nFind leads.\n"
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        Installation(spec.ManifestSet({path: agent}), lint=False).list_refusals()
+
+    assert str(refused.value) == f"{path}: The check has no rules for the kind 'Agent'."
+
+
+def test_the_check_reports_the_name_of_a_file_before_its_contents(tmp_path):
+    second = write_manifest(
+        tmp_path, "lead-desk.yaml", lambda manifest: step(manifest, "send").update(actor="boss")
+    ).rename(tmp_path / "second.yaml")
+    first = write_manifest(tmp_path, "lead-desk.yaml")
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([first, second])
+
+    assert [(refusal.path, refusal.key) for refusal in refused.value.refusals] == [
+        (second, "name"),
+        (second, "workflows.0.steps.2.actor"),
     ]
 
 

@@ -107,7 +107,7 @@ from fastapi import Depends, FastAPI
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
-from pydantic import ValidationError
+from pydantic import ValidationError, create_model
 from sqlalchemy import NullPool, column, create_engine, delete, func, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -1600,6 +1600,253 @@ async def test_step_retries(runtime):
     workflow_id = await runtime.RetryingStepFlow.start(subject=None)
     await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
     assert "step:retried" in SINK
+
+
+async def _list_checkpoints(engine, workflow_id: str) -> list[str]:
+    await _wait_for_run(engine, workflow_id, lambda run: run.state == RunState.FINISHED)
+    return [row["function_name"] for row in await DBOS.list_workflow_steps_async(workflow_id)]
+
+
+async def test_the_checkpoints_of_an_ordinary_workflow(runtime, declared_workflows):
+    done: list[str] = []
+
+    # A run in flight replays by these names, in this order.
+    class Measured:
+        @step
+        async def measure(self) -> None:
+            done.append("measured")
+
+    class OrdinaryFlow(Measured, Workflow):
+        @step
+        async def fetch(self) -> str:
+            return "page"
+
+        @step(name="page.save", retries=1)
+        async def save(self, page: str) -> None:
+            done.append(f"saved:{page}")
+
+        async def run_multistep(self) -> None:
+            await self.measure()
+            await self.save(await self.fetch())
+
+    class HeirFlow(OrdinaryFlow):
+        @step
+        async def check(self) -> None: ...
+
+        async def run_multistep(self) -> None:
+            await self.check()
+            await self.fetch()
+
+    class OneOperationFlow(Workflow):
+        async def run(self, page: str) -> None: ...
+
+    ordinary_id = await OrdinaryFlow.start(subject=None)
+    heir_id = await HeirFlow.start(subject=None)
+    operation_id = await OneOperationFlow.start(subject=None, page="a")
+
+    # A step of a class that is not a workflow is a plain call.
+    assert await _list_checkpoints(runtime.engine, ordinary_id) == [
+        "run.running",
+        "durable_sdk.ordinary_flow.fetch",
+        "durable_sdk.ordinary_flow.page.save",
+        "run.finished",
+    ]
+    assert done == ["measured", "saved:page"]
+    # A step that a workflow takes from another workflow keeps the kind of that one.
+    assert await _list_checkpoints(runtime.engine, heir_id) == [
+        "run.running",
+        "durable_sdk.heir_flow.check",
+        "durable_sdk.ordinary_flow.fetch",
+        "run.finished",
+    ]
+    assert await _list_checkpoints(runtime.engine, operation_id) == [
+        "run.running",
+        "durable_sdk.one_operation_flow.run",
+        "run.finished",
+    ]
+
+
+async def test_the_checkpoints_of_an_abstract_base_take_the_kind_of_each_workflow(
+    runtime, declared_workflows
+):
+    done: list[str] = []
+
+    class SharedFlow(Workflow):
+        abstract = True
+
+        @step
+        async def fetch(self) -> str:
+            return "page"
+
+        @step(name="page.save", retries=1)
+        async def save(self, page: str) -> None:
+            done.append(f"{self.kind}:{page}")
+
+        async def run_multistep(self) -> None:
+            await self.save(await self.fetch())
+
+    class PlainFlow(SharedFlow):
+        pass
+
+    class CheckedFlow(SharedFlow):
+        @step
+        async def check(self, page: str) -> str:
+            return f"checked {page}"
+
+        # The step of the base is a plain call here. This step is the checkpoint.
+        @step
+        async def fetch(self) -> str:
+            return f"new {await super().fetch()}"
+
+        async def run_multistep(self) -> None:
+            await self.save(await self.check(await self.fetch()))
+
+    plain_id = await PlainFlow.start(subject=None)
+    checked_id = await CheckedFlow.start(subject=None)
+
+    assert await _list_checkpoints(runtime.engine, plain_id) == [
+        "run.running",
+        "durable_sdk.plain_flow.fetch",
+        "durable_sdk.plain_flow.page.save",
+        "run.finished",
+    ]
+    assert await _list_checkpoints(runtime.engine, checked_id) == [
+        "run.running",
+        "durable_sdk.checked_flow.fetch",
+        "durable_sdk.checked_flow.check",
+        "durable_sdk.checked_flow.page.save",
+        "run.finished",
+    ]
+    assert sorted(done) == [
+        "durable_sdk.checked_flow:checked new page",
+        "durable_sdk.plain_flow:page",
+    ]
+
+
+@pytest.mark.parametrize("is_base_first", [True, False])
+async def test_an_abstract_base_beside_another_workflow_gives_its_steps(
+    runtime, declared_workflows, is_base_first
+):
+    class DailyFlow(Workflow):
+        @step
+        async def fetch(self) -> None: ...
+
+        async def run_multistep(self) -> None:
+            await self.fetch()
+
+    class NotifyingFlow(Workflow):
+        abstract = True
+
+        @step
+        async def notify(self) -> None: ...
+
+    bases = (NotifyingFlow, DailyFlow) if is_base_first else (DailyFlow, NotifyingFlow)
+
+    class MixedFlow(*bases):
+        async def run_multistep(self) -> None:
+            await self.fetch()
+            await self.notify()
+
+    workflow_id = await MixedFlow.start(subject=None)
+
+    assert await _list_checkpoints(runtime.engine, workflow_id) == [
+        "run.running",
+        "durable_sdk.daily_flow.fetch",
+        "durable_sdk.mixed_flow.notify",
+        "run.finished",
+    ]
+
+
+async def test_a_run_has_the_subject_and_the_dispatch_of_its_abstract_base(
+    runtime, declared_workflows
+):
+    done: list[int] = []
+
+    class SharedFlow(Workflow):
+        abstract = True
+        subject = Widget
+
+        # Nothing here holds a session, so this read needs the one that Druks binds.
+        @classmethod
+        async def dispatch(cls) -> str:
+            return await cls.start(subject=await db_session().get(Widget, 313131))
+
+        async def run(self) -> None:
+            done.append((await self.subject).id)
+
+    class NightFlow(SharedFlow):
+        pass
+
+    workflow_id = await NightFlow.dispatch()
+    await _wait_for_run(runtime.engine, workflow_id, lambda run: run.state == RunState.FINISHED)
+
+    assert done == [313131]
+
+
+async def test_an_abstract_base_starts_no_run(runtime):
+    class SharedFlow(Workflow):
+        abstract = True
+
+        async def run(self) -> None: ...
+
+    with pytest.raises(WorkflowError, match="SharedFlow is an abstract base"):
+        await SharedFlow.start(subject=None)
+
+
+async def test_the_checkpoints_of_a_class_that_type_makes_from_an_abstract_base(
+    runtime, declared_workflows
+):
+    done: list[dict] = []
+
+    # The loader of the manifest files makes its classes this way.
+    class FileFlow(Workflow):
+        abstract = True
+
+        @step(name="run.values")
+        async def read_values(self, inputs: dict) -> dict:
+            return {"page": "one", **inputs}
+
+        async def run_multistep(self, **inputs) -> None:
+            values = await self.read_values(inputs)
+            for name in self.step_names:
+                values[name] = await getattr(self, f"step.{name}")(values)
+                await getattr(self, f"step.{name}.write")(values)
+            done.append(values)
+
+    async def fetch(self, values: dict) -> str:
+        return f"fetched {values['page']}"
+
+    async def count(self, values: dict) -> int:
+        return len(values["fetch"])
+
+    async def write(self, values: dict) -> None: ...
+
+    flow = type(
+        "sweep-pages",
+        (FileFlow,),
+        {
+            "__module__": __name__,
+            "kind": "sweep-pages",
+            "step_names": ["fetch", "count"],
+            "step.fetch": step(fetch),
+            "step.fetch.write": step(write),
+            "step.count": step(count),
+            "step.count.write": step(write),
+            "_run_input_model": create_model("sweep-pages_input", page=(str, ...)),
+        },
+    )
+    workflow_id = await flow.start({"page": "two"}, subject=None)
+
+    assert await _list_checkpoints(runtime.engine, workflow_id) == [
+        "run.running",
+        "durable_sdk.sweep-pages.run.values",
+        "durable_sdk.sweep-pages.step.fetch",
+        "durable_sdk.sweep-pages.step.fetch.write",
+        "durable_sdk.sweep-pages.step.count",
+        "durable_sdk.sweep-pages.step.count.write",
+        "run.finished",
+    ]
+    assert done == [{"page": "two", "fetch": "fetched two", "count": 11}]
 
 
 async def test_db_session_on_a_task_with_no_bound_session_raises(runtime):

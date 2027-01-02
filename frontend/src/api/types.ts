@@ -1192,7 +1192,7 @@ export interface WorkflowMapPart {
 
 export type WorkflowMap = Record<string, WorkflowMapPart>
 
-export interface WorkflowFile {
+export interface ManifestText {
   name: string | null
   kind: WorkflowMapPart['kind'] | null
   text: string

@@ -7,24 +7,6 @@ from druks.ui import constants as ui_constants
 FOLDER_LOCK = "manifests"
 # A length or a count that Postgres and Python both hold.
 LARGEST_LIMIT = 2**31 - 1
-TYPES = (
-    "text",
-    "markdown",
-    "number",
-    "boolean",
-    "time",
-    "slug",
-    "repository",
-    "agent",
-    "user",
-    "guest",
-    "file",
-    "approval",
-)
-# An approval covers the values that a person saw: no person, and no other approval.
-COVERABLE_TYPES = tuple(name for name in TYPES if name not in ("user", "guest", "approval"))
-# The types whose value is no text, so no choice can be one of their values.
-TYPES_WITH_NO_TEXT = ("number", "boolean", "time", "user", "file", "approval")
 # What Druks gives each run under ``workflow``, beside its inputs and its outputs.
 FACTS = {"started_at", "since"}
 # A type can name a record, so the two names have one pattern.
@@ -35,8 +17,6 @@ REPOSITORY = r"[A-Za-z0-9_-]+/[A-Za-z0-9._-]+"
 # ``gmail.read``, ``gmail.get_message``. An event in ``onEvent`` starts with it too.
 SERVICE_KEYS = {"type", "call", "watches", "access", "secrets"}
 HOST = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+"
-# The length of a value of each type that gives no ``maxLength``.
-MAX_LENGTHS = {"markdown": 64_000, "text": 2_000, "repository": 140}
 # Postgres cuts a longer name of a table or a column, and says nothing.
 LONGEST_NAME = 63
 # What a prompt and a value read: record, workflow, workspace, now, duration and time.
@@ -57,10 +37,6 @@ SKILLS_PROMPT = "Follow the skills {skills}. Give the answer that the schema ask
 COMMANDS = {"bash": "bash", "python": "python3"}
 # How many characters of the end of its stderr a failed step shows.
 STDERR_END = 2_000
-# The types of an output whose ``value`` keeps the type of its expression, as a ``many``
-# output and an output with ``fields`` do. An output of each other type is a text, and its
-# ``value`` gives the text of the template.
-TYPED = {"number", "boolean", "time"}
 # How many runs can be above a run of a file on the chain of runs that started it. The
 # check refuses each circle of the files, so only a long chain, or the Python code of an
 # app, reaches the limit.

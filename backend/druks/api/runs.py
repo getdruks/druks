@@ -31,7 +31,7 @@ from druks.durable.models import AgentCall, Artifact, Run
 from druks.durable.reads import get_run_response
 from druks.events.feed import FeedItem
 from druks.events.models import Event
-from druks.manifests import workflow_pages
+from druks.manifests.runs import RunSteps
 from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceError
 from druks.notifications.services import validate_in_app_answer
 from druks.sandbox.models import IssuedSandboxSecret
@@ -58,9 +58,10 @@ async def get_run(
     details = {}
     texts, steps = {}, []
     if workflow and workflow.manifest:
-        details = await workflow_pages.get_run_context(session, workflow, run, account)
-        texts = await workflow_pages.list_texts(workflow, run.id)
-        steps = await workflow_pages.list_steps(session, workflow, run, account)
+        history = await RunSteps.read(workflow, run.id)
+        details = await history.get_context(session, run, account)
+        texts = history.list_texts()
+        steps = await history.list_steps(session, run, account)
     retried = None
     if run.state == RunState.FAILED:
         retried = await session.scalar(

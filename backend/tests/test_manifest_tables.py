@@ -6,7 +6,7 @@ import yaml
 from conftest import hide_row, record_queries
 from druks import ui
 from druks.accounts.models import Account
-from druks.manifests import pages, spec
+from druks.manifests import cells, spec
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
 from druks.registry import get_app
@@ -112,7 +112,7 @@ async def test_an_app_view_shows_the_numbers_of_the_app_and_the_columns_of_the_r
         page = (await client.get("/api/desk_view/pages/calls_by_lead")).json()
 
     assert (page["title"], page["description"]) == ("Calls by lead", "Each call, under its lead.")
-    assert page["listPlural"] == "calls"
+    assert page["listPlural"] == "Calls"
     assert page["controls"][0]["operation"] == "add_call"
     metrics, section = page["blocks"]
     [metric] = metrics["metrics"]
@@ -620,9 +620,7 @@ async def test_details_and_list_send_the_same_instant_without_a_distance(
     ]
     assert all(value["value"] == "time" and "description" not in value for value in shown)
     table = next(block for block in listing["blocks"] if block["name"] == "contact")["blocks"][0]
-    assert [row["cells"][-1] for row in table["rows"]] == sorted(
-        shown, key=lambda cell: cell["when"]
-    )
+    assert [row["cells"][-1] for row in table["rows"]] == shown[::-1]
 
 
 async def test_the_title_line_reads_a_count_on_the_list_the_row_and_a_details_link(
@@ -1008,6 +1006,61 @@ def test_the_check_refuses_an_invalid_table(tmp_path, change, reason):
     assert reason in str(refused.value)
 
 
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        # Only the first of two tables counts.
+        (
+            [{"views": [{"table": {}}, {"table": {"sort": ["missing"]}}]}, {}],
+            [("records.0.views", "The record has more than one table. Give 'table' once.")],
+        ),
+        (
+            [{"columns": ["name", "missing", "missing"]}, {}],
+            [
+                (
+                    "records.0.columns",
+                    "The column 'missing' of 'Product' is no field of the record. Name a field "
+                    "of the record, or 'status'.",
+                ),
+                (
+                    "records.0.columns",
+                    "The column 'missing' of 'Product' is here twice. Name it once.",
+                ),
+            ],
+        ),
+        # The tables of the app come after each other view.
+        (
+            [
+                {"views": [{"table": {"sort": ["name", "name"]}}]},
+                {"views": [{"timeline": {"time": "code"}}]},
+            ],
+            [
+                (
+                    "records.1.views.0.timeline.time",
+                    "'code' gives no single time. Name one field of type 'time' of the record.",
+                ),
+                ("records.0.views.0.table.sort.1", "'name' occurs twice in sort. Name it once."),
+            ],
+        ),
+    ],
+)
+def test_the_check_refuses_each_part_of_a_list_once_and_the_tables_last(
+    tmp_path, changes, expected
+):
+    tracker = yaml.safe_load(COUNTED_ITEMS)
+    for record, change in zip(tracker["records"], changes, strict=False):
+        record.update(change)
+    path = tmp_path / "tracker.yaml"
+    path.write_text(
+        yaml.safe_dump({"kind": "App", "apiVersion": "druks/v1", "name": "tracker", **tracker})
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert [(refusal.key, refusal.reason) for refusal in refused.value.refusals] == expected
+
+
 def test_the_check_refuses_a_path_to_a_markdown_field(tmp_path):
     path = tmp_path / "desk.yaml"
     path.write_text(
@@ -1092,7 +1145,7 @@ def test_a_label_is_the_words_of_the_name_or_what_the_author_wrote():
     ("labels", "singular", "plural"),
     [
         ({"label": "CRM lead"}, "CRM lead", "CRM leads"),
-        ({"label": "Firma", "label_plural": "Firmen"}, "Firma", "Firmen"),
+        ({"label": "Firma", "labelPlural": "Firmen"}, "Firma", "Firmen"),
     ],
 )
 def test_a_count_has_the_words_of_the_author(labels, singular, plural):
@@ -1160,7 +1213,7 @@ records:
     [(2026, "2026"), (1.5, "1.5"), (1234567.891, "1,234,567.891"), (-0.125, "−0.125")],
 )
 def test_a_number_shows_the_digits_that_it_has(number, words):
-    assert pages.get_cell_text(ui.NumberValue(number), ZoneInfo("UTC")) == words
+    assert cells.get_cell_text(ui.NumberValue(number), ZoneInfo("UTC")) == words
 
 
 SITES = """

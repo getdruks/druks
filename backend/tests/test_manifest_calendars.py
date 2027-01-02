@@ -181,7 +181,7 @@ async def test_no_month_opens_today_in_the_callers_time_zone(
     await druks_db.flush()
     instant = datetime(2026, 12, 31, 16, tzinfo=UTC)
     async with call_as(ana) as client:
-        with patch("druks.manifests.pages.datetime", wraps=datetime) as clock:
+        with patch("druks.manifests.cells.datetime", wraps=datetime) as clock:
             clock.now.side_effect = instant.astimezone
             page = (await client.get("/api/lead_today/pages/lead?view=calendar")).json()
 

@@ -14,7 +14,8 @@ from druks.accounts.dependencies import (
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.core.templates import render_page
-from druks.manifests.workflow_map import list_files_by_service
+from druks.manifests.folder import ManifestFolder
+from druks.manifests.workflow_map import WorkflowMap
 from druks.mcp.enums import Credential
 from druks.mcp.models import McpServer
 from druks.notifications.models import Notification
@@ -49,7 +50,7 @@ async def list_service_responses(
     """Each of ``services`` as ``account`` sees it on Settings → Connections."""
     people_counts = await VaultSecret.list_service_people_counts(session)
     connections = await VaultSecret.list_owned_by(session, account.id)
-    files = await list_files_by_service()
+    files = WorkflowMap(await ManifestFolder.read_all()).list_files_by_service()
     rows = {
         service.slug: await VaultSecret.lookup(
             session, service.secret_kind, Audience.service(service.slug)

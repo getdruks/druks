@@ -3,11 +3,11 @@ import importlib.util
 import pkgutil
 import sys
 from importlib.metadata import entry_points
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from druks import models, registry, services
 from druks.apps import App
+from druks.manifests import spec
 from druks.manifests.check import check_manifests
 from druks.settings import get_settings
 
@@ -20,12 +20,10 @@ if TYPE_CHECKING:
 
     from fastapi import FastAPI
 
-    from druks.manifests.spec import Manifest
-
 _GROUP = "druks.apps"
 
 
-def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
+def load_installed_apps(checked: spec.ManifestSet | None = None) -> None:
     """Fill the apps registry with every installed app and every App file of
     ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
     of that folder and the watchers of the services as one installation. File the
@@ -58,36 +56,29 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
         folder = settings.manifests_dir
         manifests = check_manifests([], installation=folder if folder.is_dir() else None)
     installed = {entry.name for entry in entry_points(group=_GROUP)}
-    files = {manifest.name: path for path, manifest in manifests.items() if manifest.kind == "App"}
+    app_files = manifests.apps
     for name in tables:
-        if name not in installed | set(files):
+        if name not in installed | set(app_files):
             raise exceptions.AppNotFound(
                 f"druks.toml or a secret file configures the app {name!r}, and no installed "
                 f"package and no App file provides it. Remove [apps.{name}] and each file "
                 f"apps.{name}.*."
             )
-    step_files = {
-        manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
-    }
-    workflow_files = {
-        manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Workflow"
-    }
-    watchers = [manifest for manifest in manifests.values() if manifest.kind == "Watcher"]
-    for name, path in files.items():
+    for name, manifest in app_files.items():
         if name not in disabled:
-            manifest_loader.declare_app(manifests[path], step_files, workflow_files, watchers)
-    for manifest in manifests.values():
-        if manifest.kind == "Workflow":
-            manifest_loader.declare_workflow_file(manifest, step_files, workflow_files, watchers)
-        elif manifest.kind == "Service":
-            manifest_loader.declare_service(manifest)
-        elif manifest.kind == "Step" and manifest.prompt:
-            manifest_loader.declare_step_file(manifest)
-    if watchers and files:
+            manifest_loader.declare_app(manifest, manifests)
+    for manifest in manifests.services.values():
+        manifest_loader.declare_service(manifest)
+    for manifest in manifests.steps.values():
+        manifest_loader.declare_step_file(manifest)
+    for manifest in manifests.workflows.values():
+        manifest_loader.declare_workflow_file(manifest, manifests)
+    watchers = manifests.watchers_by_event
+    if watchers and app_files:
         # A watcher runs only when something takes its event. A Python subscriber, also
         # one in the package of an App file, connects when Python imports its module.
         discover_apps()
-    for manifest in watchers:
+    for manifest in watchers.values():
         manifest_loader.declare_watcher(manifest)
     for name, table in tables.items():
         app = registry.app_registry.get(name)

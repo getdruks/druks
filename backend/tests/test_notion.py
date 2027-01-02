@@ -15,9 +15,9 @@ import pytest
 from conftest import bind_ambient_session, set_endpoint
 from druks.accounts.models import Account
 from druks.apps.loader import load_installed_apps
-from druks.manifests import loader
+from druks.manifests import loader, spec
 from druks.manifests.check import check_manifests
-from druks.manifests.steps import take_event
+from druks.manifests.starts import EventDelivery
 from druks.manifests.tables import change_file_tables
 from druks.registry import get_workflow, service_registry
 from druks.services.exceptions import (
@@ -439,7 +439,7 @@ workflows:
     connection.row.apps = ["leads"]
     await druks_db.flush()
     event = {"page_id": PAGE["id"], "sign_in": connection.id}
-    [start] = await take_event(druks_db, "notion.page_created", event)
+    [start] = await EventDelivery.take(druks_db, "notion.page_created", event)
     workflow = get_workflow(start["workflow"])
     lead = await druks_db.get(workflow.subject, start["row"])
     caller = await Account.get_or_create(druks_db, "bo@example.com")
@@ -808,7 +808,7 @@ steps:
         value: "{{ workflow.title }}{% if workflow.is_trashed %} (trash){% endif %}"
 """)
     manifest = check_manifests([path])[path]
-    loader.declare_workflow_file(manifest, {}, {}, [])
+    loader.declare_workflow_file(manifest, spec.ManifestSet())
     workflow = get_workflow(manifest.name)()
     workflow.account = SimpleNamespace(local_timezone="UTC")
     properties = {"Trip no. 1": {"type": "title", "title": [{"plain_text": "Madrid"}]}}
@@ -951,7 +951,7 @@ workflows:
           - {name: leads, from: pages}
 """)
     manifest = check_manifests([path])[path]
-    loader.declare_app(manifest, {}, {}, [])
+    loader.declare_app(manifest, spec.ManifestSet())
     workflow = get_workflow("lead_board.import_leads")()
     workflow.account = SimpleNamespace(local_timezone="UTC")
     notion_api.answers = [

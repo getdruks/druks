@@ -26,7 +26,7 @@ from druks.files import File
 from druks.files.routes import get_file
 from druks.harnesses.exceptions import HarnessError
 from druks.harnesses.models import ProviderCatalog
-from druks.manifests.workflow_pages import first_line
+from druks.manifests.runs import first_line
 from druks.registry import channel_registry, get_app
 from druks.schedules import service as schedule_service
 from druks.schedules.constants import TASK_TOOL

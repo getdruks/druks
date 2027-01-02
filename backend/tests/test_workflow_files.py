@@ -21,10 +21,11 @@ from druks.durable.dbos_state import workflow_status
 from druks.manifests import spec
 from druks.manifests.datastructures import WatchedCard
 from druks.manifests.exceptions import WatcherNotConnectedError
+from druks.manifests.folder import ManifestFolder
 from druks.manifests.routes import router
-from druks.manifests.steps import get_input_lines
-from druks.manifests.workflow_map import get_workflow_map
-from druks.manifests.workflow_pages import list_texts
+from druks.manifests.runs import RunSteps
+from druks.manifests.workflow_body import ManifestWorkflow
+from druks.manifests.workflow_map import WorkflowMap
 from druks.registry import app_registry, event_registry, get_workflow, service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -866,6 +867,22 @@ async def test_the_map_links_a_workflow_to_its_step_and_watcher(manifests, mailg
     assert workflow["workflows"][0]["label"] == "Nightly sweep repos"
 
 
+def test_a_workflow_class_gives_the_file_that_declares_it(manifests, mailgun):
+    (manifests / "watch.yaml").write_text(BOUNCES)
+    (manifests / "step.yaml").write_text(HELLO)
+    (manifests / "sweep.yaml").write_text(
+        SWEEP.replace('onSchedule: "0 3 * * *"', "onEvent: {mailgun.bounced: {}}")
+    )
+    loader.load_installed_apps()
+
+    workflow, watcher = get_workflow("nightly-sweep-repos"), get_workflow("mailgun-watch-bounces")
+    assert workflow.get_declaration() is workflow.manifest
+    assert watcher.get_declaration() is watcher.watcher
+    assert (workflow.manifest.kind, watcher.watcher.kind) == ("Workflow", "Watcher")
+    # A class of Python has no file.
+    assert not get_workflow("software_factory.build").get_declaration()
+
+
 async def test_the_map_links_a_workflow_to_the_service_whose_client_a_step_calls(
     manifests, declared_services, druks_db
 ):
@@ -909,10 +926,10 @@ workflows:
 """
     )
     loader.load_installed_apps()
-    parts = await get_workflow_map(druks_db, admin)
+    parts = await WorkflowMap(await ManifestFolder.check_all()).list_parts(druks_db, admin)
     [workflow] = parts["App:invoices"].workflows
-    assert workflow.record_labels == {"Bill": "invoice"}
-    assert workflow.schedule_label == "payment date"
+    assert workflow.record_labels == {"Bill": "Invoice"}
+    assert workflow.schedule_label == "Payment date"
 
 
 async def test_the_map_links_an_app_to_the_watcher_whose_event_its_subscriber_takes(
@@ -938,7 +955,7 @@ async def test_the_map_links_an_app_to_the_watcher_whose_event_its_subscriber_ta
     async def count_opened(address):
         return
 
-    parts = await get_workflow_map(druks_db, admin)
+    parts = await WorkflowMap(await ManifestFolder.check_all()).list_parts(druks_db, admin)
 
     assert parts["App:reports"].uses == ["Watcher:mailgun-watch-opens"]
     assert not parts["Watcher:mailgun-watch-opens"].is_idle
@@ -1112,6 +1129,44 @@ async def test_the_page_gives_the_first_line_of_the_first_text_of_a_finished_run
     assert page["results"] == {run.id: "Two old packages"}
 
 
+@pytest.mark.parametrize(
+    "giver",
+    [
+        HELLO + "outputs: [{name: greeting, type: text}]\n",
+        HELLO.replace("kind: Step", "kind: Workflow").replace(
+            "run: echo hello",
+            "steps:\n"
+            '  - {name: say, run: "true", outputs: [{name: greeting, type: text}]}\n'
+            "outputs: [{name: greeting}]",
+        ),
+    ],
+    ids=["step_file", "workflow_file"],
+)
+async def test_the_page_gives_no_line_of_a_text_that_another_file_types(
+    manifests, druks_db, monkeypatch, giver
+):
+    admin = await Account.get_or_create(druks_db, "admin@example.com")
+    (manifests / "say-hello-once.yaml").write_text(giver)
+    (manifests / "sweep.yaml").write_text(SWEEP + "outputs: [{name: greeting}]\n")
+    loader.load_installed_apps()
+    run = await seed_run(
+        druks_db, kind="nightly-sweep-repos", account_id=admin.id, state="finished"
+    )
+    output = {"greeting": "Hello there"}
+    monkeypatch.setattr(
+        DBOS,
+        "list_workflows_async",
+        AsyncMock(return_value=[SimpleNamespace(workflow_id=run.id, output=output)]),
+    )
+
+    async with read_page_as(admin) as client:
+        page = (await client.get("/api/workflows/nightly-sweep-repos")).json()
+
+    # A run has a line only for a text that its own file types.
+    assert page["manifest"]["outputs"] == [{"name": "greeting"}]
+    assert page["results"] == {}
+
+
 async def test_a_run_gives_the_text_answers_of_its_steps(manifests, monkeypatch):
     (manifests / "osv-scan-deps.yaml").write_text(
         SCAN.replace(
@@ -1127,7 +1182,7 @@ async def test_a_run_gives_the_text_answers_of_its_steps(manifests, monkeypatch)
     ]
     monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
 
-    assert await list_texts(get_workflow("osv-scan-deps"), "run-1") == answer
+    assert (await RunSteps.read(get_workflow("osv-scan-deps"), "run-1")).list_texts() == answer
 
 
 async def test_a_run_gives_the_text_answer_of_a_step_file(manifests, monkeypatch):
@@ -1144,7 +1199,8 @@ async def test_a_run_gives_the_text_answer_of_a_step_file(manifests, monkeypatch
     ]
     monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
 
-    assert await list_texts(get_workflow("nightly-sweep-repos"), "run-1") == {"greeting": "hello"}
+    steps = await RunSteps.read(get_workflow("nightly-sweep-repos"), "run-1")
+    assert steps.list_texts() == {"greeting": "hello"}
 
 
 async def test_a_run_gives_the_markdown_answer_of_an_agent_as_its_document_only(
@@ -1162,7 +1218,8 @@ async def test_a_run_gives_the_markdown_answer_of_an_agent_as_its_document_only(
     ]
     monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
 
-    assert await list_texts(get_workflow("nightly-sweep-repos"), "run-1") == {"greeting": "hello"}
+    steps = await RunSteps.read(get_workflow("nightly-sweep-repos"), "run-1")
+    assert steps.list_texts() == {"greeting": "hello"}
 
 
 async def test_a_run_gives_the_text_answer_of_a_step_named_write(manifests, monkeypatch):
@@ -1185,7 +1242,8 @@ async def test_a_run_gives_the_text_answer_of_a_step_named_write(manifests, monk
     ]
     monkeypatch.setattr(DBOS, "list_workflow_steps_async", AsyncMock(return_value=checkpoints))
 
-    assert await list_texts(get_workflow("nightly-sweep-repos"), "run-1") == {"greeting": "hello"}
+    steps = await RunSteps.read(get_workflow("nightly-sweep-repos"), "run-1")
+    assert steps.list_texts() == {"greeting": "hello"}
 
 
 async def test_the_page_says_at_which_step_a_run_is(manifests, druks_db, monkeypatch):
@@ -1256,11 +1314,12 @@ def test_the_first_message_of_a_chat_shows_the_inputs_that_fit_on_one_line_word_
     values = {"title": "Fix [it](http://x)", "number": 7, "body": "One\nTwo", "scan": "file-1"}
     values |= {"url": "https://github.com/acme/my_repo/pull/7", "draft": False}
 
-    assert get_input_lines(inputs, values) == {
+    run = SimpleNamespace(manifest=SimpleNamespace(inputs=inputs))
+    assert ManifestWorkflow.get_input_lines(run, values) == {
         "Title": r"Fix \[it\](http://x)",
         "Number": "7",
         # An escape in a bare web address is a part of the address to Markdown.
-        "URL": r"[https://github.com/acme/my\_repo/pull/7](https://github.com/acme/my_repo/pull/7)",
+        "Url": r"[https://github.com/acme/my\_repo/pull/7](https://github.com/acme/my_repo/pull/7)",
         "Draft": "No",
     }
 

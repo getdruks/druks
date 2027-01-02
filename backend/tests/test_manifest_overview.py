@@ -26,7 +26,7 @@ async def read_overview(client, name):
     """The blocks of the rows that wait or failed, and the sections of what comes
     next, at a fixed time."""
     with (
-        patch("druks.manifests.pages.datetime", wraps=datetime) as clock,
+        patch("druks.manifests.cells.datetime", wraps=datetime) as clock,
         patch("druks.core.utils.time.datetime", clock),
     ):
         clock.now.side_effect = NOW.astimezone
@@ -372,7 +372,7 @@ async def test_a_short_question_stays_on_overview_and_the_list(
         assert item["question"] == run.id
         assert item["detail"] == "Send the quote?"
         assert not any(action["tone"] == "primary" for action in page["controls"])
-    first, line = listing["blocks"][-1]["blocks"][0]["rows"]
-    assert first["cells"][0]["text"] == "Lamp"
+    line, second = listing["blocks"][-1]["blocks"][0]["rows"]
     assert line["cells"][0]["text"] == "Desk"
+    assert second["cells"][0]["text"] == "Lamp"
     assert not line["group"] and "button" not in line["cells"][0]

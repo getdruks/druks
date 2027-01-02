@@ -240,8 +240,9 @@ READS_WITH_THEIR_OWN_CHECK = {
     "/api/oauth/{slug}/connect",  # the caller's own sign-in
     # can_read_calls, list_usable_tools and Agent.get_for_account
     "/api/schedules/{schedule_id}/runs",
-    "/api/workflows/{name}",  # workflow_pages.list_files and Run.is_visible_to
-    "/api/workflows/{name}/runs",  # workflow_pages.list_files and Run.is_visible_to
+    "/api/workflows/{name}",  # WorkflowReads.read_folder and Run.is_visible_to
+    # WorkflowReads.names_with_page, or else read_folder, and Run.is_visible_to
+    "/api/workflows/{name}/runs",
 }
 
 # Session-gated routes that also sit behind the identity gate of their router. The

@@ -19,7 +19,9 @@ from druks.durable.models import AgentCall, Artifact, Run
 from druks.harnesses.providers import get_providers, provider_label
 from druks.lessons.enums import LessonState
 from druks.lessons.models import Lesson
-from druks.manifests import pages, workflow_pages
+from druks.manifests.questions import Question
+from druks.manifests.reads import AppReads
+from druks.manifests.workflow_pages import WorkflowReads, list_files_to_fix
 from druks.notifications.constants import CREDIT_WAIT_REASON, QUOTA_WAIT_REASON
 from druks.notifications.models import Notification
 from druks.registry import get_workflow, iter_apps, service_registry
@@ -59,7 +61,7 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
     counts = [select(waiting.c.app, null().label("page"), func.count()).group_by(waiting.c.app)]
     # An App file gets its tile count from its pages. Each visible row counts once.
     for app in app_files.values():
-        counts.extend(pages.list_page_count_queries(app, waiting, account))
+        counts.extend(AppReads(session, app, account).list_page_count_queries(waiting))
     question_count = (
         Message.select_open_questions(account.id)
         .order_by(None)
@@ -132,13 +134,13 @@ async def list_workflow_questions(
         .order_by(current.c.run_id.desc())
     )
     runs = (await session.execute(waiting)).all()
-    subjects = await pages.list_subject_fields(runs, account)
+    subjects = await AppReads.list_run_subjects(session, runs, account)
     questions = []
     for run, subject in zip(runs, subjects, strict=True):
         workflow = get_workflow(run.kind)
         question = "Review"
         if run.Run.input_request.get("label"):
-            question = pages.question_words(run.Run)
+            question = Question(run.Run).words
         elif run.artifact_title:
             question = f"Review: {run.artifact_title}"
         questions.append(
@@ -291,9 +293,10 @@ async def list_workflow_updates(
 ) -> list[schemas.WorkflowUpdate]:
     statement = select_workflow_updates(account, await account.list_usable_workflows())
     rows = (await session.execute(statement)).all()
-    subjects = await pages.list_subject_fields(rows, account)
+    subjects = await AppReads.list_run_subjects(session, rows, account)
     retryable = await Run.list_retryable_ids(session, [row.Run for row in rows], account)
-    names_with_page = workflow_pages.list_names_with_page(account)
+    reads = WorkflowReads(session, account)
+    names_with_page = reads.names_with_page
     failures = {
         row.kind: [row.Run]
         for row in rows
@@ -301,8 +304,8 @@ async def list_workflow_updates(
         and row.Run.state == RunState.FAILED
         and row.Run.workflow.manifest.inputs
     }
-    reconnects = await workflow_pages.list_reconnects(
-        session, account, [get_workflow(kind).manifest for kind in failures], failures
+    reconnects = await reads.list_reconnects(
+        [get_workflow(kind).manifest for kind in failures], failures
     )
     tasks = await RunTask.list_tasks([row.Run for row in rows])
     updates = []
@@ -357,7 +360,7 @@ async def list_finished_updates(
 
 
 async def list_file_updates(session: AsyncSession, account: Account) -> list[schemas.FileUpdate]:
-    files = await workflow_pages.list_files_to_fix(session, account)
+    files = await list_files_to_fix(session, account)
     return [schemas.FileUpdate.model_validate(file) for file in files]
 
 
@@ -372,7 +375,7 @@ async def list_answers(
     workflows = await account.list_usable_workflows()
     statement = Run.select_answers(account, workflows, before=before, limit=limit)
     rows = (await session.execute(statement)).all()
-    subjects = await pages.list_subject_fields(rows, account)
+    subjects = await AppReads.list_run_subjects(session, rows, account)
     answers = []
     for row, subject in zip(rows, subjects, strict=True):
         workflow = get_workflow(row.kind)

@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -8,23 +9,6 @@ from druks.services import Service
 from druks.workflows import Subject
 
 from . import spec
-
-
-@dataclass(frozen=True)
-class EmptyNeed:
-    """An entry of the ``needs`` of a workflow that has no value: ``field``, of the row of
-    ``record`` with the id ``row_id``. An input that the start did not give has no row."""
-
-    path: str
-    field: spec.Entry
-    record: spec.Record | None = None
-    row_id: int | None = None
-
-    def get_label(self) -> str:
-        label = f"the {self.field.get_label()}"
-        if self.record:
-            label += f" of the {self.record.get_label()}"
-        return label
 
 
 @dataclass(frozen=True)
@@ -39,6 +23,29 @@ class BodyEntry:
     help: str | None
     is_required: bool
     default: pydantic.JsonValue
+
+    def list_columns(self, records: dict[str, spec.Record]) -> list["BodyEntry"]:
+        """One entry for each field of a row, when the value holds rows."""
+        return [
+            BodyEntry(field.name, field, field.get_label(), field.help, field.is_required, None)
+            for field in self.declaration.list_row_columns(records)
+        ]
+
+    def holds_rows_in_a_row(self, records: dict[str, spec.Record]) -> bool:
+        """Whether a row of the value holds rows of its own. A form cannot give rows inside a
+        row."""
+        return any(column.list_columns(records) for column in self.list_columns(records))
+
+    def get_help_text(self) -> str:
+        """The help of the value, and each of its limits whose numbers the help does not
+        name."""
+        help_text = self.help or ""
+        limits = [
+            limit
+            for limit in self.declaration.list_limits()
+            if not all(number in help_text for number in re.findall(r"[-\d,]+", limit))
+        ]
+        return " ".join([help_text, *limits]).strip()
 
 
 class WatchedCard(Subject):

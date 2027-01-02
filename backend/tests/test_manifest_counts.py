@@ -654,6 +654,26 @@ def test_the_check_refuses_an_invalid_counted_field(tmp_path, options, key, reas
     assert reason in line
 
 
+def test_a_filter_on_a_field_that_it_cannot_compare_takes_one_refusal(tmp_path):
+    app_file = yaml.safe_load(COUNTED_LEADS)
+    lead, contact = app_file["records"]
+    contact["fields"].append({"name": "topics", "type": "text", "many": True})
+    lead["fields"][4].update(where={"topics": 3})
+    path = tmp_path / "desk.yaml"
+    path.write_text(
+        yaml.safe_dump({"kind": "App", "apiVersion": "druks/v1", "name": "desk", **app_file})
+    )
+
+    with pytest.raises(ManifestError) as refused:
+        check_manifests([path])
+
+    assert str(refused.value) == (
+        f"{path}: records.0.fields.4.where.topics: 'topics' names no value of 'Contact' that a "
+        "filter compares. Name a field of 'Contact' that holds a text, a number, true or false, "
+        "or a link to a row."
+    )
+
+
 @pytest.mark.parametrize("option", ["where: {state: open}", "days: 1"])
 def test_a_filter_needs_a_count(tmp_path, option):
     path = tmp_path / "tracker.yaml"
@@ -736,6 +756,16 @@ def test_the_check_refuses_days_over_the_rows_of_a_list_of_rows_without_a_key(tm
             '{name: total, type: number, count: Item, where: {state: "{{ record.team }}"}}',
             "fields.0.where.state",
             "The app has no row",
+        ),
+        (
+            "{name: total, type: number, count: Item, hidden: true}",
+            "fields.0.hidden",
+            "Druks shows a field of the app only where the file names it. Remove 'hidden'.",
+        ),
+        (
+            "{name: logo, type: file, image: true}",
+            "fields.0.image",
+            "An app has no picture field. Put 'image' on a file of a record.",
         ),
     ],
 )

@@ -7,7 +7,7 @@ from druks.services import Service
 from druks.webhooks import WebhookEvent
 
 from . import spec
-from .folder import ManifestFile
+from .files import ManifestFile
 from .schemas import WorkflowEventChoice
 
 # What an input declares for a field of each type. A description can be longer than a

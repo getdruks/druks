@@ -6,17 +6,18 @@ from druks import signals
 from druks.accounts.models import Account
 from druks.apps.loader import load_installed_apps
 from druks.durable import FatalError, Run
-from druks.manifests.actions import check_sign_ins
+from druks.manifests.actions import StartRoute
 from druks.manifests.check import check_manifests
 from druks.manifests.datastructures import WatchedCard
 from druks.manifests.exceptions import ManifestError, WatcherNotConnectedError
 from druks.manifests.models import WatcherPosition
-from druks.manifests.steps import take_event
+from druks.manifests.starts import EventDelivery
 from druks.manifests.tables import change_file_tables
 from druks.registry import get_workflow
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Service, auth
+from druks.services.base import ScopedService
 from druks.services.exceptions import ServiceNotConnectedError
 from druks.testing import seed_run
 from druks.workflows import _bind_instance
@@ -123,11 +124,13 @@ def entries(manifests, ledger):
     return ledger
 
 
-async def add_sign_in(session: AsyncSession, username: str, apps: list[str]) -> VaultSecret:
+async def add_sign_in(
+    session: AsyncSession, username: str, apps: list[str], service: str = "ledger"
+) -> VaultSecret:
     owner = await Account.get_or_create(session, username)
     row = await VaultSecret.connect(
         session,
-        Audience.service("ledger"),
+        Audience.service(service),
         account_id=owner.id,
         refresh_token="token",
         scopes=[],
@@ -298,7 +301,7 @@ workflows:
 
 async def test_a_card_event_starts_only_the_shared_workflow_and_uses_the_key(entries, druks_db):
     await entries.connect({"api_key": "team"})
-    [start] = await take_event(druks_db, "ledger.entry_added", {"entry_id": "one"})
+    [start] = await EventDelivery.take(druks_db, "ledger.entry_added", {"entry_id": "one"})
     assert start["workflow"] == "shared-entries"
     workflow = get_workflow(start["workflow"])()
     workflow.account = await Account.get_or_create(druks_db, "ana@example.com")
@@ -323,7 +326,7 @@ workflows:
 """)
     load_installed_apps()
     await (await druks_db.connection()).run_sync(change_file_tables)
-    [start] = await take_event(druks_db, "ledger.entry_added", {"entry_id": "one"})
+    [start] = await EventDelivery.take(druks_db, "ledger.entry_added", {"entry_id": "one"})
 
     assert start["workflow"] == "bookkeeping.review"
     assert start["key"] == "one"
@@ -343,13 +346,36 @@ async def test_a_card_call_cannot_use_the_callers_sign_in(entries, sign_in, druk
 async def test_a_personal_event_skips_the_shared_workflow(entries, sign_in, druks_db, caplog):
     bind_ambient_session(druks_db)
     event = {"entry_id": "one", "sign_in": sign_in.id}
-    [start] = await take_event(druks_db, "ledger.entry_added", event)
+    [start] = await EventDelivery.take(druks_db, "ledger.entry_added", event)
 
     assert "ledger.entry_added" in caplog.text and "shared-entries" in caplog.text
     assert start["workflow"] == "personal-entries"
     assert start["account"] == sign_in.account_id
     assert start["row"] == f"{sign_in.id}/one"
     assert start["inputs"] == {"account": sign_in.id}
+
+
+# ``find_agent`` is a checkpoint of the base class, ``report_steps`` is a method, and
+# ``runners`` is an attribute.
+@pytest.mark.parametrize("slug", ["find_agent", "report_steps", "runners"])
+async def test_a_service_with_the_name_of_a_part_of_the_workflow_class_takes_no_place_there(
+    manifests, ledger, druks_db, slug
+):
+    bind_ambient_session(druks_db)
+    service = type("Renamed", (ledger,), {"slug": slug})
+    (manifests / "watcher.yaml").write_text(WATCHER.replace("ledger", slug))
+    (manifests / "personal.yaml").write_text(PERSONAL.replace("ledger", slug))
+    load_installed_apps()
+    await service.connect({"client_id": "id", "client_secret": "secret"})
+    sign_in = await add_sign_in(druks_db, "ana@example.com", ["personal-entries"], slug)
+    workflow = get_workflow("personal-entries")()
+    workflow.account = sign_in.account
+    workflow.account_id = sign_in.account_id
+
+    sample = {"workflow": {"account": sign_in.id}}
+    assert await workflow.try_step("read", sample) == {"answer": {"reader": sign_in.id}}
+    assert type(getattr(workflow, slug)) is not ScopedService
+    assert service.list_sign_in_apps() == ["personal-entries"]
 
 
 async def test_a_step_with_a_sign_in_input_stops_after_a_switch_to_the_key(
@@ -371,10 +397,10 @@ async def test_a_step_with_a_sign_in_input_stops_after_a_switch_to_the_key(
 
 async def test_a_typed_login_needs_a_client_on_the_card(entries, druks_db):
     await entries.connect({"api_key": "team"})
-    [account] = get_workflow("personal-entries").manifest.inputs
+    body = StartRoute(get_workflow("personal-entries")).body
 
     with pytest.raises(ServiceNotConnectedError, match=NO_SIGN_IN):
-        await check_sign_ins(druks_db, {"account": "ana"}, {"account": account})
+        await body.check_sign_ins(druks_db, {"account": "ana"})
 
 
 @pytest.fixture
@@ -384,7 +410,7 @@ async def saved_entry(manifests, sign_in, druks_db, direct_steps):
     load_installed_apps()
     await (await druks_db.connection()).run_sync(change_file_tables)
     event = {"entry_id": "one", "sign_in": sign_in.id}
-    [start] = await take_event(druks_db, "ledger.entry_added", event)
+    [start] = await EventDelivery.take(druks_db, "ledger.entry_added", event)
     assert start["workflow"] == "bookkeeping.process"
     caller = await Account.get_or_create(druks_db, "bo@example.com")
     workflow = get_workflow(start["workflow"])
@@ -417,7 +443,7 @@ async def test_a_save_with_two_user_fields_leaves_both_empty(manifests, sign_in,
     load_installed_apps()
     await (await druks_db.connection()).run_sync(change_file_tables)
     event = {"entry_id": "one", "sign_in": sign_in.id}
-    [start] = await take_event(druks_db, "ledger.entry_added", event)
+    [start] = await EventDelivery.take(druks_db, "ledger.entry_added", event)
     table = get_workflow(start["workflow"]).subject.__table__
 
     assert (await druks_db.execute(select(table.c.owner, table.c.editor))).one() == (None, None)
