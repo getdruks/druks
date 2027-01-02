@@ -23,7 +23,6 @@ from druks.files import File, FileField
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
 from druks.models import snake_name
-from druks.services.github import Github
 
 from . import constants, schemas
 from .contracts import StoredFile, named
@@ -539,6 +538,9 @@ class RepositoryType(PlainType):
 
     async def is_unchanged(self, value, version: str) -> bool:
         # A repository changed when its head is another commit.
+        # The card of a service uses the records of the catalog, which hold these types.
+        from druks.services.github import Github  # noqa: PLC0415
+
         return await Github.is_head(value, version)
 
 

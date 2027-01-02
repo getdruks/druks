@@ -23,13 +23,13 @@ from conftest import (
     connect_provider,
     connect_service,
     header_app,
+    header_client,
     installation_key,
     make_jwt,
     publish_turn_text,
     read_model_card,
     set_endpoint,
 )
-from dbos import DBOS
 from druks import ui
 from druks.accounts.context import current_conversation_id
 from druks.accounts.enums import AccountKind, Role
@@ -38,6 +38,7 @@ from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.apps import loader
 from druks.browser.models import BrowserProfile
+from druks.catalog import Catalog
 from druks.chat import service, sockets
 from druks.chat.app import Chat
 from druks.chat.bots import service as bot_service
@@ -80,7 +81,6 @@ from druks.contrib.software_factory.datastructures import PullRequest
 from druks.database import get_session, session_scope
 from druks.durable.constants import NOTIFICATIONS_QUEUE, TASK_QUEUE
 from druks.durable.dbos_state import workflow_status
-from druks.durable.models import Run
 from druks.exceptions import PermissionDenied
 from druks.files.datastructures import File
 from druks.files.models import FileRecord
@@ -115,7 +115,7 @@ from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
-from druks.services.sign_ins import list_sign_ins
+from druks.services.sign_ins import list_sign_in_facts
 from druks.settings import Sandbox, Urls, get_settings
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
@@ -135,6 +135,7 @@ from druks_field_notes.app import FieldNotes
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
 from fastapi import WebSocket, WebSocketDisconnect
+from fastapi.websockets import WebSocketState
 from pydantic_core import to_json
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
@@ -1483,12 +1484,12 @@ async def slack_conversation(druks_db, conversation, monkeypatch):
 
 async def put_question(tmp_path, body: dict, conversation_id: str):
     """Call chat_ask as the owner's agent does."""
-    return await put_tool(tmp_path, "/api/chat/question", body, conversation_id)
+    return await put_tool(tmp_path, "/api/apps/chat/question", body, conversation_id)
 
 
 async def put_blocks(tmp_path, blocks: str, conversation_id: str):
     """Call chat_show as the owner's agent does."""
-    return await put_tool(tmp_path, "/api/chat/blocks", {"blocks": blocks}, conversation_id)
+    return await put_tool(tmp_path, "/api/apps/chat/blocks", {"blocks": blocks}, conversation_id)
 
 
 async def put_tool(tmp_path, path: str, body: dict, conversation_id: str):
@@ -1804,7 +1805,8 @@ async def test_the_conversation_read_gives_a_reply_its_question(druks_db, conver
     )
     async with asgi_client(api) as client:
         response = await client.get(
-            f"/api/chat/conversations/{conversation.id}", headers={"X-User": "owner@example.com"}
+            f"/api/apps/chat/conversations/{conversation.id}",
+            headers={"X-User": "owner@example.com"},
         )
 
     assert response.status_code == 200
@@ -2096,7 +2098,8 @@ async def test_a_reply_reads_its_blocks_apart_or_ends_with_their_text_form(
     )
     async with asgi_client(api) as client:
         response = await client.get(
-            f"/api/chat/conversations/{conversation.id}", headers={"X-User": "owner@example.com"}
+            f"/api/apps/chat/conversations/{conversation.id}",
+            headers={"X-User": "owner@example.com"},
         )
     assert response.status_code == 200
     answer = response.json()["messages"][-1]
@@ -2208,7 +2211,7 @@ async def put_services(tmp_path, services: list[dict], conversation_id: str, set
     """Call chat_connect as the owner's agent does."""
     return await put_tool(
         tmp_path,
-        "/api/chat/onboarding/tools",
+        "/api/apps/chat/onboarding/tools",
         {"services": services, "settings": [*settings]},
         conversation_id,
     )
@@ -2297,7 +2300,7 @@ async def test_an_unconfirmed_start_replaces_the_form_and_only_the_person_can_an
 ):
     conversation = slack_conversation
     conversation.source = source
-    monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
     message = await start_turn(druks_db, conversation)
     await record_question(conversation, message, FORM)
     start = {"tool": "chat_run_task", "arguments": {"task": "Check the release"}}
@@ -3220,7 +3223,9 @@ async def test_each_open_page_receives_the_same_live_event(druks_db, conversatio
             if event["type"] == "event":
                 raise WebSocketDisconnect()
 
-        socket = SimpleNamespace(app=api, send_json=send_json)
+        socket = SimpleNamespace(
+            app=api, client_state=WebSocketState.CONNECTED, send_json=send_json
+        )
         tasks.append(
             asyncio.create_task(
                 sockets.stream_conversation(socket, conversation.id, conversation.account)
@@ -3232,6 +3237,63 @@ async def test_each_open_page_receives_the_same_live_event(druks_db, conversatio
     await service.publish(conversation.id, event)
     await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 2)
     assert pages[0][-1] == pages[1][-1] == event
+
+
+async def test_the_live_socket_of_a_conversation_is_under_the_path_of_the_app(
+    conversation, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
+    path = f"/api/apps/chat/conversations/{conversation.id}/ws"
+    headers = {IDENTITY_HEADER: conversation.account.username, "origin": "http://testserver"}
+
+    with (
+        header_client(tmp_path) as client,
+        client.websocket_connect(path, headers=headers) as page,
+    ):
+        snapshot = page.receive_json()
+
+    assert (snapshot["type"], snapshot["id"]) == ("snapshot", conversation.id)
+
+
+async def test_a_page_that_leaves_ends_its_stream_also_when_the_cancel_gets_lost(
+    druks_db, conversation, tmp_path, monkeypatch
+):
+    is_reading = asyncio.Event()
+    lost = []
+
+    async def xread(*args, **kwargs):
+        is_reading.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            # asyncio.wait_for of Python 3.11 drops a cancel in the same way.
+            if lost:
+                raise
+            lost.append(True)
+        return []
+
+    async def receive():
+        if websocket.client_state == WebSocketState.CONNECTING:
+            return {"type": "websocket.connect"}
+        await is_reading.wait()
+        return {"type": "websocket.disconnect", "code": 1000}
+
+    monkeypatch.setattr(sockets, "get_client", lambda: SimpleNamespace(xread=xread))
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
+    scope = {
+        "type": "websocket",
+        "app": header_app(tmp_path),
+        "headers": [
+            (b"host", b"testserver"),
+            (b"origin", b"http://testserver"),
+            (IDENTITY_HEADER.lower().encode(), conversation.account.username.encode()),
+        ],
+    }
+    websocket = WebSocket(scope, receive=receive, send=AsyncMock())
+
+    await asyncio.wait_for(sockets.conversation_socket(websocket, conversation.id), 5)
+
+    assert lost == [True]
 
 
 async def test_conversation_recency_comes_from_messages_not_pins(druks_db):
@@ -3359,7 +3421,7 @@ async def test_a_conversation_lists_the_runs_it_started_that_are_still_active(
     )
     async with asgi_client(api) as client:
         active_runs = await client.get(
-            f"/api/chat/conversations/{conversation.id}/active-runs",
+            f"/api/apps/chat/conversations/{conversation.id}/active-runs",
             headers={"X-User": "owner@example.com"},
         )
 
@@ -3392,7 +3454,7 @@ async def read_statuses(conversation, tmp_path):
     )
     async with asgi_client(api) as client:
         response = await client.get(
-            f"/api/chat/conversations/{conversation.id}/statuses",
+            f"/api/apps/chat/conversations/{conversation.id}/statuses",
             headers={"X-User": "owner@example.com"},
         )
     return response.json()
@@ -3502,7 +3564,7 @@ async def test_owner_can_pin_and_unpin(druks_db, conversation, tmp_path):
     async with asgi_client(api) as client:
         for is_pinned in (True, False):
             response = await client.patch(
-                f"/api/chat/conversations/{conversation.id}",
+                f"/api/apps/chat/conversations/{conversation.id}",
                 json={"is_pinned": is_pinned},
                 headers={"X-User": "owner@example.com"},
             )
@@ -3535,17 +3597,17 @@ async def test_http_routes_are_private_and_reject_bearer_tokens(druks_db, conver
             ]:
                 response = await client.request(
                     method,
-                    f"/api/chat/conversations/{conversation_id}{suffix}",
+                    f"/api/apps/chat/conversations/{conversation_id}{suffix}",
                     headers=headers,
                     json=body,
                 )
                 assert response.status_code == status
         response = await client.get(
-            "/api/chat/conversations", headers={"X-User": "other@example.com"}
+            "/api/apps/chat/conversations", headers={"X-User": "other@example.com"}
         )
         assert conversation.id not in {listed["id"] for listed in response.json()}
         response = await client.post(
-            "/api/chat/conversations",
+            "/api/apps/chat/conversations",
             json={"body": "hello"},
             headers={"Authorization": "Bearer invalid", "X-User": "owner@example.com"},
         )
@@ -3562,7 +3624,7 @@ async def test_first_message_creates_the_conversation_and_the_list_reads_counts_
     headers = {"X-User": "owner@example.com"}
     async with asgi_client(api) as client:
         response = await client.post(
-            "/api/chat/conversations",
+            "/api/apps/chat/conversations",
             json={"body": "  \n  Read   the gate\nThen report."},
             headers=headers,
         )
@@ -3576,21 +3638,21 @@ async def test_first_message_creates_the_conversation_and_the_list_reads_counts_
         await delivered.mark_delivered(druks_db)
         await druks_db.commit()
         response = await client.post(
-            f"/api/chat/conversations/{created['id']}/messages",
+            f"/api/apps/chat/conversations/{created['id']}/messages",
             json={"body": "Then read failures."},
             headers=headers,
         )
         assert response.status_code == 202
-        response = await client.get("/api/chat/conversations", headers=headers)
+        response = await client.get("/api/apps/chat/conversations", headers=headers)
         newest, _previous = response.json()
         assert newest["id"] == created["id"]
         assert newest["messageCount"] == 2
         assert newest["activeMessageId"] == first["id"]
-        detail = await client.get(f"/api/chat/conversations/{created['id']}", headers=headers)
+        detail = await client.get(f"/api/apps/chat/conversations/{created['id']}", headers=headers)
         assert detail.json()["activeMessageId"] == first["id"]
         assert len(detail.json()["messages"]) == 2
         response = await client.post(
-            "/api/chat/conversations", json={"body": "   "}, headers=headers
+            "/api/apps/chat/conversations", json={"body": "   "}, headers=headers
         )
         assert response.status_code == 422
 
@@ -3610,7 +3672,7 @@ async def test_set_up_druks_opens_on_the_welcome_of_druks_and_starts_no_turn(dru
         ConversationKind.ONBOARDING,
     )
     [welcome] = await list_messages(druks_db, onboarding)
-    # The welcome shows the model card, the page that GET /api/chat/pages/model reads.
+    # The welcome shows the model card, the page that GET /api/apps/chat/pages/model reads.
     assert (welcome.role, welcome.state, welcome.body, welcome.shown_page) == (
         MessageRole.ASSISTANT,
         None,
@@ -3736,7 +3798,7 @@ async def test_the_first_message_of_an_account_in_set_up_druks_onboards_it(druks
     async with asgi_client(api) as client:
         opened = (await client.get("/api/auth/me", headers=headers)).json()
         # A message in another conversation is no step of Set up Druks.
-        await client.post("/api/chat/conversations", json={"body": "Hi"}, headers=headers)
+        await client.post("/api/apps/chat/conversations", json={"body": "Hi"}, headers=headers)
         elsewhere = (await client.get("/api/auth/me", headers=headers)).json()
         onboarding = await druks_db.get(Conversation, opened["onboardingConversationId"])
         await onboarding.create_message(druks_db, "Set up Software Factory")
@@ -3756,15 +3818,19 @@ async def test_the_reads_mark_the_onboarding_and_the_identity_counts_its_steps(d
     async with asgi_client(api) as client:
         identity = (await client.get("/api/auth/me", headers=headers)).json()
         onboarding_id = identity["onboardingConversationId"]
-        created = await client.post("/api/chat/conversations", json={"body": "Hi"}, headers=headers)
+        created = await client.post(
+            "/api/apps/chat/conversations", json={"body": "Hi"}, headers=headers
+        )
         # Another conversation can have the title, and it stays an ordinary one.
         ordinary = await druks_db.get(Conversation, created.json()["id"])
         ordinary.title = "Set up Druks"
         await druks_db.commit()
-        listed = await client.get("/api/chat/conversations", headers=headers)
-        detail = await client.get(f"/api/chat/conversations/{onboarding_id}", headers=headers)
+        listed = await client.get("/api/apps/chat/conversations", headers=headers)
+        detail = await client.get(f"/api/apps/chat/conversations/{onboarding_id}", headers=headers)
         unpinned = await client.patch(
-            f"/api/chat/conversations/{onboarding_id}", json={"is_pinned": False}, headers=headers
+            f"/api/apps/chat/conversations/{onboarding_id}",
+            json={"is_pinned": False},
+            headers=headers,
         )
 
     def get_mark(conversation: dict) -> tuple:
@@ -3790,8 +3856,9 @@ async def test_set_up_druks_runs_the_chat_bot_with_the_onboarding_instruction(dr
         await druks_db.refresh(conversation, ["account"])
     # A card with no key and no grant: an admin set Linear up, and nobody connected it.
     await connect_service("linear", identity={}, secrets={"webhook_secret": "secret"})
+    services = (await Catalog.current(druks_db)).list_services()
     instruction = await render_prompt(
-        ONBOARDING_PROMPT, account=owner, services=service_registry.all()
+        ONBOARDING_PROMPT, account=owner, services=services, session=druks_db
     )
 
     bot, prompt, tools = await service.get_agent(druks_db, ordinary)
@@ -3815,8 +3882,11 @@ async def test_a_teammates_set_up_druks_runs_with_the_two_step_instruction(druks
 
     _, prompt, _ = await service.get_agent(druks_db, onboarding)
 
+    services = (await Catalog.current(druks_db)).list_services()
     assert (
-        await render_prompt(ONBOARDING_PROMPT, account=teammate, services=service_registry.all())
+        await render_prompt(
+            ONBOARDING_PROMPT, account=teammate, services=services, session=druks_db
+        )
         in prompt
     )
 
@@ -3846,7 +3916,9 @@ async def test_the_model_card_offers_only_what_gives_the_chat_bot_a_credential(d
         }
 
     claude = {
-        "Claude": [("link", "Sign in with Claude", "/api/chat/onboarding/model/sign-ins/anthropic")]
+        "Claude": [
+            ("link", "Sign in with Claude", "/api/apps/chat/onboarding/model/sign-ins/anthropic")
+        ]
     }
     chatgpt = {"ChatGPT": [("action", "Sign in with ChatGPT", "sign_in_with_chatgpt")]}
     add_key = {"An API key": [("action", "Add a key", "add_model_key")]}
@@ -3891,7 +3963,9 @@ async def test_the_card_shows_a_sign_in_while_it_waits_and_why_it_ended(
             clock.setattr(providers, "_utc_now", lambda: datetime.now(UTC) - timedelta(hours=1))
             flow_id = (await provider.start_sign_in(account.id))["connection_id"]
         expired = await read_model_card(client, "me@example.com")
-        await client.delete(f"/api/chat/onboarding/model/sign-ins/{provider.id}", headers=headers)
+        await client.delete(
+            f"/api/apps/chat/onboarding/model/sign-ins/{provider.id}", headers=headers
+        )
         cancelled = await read_model_card(client, "me@example.com")
 
     def get_state(card: dict) -> tuple[str, list[dict], list[str]]:
@@ -3937,7 +4011,7 @@ async def test_a_person_whose_team_has_a_model_continues_from_the_card(
     druks_db, tmp_path, monkeypatch
 ):
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     # The Chat Bot runs on the installation's key, which an admin added before.
     await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
     await installation_key()
@@ -3951,7 +4025,7 @@ async def test_a_person_whose_team_has_a_model_continues_from_the_card(
         offered = await read_model_card(client, "member@example.com")
         [use_this] = offered["cards"][0]["controls"]
         response = await client.post(
-            "/api/chat/onboarding/model/message", json=use_this["arguments"], headers=headers
+            "/api/apps/chat/onboarding/model/message", json=use_this["arguments"], headers=headers
         )
         chosen = await read_model_card(client, "member@example.com")
 
@@ -3969,7 +4043,7 @@ async def test_a_person_whose_team_has_a_model_continues_from_the_card(
         ("Your team's Anthropic key", [("Use this", "continue_onboarding")]),
         (
             "Your Claude plan",
-            [("Sign in with Claude", "/api/chat/onboarding/model/sign-ins/anthropic")],
+            [("Sign in with Claude", "/api/apps/chat/onboarding/model/sign-ins/anthropic")],
         ),
         ("Your ChatGPT plan", [("Sign in with ChatGPT", "sign_in_with_chatgpt")]),
     ]
@@ -3991,7 +4065,7 @@ async def test_a_teammate_who_uses_their_own_subscription_starts_set_up_druks_on
     druks_db, tmp_path, monkeypatch
 ):
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     await Account.get_or_create(druks_db, "owner@example.com")
     teammate = await Account.get_or_create(druks_db, "teammate@example.com")
     onboarding = await Conversation.create_onboarding(druks_db, account_id=teammate.id)
@@ -4008,7 +4082,7 @@ async def test_a_teammate_who_uses_their_own_subscription_starts_set_up_druks_on
         offered = await read_model_card(client, "teammate@example.com")
         [use_this] = offered["cards"][1]["controls"]
         response = await client.post(
-            "/api/chat/onboarding/model/message", json=use_this["arguments"], headers=headers
+            "/api/apps/chat/onboarding/model/message", json=use_this["arguments"], headers=headers
         )
         chosen = await read_model_card(client, "teammate@example.com")
 
@@ -4026,10 +4100,10 @@ async def test_a_teammate_who_uses_their_own_subscription_starts_set_up_druks_on
 @pytest.mark.parametrize(
     ("sign_in", "path", "body"),
     [
-        ("oauth", "/api/chat/onboarding/model/sign-ins/anthropic/code", {"code": "the-code"}),
+        ("oauth", "/api/apps/chat/onboarding/model/sign-ins/anthropic/code", {"code": "the-code"}),
         (
             "setup_token",
-            "/api/chat/onboarding/model/sign-ins/anthropic/token",
+            "/api/apps/chat/onboarding/model/sign-ins/anthropic/token",
             {"token": "sk-ant-oat01-x"},
         ),
     ],
@@ -4043,7 +4117,7 @@ async def test_a_teammates_claude_sign_in_on_the_card_chooses_their_subscription
 
     monkeypatch.setattr(AnthropicProvider, "exchange", classmethod(exchange))
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
-    monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
     await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
     await installation_key()
     await druks_db.commit()
@@ -4052,7 +4126,9 @@ async def test_a_teammates_claude_sign_in_on_the_card_chooses_their_subscription
         for username in ("op@example.com", "teammate@example.com"):
             headers = {IDENTITY_HEADER: username}
             if sign_in == "oauth":
-                await client.get("/api/chat/onboarding/model/sign-ins/anthropic", headers=headers)
+                await client.get(
+                    "/api/apps/chat/onboarding/model/sign-ins/anthropic", headers=headers
+                )
             response = await client.post(path, json=body, headers=headers)
             assert response.status_code == 204, response.text
         card = await read_model_card(client, "teammate@example.com")
@@ -4065,7 +4141,7 @@ async def test_a_teammates_claude_sign_in_on_the_card_chooses_their_subscription
 
 async def read_tools_card(client, username: str, message_id: str) -> dict:
     page = await client.get(
-        f"/api/chat/pages/tools/{message_id}", headers={IDENTITY_HEADER: username}
+        f"/api/apps/chat/pages/tools/{message_id}", headers={IDENTITY_HEADER: username}
     )
     assert page.status_code == 200, page.text
     [card] = page.json()["blocks"]
@@ -4119,7 +4195,11 @@ async def test_the_tools_card_lists_the_required_services_first_with_their_doors
         (
             "GitHub",
             GITHUB_SERVICE["purpose"],
-            dump(ui.ControlsValue([ui.Link("Connect", url="/api/core/services/github/manifest")])),
+            dump(
+                ui.ControlsValue(
+                    [ui.Link("Connect", url="/api/apps/core/services/github/manifest")]
+                )
+            ),
         ),
         (
             "Slack",
@@ -4262,7 +4342,7 @@ async def test_a_setting_that_does_not_fit_the_others_says_why(druks_db, tmp_pat
 
     async with asgi_client(header_app(tmp_path)) as client:
         refused = await client.put(
-            f"/api/chat/onboarding/tools/{card.id}/settings",
+            f"/api/apps/chat/onboarding/tools/{card.id}/settings",
             json={"app": "software_factory", "field": "tracker"},
             headers={IDENTITY_HEADER: admin.username},
         )
@@ -4279,7 +4359,7 @@ async def test_only_an_admin_in_their_own_session_saves_a_setting(druks_db, tmp_
 
     async with asgi_client(header_app(tmp_path)) as client:
         [_, row] = (await read_tools_card(client, member.username, card.id))["blocks"][0]["rows"]
-        path = f"/api/chat/onboarding/tools/{card.id}/settings"
+        path = f"/api/apps/chat/onboarding/tools/{card.id}/settings"
         setting = {"app": "software_factory", "field": "tracker"}
         as_member = await client.put(path, json=setting, headers={IDENTITY_HEADER: member.username})
         # The agent of an admin calls its tools with a token.
@@ -4300,7 +4380,7 @@ async def test_a_button_of_the_tools_card_sends_its_label_as_the_person_s_messag
     druks_db, tmp_path, monkeypatch
 ):
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     owner = await Account.get_or_create(druks_db, "owner@example.com")
     onboarding = await Conversation.create_onboarding(druks_db, account_id=owner.id)
     card = await show_tools_card(druks_db, onboarding, [JIRA_SERVICE])
@@ -4336,10 +4416,10 @@ async def test_a_key_from_the_card_writes_the_model_message_and_starts_its_turn(
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     monkeypatch.setattr(AnthropicProvider, "check_key", AsyncMock())
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     async with asgi_client(header_app(tmp_path)) as client:
         response = await client.post(
-            "/api/chat/onboarding/model/keys",
+            "/api/apps/chat/onboarding/model/keys",
             json={"provider": "anthropic", "key": "sk-ant-api03-key"},
             headers={IDENTITY_HEADER: "me@example.com"},
         )
@@ -4361,7 +4441,7 @@ async def test_a_connect_in_settings_starts_no_turn_and_the_card_offers_continue
 ):
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     headers = {IDENTITY_HEADER: "me@example.com"}
     app = header_app(tmp_path, providers={"anthropic": {"sign_in": "setup_token"}})
     async with asgi_client(app) as client:
@@ -4391,7 +4471,7 @@ async def test_a_teammates_connect_in_settings_leaves_the_choice_on_the_card(
 ):
     monkeypatch.setattr(AnthropicProvider, "refresh_catalog", AsyncMock())
     start_workflow = AsyncMock()
-    monkeypatch.setattr(DBOS, "start_workflow_async", start_workflow)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", start_workflow)
     # The owner, the first account, added the installation's key that the Chat Bot runs on.
     await SettingsOverride.set_agent_billing(druks_db, Chat.bot.id, "api_key")
     await installation_key()
@@ -4634,7 +4714,7 @@ async def test_cancel_route_only_changes_the_requested_pending_message(
     )
     monkeypatch.setattr(service, "get_turn_sandbox", get_turn_sandbox)
     headers = {"X-User": "owner@example.com"}
-    endpoint = f"/api/chat/conversations/{conversation.id}/cancel"
+    endpoint = f"/api/apps/chat/conversations/{conversation.id}/cancel"
     async with asgi_client(api) as client:
         response = await client.post(
             endpoint, json={"messageId": other_message.id}, headers=headers
@@ -4644,7 +4724,9 @@ async def test_cancel_route_only_changes_the_requested_pending_message(
         assert response.status_code == 204
         response = await client.post(endpoint, json={"messageId": second.id}, headers=headers)
         assert response.status_code == 204
-        detail = await client.get(f"/api/chat/conversations/{conversation.id}", headers=headers)
+        detail = await client.get(
+            f"/api/apps/chat/conversations/{conversation.id}", headers=headers
+        )
     assert [message["state"] for message in detail.json()["messages"]] == ["pending", "cancelled"]
     assert all(not message["deliveredAt"] for message in detail.json()["messages"])
     await druks_db.refresh(first)
@@ -4668,7 +4750,8 @@ async def test_a_message_gives_the_app_page_that_it_shows(druks_db, conversation
     )
     async with asgi_client(api) as client:
         detail = await client.get(
-            f"/api/chat/conversations/{conversation.id}", headers={"X-User": "owner@example.com"}
+            f"/api/apps/chat/conversations/{conversation.id}",
+            headers={"X-User": "owner@example.com"},
         )
     assert [message["shownPage"] for message in detail.json()["messages"]] == [
         None,
@@ -4796,9 +4879,12 @@ async def test_a_run_tells_the_person_itself_once_the_agent_no_longer_answers_th
     )
     conversation.source = "slack"
     await agent.update(druks_db, editor=owner, is_private=True)
-    run = await seed_run(druks_db, kind=RunTask.kind, account_id=other.id)
-    inputs = {run.id: {"task": "Review the pull request.", "item": "acme/api"}}
-    monkeypatch.setattr(Run, "list_inputs", AsyncMock(return_value=inputs))
+    run = await seed_run(
+        druks_db,
+        kind=RunTask.kind,
+        account_id=other.id,
+        input={"task": "Review the pull request.", "item": "acme/api"},
+    )
     run.conversation_id = conversation.id
     await druks_db.commit()
     # The report loads its run, as the step that posts it does.
@@ -4848,21 +4934,15 @@ async def test_a_failed_run_reports_to_its_conversation_whether_or_not_it_parked
 
 
 async def test_a_failed_task_names_its_task_and_its_item_to_its_conversation(
-    druks_db, conversation, monkeypatch
+    druks_db, conversation
 ):
     for_item, for_all = [
-        await seed_run(druks_db, kind=RunTask.kind, account_id=conversation.account_id)
-        for _ in range(2)
+        await seed_run(druks_db, kind=RunTask.kind, account_id=conversation.account_id, input=task)
+        for task in (
+            {"task": "Check for new releases.", "item": "acme/api"},
+            {"task": "Send me the price.", "item": None},
+        )
     ]
-    inputs = {
-        for_item.id: {"task": "Check for new releases.", "item": "acme/api"},
-        for_all.id: {"task": "Send me the price.", "item": None},
-    }
-    monkeypatch.setattr(
-        Run,
-        "list_inputs",
-        AsyncMock(side_effect=lambda run_ids: {run_id: inputs[run_id] for run_id in run_ids}),
-    )
 
     for run in (for_item, for_all):
         run.conversation_id = conversation.id
@@ -5124,7 +5204,7 @@ async def test_the_chat_prompt_names_the_header_that_uses_a_sign_in(
     await druks_db.refresh(conversation, ["account"])
 
     _, prompt, _ = await service.get_agent(
-        druks_db, conversation, sign_ins=await list_sign_ins(druks_db, person)
+        druks_db, conversation, sign_ins=await list_sign_in_facts(druks_db, person)
     )
 
     assert "the header `Authorization: Bearer $GMAIL` in each request" in prompt
@@ -5600,22 +5680,22 @@ async def test_anyone_talks_to_a_public_agent_and_only_its_owner_to_a_private_on
     )
     async with asgi_client(api) as client:
         started = await client.post(
-            "/api/chat/conversations",
+            "/api/apps/chat/conversations",
             json={"body": "Review this", "agentId": private.id},
             headers={"X-User": "owner@example.com"},
         )
         stranger = await client.post(
-            "/api/chat/conversations",
+            "/api/apps/chat/conversations",
             json={"body": "Review this", "agentId": private.id},
             headers={"X-User": "other@example.com"},
         )
         admin = await client.post(
-            "/api/chat/conversations",
+            "/api/apps/chat/conversations",
             json={"body": "Review this", "agentId": private.id},
             headers={"X-User": "admin@example.com"},
         )
         public_started = await client.post(
-            "/api/chat/conversations",
+            "/api/apps/chat/conversations",
             json={"body": "Review this", "agentId": public.id},
             headers={"X-User": "other@example.com"},
         )
@@ -5639,12 +5719,12 @@ async def test_the_conversation_list_names_the_agent_that_answers(druks_db, tmp_
     headers = {"X-User": "owner@example.com"}
     async with asgi_client(api) as client:
         started = await client.post(
-            "/api/chat/conversations",
+            "/api/apps/chat/conversations",
             json={"body": "Review this", "agentId": agent.id},
             headers=headers,
         )
-        await client.post("/api/chat/conversations", json={"body": "Hello"}, headers=headers)
-        listed = await client.get("/api/chat/conversations", headers=headers)
+        await client.post("/api/apps/chat/conversations", json={"body": "Hello"}, headers=headers)
+        listed = await client.get("/api/apps/chat/conversations", headers=headers)
 
     assert (started.json()["agentId"], started.json()["agentName"]) == (agent.id, agent.name)
     plain, with_agent = sorted(listed.json(), key=lambda entry: bool(entry["agentId"]))
@@ -5669,10 +5749,10 @@ async def test_an_agent_starts_a_task_run_only_from_a_chat(
     owner = {"X-User": "owner@example.com"}
     task = {"task": "Get the price of the blue kettle."}
     async with asgi_client(api) as client:
-        nowhere = await client.post("/api/chat/tasks", json=task, headers=owner)
+        nowhere = await client.post("/api/apps/chat/tasks", json=task, headers=owner)
         with confirmed_start():
             started = await client.post(
-                "/api/chat/tasks",
+                "/api/apps/chat/tasks",
                 json=task,
                 headers={**owner, CONVERSATION_HEADER: conversation.id},
             )

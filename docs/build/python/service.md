@@ -77,4 +77,4 @@ The example uses HTTP Basic. Omit `get_authorization` for a bearer token. Use `a
 
 Set `mcp_host` when the service also authenticates to an MCP server. With OAuth, each account uses its own sign-in. For a pasted login, only the default account uses the installation credential. Other accounts connect separately.
 
-Mount any app-specific endpoints under `/api/<app>/services/<slug>/` using [app routes](/build/python/routes).
+Mount any app-specific endpoints under `/api/apps/<app>/services/<slug>/` using [app routes](/build/python/routes).

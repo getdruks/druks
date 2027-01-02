@@ -37,7 +37,7 @@ To show only each caller’s own rows, include this field on `Repository`.
 owner_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"))
 ```
 
-`await Repository.list_for_account(account)` uses `Repository.is_visible_to(account)` to filter rows. Use `row.is_visible_to(account)` for a single row. Without `owner_id`, the board is shared. With it, a caller sees only matching rows. A null owner matches only a caller with no account.
+`await Repository.list_for_account(account)` uses `Repository.is_visible_to(account)` to filter rows. Use `row.is_visible_to(account)` for a single row. Without `owner_id`, the board is shared. With it, a caller sees only matching rows. Map `owner_id` to a column, and do not override `is_visible_to` or `is_owned_by`. Druks reads only that column for Activity, and does not start with another rule. A null owner matches only a caller with no account.
 
 ## Use an external identity
 
@@ -65,7 +65,7 @@ A workflow’s external subject must implement `list_summaries()` or the app fai
 
 ## Start a run for a subject
 
-Druks serves a board, detail pages and a live stream under `/api/<app>/<subject_type>`. For example, `Repository` uses `/api/night_watch/repository`. A detail page shows the summary, run status, timeline, agent calls, artifacts and active question. The status includes the phase while a run starts or waits.
+Druks serves a board, detail pages and a live stream under `/api/apps/<app>/<subject_type>`. For example, `Repository` uses `/api/apps/night_watch/repository`. A detail page shows the summary, run status, timeline, agent calls, artifacts and active question. The status includes the phase while a run starts or waits.
 
 A workflow can declare a subject from another app, such as Software Factory's
 `PullRequest`. Your board then lists the subjects that your workflows keep open.

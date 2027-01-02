@@ -26,7 +26,7 @@ async function createAgent(request: APIRequestContext, name: string, isPrivate: 
 }
 
 async function createChat(request: APIRequestContext, body: string, agentId?: string): Promise<string> {
-  const response = await request.post('/api/chat/conversations', { data: { body, agentId } })
+  const response = await request.post('/api/apps/chat/conversations', { data: { body, agentId } })
   expect(response.status(), await response.text()).toBe(201)
   return (await response.json()).id
 }
@@ -155,7 +155,7 @@ test('a chat of another person is not found', async ({ page, request, browser })
   await member.goto(`/chat/${id}`)
   await expect(member.getByRole('region', { name: 'Conversation', exact: true }).getByRole('alert')).toHaveText('Conversation not found.')
   await expect(member.getByRole('main')).not.toContainText(phrase)
-  expect((await member.request.get(`/api/chat/conversations/${id}`)).status()).toBe(404)
+  expect((await member.request.get(`/api/apps/chat/conversations/${id}`)).status()).toBe(404)
   await member.close()
 
   await page.goto(`/chat/${id}`)
@@ -166,7 +166,7 @@ test('an agent chosen before the first message answers the new chat', async ({ p
   const name = unique('Chosen')
   const agentId = await createAgent(request, name, true)
   const listChats = async () => {
-    const chats: ConversationSummary[] = await (await request.get('/api/chat/conversations')).json()
+    const chats: ConversationSummary[] = await (await request.get('/api/apps/chat/conversations')).json()
     return chats.filter((chat) => chat.agentId === agentId).map((chat) => chat.id)
   }
 
@@ -219,7 +219,7 @@ test('a message sent during a reply waits, and each message gets its own reply',
 
 test('a lost connection comes back, and the reply shows each part once', async ({ page, request, anthropic, violations }) => {
   const sockets: WebSocketRoute[] = []
-  await page.routeWebSocket('**/api/chat/conversations/*/ws', (socket) => {
+  await page.routeWebSocket('**/api/apps/chat/conversations/*/ws', (socket) => {
     socket.connectToServer()
     sockets.push(socket)
   })

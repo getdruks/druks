@@ -81,7 +81,9 @@ async def test_a_chat_key_acts_only_in_the_chats_of_its_box(
 
     async def show(key: dict, conversation_id: str):
         return await client.put(
-            "/api/chat/blocks", json=BLOCKS, headers={**key, CONVERSATION_HEADER: conversation_id}
+            "/api/apps/chat/blocks",
+            json=BLOCKS,
+            headers={**key, CONVERSATION_HEADER: conversation_id},
         )
 
     async with asgi_client(header_app(tmp_path)) as client:
@@ -130,23 +132,27 @@ async def test_a_chat_key_changes_no_reminder_or_schedule_of_another_box(
     async with asgi_client(header_app(tmp_path)) as client:
         refusals = [
             await client.post(
-                "/api/chat/reminders",
+                "/api/apps/chat/reminders",
                 json={**nudge, "conversation_id": shopper_chat.id},
                 headers=headers,
             ),
-            await client.delete(f"/api/chat/reminders/{reminder.id}", headers=headers),
+            await client.delete(f"/api/apps/chat/reminders/{reminder.id}", headers=headers),
             await client.patch(
-                f"/api/chat/reminders/{reminder.id}", json={"cron": "0 9 * * 1"}, headers=headers
+                f"/api/apps/chat/reminders/{reminder.id}",
+                json={"cron": "0 9 * * 1"},
+                headers=headers,
             ),
             await client.put(f"/api/schedules/{schedule.id}", json=change, headers=headers),
             await client.delete(f"/api/schedules/{schedule.id}", headers=headers),
         ]
         made = await client.post(
-            "/api/chat/reminders",
+            "/api/apps/chat/reminders",
             json={**nudge, "conversation_id": second_writer_chat.id},
             headers=headers,
         )
-        cancelled = await client.delete(f"/api/chat/reminders/{made.json()['id']}", headers=headers)
+        cancelled = await client.delete(
+            f"/api/apps/chat/reminders/{made.json()['id']}", headers=headers
+        )
 
     assert [response.status_code for response in refusals] == [404] * 5
     assert (made.status_code, cancelled.status_code) == (201, 204)
@@ -185,7 +191,11 @@ async def test_a_chat_key_lists_only_the_chats_of_its_box(
     async with asgi_client(header_app(tmp_path)) as client:
         conversations, reminders, schedules = [
             (await client.get(path, headers=headers)).json()
-            for path in ("/api/chat/conversations", "/api/chat/reminders", "/api/schedules")
+            for path in (
+                "/api/apps/chat/conversations",
+                "/api/apps/chat/reminders",
+                "/api/schedules",
+            )
         ]
 
     assert [conversation["id"] for conversation in conversations] == [writer_chat.id]

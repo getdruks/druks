@@ -7,8 +7,8 @@ from druks.accounts.dependencies import current_admin_account, current_session_a
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.catalog import Catalog
 from druks.chat.enums import BotAccess
-from druks.registry import get_app
 from druks.secrets.models import VaultSecret
 from druks.teams.dependencies import require_named_app_access
 
@@ -30,11 +30,12 @@ async def list_sessions(
 ) -> list[SessionResponse]:
     """The numbers of an app."""
     numbers = []
+    catalog = await Catalog.current(session)
     for connection in await Waha.list_sessions(session, app=app):
         number = SessionResponse.model_validate(connection)
         if (
             connection.account.kind == AccountKind.BOT
-            and get_app(connection.identity["app"]).bot.access == BotAccess.PRIVATE
+            and catalog.get_bot(connection.identity["app"]).access == BotAccess.PRIVATE
         ):
             number.is_phone_paired = account.id in connection.identity["operators"].values()
         numbers.append(number)
@@ -50,10 +51,10 @@ async def list_sessions(
 )
 async def link_session(session: SessionDep, app: Annotated[str, Body(embed=True)]) -> VaultSecret:
     """Link a number for the Bot of an app."""
-    try:
-        bot = get_app(app).bot
-    except KeyError as error:
-        raise HTTPException(404, f"Druks has no app {app!r}. Select an installed app.") from error
+    catalog = await Catalog.current(session)
+    if app not in catalog.apps:
+        raise HTTPException(404, f"Druks has no app {app!r}. Select an installed app.")
+    bot = catalog.get_bot(app)
     if not bot:
         raise HTTPException(404, f"App {app!r} declares no Bot. Select an app that declares a Bot.")
     owner = await Account.create_for_bot(session, AccountKind.BOT)
@@ -101,11 +102,12 @@ async def update_session(
 ) -> VaultSecret:
     """Set whether a public number answers anyone, and the test phones that it answers
     while it is closed."""
+    catalog = await Catalog.current(session)
     connection = await Waha.get_session(session, session_id)
     if (
         connection
         and connection.is_live
-        and get_app(connection.identity["app"]).bot.access == BotAccess.PUBLIC
+        and catalog.get_bot(connection.identity["app"]).access == BotAccess.PUBLIC
     ):
         connection.identity = {
             **connection.identity,

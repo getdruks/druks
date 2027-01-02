@@ -16,6 +16,8 @@ class Echo(Workflow):
         return message
 ```
 
+Return `None`, a Pydantic model or a JSON value. Druks keeps the result of each run as JSON. An app does not load, and `druks check app` says why, when an entry method is annotated to return only something else, such as a database row. An annotation that also allows a JSON value, such as `Repository | None` or `list[Repository]`, passes the check. If the run then returns a row, it does its work and [fails with `result_not_json`](/fix/runs#the-result-is-not-json).
+
 If completed operations require independent recovery, use `run_multistep()`.
 Also use it for a workflow that waits on a [gate](/build/python/gates). This example assumes a [Repository subject](/build/python/subjects), your own `scanner` module and the [report instruction](/build/python/instructions).
 

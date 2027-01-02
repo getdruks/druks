@@ -27,7 +27,7 @@ from sqlalchemy.types import TypeDecorator
 
 from druks.core.utils.time import ensure_utc
 from druks.exceptions import DetachedRowError, ObjectNotFound
-from druks.registry import _SubjectApp, get_app_by_module, get_app_name
+from druks.registry import _SubjectApp, find_declaring_app, get_app_by_module
 
 if TYPE_CHECKING:
     from druks.accounts.models import Account
@@ -102,7 +102,7 @@ class Model(Base):
             cls._ordering = ordering
         # A table is named for its app and its class unless the class names it.
         if "__tablename__" not in cls.__dict__ and not cls.__dict__.get("__abstract__"):
-            app = get_app_name(cls.__module__)
+            app = find_declaring_app(cls.__module__).name
             cls.__tablename__ = f"{app}_{snake_name(cls.__name__)}"
         super().__init_subclass__(**kwargs)
 
@@ -361,6 +361,7 @@ class StoredSubject(Model):
         wanting the operator. It counts the runs of its app's workflows, or of
         ``workflows`` when given. What an app's active view lists."""
         # Cycle: the durable read side is built on this module's Base.
+        from druks.catalog import Catalog
         from druks.db import db_session
         from druks.durable.models import Run
 
@@ -372,6 +373,7 @@ class StoredSubject(Model):
         open_ids = Run.open_subject_ids(
             cls.subject_app,
             cls.subject_type,
+            await Catalog.current(db_session()),
             workflows=workflows,
         ).subquery()
         stmt = (

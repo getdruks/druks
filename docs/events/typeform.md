@@ -20,7 +20,7 @@ installation.
 A webhook keeps the secret that it was created with. When you change the secret
 on the card, run `create_webhook` again with the same tag.
 
-Druks publishes `typeform.form_response` and ignores repeat responses for 24 hours. The event contains these fields.
+Druks publishes `typeform.form_response` and ignores repeat responses. The event contains these fields.
 
 - `form_id`
 - `response_id`: the `token` of the response, which the Responses API calls

@@ -167,7 +167,7 @@ async def test_invalid_grant_refresh_revokes_past_the_callers_rollback(engine, m
     )
     published = []
 
-    async def record(name, **kwargs):
+    async def record(_session, name, **kwargs):
         published.append((name, kwargs))
 
     monkeypatch.setattr("druks.secrets.models.publish", record)

@@ -8,8 +8,7 @@ import psycopg
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from druks.accounts.enums import Role
-from druks.accounts.models import Account
+from conftest import admin_account
 from druks.database import session_scope
 from druks.events import routes
 from druks.events.models import Event
@@ -19,9 +18,6 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
-
-# An admin can use every app, so the stream reads every app's rows.
-ADMIN = Account(role=Role.ADMIN)
 
 
 @pytest.fixture
@@ -47,7 +43,13 @@ async def activity_engine(druks_db):
 
 
 @pytest.fixture
-def open_stream(activity_engine, monkeypatch):
+async def admin(druks_db):
+    # An admin can use every app, so the stream reads every app's rows.
+    return await admin_account(druks_db)
+
+
+@pytest.fixture
+def open_stream(activity_engine, monkeypatch, admin):
     monkeypatch.setattr(routes.asyncio, "sleep", AsyncMock())
 
     async def stream(*, cursor=None, headers=None, **filters):
@@ -55,7 +57,7 @@ def open_stream(activity_engine, monkeypatch):
             headers=headers or {}, is_disconnected=AsyncMock(return_value=False)
         )
         response = await routes.stream_feed(
-            request=request, engine=activity_engine, cursor=cursor, account=ADMIN, **filters
+            request=request, engine=activity_engine, cursor=cursor, account=admin, **filters
         )
         return response.body_iterator
 
@@ -76,9 +78,11 @@ async def read_batch(stream):
 
 
 @pytest.mark.parametrize("resume", ["connected", "cursor", "header"])
-async def test_late_commit_arrives_after_a_higher_sequence(activity_engine, open_stream, resume):
+async def test_late_commit_arrives_after_a_higher_sequence(
+    activity_engine, open_stream, admin, resume
+):
     async with session_scope(activity_engine) as session:
-        page = await routes.list_feed(session=session, account=ADMIN)
+        page = await routes.list_feed(session=session, account=admin)
     assert page.items == []
     assert page.cursor
 
@@ -117,10 +121,10 @@ async def test_late_commit_arrives_after_a_higher_sequence(activity_engine, open
 
 @pytest.mark.parametrize("resume", ["cursor", "header"])
 async def test_an_interrupted_batch_replays_all_rows_before_its_cursor(
-    activity_engine, open_stream, resume
+    activity_engine, open_stream, resume, admin
 ):
     async with session_scope(activity_engine) as session:
-        page = await routes.list_feed(session=session, account=ADMIN)
+        page = await routes.list_feed(session=session, account=admin)
     async with session_scope(activity_engine) as session:
         note = await Note.create(body="Batch")
         for number in range(125):
@@ -149,7 +153,7 @@ async def test_an_interrupted_batch_replays_all_rows_before_its_cursor(
 
 
 async def test_rows_committed_during_the_history_read_are_never_lost(
-    activity_engine, open_stream, monkeypatch
+    activity_engine, open_stream, monkeypatch, admin
 ):
     created = []
     async with session_scope(activity_engine) as session:
@@ -164,7 +168,7 @@ async def test_rows_committed_during_the_history_read_are_never_lost(
             return result
 
         monkeypatch.setattr(session, "execute", execute_then_commit)
-        page = await routes.list_feed(session=session, account=ADMIN)
+        page = await routes.list_feed(session=session, account=admin)
 
     stream = await open_stream(cursor=page.cursor)
     try:

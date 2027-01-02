@@ -334,7 +334,7 @@ async def test_a_forwarded_event_reaches_the_factory(
 ):
     published = []
 
-    async def capture(event_type, **fields):
+    async def capture(_session, event_type, **fields):
         published.append((event_type, fields["identifier"]))
 
     monkeypatch.setattr("druks.signals.publish", capture)

@@ -74,7 +74,7 @@ describe('WorkflowEditorPage', () => {
   it('saves the same text that the YAML tab shows after a script edit', async () => {
     vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: SAMPLE })
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
-    const update = vi.spyOn(api, 'updateWorkflowFile').mockResolvedValue({ file: 'scan.yaml' })
+    const update = vi.spyOn(api, 'updateWorkflowFile').mockResolvedValue({ file: 'scan.yaml', earlierRuns: 0 })
     renderEditor(<WorkflowEditPage />, '/workflows/edit?file=scan.yaml')
 
     fireEvent.change(await screen.findByLabelText('Script'), { target: { value: 'pwd' } })
@@ -126,7 +126,7 @@ describe('WorkflowEditorPage', () => {
     const create = vi
       .spyOn(api, 'createWorkflowFile')
       .mockRejectedValueOnce(new ApiError('steps: Field required\nname: The name is taken.', 422, null))
-      .mockResolvedValue({ file: 'osv-scan-deps.yaml' })
+      .mockResolvedValue({ file: 'osv-scan-deps.yaml', earlierRuns: 0 })
 
     const { location } = renderEditor(<WorkflowEditorPage />, '/workflows/new?tab=yaml')
     const editor = screen.getByLabelText<HTMLTextAreaElement>('Workflow')
@@ -190,12 +190,12 @@ describe('WorkflowEditorPage', () => {
   it('opens the text of a workflow, says what a save does, and saves it under its file', async () => {
     vi.spyOn(api, 'readWorkflowFile').mockResolvedValue({ ...SAVED, text: 'name: osv-scan-deps' })
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
-    const update = vi.spyOn(api, 'updateWorkflowFile').mockResolvedValue({ file: 'scan.yaml' })
+    const update = vi.spyOn(api, 'updateWorkflowFile').mockResolvedValue({ file: 'scan.yaml', earlierRuns: 0 })
 
     const { location } = renderEditor(<WorkflowEditorPage file="scan.yaml" />)
     const editor = await screen.findByLabelText<HTMLTextAreaElement>('Workflow')
     expect(editor.value).toBe('name: osv-scan-deps')
-    expect(await screen.findByText(/cancels the live runs of this workflow/)).toBeTruthy()
+    expect(await screen.findByText('Ready to save. Druks uses the file at once. A run that goes on keeps the version that it started on.')).toBeTruthy()
     fireEvent.change(editor, { target: { value: 'name: osv-scan-deps\n' } })
     await clickSave()
 
@@ -272,7 +272,7 @@ describe('WorkflowEditorPage', () => {
       .mockResolvedValue({ ...SAVED, text: 'name: theirs', changedAt: '2026-12-11T00:00:00Z' })
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue(VALID)
     const update = vi.spyOn(api, 'updateWorkflowFile').mockRejectedValueOnce(new ApiError('Failed to fetch', 0, null))
-      .mockResolvedValue({ file: 'scan.yaml' })
+      .mockResolvedValue({ file: 'scan.yaml', earlierRuns: 0 })
     const { queryClient } = renderEditor(<WorkflowEditPage />, '/workflows/edit?file=scan.yaml')
 
     fireEvent.click((await screen.findAllByRole('button', { name: /^Count/ }))[1]!)
@@ -369,7 +369,7 @@ describe('WorkflowEditorPage', () => {
     renderEditor(<WorkflowEditorPage />, '/workflows/new?copy=gmail-new-emails')
     const editor = await screen.findByLabelText<HTMLTextAreaElement>('Watcher')
     const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' })
-    const ready = 'Ready to save. Druks uses the file after its next start.'
+    const ready = 'Ready to save. Druks uses the file at once.'
 
     await waitFor(() => expect(check).toHaveBeenCalledTimes(1))
     expect(screen.getByText('Checking the file…')).toBeTruthy()
@@ -401,7 +401,7 @@ describe('WorkflowEditorPage', () => {
   it('saves a copy that calls the client as a new file, and returns to Watchers with fresh lists', async () => {
     const read = vi.spyOn(api, 'readWatcher').mockResolvedValue(GMAIL_WATCHER)
     vi.spyOn(api, 'checkWorkflowFile').mockResolvedValue({ problems: [], manifest: WATCHER, stepFiles: [], replacedWatchers: ['gmail-new-emails'] })
-    const create = vi.spyOn(api, 'createWorkflowFile').mockResolvedValue({ file: 'gmail-new-emails.yaml' })
+    const create = vi.spyOn(api, 'createWorkflowFile').mockResolvedValue({ file: 'gmail-new-emails.yaml', earlierRuns: 0 })
     const { location, queryClient } = renderEditor(<WorkflowEditorPage />, '/workflows/new?copy=gmail-new-emails')
     const refresh = vi.spyOn(queryClient, 'invalidateQueries')
 

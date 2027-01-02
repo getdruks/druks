@@ -219,8 +219,8 @@ async def test_the_page_of_a_row_shows_the_work_of_its_own_app(
     )
 
     async with call_as(account) as client:
-        desk_page = (await client.get("/api/desk_pages/pages/post/1")).json()
-        shop_page = (await client.get("/api/shop_pages/pages/post/1")).json()
+        desk_page = (await client.get("/api/apps/desk_pages/pages/post/1")).json()
+        shop_page = (await client.get("/api/apps/shop_pages/pages/post/1")).json()
 
     desk_gate, shop_gate = read_question_card(desk_page), read_question_card(shop_page)
     assert (desk_gate["subject"]["subjectApp"], desk_gate["status"]["run"]) == (

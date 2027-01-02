@@ -10,7 +10,7 @@ import { phaseLine } from '../lib/phase'
 import { workflowLabel } from '../lib/workflows'
 import { Button } from '../components/Control'
 import { EmptyState } from '../components/EmptyState'
-import { InAppReview, StopDialog } from '../components/RunControls'
+import { ContinueRun, InAppReview, StopDialog } from '../components/RunControls'
 import { refreshInbox, updatesQuery } from '../lib/inbox'
 import { httpUrl, pageTime } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
@@ -78,9 +78,11 @@ export function RetryWorkflow({ run, label, primary, onRetried }: { run: string;
   )
 }
 
-export function WorkflowFailure({ status, step, own, retried, onRetried, children, change, first, inputs }: {
+export function WorkflowFailure({ status, step, own, retried, canContinue, onRetried, children, change, first, inputs }: {
   status: Pick<SubjectStatus, 'label' | 'state' | 'run' | 'canRetry' | 'finishedAt'> & Pick<Partial<SubjectStatus>, 'failure' | 'reason'>
   step?: string; own?: boolean; retried?: string | null; onRetried?: (id: string) => void; children?: ReactNode
+  /** The file of the run changed since the run started, and the run stopped. */
+  canContinue?: boolean
   change?: ReactNode; first?: 'change' | 'connect' | 'edit'; inputs?: ReactNode
 }) {
   const { timezone } = useFormatters()
@@ -107,7 +109,8 @@ export function WorkflowFailure({ status, step, own, retried, onRetried, childre
       {reason && <p className="dui-failure-reason">{reason}</p>}
       {inputs}
       {retried ? <p>It has been started again. <Link className="dui-link" href={'/runs/' + retried}>Open the new one</Link></p> :
-        <div className="dui-links">{first && change}{again}{!first && change}{children}</div>}
+        <div className="dui-links">{first && change}{again}{!first && change}
+          {canContinue && onRetried && <ContinueRun runId={status.run!} onContinued={onRetried} />}{children}</div>}
     </section>
   )
 }

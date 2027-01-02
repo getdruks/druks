@@ -52,6 +52,6 @@ has none. Both events about one comment have the same `comment_id`.
 
 To receive bot events, set `includeBots: true` in [the workflow trigger](/build/yaml/events).
 
-Druks ignores repeated events for 24 hours per account. If Druks cannot read a comment from TikTok, it returns an error so TikTok can retry.
+Druks ignores repeated events per account. If Druks cannot read a comment from TikTok, it returns an error so TikTok can retry.
 
 [TikTok setup](/services/tiktok)

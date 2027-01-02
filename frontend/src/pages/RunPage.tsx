@@ -9,6 +9,7 @@ import { appHome, appLabel, getAppUI } from '../apps/registry'
 import { Markdown } from '../components/Markdown'
 import { Page } from '../components/Page'
 import { queryGate } from '../components/QueryGate'
+import { ContinueRun } from '../components/RunControls'
 import { RunTranscript } from '../components/RunTranscript'
 import { WatchBrowser } from '../components/WatchBrowser'
 import { AppPagesProvider } from '../druksui/AppPage'
@@ -163,6 +164,7 @@ function RunBody({ detail, username, isAdmin, refresh }: { detail: RunDetail; us
         {run.agentCalls.map(call => call.status === 'running' && <WatchBrowser key={call.id} agentCallId={call.id} />)}
         {detail.canStart && state === 'finished' && <button className="druks-button"
           disabled={another.isPending} onClick={() => void another.mutate()}>{another.isPending ? 'Starting…' : 'Start another'}</button>}
+        {state === 'parked' && detail.canContinue && <ContinueRun runId={run.id} onContinued={id => navigate('/runs/' + id)} />}
       </div>
     </header>
     {another.isError && <p className="dui-field-error" role="alert">{another.error.message}</p>}
@@ -173,7 +175,7 @@ function RunBody({ detail, username, isAdmin, refresh }: { detail: RunDetail; us
         </AppPagesProvider>}
         {stopped && <WorkflowFailure own step={failed?.name} retried={detail.retried} first={first}
           status={{ state, label, run: run.id, canRetry: detail.canRetry ?? state === 'failed', failure: run.failure || failed?.error, finishedAt: updatedAt }}
-          onRetried={id => navigate('/runs/' + id)} inputs={values}
+          canContinue={detail.canContinue} onRetried={id => navigate('/runs/' + id)} inputs={values}
           change={reconnect ? <a className="druks-button druks-button--primary" href={connectPath(reconnect.slug, run.kind)}>Connect {reconnect.title}</a> :
             edit ? <Link className="druks-button druks-button--primary" href={editPath(edit)}>Edit file</Link> :
             detail.canStart && inputs.length + missing.length > 0 &&

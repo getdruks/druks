@@ -12,4 +12,4 @@ async def route_slack_message(*, message: dict, **_: object) -> None:
 @subscribe("slack.bot_joined")
 async def send_room_welcome(*, room: str, **_: object) -> None:
     client = await Slack.get_client()
-    await client.post_markdown(room, await SlackChannel.get_welcome())
+    await client.post_markdown(room, await SlackChannel.get_welcome(db_session()))

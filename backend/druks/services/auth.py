@@ -11,6 +11,7 @@ import httpx
 from pydantic import Field, SecretStr
 from pydantic.fields import FieldInfo
 
+from druks.catalog.records import AuthClient, AuthMethod, ServiceAuth
 from druks.mcp.constants import BEARER_HEADER
 from druks.secrets.exceptions import MissingSecretError
 from druks.secrets.models import VaultSecret
@@ -31,6 +32,9 @@ class Method:
     @property
     def fields(self) -> dict[str, tuple[type, FieldInfo]]:
         return {}
+
+    def describe(self) -> AuthMethod:
+        return AuthMethod(fields=tuple(self.fields))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -107,6 +111,11 @@ class Client(Method):
             "client_secret": (SecretStr, Field(title="Client secret")),
         }
 
+    def describe(self) -> AuthClient:
+        return AuthClient(
+            fields=tuple(self.fields), access=tuple(self.access), identity_key=self.identity_key
+        )
+
 
 @dataclass(frozen=True, kw_only=True)
 class Oauth(Client):
@@ -151,26 +160,23 @@ class Authentication:
         return [(name, method) for name, method in methods if method]
 
     @classmethod
+    def describe(cls) -> ServiceAuth:
+        """The methods as data, which the catalog keeps. It says what follows from them, for
+        the class and for the record alike."""
+        return ServiceAuth(
+            **{name: method.describe() for name, method in cls.get_methods()},
+            has_install=cls.has_install(),
+        )
+
+    @classmethod
     def get_connected_method(cls, row: VaultSecret, grant: VaultSecret | None) -> str | None:
-        """The name of the method that the card ``row`` is connected with now: a pasted method
-        whose secrets are on the card, or ``oauth`` with a live ``grant``. A card that takes a
-        key or a sign-in client is connected with ``sign_in`` while it holds the client."""
-        if cls.has_key_or_sign_in() and row.identity.get("client_id"):
-            return "sign_in"
-        for name, method in cls.get_shared_methods():
-            if name == "oauth":
-                if grant and grant.is_live:
-                    return name
-            elif all(field_name in row.secrets for field_name in method.fields):
-                return name
+        """The name of the method that the card ``row`` is connected with now."""
+        return cls.describe().get_connected_method(row, grant)
 
     @classmethod
     def is_connected(cls, row: VaultSecret | None, grant: VaultSecret | None) -> bool:
-        """Whether the card ``row`` holds what the service acts with. A service that only
-        signs people in is connected by its card."""
-        return bool(row) and (
-            not cls.get_shared_methods() or bool(cls.get_connected_method(row, grant))
-        )
+        """Whether the card ``row`` holds what the service acts with."""
+        return cls.describe().is_connected(row, grant)
 
     @classmethod
     def has_install(cls) -> bool:
@@ -201,15 +207,13 @@ class Authentication:
 
     @classmethod
     def has_sign_in(cls) -> bool:
-        """Whether people sign in through the service's client: it names the identity fact that
-        tells them apart."""
-        client = cls.get_client()
-        return bool(client and client.identity_key)
+        """Whether people sign in through the service's client."""
+        return cls.describe().has_sign_in
 
     @classmethod
     def has_key_or_sign_in(cls) -> bool:
         """Whether the card takes either an API key or a sign-in client."""
-        return bool(cls.api_key and cls.sign_in)
+        return cls.describe().has_key_or_sign_in
 
     @classmethod
     def get_authority(cls) -> str:

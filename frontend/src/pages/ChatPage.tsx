@@ -380,7 +380,7 @@ export function ConversationThread({ id, summary, onSnapshot, onPin, pinPending 
         if (!active) return
         receive({ type: 'snapshot', ...conversation })
         const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-        socket = new WebSocket(`${scheme}://${window.location.host}/api/chat/conversations/${id}/ws`)
+        socket = new WebSocket(`${scheme}://${window.location.host}/api/apps/chat/conversations/${id}/ws`)
         socket.onopen = () => {
           if (active) {
             attempts = 0

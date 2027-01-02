@@ -5,7 +5,7 @@ title: "Microsoft · Watch Outlook Mail"
 The built-in `outlook-mail-new-emails` watcher checks the Inbox. It reads a preview without fetching full messages or attachments.
 
 1. As an admin, [connect Outlook Mail](/services/microsoft).
-2. In the [workflow editor](/build/editor), choose **Outlook Mail → A new email arrives**. Add a step, such as sorting requests by subject. [Save and load the workflow](/operate/install-files).
+2. In the [workflow editor](/build/editor), choose **Outlook Mail → A new email arrives**. Add a step, such as sorting requests by subject. Save the workflow.
 3. As the mailbox owner, sign in under **Settings → Connections → Outlook Mail**. Allow the workflow. Reconnect if the sign-in lacks `Mail.Read`.
 4. [Check the first poll](/fix/triggers#check-the-first-poll). Send a new email.
 

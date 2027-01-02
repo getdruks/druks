@@ -2,7 +2,6 @@ import json
 from urllib.parse import quote, unquote, urlsplit
 
 import httpx
-from dbos import DBOS
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse, Response
 from joserfc import jws
@@ -12,6 +11,7 @@ from druks.accounts.exceptions import InvalidAssertionError
 from druks.accounts.jwt import verify_claims
 from druks.chat.channels.msteams.constants import SHOWN_FIELD_KEY
 from druks.chat.channels.msteams.delivery import deliver_notification, get_personal_chat, post
+from druks.durable import engine
 from druks.durable.engine import step_session
 from druks.exceptions import ObjectNotFound
 from druks.locks import lock
@@ -245,7 +245,7 @@ class MsteamsMessages(Webhook):
         except exceptions.StaleRoundError as error:
             # The round ended. The clicked message thus loses its buttons.
             self.log_ignored(event=CARD_ACTION, reason=type(error).__name__)
-            await DBOS.start_workflow_async(
+            await engine.start_workflow(
                 replace_buttons,
                 notification.id,
                 chat_id=chat_id,
@@ -257,7 +257,7 @@ class MsteamsMessages(Webhook):
             # The question can still be open. The message thus stays.
             self.log_ignored(event=CARD_ACTION, reason=type(error).__name__)
             return get_click_response(str(error))
-        await DBOS.start_workflow_async(
+        await engine.start_workflow(
             replace_buttons,
             notification.id,
             chat_id=chat_id,
@@ -283,7 +283,7 @@ class MsteamsMessages(Webhook):
         account. A person with no linked account reads in their personal chat how to connect
         one. Nothing then runs."""
         if account_id:
-            await DBOS.start_workflow_async(
+            await engine.start_workflow(
                 run_action,
                 notification.id,
                 position,
@@ -303,7 +303,7 @@ class MsteamsMessages(Webhook):
                 url=f"{endpoint}/api/oauth/microsoft_teams/connect?next={page}"
             )
         self.log_ignored(event=CARD_ACTION, reason="NoLinkedAccount")
-        await DBOS.start_workflow_async(explain_reason, user, reason)
+        await engine.start_workflow(explain_reason, user, reason)
         return get_click_response(NOT_CONNECTED_MESSAGE)
 
     async def on_message(self) -> Response:
@@ -342,7 +342,7 @@ class MsteamsMessages(Webhook):
         return JSONResponse({"accepted": True})
 
 
-@DBOS.workflow(name="msteams.run_action")
+@engine.workflow(name="msteams.run_action")
 async def run_action(
     notification_id: str,
     position: list[int],
@@ -367,7 +367,7 @@ async def run_action(
 
 # DBOS runs a lone step as a workflow of its own. The click handler thus starts these two
 # and does not wait for them.
-@DBOS.step(name="msteams.replace_buttons", retries_allowed=True, max_attempts=5)
+@engine.step(name="msteams.replace_buttons", retries_allowed=True, max_attempts=5)
 async def replace_buttons(
     notification_id: str,
     *,
@@ -396,7 +396,7 @@ async def replace_buttons(
             )
 
 
-@DBOS.step(name="msteams.explain_reason", retries_allowed=True, max_attempts=5)
+@engine.step(name="msteams.explain_reason", retries_allowed=True, max_attempts=5)
 async def explain_reason(user: str, reason: str) -> None:
     """Tell ``reason`` to the person who clicked, in their personal chat. Nobody else reads
     it there."""

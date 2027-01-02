@@ -1,5 +1,4 @@
 from datetime import timedelta
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -536,9 +535,7 @@ async def _list_messages(druks_db, question) -> list:
 def started(monkeypatch):
     """The chat deliveries that a click starts."""
     started = AsyncMock()
-    monkeypatch.setattr(
-        "druks.notifications.clicks.DBOS", SimpleNamespace(start_workflow_async=started)
-    )
+    monkeypatch.setattr("druks.durable.engine.start_workflow", started)
     return started
 
 

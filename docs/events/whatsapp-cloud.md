@@ -24,4 +24,4 @@ Druks verifies each `X-Hub-Signature-256` signature with the app secret. It acce
 
 To start a workflow, use [`runs.onEvent`](/build/yaml/events).
 
-Meta can retry for up to seven days. Druks discards identical delivery bodies for 24 hours. To avoid handling a message twice, track its `message_id`. Status updates can arrive late or out of order.
+Meta can retry for up to seven days. Druks discards identical delivery bodies. To avoid handling a message twice, track its `message_id`. Status updates can arrive late or out of order.

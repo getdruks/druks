@@ -99,7 +99,7 @@ async def test_a_delivery_that_comes_again_publishes_its_booking_once(
 ):
     published = []
 
-    async def emit(event_type, **kwargs):
+    async def emit(_session, event_type, **kwargs):
         published.append(event_type)
 
     monkeypatch.setattr("druks.signals.publish", emit)
@@ -154,7 +154,7 @@ async def test_a_delivery_publishes_the_event_of_its_booking(
 ):
     published = []
 
-    async def emit(event_type, **kwargs):
+    async def emit(_session, event_type, **kwargs):
         published.append((event_type, kwargs))
 
     monkeypatch.setattr("druks.signals.publish", emit)

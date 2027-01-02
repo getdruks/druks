@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import psycopg
 import pytest
-from conftest import FORM_TEXT, Answer, confirmed_start, install_service, set_endpoint
+from conftest import FORM_TEXT, Answer, InTestModule, confirmed_start, install_service, set_endpoint
 from dbos import DBOS
 from druks import registry, ui
 from druks.accounts.context import (
@@ -33,10 +33,12 @@ from druks.db import db_session
 from druks.durable.constants import NOTIFICATIONS_QUEUE
 from druks.durable.engine import (
     configure_engine,
+    fork_workflow,
     get_dbos_client,
     init_dbos,
     launch,
     shutdown,
+    start_workflow,
 )
 from druks.durable.enums import RunState
 from druks.models import StoredSubject
@@ -95,7 +97,7 @@ class _Question(BaseModel):
     options: list[dict] = Field(default_factory=list)
 
 
-class NotificationsDurable(App):
+class NotificationsDurable(InTestModule, App):
     name = "notifications_durable"
     package = __name__
 
@@ -256,12 +258,12 @@ async def runtime():
     # leave a client that it built on its own database, so the cache clears first.
     get_dbos_client.cache_clear()
     init_dbos()
-    await launch()
-    # A run starts as an account that can use the workflow's app, so the app
-    # answers by name. It is not installed: it has no package for the loader.
+    # A run starts as an account that can use the workflow's app, so the catalog
+    # holds the app. It is not installed: it has no package for the loader.
     installed = registry.iter_apps()
     apps = pytest.MonkeyPatch()
     apps.setattr(registry, "iter_apps", lambda: [*installed, NotificationsDurable])
+    await launch()
     try:
         yield SimpleNamespace(
             engine=engine,
@@ -1012,11 +1014,10 @@ def task_answer(monkeypatch):
 def task_posts(runtime, monkeypatch):
     """The Slack posts of a task whose chat agent repeats the report."""
     posts = []
-    start = DBOS.start_workflow_async
 
     async def answer(workflow, *args, **kwargs):
         if workflow is not chat_service.deliver:
-            return await start(workflow, *args, **kwargs)
+            return await start_workflow(workflow, *args, **kwargs)
         async with session_scope(runtime.engine) as session:
             conversation = await session.get(Conversation, args[0])
             message = await conversation.get_unanswered_message(session)
@@ -1034,7 +1035,7 @@ def task_posts(runtime, monkeypatch):
         return posted
 
     monkeypatch.setattr(get_settings().urls, "endpoint", "https://druks.example")
-    monkeypatch.setattr(DBOS, "start_workflow_async", answer)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", answer)
     monkeypatch.setattr(SlackClient, "chat_postMessage", post)
     return posts
 
@@ -1175,15 +1176,14 @@ async def test_a_retry_answers_in_the_thread_of_the_run_it_retries(
     runtime, task_answer, task_posts, monkeypatch
 ):
     schedule, first = await _start_room_task(runtime, "retry")
-    fork = DBOS.fork_workflow_async
 
     async def fork_and_wait(*args, **kwargs):
         # The worker must see the schedule even if it runs before the fork returns.
-        handle = await fork(*args, **kwargs)
-        await asyncio.wait_for(handle.get_result(), timeout=15)
-        return handle
+        retry_id = await fork_workflow(*args, **kwargs)
+        await asyncio.wait_for(DBOS.get_result_async(retry_id), timeout=15)
+        return retry_id
 
-    monkeypatch.setattr(DBOS, "fork_workflow_async", fork_and_wait)
+    monkeypatch.setattr("druks.durable.engine.fork_workflow", fork_and_wait)
     async with session_scope(runtime.engine) as session:
         retry_id = await (await session.get(Run, first.id)).retry()
     retry = await _run_snapshot(runtime, retry_id)

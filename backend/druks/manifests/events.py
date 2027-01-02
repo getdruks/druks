@@ -1,57 +1,10 @@
-from datetime import datetime
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import registry
-from druks.services import Service
-from druks.webhooks import WebhookEvent
+from druks.catalog import Catalog
 
 from . import spec
 from .files import ManifestFile
 from .schemas import WorkflowEventChoice
-
-# What an input declares for a field of each type. A description can be longer than a
-# ``text`` holds, and then no run starts, so a text is ``markdown``. An ``ask`` takes no
-# list of ``markdown``, so a list of texts stays ``text``.
-INPUT_TYPES = {
-    str: {"type": "markdown"},
-    list[str]: {"type": "text", "many": True},
-    int: {"type": "number"},
-    float: {"type": "number"},
-    bool: {"type": "boolean"},
-    datetime: {"type": "time"},
-}
-INPUT_TYPES |= {python_type | None: declaration for python_type, declaration in INPUT_TYPES.items()}
-
-
-def list_webhook_events() -> dict[str, type[WebhookEvent]]:
-    return {
-        name: event
-        for name, event in registry.event_registry.items()
-        # The event of a loaded Watcher file is in the registry too.
-        if issubclass(event, WebhookEvent)
-    }
-
-
-def get_event_service(event: type[WebhookEvent]) -> type[Service] | None:
-    """The service whose package defines ``event``. An event that several services
-    publish, such as ``ticket.created``, has none."""
-    for service in registry.service_registry.declared():
-        package = service.__module__.rpartition(".")[0]
-        if f"{event.__module__}.".startswith(f"{package}."):
-            return service
-    return
-
-
-def list_event_values(event: type[WebhookEvent]) -> list[dict]:
-    """The fields of ``event`` that an input of a Workflow file can take. Each one is
-    optional, because a delivery can leave a field empty, and Druks gives no empty value
-    to a start."""
-    return [
-        {"name": name, "optional": True} | INPUT_TYPES[field.annotation]
-        for name, field in event.model_fields.items()
-        if field.annotation in INPUT_TYPES
-    ]
 
 
 async def list_events(
@@ -59,26 +12,28 @@ async def list_events(
 ) -> dict[str, WorkflowEventChoice]:
     """Each event that can start a workflow, by its name: of a webhook, or of a watcher of
     ``files``."""
+    catalog = await Catalog.current(session)
+    services = catalog.services
+    # The files say what each watcher gives after the next start.
+    webhooks = [event for event in catalog.events.values() if event.source == "webhook"]
     events = {}
-    for name, event in list_webhook_events().items():
-        service = get_event_service(event)
-        events[name] = {
-            "service": service.title if service else spec.make_label(name.partition(".")[0]),
-            "label": event.event_label or None,
-            "inputs": list_event_values(event),
+    for event in sorted(webhooks, key=lambda event: (event.service or "", event.order)):
+        service = services.get(event.service)
+        events[event.name] = {
+            "service": service.title if service else spec.make_label(event.name.partition(".")[0]),
+            "label": event.label,
+            "inputs": event.inputs,
             "sign_in": None,
             "schedule": None,
             "watcher": None,
         }
-    services = {service.slug: service for service in registry.service_registry.declared()}
     for file in files:
         manifest = file.manifest
         if manifest and manifest.kind == "Watcher":
             service = services.get(manifest.watches)
             sign_in = None
             if service and await service.has_sign_in(session):
-                access = list(service.Authentication.get_client().access)
-                sign_in = {"slug": service.slug, "access": access}
+                sign_in = {"slug": service.slug, "access": list(service.auth.client.access)}
             events[manifest.emits.name] = {
                 "service": service.title if service else spec.make_label(manifest.watches),
                 "label": manifest.emits.label,

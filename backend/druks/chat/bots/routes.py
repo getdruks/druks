@@ -9,9 +9,9 @@ from druks.accounts.dependencies import (
 )
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.catalog import Catalog
 from druks.chat.enums import BotAccess
 from druks.chat.models import Conversation
-from druks.registry import get_app
 from druks.teams.dependencies import require_pairing_access
 
 from .constants import ONE_TIME_CODE_TTL_SECONDS
@@ -57,8 +57,9 @@ async def open_one_time_code(
     account: Account = Depends(current_admin_account),
 ) -> OneTimeCodeResponse:
     """Open a code that makes its sender the public number's admin."""
+    catalog = await Catalog.current(session)
     connection = await get_bot_connection(session, connection_id)
-    if connection and get_app(connection.identity["app"]).bot.access == BotAccess.PUBLIC:
+    if connection and catalog.get_bot(connection.identity["app"]).access == BotAccess.PUBLIC:
         code = await create_one_time_code(connection, account.id)
         return OneTimeCodeResponse(code=code, expires_in=ONE_TIME_CODE_TTL_SECONDS)
     raise HTTPException(404, "Connection not found.")
@@ -76,8 +77,9 @@ async def pair(
     account: Account = Depends(current_session_account),
 ) -> OneTimeCodeResponse:
     """Open a code that pairs its sender with the caller's account."""
+    catalog = await Catalog.current(session)
     connection = await get_bot_connection(session, connection_id)
-    if connection and get_app(connection.identity["app"]).bot.access == BotAccess.PRIVATE:
+    if connection and catalog.get_bot(connection.identity["app"]).access == BotAccess.PRIVATE:
         code = await create_one_time_code(connection, account.id)
         return OneTimeCodeResponse(code=code, expires_in=ONE_TIME_CODE_TTL_SECONDS)
     raise HTTPException(404, "Connection not found.")
@@ -94,8 +96,9 @@ async def unpair(
     account: Account = Depends(current_session_account),
 ) -> None:
     """Remove the signed-in operator's phones from this connection."""
+    catalog = await Catalog.current(session)
     connection = await get_bot_connection(session, connection_id)
-    if connection and get_app(connection.identity["app"]).bot.access == BotAccess.PRIVATE:
+    if connection and catalog.get_bot(connection.identity["app"]).access == BotAccess.PRIVATE:
         connection.identity = {
             **connection.identity,
             "operators": {

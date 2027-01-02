@@ -46,7 +46,7 @@ async def test_forgejo_delivering_a_push_again_publishes_it_one_time(
 ):
     published = []
 
-    async def publish(name, **facts):
+    async def publish(_session, name, **facts):
         published.append((name, facts))
 
     monkeypatch.setattr("druks.signals.publish", publish)

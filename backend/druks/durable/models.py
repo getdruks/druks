@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -5,12 +6,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import sqlalchemy
-from dbos import DBOS, EnqueueOptions
+from dbos import EnqueueOptions
 from dbos import error as dbos_error
+from pydantic import JsonValue
+from pydantic_core import to_jsonable_python
 from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Index,
+    RowMapping,
     Select,
     String,
     func,
@@ -18,7 +22,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSON, JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import (
@@ -30,19 +34,26 @@ from sqlalchemy.orm import (
     selectinload,
     undefer,
 )
+from uuid_utils import uuid7
 
+from druks import registry
 from druks.accounts.models import Account
+from druks.catalog import Catalog
+from druks.catalog.enums import ReleaseState
+from druks.catalog.models import Release, ReleaseFile
 from druks.chat.constants import POST_CANCEL_WORKFLOW
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
+from druks.durable import engine
 from druks.durable.constants import (
     ANSWER_CLAIM_KEY,
     ANSWER_CLAIM_SECONDS,
     CALLED_INPUT_KEY,
-    CALLER_FILE_CHANGED_FAILURE,
+    CONTINUED_FAILURE,
     CREDIT_WAIT_PHASE,
     FILE_CHANGED_FAILURE,
     NOTIFICATIONS_QUEUE,
+    RETRY_DAYS,
     RUN_QUEUE,
     STEP_CHANGED_WORKFLOW,
     SUBJECT_RUN_QUEUE,
@@ -62,11 +73,18 @@ from druks.durable.enums import (
     ACTIVE_STATES,
     OPEN_STATES,
     STOPPED_STATES,
+    TERMINAL_STATES,
     AgentCallStatus,
+    FailureKind,
     RunState,
     WorkflowEvent,
 )
-from druks.durable.exceptions import AgentCallNotFound, ArtifactContentMissing
+from druks.durable.exceptions import (
+    AgentCallNotFound,
+    ArtifactContentMissing,
+    ContinueRefusedError,
+    DefinitionError,
+)
 from druks.durable.schemas import get_display_label
 from druks.events.models import Event
 from druks.harnesses.artifacts import normalize_token_usage
@@ -74,10 +92,9 @@ from druks.harnesses.exceptions import (
     HarnessRateLimitError,
     HarnessUsageLimitError,
 )
-from druks.models import Base, StoredSubject
+from druks.models import Base
 from druks.notifications.constants import CLOSE_WORKFLOW, REFRESH_STATUS_WORKFLOW
 from druks.redis import get_client
-from druks.registry import get_workflow, iter_workflows
 from druks.secrets.models import VaultSecret
 from druks.settings import get_settings
 from druks.signals import publish
@@ -85,6 +102,7 @@ from druks.tracing import record_gate_wait
 from druks.usage.models import UsageScrape
 
 if TYPE_CHECKING:
+    from druks.catalog.records import WorkflowRecord
     from druks.sandbox.datastructures import AgentResult
     from druks.schedules.models import Schedule
     from druks.workflows import Workflow
@@ -133,6 +151,20 @@ class Run(Base):
     # failure's. With it, read-sides tell a gate timeout or a provider outage from
     # a crash without parsing `failure`. Empty/None for a crash.
     failure_code: Mapped[str | None] = mapped_column(default=None)
+    # The FailureKind of the error that stopped the run. None for a run that failed before
+    # Druks recorded the kind.
+    failure_kind: Mapped[str | None] = mapped_column(default=None)
+    # The arguments that start() built: the input of the body, and the reserved names that
+    # Druks adds to it. None for the run of a cron, which no start() made.
+    #
+    # The columns are JSON and not JSONB. JSONB changes the order of the keys, which a page
+    # shows, and it refuses a text that holds a NUL character.
+    input: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
+    # What the body returned. None for a run that returned nothing, and for one that did not
+    # finish. It can be long and few readers need it, so each of them asks for it.
+    result: Mapped[JsonValue | None] = mapped_column(
+        JSON(none_as_null=True), default=None, deferred=True
+    )
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
     # Derived, never stored: DBOS owns whether the workflow is live. Every
     # SELECT (session.get() on a not-yet-loaded instance included) computes it
@@ -181,6 +213,9 @@ class Run(Base):
     )
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     account: Mapped[Account] = relationship(lazy="joined", foreign_keys=[account_id])
+    # The release that the run started on. None for a run from before releases held files. It
+    # is no foreign key, because the run keeps it after Druks removed the release.
+    release_id: Mapped[str | None] = mapped_column(default=None)
     # The chat conversation whose tool call started the run, or the conversation that
     # Druks made for a run that no chat started. Druks tells it how the run ended,
     # whether or not the run waited for an answer. This key closes a cycle
@@ -263,23 +298,22 @@ class Run(Base):
         return self.state == RunState.RUNNING.value
 
     @property
-    def workflow(self) -> "type[Workflow] | None":
-        """The workflow this run is of, or None when no loaded app declares its kind."""
-        return get_workflow(self.kind)
+    def open_request(self) -> dict | None:
+        """The question that the run waits on. A run that failed before its body ran keeps
+        ``input_request``."""
+        return self.input_request if self.is_parked else None
 
     @property
-    def label(self) -> str:
-        """The name of this run's workflow for a person. A run whose kind no loaded app
-        declares keeps the words of its kind."""
-        if self.workflow:
-            return self.workflow.get_label()
-        return get_display_label(self.kind)
+    def is_called(self) -> bool:
+        """Whether a ``uses`` step of another run started this one and takes its outputs. A
+        start with no wait for its result, such as a listener, has no mark."""
+        return bool(self.input and self.input.get(CALLED_INPUT_KEY))
 
-    @property
-    def app(self) -> str | None:
-        """The name of the app that declares this run's workflow, or None for the workflow
-        of a Workflow file or a Watcher file."""
-        return self.workflow.app
+    async def get_label(self) -> str:
+        """The name of this run's workflow for a person. A run that no release describes
+        keeps the words of its kind."""
+        workflow = await Catalog.for_run(self.session, self)
+        return workflow.label if workflow else get_display_label(self.kind)
 
     @property
     def failure_message(self) -> str | None:
@@ -314,9 +348,11 @@ class Run(Base):
         workflow_id: str,
         kind: str,
         account_id: str,
+        input: dict | None,
         conversation_id: str | None = None,
         schedule_id: str | None = None,
         schedule_item: dict | None = None,
+        release_id: str | None = None,
     ) -> None:
         # Idempotent: a scheduled run creates its row inside the (replayable) body.
         # A start that races its own retry must not double-insert.
@@ -326,9 +362,12 @@ class Run(Base):
                 id=workflow_id,
                 kind=kind,
                 account_id=account_id,
+                # A body can take NaN, and JSON has none.
+                input=to_jsonable_python(input, inf_nan_mode="null"),
                 conversation_id=conversation_id,
                 schedule_id=schedule_id,
                 schedule_item=schedule_item,
+                release_id=release_id,
             )
             .on_conflict_do_nothing()
         )
@@ -342,7 +381,7 @@ class Run(Base):
         subject_id: str,
         kind: str | None = None,
         *,
-        workflows: "Sequence[type[Workflow]] | None" = None,
+        workflows: "Sequence[type[Workflow] | WorkflowRecord] | None" = None,
         include_calls: bool = False,
         is_active: bool = False,
         limit: int | None = None,
@@ -371,25 +410,40 @@ class Run(Base):
             statement = statement.options(selectinload(cls.agent_calls))
         return list(await session.scalars(statement.limit(limit)))
 
-    @staticmethod
-    async def list_inputs(run_ids: Sequence[str]) -> dict[str, dict]:
-        """The input that each run started with, by run id."""
-        inputs = {}
-        if run_ids:
-            workflows = await DBOS.list_workflows_async(
-                workflow_ids=list(run_ids), load_input=True, load_output=False
-            )
-            # A run's workflow takes the subject, then the input.
-            inputs = {workflow.workflow_id: workflow.input["args"][1] for workflow in workflows}
-        return inputs
-
-    @staticmethod
-    async def list_outputs(run_ids: Sequence[str]) -> dict[str, dict]:
-        """The output of each finished run that has one, by run id."""
-        workflows = await DBOS.list_workflows_async(
-            workflow_ids=list(run_ids), load_input=False, load_output=True
+    @classmethod
+    async def list_inputs(cls, session: AsyncSession, run_ids: Sequence[str]) -> dict[str, dict]:
+        """The input of each run that a start() made, by run id."""
+        rows = await session.execute(
+            select(cls.id, cls.input).where(cls.id.in_(run_ids), cls.input.is_not(None))
         )
-        return {run.workflow_id: run.output for run in workflows if run.output}
+        return dict(rows.all())
+
+    @classmethod
+    async def list_results(
+        cls, session: AsyncSession, run_ids: Sequence[str]
+    ) -> dict[str, JsonValue]:
+        """What each run returned, by run id. A run that returned nothing has no entry."""
+        rows = await session.execute(
+            select(cls.id, cls.result).where(cls.id.in_(run_ids), cls.result.is_not(None))
+        )
+        return dict(rows.all())
+
+    @classmethod
+    async def wait_for_end(cls, session: AsyncSession, run_id: str) -> "Run":
+        """Wait until the run ends, and return it with its result. Each read commits
+        ``session``, so the wait holds no connection."""
+        while True:
+            run = await session.scalar(
+                select(cls)
+                .where(cls.id == run_id)
+                .options(undefer(cls.result))
+                .execution_options(populate_existing=True)
+            )
+            await session.commit()
+            if run.state in TERMINAL_STATES:
+                return run
+            # Nothing tells another process that a run ended. DBOS reads each second too.
+            await asyncio.sleep(1)
 
     @classmethod
     async def list_stale_parked(cls, session: AsyncSession) -> list["Run"]:
@@ -430,13 +484,14 @@ class Run(Base):
         agent_id: str,
         *,
         account: Account,
-        workflows: "Sequence[type[Workflow]]",
+        workflows: "Sequence[type[Workflow] | WorkflowRecord]",
         waiting: bool = False,
     ) -> list["Run"]:
         """The visible runs in this agent's chats, optionally only those that need an answer."""
         # The chat models import the durable package. This import cannot be at the top.
         from druks.chat.models import Conversation  # noqa: PLC0415
 
+        catalog = await Catalog.current(session)
         statement = (
             select(cls)
             .join(Conversation, Conversation.id == cls.conversation_id)
@@ -444,38 +499,40 @@ class Run(Base):
                 Conversation.agent_id == agent_id,
                 Conversation.is_active,
                 cls.is_run_of(workflows),
-                cls.is_visible_to(account),
+                cls.is_visible_to(account, catalog),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
             .options(selectinload(cls.agent_calls))
         )
         if waiting:
             open_runs = cls.get_open_subjects(
-                workflows=workflows, include_subjectless=True, account=account
+                catalog, workflows=workflows, include_subjectless=True, account=account
             )
             open_runs = open_runs.with_only_columns(open_runs.selected_columns.run_id).order_by(
                 None
             )
-            statement = statement.where(cls.id.in_(open_runs), cls.needs_answer_from(account))
+            statement = statement.where(
+                cls.id.in_(open_runs), cls.needs_answer_from(account, catalog)
+            )
         return list(await session.scalars(statement))
 
     @classmethod
-    def needs_answer_from(cls, account: Account) -> sqlalchemy.ColumnElement:
+    def needs_answer_from(cls, account: Account, catalog: Catalog) -> sqlalchemy.ColumnElement:
         """The waiting rule of the Inbox, including unattended work of the default account."""
         return sqlalchemy.and_(
             cls.state == RunState.PARKED,
             cls.input_requested_at.is_not(None),
-            cls.is_question_for(account, cls.input_request),
+            cls.is_question_for(account, cls.input_request, catalog),
         )
 
     @classmethod
     def is_question_for(
-        cls, account: Account, request: sqlalchemy.ColumnElement
+        cls, account: Account, request: sqlalchemy.ColumnElement, catalog: Catalog
     ) -> sqlalchemy.ColumnElement:
         """The same audience sees the question before and after the answer."""
         approver = request["approver"].as_string()
         return sqlalchemy.and_(
-            cls.is_visible_to(account),
+            cls.is_visible_to(account, catalog),
             request["presentation"].as_string() != "",
             sqlalchemy.case(
                 (approver.is_not(None), approver == account.username),
@@ -487,7 +544,8 @@ class Run(Base):
     def select_answers(
         cls,
         account: Account,
-        workflows: "Sequence[type[Workflow]]",
+        workflows: "Sequence[type[Workflow] | WorkflowRecord]",
+        catalog: Catalog,
         *,
         before: tuple[datetime, str] | None,
         limit: int | None,
@@ -535,7 +593,7 @@ class Run(Base):
                 question.type == WorkflowEvent.PARKED,
                 Event.type == WorkflowEvent.RUNNING,
                 Event.payload.has_key("result"),
-                cls.is_question_for(account, request),
+                cls.is_question_for(account, request, catalog),
             )
         )
 
@@ -544,7 +602,9 @@ class Run(Base):
         return statement.order_by(Event.created_at.desc(), answer_id.desc()).limit(limit)
 
     @classmethod
-    def is_run_of(cls, workflows: "Sequence[type[Workflow]]") -> sqlalchemy.ColumnElement:
+    def is_run_of(
+        cls, workflows: "Sequence[type[Workflow] | WorkflowRecord]"
+    ) -> sqlalchemy.ColumnElement:
         """Whether the run is a run of one of ``workflows``."""
         return cls.kind.in_([workflow.kind for workflow in workflows])
 
@@ -556,6 +616,12 @@ class Run(Base):
         return cls.account_id.in_(
             select(Account.id).where((Account.id == account.id) | Account.is_default)
         )
+
+    @classmethod
+    def order_by_latest(cls) -> tuple[sqlalchemy.ColumnElement, ...]:
+        """The order of the runs of a workflow on one subject, in which the first one speaks
+        for the subject: the run that DBOS dequeued, else the newest run."""
+        return cls.is_dequeued.desc(), cls.created_at.desc(), cls.id.desc()
 
     @classmethod
     async def get_latest_for_subject(
@@ -577,7 +643,7 @@ class Run(Base):
         statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_app, subject_type, subject_id))
-            .order_by(cls.is_dequeued.desc(), cls.created_at.desc(), cls.id.desc())
+            .order_by(*cls.order_by_latest())
             .limit(1)
             .options(selectinload(cls.agent_calls))
         )
@@ -595,7 +661,7 @@ class Run(Base):
         session: AsyncSession,
         identities: list[tuple[str, str, str]],
         *,
-        workflows: "Sequence[type[Workflow]]",
+        workflows: "Sequence[type[Workflow] | WorkflowRecord]",
         account: Account | None,
     ) -> dict[tuple[str, str, str], tuple["Run", bool]]:
         """Each status run and whether it needs this reader, keyed by
@@ -603,7 +669,8 @@ class Run(Base):
         read needs the latest agent of every running row.
 
         ``get_status_runs`` picks the run that gives the subject its status."""
-        status_runs = cls.get_status_runs(workflows, account, identities=identities)
+        catalog = await Catalog.current(session)
+        status_runs = cls.get_status_runs(workflows, account, catalog, identities=identities)
         identity = (
             status_runs.c.subject_app,
             status_runs.c.subject_type,
@@ -666,18 +733,133 @@ class Run(Base):
         failed_run_ids = [run.id for run in runs if run.state == RunState.FAILED]
         if not account or not failed_run_ids:
             return set()
+        catalog = await Catalog.current(session)
         statement = (
             select(cls.id)
             .outerjoin(Conversation, Conversation.id == cls.conversation_id)
-            .where(cls.id.in_(failed_run_ids), cls.is_visible_to(account), Conversation.is_active)
+            .where(
+                cls.id.in_(failed_run_ids),
+                cls.is_visible_to(account, catalog),
+                Conversation.is_active,
+                cls.has_its_files(catalog),
+            )
         )
         return set(await session.scalars(statement))
 
     @classmethod
+    def has_its_files(cls, catalog: Catalog) -> sqlalchemy.ColumnElement[bool]:
+        """Whether Druks still has the files that the run started on. A run of a Python class
+        needs none."""
+        removed = select(Release.id).where(Release.state == ReleaseState.REMOVED)
+        fingerprint = cls._get_fingerprint(cls.id)
+        # A run from before Druks kept the files needs the file that it started on.
+        is_same = [
+            (cls.kind == kind) & (fingerprint.is_(None) | (fingerprint == workflow.digest))
+            for kind, workflow in catalog.workflows.items()
+            if workflow.is_manifest
+        ]
+        return sqlalchemy.or_(
+            cls.release_id.not_in(removed),
+            cls.release_id.is_(None) & sqlalchemy.or_(sqlalchemy.false(), *is_same),
+            cls.kind.in_(catalog.python_kinds),
+        )
+
+    @staticmethod
+    def _get_fingerprint(run_id: sqlalchemy.ColumnElement | str) -> sqlalchemy.ScalarSelect:
+        """The fingerprint of its file that a run from before Druks kept the files started on."""
+        return WorkflowStatus.select_for_run(
+            run_id, WorkflowStatus.attributes["fingerprint"].as_string()
+        )
+
+    @classmethod
+    async def adopt_release(cls, session: AsyncSession, run_id: str, kind: str) -> str | None:
+        """Give the run ``run_id`` of a file, which started before Druks kept the files of each
+        release, the current release, and return it. Raise ``DefinitionError`` when the file is
+        not the one that the run started on. None while Druks refuses the folder that holds the
+        file, because an admin corrects the folder."""
+        catalog = await Catalog.current(session)
+        workflow = catalog.workflows.get(kind)
+        started_on = await session.scalar(select(cls._get_fingerprint(run_id)))
+        # A tick has none.
+        if workflow and started_on in (None, workflow.digest):
+            await session.execute(
+                update(cls).where(cls.id == run_id).values(release_id=catalog.release_id)
+            )
+            return catalog.release_id
+        if workflow or not await Release.get_refused_folder(session):
+            raise DefinitionError(FILE_CHANGED_FAILURE)
+        return None
+
+    async def load_workflow(self) -> "type[Workflow]":
+        """The class of the workflow of this run. A run of a file has the version of its file
+        that it started on. Raise ``DefinitionError`` when Druks cannot make it."""
+        # The definitions make workflows.
+        from druks.manifests.definitions import Definitions  # noqa: PLC0415
+
+        workflow = registry.get_workflow(self.kind)
+        if workflow and not workflow.is_of_file:
+            return workflow
+        release_id = self.release_id
+        if not release_id:
+            release_id = await Run.adopt_release(self.session, self.id, self.kind)
+        if not release_id:
+            raise DefinitionError(
+                "Druks refused the folder that holds the file of this workflow. Correct the "
+                "folder first."
+            )
+        return (await Definitions.of(self.session, release_id)).get_workflow(self.kind)
+
+    @classmethod
+    async def list_held_releases(cls, session: AsyncSession, catalog: Catalog) -> set[str]:
+        """The release of each run of a file that still needs it: a live run, a run that a live
+        run started, because a replay of that run names it, and a run that failed in the last
+        30 days and that a person can still start again. Of the runs of a workflow on one
+        subject, that is only the one that ``get_latest_for_subject`` gives."""
+        run = cls.join_status()
+        child, parent = aliased(workflow_status), aliased(workflow_status)
+        has_live_parent = (
+            select(child.c.workflow_uuid)
+            .join(parent, parent.c.workflow_uuid == child.c.parent_workflow_id)
+            .where(
+                child.c.workflow_uuid == run.id,
+                parent.c.status.in_(["ENQUEUED", "PENDING", "DELAYED", "SUSPENDED"]),
+            )
+            .exists()
+        )
+        place = func.row_number().over(
+            partition_by=(run.kind, run.subject_app, run.subject_type, run.subject_id),
+            order_by=run.order_by_latest(),
+        )
+        runs = (
+            select(
+                run.kind,
+                run.release_id,
+                run.state,
+                run.updated_at,
+                (run.subject_id.is_(None) | (place == 1)).label("is_latest"),
+                has_live_parent.label("has_live_parent"),
+            )
+            .subquery()
+            .c
+        )
+        can_start_again = sqlalchemy.and_(
+            runs.state == RunState.FAILED,
+            runs.updated_at >= Base.utc_now() - timedelta(days=RETRY_DAYS),
+            runs.is_latest,
+        )
+        held = select(runs.release_id).where(
+            runs.release_id.is_not(None),
+            runs.kind.not_in(catalog.python_kinds),
+            runs.state.in_(ACTIVE_STATES) | runs.has_live_parent | can_start_again,
+        )
+        return set(await session.scalars(held.distinct()))
+
+    @classmethod
     def get_status_runs(
         cls,
-        workflows: "Sequence[type[Workflow]]",
+        workflows: "Sequence[type[Workflow] | WorkflowRecord]",
         account: Account | None,
+        catalog: Catalog,
         *,
         identities: Sequence[tuple[str, str, str]] | None = None,
     ) -> sqlalchemy.Subquery:
@@ -692,7 +874,7 @@ class Run(Base):
         still has to look at a failure, so the cancellation of another workflow
         does not hide it. For successes, use the last finish.
         The newest start breaks ties, then the highest run id."""
-        ranked_runs = cls.join_status()._get_ranked_runs(workflows, account)
+        ranked_runs = cls.join_status()._get_ranked_runs(workflows, account, catalog)
         # ast-grep-ignore: rule-2 -- An empty list selects no subjects. None selects all.
         if identities is not None:
             columns = ranked_runs.selected_columns
@@ -733,7 +915,8 @@ class Run(Base):
         """The ``limit`` newest runs of each workflow of ``names`` that ``account`` may
         see, newest first, keyed by kind, in one statement. A workflow with no record has
         no subject, so its newest run speaks for it. A file that Druks refuses has runs
-        and no workflow class, so this read takes names."""
+        and no workflow in the catalog, so this read takes names."""
+        is_visible = cls.is_visible_to(account, await Catalog.current(session))
         ranked_runs = (
             select(
                 cls.id.label("run_id"),
@@ -741,7 +924,7 @@ class Run(Base):
                 .over(partition_by=cls.kind, order_by=(cls.created_at.desc(), cls.id.desc()))
                 .label("rank"),
             )
-            .where(cls.kind.in_(names), cls.is_visible_to(account))
+            .where(cls.kind.in_(names), is_visible)
             .subquery()
         )
         statement = (
@@ -759,12 +942,13 @@ class Run(Base):
     async def list_recent(
         cls,
         session: AsyncSession,
-        workflows: "Sequence[type[Workflow]]",
+        workflows: "Sequence[type[Workflow] | WorkflowRecord]",
         account: Account | None,
         limit: int,
     ) -> list["Run"]:
         """The ``limit`` newest runs of all ``workflows`` together that ``account`` may see,
         newest first, each with its subject and its agent calls."""
+        is_visible = cls.is_visible_to(account, await Catalog.current(session))
         statement = (
             select(cls)
             .options(
@@ -773,7 +957,7 @@ class Run(Base):
                 undefer(cls.subject_id),
                 selectinload(cls.agent_calls),
             )
-            .where(cls.is_run_of(workflows), cls.is_visible_to(account))
+            .where(cls.is_run_of(workflows), is_visible)
             .order_by(cls.created_at.desc(), cls.id.desc())
             .limit(limit)
         )
@@ -786,13 +970,14 @@ class Run(Base):
         """The newest run of each workflow of ``names`` that ``account`` started by
         itself, keyed by kind. A schedule, an event with no ``actor`` and another workflow
         start a run for an account too. Run now does not record who pressed it."""
+        is_visible = cls.is_visible_to(account, await Catalog.current(session))
         runs = await session.scalars(
             select(cls)
             .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
             .where(
                 cls.kind.in_(names),
                 cls.account_id == account.id,
-                cls.is_visible_to(account),
+                is_visible,
                 cls.started_by.is_(None),
                 workflow_status.c.schedule_name.is_(None),
             )
@@ -828,26 +1013,6 @@ class Run(Base):
         return await session.scalar(statement)
 
     @classmethod
-    async def list_changed(cls, session: AsyncSession) -> list["Run"]:
-        """The live runs of a workflow of a file whose file changed or went away since the
-        run started: the fingerprint that ``Workflow.start`` stamped on the run is not that
-        of the loaded file. A run with no fingerprint is left out."""
-        fingerprint = workflow_status.c.attributes["fingerprint"].as_string()
-        rows = await session.execute(
-            select(cls, fingerprint)
-            .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
-            .where(
-                workflow_status.c.status.in_(["ENQUEUED", "PENDING", "DELAYED", "SUSPENDED"]),
-                fingerprint.is_not(None),
-            )
-        )
-        return [
-            run
-            for run, started_on in rows
-            if not run.workflow or run.workflow._fingerprint != started_on
-        ]
-
-    @classmethod
     async def list_models_without_credit(cls, session: AsyncSession) -> list[str]:
         """The models whose calls the runs hold back until an API key has credit."""
         model = event_expression(cls.id, "phase_model")
@@ -863,8 +1028,9 @@ class Run(Base):
     @classmethod
     async def list_step_changed(cls, session: AsyncSession) -> list["Run"]:
         """The runs that failed in the last day, with no failure recorded, on a step that
-        the code of their workflow no longer has at that place. A run that someone already
-        retried is left out: its retry goes on."""
+        the code of their workflow no longer has at that place, or on a version of their file
+        that Druks cannot run. A run that someone already retried is left out: its retry goes
+        on."""
         a_day_ago = int((Base.utc_now() - timedelta(days=1)).timestamp() * 1000)
         retry = workflow_status.alias("retry")
         runs = list(
@@ -882,19 +1048,24 @@ class Run(Base):
         step_changed_runs = []
         # DBOS reads an empty list of ids as no filter, and lists every workflow.
         if runs:
-            workflows = await DBOS.list_workflows_async(
-                workflow_ids=[run.id for run in runs], load_input=False
-            )
+            workflows = await engine.list_workflows([run.id for run in runs], load_output=True)
             errors = {workflow.workflow_id: workflow.error for workflow in workflows}
             for run in runs:
                 match errors[run.id]:
-                    case dbos_error.DBOSUnexpectedStepError(inputs=(run.id, *_)):
+                    case (
+                        dbos_error.DBOSUnexpectedStepError(inputs=(run.id, *_)) | DefinitionError()
+                    ):
                         step_changed_runs.append(run)
         return step_changed_runs
 
     @classmethod
     def open_subject_ids(
-        cls, subject_app: str, subject_type: str, *, workflows: "Sequence[type[Workflow]]"
+        cls,
+        subject_app: str,
+        subject_type: str,
+        catalog: Catalog,
+        *,
+        workflows: "Sequence[type[Workflow] | WorkflowRecord]",
     ) -> Select:
         """The subjects of ``subject_type``, which ``subject_app`` defines, whose status run
         among ``workflows`` has not handed off, that run's most recent first — a subquery
@@ -902,7 +1073,7 @@ class Run(Base):
         ``get_status_runs`` picks the run, so a subject is open when its status is.
         Cancelled work is not open: the person who cancelled it does not want it back in
         the list."""
-        status_runs = cls.get_status_runs(workflows, None)
+        status_runs = cls.get_status_runs(workflows, None, catalog)
         return (
             select(status_runs.c.subject_id)
             .where(
@@ -916,8 +1087,9 @@ class Run(Base):
     @classmethod
     def _get_ranked_runs(
         cls,
-        workflows: "Sequence[type[Workflow]] | None",
+        workflows: "Sequence[type[Workflow] | WorkflowRecord] | None",
         account: Account | None,
+        catalog: Catalog,
         *,
         include_subjectless: bool = False,
     ) -> Select:
@@ -927,7 +1099,9 @@ class Run(Base):
         The run that DBOS took from the queue ranks first while it works or
         waits for an answer. Otherwise the newest start ranks first. The
         highest run id breaks ties. Each run without a subject ranks on its own."""
-        needs_answer = cls.needs_answer_from(account) if account else sqlalchemy.false()
+        needs_answer = sqlalchemy.false()
+        if account:
+            needs_answer = cls.needs_answer_from(account, catalog)
         ranked_runs = select(
             cls.subject_app,
             cls.subject_type,
@@ -954,7 +1128,7 @@ class Run(Base):
                     cls.subject_type,
                     func.coalesce(cls.subject_id, cls.id),
                 ),
-                order_by=(cls.is_dequeued.desc(), cls.created_at.desc(), cls.id.desc()),
+                order_by=cls.order_by_latest(),
             )
             .label("rank"),
         )
@@ -968,8 +1142,9 @@ class Run(Base):
     @classmethod
     def get_open_subjects(
         cls,
+        catalog: Catalog,
         *,
-        workflows: "Sequence[type[Workflow]] | None" = None,
+        workflows: "Sequence[type[Workflow] | WorkflowRecord] | None" = None,
         states: Sequence[RunState] = OPEN_STATES,
         include_subjectless: bool = False,
         account: Account | None,
@@ -979,9 +1154,9 @@ class Run(Base):
         out a failure on a deleted row, because nobody can start that work again."""
         runs = cls.join_status()
         ranked_runs = runs._get_ranked_runs(
-            workflows, account, include_subjectless=include_subjectless
+            workflows, account, catalog, include_subjectless=include_subjectless
         )
-        visible_runs = ranked_runs.where(runs.is_visible_to(account)).subquery()
+        visible_runs = ranked_runs.where(runs.is_visible_to(account, catalog)).subquery()
         latest_call_id = (
             select(AgentCall.id)
             .where(AgentCall.run_id == visible_runs.c.run_id)
@@ -997,37 +1172,43 @@ class Run(Base):
                 visible_runs.c.state.in_([run_state.value for run_state in states]),
                 ~sqlalchemy.and_(
                     visible_runs.c.state.in_((RunState.FAILED, RunState.ORPHANED)),
-                    cls._is_on_deleted_row(visible_runs),
+                    cls._is_on_deleted_row(visible_runs, catalog),
                 ),
             )
             .order_by(visible_runs.c.created_at.desc(), visible_runs.c.run_id.desc())
         )
 
     @staticmethod
-    def _is_on_deleted_row(runs: sqlalchemy.Subquery) -> sqlalchemy.ColumnElement[bool]:
+    def _is_on_deleted_row(
+        runs: sqlalchemy.Subquery, catalog: Catalog
+    ) -> sqlalchemy.ColumnElement[bool]:
         """Whether the row that a run of ``runs`` works on is deleted. A subject that is no
         row, such as a pull request, is never deleted."""
         run = runs.c
         is_deleted = [
             sqlalchemy.and_(
                 run.kind == workflow.kind,
-                run.subject_type == workflow.subject.subject_type,
-                run.subject_id.not_in(select(workflow.subject.id.cast(String))),
+                run.subject_type == subject.subject_type,
+                run.subject_id.not_in(select(subject.get_id(subject.get_table()))),
             )
-            for workflow in iter_workflows()
-            if workflow.subject and issubclass(workflow.subject, StoredSubject)
+            for workflow in catalog.workflows.values()
+            if (subject := catalog.subject_of(workflow)) and subject.table
         ]
         # A run with no subject gives NULL, which is not true.
         return sqlalchemy.or_(sqlalchemy.false(), *is_deleted).is_(sqlalchemy.true())
 
     @classmethod
     def get_inbox_runs(
-        cls, account: Account, workflows: "Sequence[type[Workflow]]"
+        cls,
+        account: Account,
+        workflows: "Sequence[type[Workflow] | WorkflowRecord]",
+        catalog: Catalog,
     ) -> sqlalchemy.Subquery:
         """The runs of ``workflows`` that the Inbox of ``account`` counts and lists:
         each question for them, and the work and the failures that ``is_owned_by``
         gives them."""
         runs = cls.get_open_subjects(
+            catalog,
             workflows=workflows,
             states=(RunState.PARKED, RunState.RUNNING, RunState.FAILED, RunState.ORPHANED),
             include_subjectless=True,
@@ -1074,7 +1255,7 @@ class Run(Base):
         """How long the workflow's own steps and agent calls have taken, as DBOS timed
         them. A wait for an answer, a sleep and a restart count nothing. A step still
         running counts nothing yet. A fork keeps the steps it reused, with their times."""
-        steps = await DBOS.list_workflow_steps_async(run_id, load_output=False)
+        steps = await engine.list_workflow_steps(run_id)
         return timedelta(
             milliseconds=sum(
                 step["completed_at_epoch_ms"] - step["started_at_epoch_ms"]
@@ -1097,7 +1278,7 @@ class Run(Base):
 
         if self.subject_key:
             return self.subject_key
-        task = (await RunTask.list_tasks([self])).get(self.id)
+        task = RunTask.list_tasks([self]).get(self.id)
         if not task:
             return
         words = " ".join(task["task"].split())
@@ -1178,27 +1359,24 @@ class Run(Base):
         return control.replace("_", " ").capitalize()
 
     @staticmethod
-    def _list_owned_kinds() -> list[str]:
-        """The workflows whose runs work on a row of a class with an ``owner_id``. Only the
+    def _list_owned_kinds(catalog: Catalog) -> list[str]:
+        """The workflows whose runs work on a subject that belongs to one account. Only the
         owner starts a run on such a row, so the account of the run is the owner, also
         once the row is deleted."""
         return [
             workflow.kind
-            for workflow in iter_workflows()
-            # A SQL expression has no truth value.
-            # ast-grep-ignore: rule-2
-            if workflow.subject and workflow.subject.owner_id is not None
+            for workflow in catalog.workflows.values()
+            if (subject := catalog.subject_of(workflow)) and subject.has_owner
         ]
 
     async def is_hidden_from(self, account: Account | None) -> bool:
         """Whether ``is_visible_to`` hides the run from ``account``. A read of a hidden run
         answers as for a run that does not exist."""
-        return not await self.session.scalar(
-            select(Run.is_visible_to(account)).where(Run.id == self.id)
-        )
+        is_visible = Run.is_visible_to(account, await Catalog.current(self.session))
+        return not await self.session.scalar(select(is_visible).where(Run.id == self.id))
 
     @classmethod
-    def is_visible_to(cls, account: Account | None) -> sqlalchemy.ColumnElement:
+    def is_visible_to(cls, account: Account | None, catalog: Catalog) -> sqlalchemy.ColumnElement:
         """The runs that ``account`` can see, which is None for a person with no account.
         Only its own account sees a run that works on a row of one account, a run that
         writes the text of an agent for the editor, a review of a conversation for a lesson
@@ -1219,14 +1397,14 @@ class Run(Base):
         from druks.services import Connection  # noqa: PLC0415
 
         personal_kinds = [
-            *cls._list_owned_kinds(),
+            *cls._list_owned_kinds(catalog),
             DraftAgent.kind,
             ImproveInstructions.kind,
             ProposeLesson.kind,
         ]
         # A watcher can poll a card and the sign-in of a person under the same kind. Only
         # that person sees the poll of the sign-in.
-        watcher_kinds = [workflow.kind for workflow in iter_workflows() if workflow.watcher]
+        watcher_kinds = [watcher.kind for watcher in catalog.watchers.values()]
 
         is_private = sqlalchemy.or_(Agent.is_private, Agent.kind == AgentKind.DRAFT)
         # A task that a schedule for a room started has no conversation until it reports.
@@ -1290,7 +1468,7 @@ class Run(Base):
         # reply. DBOS keeps a consumed notification under its key. A duplicate —
         # concurrent or late — collapses against it instead of buffering FIFO on
         # the topic and ghost-resuming the gate's next round with a stale answer.
-        await DBOS.send_async(
+        await engine.send(
             self.id,
             fields,
             topic=self.input_gate,
@@ -1316,13 +1494,18 @@ class Run(Base):
         """The error that ended this run's replay on a step that the code of its workflow
         no longer has at that place. A parent that waited for such a run carries the
         error of the other run: it is not its own."""
-        match (await DBOS.get_workflow_status_async(self.id)).error:
+        match await self.get_error():
             case dbos_error.DBOSUnexpectedStepError(inputs=(self.id, *_)) as error:
                 return error
         return
 
+    async def get_error(self) -> Exception | None:
+        """The error that DBOS has for this run."""
+        return (await engine.get_workflow_status(self.id)).error
+
     async def record_step_change(self) -> None:
-        """Queue the record of this run's failure on a changed step, once."""
+        """Queue the record of this run's failure, which the run itself could not record,
+        once."""
         options: EnqueueOptions = {
             "workflow_name": STEP_CHANGED_WORKFLOW,
             "queue_name": TASK_QUEUE,
@@ -1358,7 +1541,7 @@ class Run(Base):
         self.input_request = None
         self.failure = failure
         await self.session.flush()
-        await DBOS.cancel_workflow_async(self.id)
+        await engine.cancel_workflow(self.id)
         if gate:
             record_gate_wait(self.id, gate=gate, parked_at=requested_at, is_answered=False)
         # A cancelled run runs no more steps. A workflow of its own reports it. A
@@ -1382,12 +1565,14 @@ class Run(Base):
         subject = await self.get_subject()
         if subject:
             await publish(
+                self.session,
                 WorkflowEvent.CANCELLED,
                 subject=subject,
                 kind=self.kind,
                 failure=failure,
             )
             if is_operator_stop:
+                workflow = await Catalog.for_run(self.session, self)
                 await Event.emit(
                     self.session,
                     type=WorkflowEvent.CANCELLED,
@@ -1396,9 +1581,9 @@ class Run(Base):
                     run=self.id,
                     kind=self.kind,
                     facts={"failure": failure},
-                    app=self.workflow.app if self.workflow else None,
+                    app=workflow.app if workflow else None,
                 )
-        steps = await DBOS.list_workflow_steps_async(self.id, load_output=False)
+        steps = await engine.list_workflow_steps(self.id)
         # A wait names its run too. Only a start says that this run started it.
         started_ids = [
             step["child_workflow_id"]
@@ -1418,32 +1603,37 @@ class Run(Base):
                 .execution_options(populate_existing=True)
             )
         )
-        inputs = await Run.list_inputs([run.id for run in called_runs])
-        called_failure = failure
-        # The file of a called run did not change.
-        if failure == FILE_CHANGED_FAILURE:
-            called_failure = CALLER_FILE_CHANGED_FAILURE
         for called_run in called_runs:
-            # A start with no wait for its result, such as a listener, has no mark.
-            if inputs[called_run.id].get(CALLED_INPUT_KEY):
+            if called_run.is_called:
                 await called_run.cancel(
-                    failure=called_failure,
+                    failure=failure,
                     from_conversation_id=from_conversation_id,
                     is_operator_stop=is_operator_stop,
                 )
 
     async def retry(self) -> str:
-        steps = await DBOS.list_workflow_steps_async(self.id)
+        steps = await engine.list_workflow_steps(self.id)
+        failed_ids = set(
+            await self.session.scalars(
+                select(operation_outputs.c.function_id).where(
+                    operation_outputs.c.workflow_uuid == self.id,
+                    operation_outputs.c.error.is_not(None),
+                )
+            )
+        )
         # A failed attempt does not choose the start when a later attempt of the same step
         # finished. The body can refuse a step's result. Then no step failed. The fork
         # goes to the workflow's last own step. A lifecycle step replays the old run's record.
         finished_ids = {
-            step["function_name"]: step["function_id"] for step in steps if not step["error"]
+            step["function_name"]: step["function_id"]
+            for step in steps
+            if step["function_id"] not in failed_ids
         }
         failed_steps = [
             step
             for step in steps
-            if step["error"] and finished_ids.get(step["function_name"], 0) < step["function_id"]
+            if step["function_id"] in failed_ids
+            and finished_ids.get(step["function_name"], 0) < step["function_id"]
         ]
         own_steps = [step for step in steps if step["function_name"].startswith(f"{self.kind}.")]
         start_step = max((step["function_id"] for step in failed_steps or own_steps), default=1)
@@ -1454,10 +1644,13 @@ class Run(Base):
             for step in steps
             if step["function_id"] > last_own_id and step["function_name"] == "DBOS.getResult"
         ]
-        replacement_children = {}
+        replaced_runs = {}
         # A replay that met a changed step goes on from that step, on the new code. The
-        # steps before it keep their results.
-        if step_change := await self.get_step_change():
+        # steps before it keep their results. Only the worker reads which step that is.
+        step_change = None
+        if self.failure_kind == FailureKind.STEP_CHANGED:
+            step_change = await self.get_step_change()
+        if step_change:
             start_step = step_change.inputs[1]
         elif waits:
             # The run stopped while it waited for runs that it started. The fork goes to
@@ -1466,54 +1659,146 @@ class Run(Base):
             # each run that did not finish starts again before it.
             start_step = waits[0]["function_id"]
             for wait in waits:
-                if wait["error"]:
-                    child = wait["child_workflow_id"]
-                    replacement = await DBOS.fork_workflow_async(child, 1, queue_name=RUN_QUEUE)
-                    replacement_children[child] = replacement.workflow_id
-        # A run in a line retries in its line, so that a start during the retry waits.
-        partition_key = await self.session.scalar(
-            select(workflow_status.c.queue_partition_key).where(
-                workflow_status.c.workflow_uuid == self.id
-            )
+                if wait["function_id"] in failed_ids:
+                    run = await self.session.get_one(Run, wait["child_workflow_id"])
+                    replaced_runs[str(uuid7())] = run
+        return await self._go_on(steps, start_step, self.release_id, replaced_runs)
+
+    async def has_changed_file(self) -> bool:
+        """Whether this run stopped and the current release has another version of its file, on
+        which a person can continue it. The Step files that the workflow uses are a part of the
+        version. The files of the two releases say it. A catalog does not, because Druks can
+        have none of an earlier release."""
+        if self.state not in (RunState.FAILED, RunState.PARKED):
+            return False
+        catalog = await Catalog.current(self.session)
+        current = catalog.workflows.get(self.kind)
+        if not current or not current.manifest:
+            return False
+        has_its_files = Run.has_its_files(catalog)
+        if not await self.session.scalar(select(has_its_files).where(Run.id == self.id)):
+            return True
+        if self.release_id in (None, catalog.release_id):
+            return False
+        names = [("App", current.app) if current.app else ("Workflow", self.kind)]
+        names += [("Step", step.uses) for step in current.manifest.steps if step.uses]
+        started_on, newest = [
+            await ReleaseFile.list_digests(self.session, release_id, names)
+            for release_id in (self.release_id, catalog.release_id)
+        ]
+        return started_on != newest
+
+    async def continue_on_current_file(self) -> str:
+        """Start a run that goes on with the work of this one on the current file of its
+        workflow, and return its id. It keeps the steps that this run finished, and does the
+        step where this run stopped from its start. A run that waits for a person ends, because
+        the new run asks again. Raise ``ContinueRefusedError`` when the file does not have
+        the finished steps any more."""
+        # The continuation reads the definitions, which make workflows.
+        from druks.manifests.continuation import Continuation  # noqa: PLC0415
+
+        workflow = registry.get_workflow(self.kind)
+        if not workflow or not workflow.manifest:
+            raise ContinueRefusedError("the current release has no file of its workflow")
+        start_step = (await Continuation.of(self.session, self, workflow)).find_start()
+        steps = await engine.list_workflow_steps(self.id)
+        release_id = (await Catalog.current(self.session)).release_id
+        run_id = await self._go_on(steps, start_step, release_id)
+        if self.is_parked:
+            # The chat of the run hears from the run that goes on.
+            await self.cancel(failure=CONTINUED_FAILURE, from_conversation_id=self.conversation_id)
+        return run_id
+
+    @classmethod
+    async def count_on_earlier_files(
+        cls, session: AsyncSession, before: Catalog, after: Catalog
+    ) -> int:
+        """How many live runs go on with the version of a file that they started on, of the
+        workflows that the release ``after`` changed or dropped since ``before``."""
+        changed = [
+            kind
+            for kind, workflow in before.workflows.items()
+            if workflow.manifest
+            and (kind not in after.workflows or after.workflows[kind].digest != workflow.digest)
+        ]
+        run = cls.join_status()
+        return await session.scalar(
+            select(func.count())
+            .select_from(run)
+            .where(run.kind.in_(changed), run.state.in_(ACTIVE_STATES))
         )
-        handle = await DBOS.fork_workflow_async(
-            self.id,
-            start_step,
-            queue_name=SUBJECT_RUN_QUEUE if partition_key else RUN_QUEUE,
-            queue_partition_key=partition_key,
-            replacement_children=replacement_children,
-        )
-        workflow_id = handle.workflow_id
+
+    async def _go_on(
+        self,
+        steps: list[dict],
+        start_step: int,
+        release_id: str | None,
+        replaced_runs: "dict[str, Run] | None" = None,
+    ) -> str:
+        """Start a run that takes the place of this one: it keeps the results of those of
+        ``steps``, the steps of this run, that are before ``start_step``, and does the rest in
+        ``release_id``. ``replaced_runs`` are runs that this one waited for, by the id of the run
+        that starts again in place of each. Return the id of the new run."""
+        workflow_id = str(uuid7())
+        facts = {
+            # The fork reuses the steps that parked, and the step that made the conversation.
+            "input_requested_at": self.input_requested_at,
+        }
+        # A run can fail after the step that records its result, such as in its report to the
+        # chat. The fork then reuses that step too.
+        if any(
+            step["function_name"] == "run.finished" and step["function_id"] < start_step
+            for step in steps
+        ):
+            await self.session.refresh(self, ["result"])
+            facts["result"] = self.result
+        replaced_runs = replaced_runs or {}
+        # Each row comes before its fork, because a fork can begin at once, and its row names
+        # the release that it runs in. When Druks stops in between, the run is orphaned.
         async with get_session(_step_engine()) as session:
-            await Run.create_row(
-                session,
-                workflow_id=workflow_id,
-                kind=self.kind,
-                account_id=self.account_id,
-                conversation_id=self.conversation_id,
-                schedule_id=self.schedule_id,
-                schedule_item=self.schedule_item,
-            )
-            # A stop finds a run that waits in the queue only by its row.
-            for replaced_run in await session.scalars(
-                select(Run).where(Run.id.in_(list(replacement_children)))
-            ):
+            for run_id, run in {workflow_id: self, **replaced_runs}.items():
                 await Run.create_row(
                     session,
-                    workflow_id=replacement_children[replaced_run.id],
-                    kind=replaced_run.kind,
-                    account_id=replaced_run.account_id,
-                    conversation_id=replaced_run.conversation_id,
+                    workflow_id=run_id,
+                    kind=run.kind,
+                    account_id=run.account_id,
+                    input=run.input,
+                    conversation_id=run.conversation_id,
+                    schedule_id=run.schedule_id,
+                    schedule_item=run.schedule_item,
+                    release_id=release_id if run is self else run.release_id,
                 )
-                # The new run takes no step from the old one, so it starts on the file that
-                # is loaded now. DBOS copied the fingerprint of the old file.
-                workflow = replaced_run.workflow
-                if workflow and workflow._fingerprint:
-                    await DBOS.update_workflow_attributes_async(
-                        replacement_children[replaced_run.id],
-                        {"fingerprint": workflow._fingerprint},
-                        merge=True,
+            await session.execute(update(Run).where(Run.id == workflow_id).values(facts))
+            await StepResult.copy(session, self.id, workflow_id, start_step=start_step)
+            await session.commit()
+        try:
+            for run_id, run in replaced_runs.items():
+                await engine.fork_workflow(run.id, 1, fork_id=run_id, queue_name=RUN_QUEUE)
+            # A run in a line goes on in its line, so that a start during it waits.
+            partition_key = await self.session.scalar(
+                select(workflow_status.c.queue_partition_key).where(
+                    workflow_status.c.workflow_uuid == self.id
+                )
+            )
+            await engine.fork_workflow(
+                self.id,
+                start_step,
+                fork_id=workflow_id,
+                queue_name=SUBJECT_RUN_QUEUE if partition_key else RUN_QUEUE,
+                queue_partition_key=partition_key,
+                replacement_children={run.id: run_id for run_id, run in replaced_runs.items()},
+            )
+        except Exception:
+            async with get_session(_step_engine()) as session:
+                started = select(workflow_status.c.workflow_uuid)
+                await session.execute(
+                    sqlalchemy.delete(Run).where(
+                        Run.id.in_([workflow_id, *replaced_runs]), Run.id.not_in(started)
                     )
+                )
+                await session.commit()
+            raise
+        async with get_session(_step_engine()) as session:
             # The fork reuses the steps that reported. It takes their status message.
             options: EnqueueOptions = {
                 "workflow_name": REFRESH_STATUS_WORKFLOW,
@@ -1522,26 +1807,10 @@ class Run(Base):
             }
             await enqueue_in_transaction(session, options, workflow_id)
             await session.commit()
-        # The fork reuses the steps that parked, and the step that made the conversation
-        # of the run. The fork can write its row first, so the row takes these facts from
-        # here.
-        async with get_session(_step_engine()) as session:
-            await session.execute(
-                update(Run)
-                .where(Run.id == workflow_id)
-                .values(
-                    input_requested_at=func.coalesce(
-                        Run.input_requested_at, self.input_requested_at
-                    ),
-                    conversation_id=func.coalesce(Run.conversation_id, self.conversation_id),
-                    schedule_id=func.coalesce(Run.schedule_id, self.schedule_id),
-                    schedule_item=func.coalesce(Run.schedule_item, self.schedule_item),
-                )
-            )
-            await session.commit()
         subject = await self.get_subject()
         if subject:
             if caller := await Account.get_current(self.session):
+                workflow = await Catalog.for_run(self.session, self)
                 await Event.emit(
                     self.session,
                     type=WorkflowEvent.RETRIED,
@@ -1550,15 +1819,91 @@ class Run(Base):
                     run=workflow_id,
                     kind=self.kind,
                     facts={"person": caller.username},
-                    app=self.app,
+                    app=workflow.app if workflow else None,
                 )
             await publish(
+                self.session,
                 WorkflowEvent.RETRIED,
                 subject=subject,
                 kind=self.kind,
                 run=workflow_id,
             )
         return workflow_id
+
+
+class StepResult(Base):
+    """What a step of a workflow of a manifest file returned. The pages of the workflow read
+    it here, because DBOS keeps a Python object that only the worker can load."""
+
+    __tablename__ = "durable_step_results"
+
+    run_id: Mapped[str] = mapped_column(primary_key=True)
+    # The number that DBOS gives the step in its run.
+    function_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    # JSON and not JSONB, as on ``Run``.
+    result: Mapped[JsonValue | None] = mapped_column(JSON(none_as_null=True), default=None)
+
+    @classmethod
+    async def record(
+        cls, session: AsyncSession, *, run_id: str, function_id: int, result: object
+    ) -> None:
+        statement = pg_insert(cls).values(
+            run_id=run_id,
+            function_id=function_id,
+            result=to_jsonable_python(result, inf_nan_mode="null"),
+        )
+        # DBOS can run a step again when it stopped before its checkpoint.
+        await session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[cls.run_id, cls.function_id],
+                set_={"result": statement.excluded.result},
+            )
+        )
+
+    @classmethod
+    async def copy(
+        cls, session: AsyncSession, run_id: str, fork_id: str, *, start_step: int
+    ) -> None:
+        """Give the run ``fork_id`` the results of the steps of the run ``run_id`` before
+        ``start_step``. DBOS copies the checkpoints of the same steps to a fork."""
+        await session.execute(
+            pg_insert(cls).from_select(
+                ["run_id", "function_id", "result"],
+                select(sqlalchemy.literal(fork_id), cls.function_id, cls.result).where(
+                    cls.run_id == run_id, cls.function_id < start_step
+                ),
+            )
+        )
+
+    @classmethod
+    async def list_checkpoints(cls, session: AsyncSession, run_id: str) -> Sequence[RowMapping]:
+        """The checkpoints of a run of a workflow of a manifest file, in the order of the
+        run. ``output`` is what the step returned, and ``is_empty`` says that it ended and
+        returned nothing. An agent call is a checkpoint too, and it has neither. ``is_failed``
+        says that the checkpoint holds an error."""
+        checkpoints = operation_outputs.c
+        rows = await session.execute(
+            select(
+                checkpoints.function_name,
+                checkpoints.child_workflow_id,
+                checkpoints.started_at_epoch_ms,
+                cls.result.label("output"),
+                (cls.run_id.is_not(None) & cls.result.is_(None)).label("is_empty"),
+                checkpoints.function_id,
+                checkpoints.error.is_not(None).label("is_failed"),
+            )
+            .outerjoin_from(
+                operation_outputs,
+                cls,
+                (cls.run_id == checkpoints.workflow_uuid)
+                & (cls.function_id == checkpoints.function_id)
+                # A step can write its result, stop, and then fail when DBOS runs it again.
+                & checkpoints.error.is_(None),
+            )
+            .where(checkpoints.workflow_uuid == run_id)
+            .order_by(checkpoints.function_id)
+        )
+        return rows.mappings().all()
 
 
 @dataclass(frozen=True)
@@ -1899,6 +2244,7 @@ class Artifact(Base, Uuid7Pk):
         if artifact_id and event:
             call = await AgentCall.get(session, call_id)
             run = call.run
+            workflow = await Catalog.for_run(session, run)
             facts = {"agent_call_id": call.id, "artifact_id": artifact_id}
             if summary := event.get("summary"):
                 facts["summary"] = summary
@@ -1910,7 +2256,7 @@ class Artifact(Base, Uuid7Pk):
                 run=run.id,
                 kind=run.kind,
                 facts=facts,
-                app=run.app,
+                app=workflow.app,
             )
         await session.flush()
 

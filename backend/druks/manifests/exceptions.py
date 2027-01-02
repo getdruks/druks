@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING, ClassVar, Self
 
 from druks.durable.exceptions import FatalError
 from druks.exceptions import DruksError, ValidationError
-from druks.settings import get_settings
 
 if TYPE_CHECKING:
     from druks import ui
@@ -39,11 +38,9 @@ class Refusal:
 
     @property
     def page_text(self) -> str:
-        """The text for a page. Each file goes by its name, so that no page shows a path of
-        the server."""
-        # The reason can name another file of the folder, such as the holder of a name.
-        reason = self.reason.replace(f"{get_settings().manifests_dir}/", "")
-        return str(replace(self, reason=reason, path=self.path and Path(self.path.name)))
+        """The text for a page and for the problems of a release. Each file goes by its name, so
+        that no page shows a path of the server."""
+        return str(replace(self, path=self.path and Path(self.path.name)))
 
 
 class ManifestError(DruksError):
@@ -57,6 +54,23 @@ class ManifestError(DruksError):
     ) -> None:
         self.refusals = list(refusals) or [Refusal(reason, key=key)]
         super().__init__("\n".join(map(str, self.refusals)))
+
+
+class CandidateRefusedError(ManifestError):
+    """Druks refused the files of a candidate for a release, and changed nothing. The refused
+    release keeps the problems."""
+
+
+class BuildFailedError(DruksError):
+    """Druks could not load the files of a candidate for a reason that is not in them, such as
+    a Python app that does not load. ``reason`` is a sentence."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"Druks could not check the files, and nothing changed. {reason}")
+
+
+class ManifestFolderError(DruksError):
+    """``druks apps install`` cannot read the files that a person named."""
 
 
 class TableChangeError(DruksError):

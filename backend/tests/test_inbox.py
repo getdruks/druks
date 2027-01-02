@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from conftest import connect_provider
-from dbos import DBOS
 from druks.accounts.models import Account
 from druks.apps import loader
 from druks.chat.enums import ConversationKind, ConversationSource, MessageRole
@@ -21,6 +20,7 @@ from druks.harnesses.providers import AnthropicProvider, OpenAiProvider
 from druks.inbox.routes import router
 from druks.models import Base
 from druks.notifications.models import Notification
+from druks.registry import get_workflow
 from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_call, seed_run
 from druks.workflows import AskReply, current_workflow
 from druks_field_notes.models import Note
@@ -73,7 +73,7 @@ async def test_done_pairs_each_answer_with_its_question_and_document(
         {"action": "request_changes", "answered_by": coworker.username, "note": "Add the date."},
         {"action": "approve", "answered_by": run.account.username},
     ]
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(side_effect=replies))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(side_effect=replies))
     for version in ("First", "Second"):
         call = await seed_call(druks_db, run, "summarize")
         druks_db.add(
@@ -107,7 +107,7 @@ async def test_done_uses_the_approver_of_each_round(client, druks_db, summarize,
         {"action": "approve", "answered_by": other.username},
         {"action": "approve", "answered_by": "op@example.com"},
     ]
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(side_effect=replies))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(side_effect=replies))
     await summarize.review(context="Their draft", approver=other.username)
     await summarize.review(context="My draft", approver="op@example.com")
 
@@ -120,7 +120,7 @@ async def test_done_pages_past_a_notice_and_an_unnamed_answer_in_the_same_second
 ):
     account = await Account.get_for_username(druks_db, "op@example.com")
     admin = await Account.get_or_create(druks_db, "admin@example.com")
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value={"action": "approve"}))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value={"action": "approve"}))
     await summarize.review()
     [answer] = done(client)["items"]
     subscription = await connect_provider(OpenAiProvider, {"tokens": {"access_token": "new"}})
@@ -149,7 +149,7 @@ async def test_done_names_the_changed_fields_of_an_approval_that_is_not_valid(
         "answered_by": "op@example.com",
         "changed_fields": {"body": "Body"},
     }
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=reply))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value=reply))
     await AskReply.wait(
         input_request={"presentation": "in_app", "label": "Approve?", "approves": "approval"}
     )
@@ -167,11 +167,11 @@ async def test_done_includes_a_workflow_file_without_a_row(
     )
     loader.load_installed_apps()
     run = await seed_run(druks_db, kind="check-stock-levels")
-    workflow = run.workflow()
+    workflow = get_workflow(run.kind)()
     workflow._workflow_id = run.id
     token = current_workflow.set(workflow)
     reply = {"action": "continue", "answered_by": run.account.username}
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=reply))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value=reply))
     try:
         await AskReply.wait(input_request={"presentation": "in_app", "label": "Check now?"})
     finally:
@@ -250,10 +250,7 @@ async def test_a_coworkers_run_does_not_end_the_failure_of_my_workflow_without_a
     assert updates(client) == []
 
 
-async def test_a_task_does_not_end_the_failure_of_another_item_or_another_chat(
-    client, druks_db, monkeypatch
-):
-    monkeypatch.setattr(Run, "list_inputs", AsyncMock(return_value={}))
+async def test_a_task_does_not_end_the_failure_of_another_item_or_another_chat(client, druks_db):
     account = await Account.get_or_create(druks_db, "op@example.com")
     first, second = [await Conversation.create(druks_db, account_id=account.id) for _ in range(2)]
 
@@ -276,9 +273,8 @@ async def test_a_task_does_not_end_the_failure_of_another_item_or_another_chat(
 
 
 async def test_a_later_task_of_a_schedule_ends_the_failure_of_its_item_in_another_chat(
-    client, druks_db, monkeypatch
+    client, druks_db
 ):
-    monkeypatch.setattr(Run, "list_inputs", AsyncMock(return_value={}))
     account = await Account.get_or_create(druks_db, "op@example.com")
 
     for state, expected_updates in (("failed", 1), ("finished", 0)):
@@ -290,25 +286,19 @@ async def test_a_later_task_of_a_schedule_ends_the_failure_of_its_item_in_anothe
         assert len(updates(client)) == expected_updates
 
 
-async def test_the_update_of_a_failed_task_names_its_task_and_its_item(
-    client, druks_db, monkeypatch
-):
+async def test_the_update_of_a_failed_task_names_its_task_and_its_item(client, druks_db):
     for_item, for_all = [
-        await seed_run(druks_db, kind=RunTask.kind, state="failed") for _ in range(2)
+        await seed_run(druks_db, kind=RunTask.kind, state="failed", input=task)
+        for task in (
+            {"task": "Check for new releases.", "item": "acme/api"},
+            {"task": "Send me the price.", "item": None},
+        )
     ]
     for task in (for_item, for_all):
         chat = await Conversation.create(druks_db, account_id=task.account_id)
         task.conversation_id = chat.id
     workflow = await seed_run(druks_db, kind=Summarize.kind, state="failed")
     await druks_db.flush()
-    inputs = {
-        for_item.id: {"task": "Check for new releases.", "item": "acme/api"},
-        for_all.id: {"task": "Send me the price.", "item": None},
-    }
-    list_inputs = AsyncMock(
-        side_effect=lambda run_ids: {run_id: inputs[run_id] for run_id in run_ids}
-    )
-    monkeypatch.setattr(Run, "list_inputs", list_inputs)
 
     named = {item["run"]: (item["task"], item["item"]) for item in updates(client)}
 
@@ -317,9 +307,6 @@ async def test_the_update_of_a_failed_task_names_its_task_and_its_item(
         for_all.id: ("Send me the price.", None),
         workflow.id: (None, None),
     }
-    # One read gives the inputs of every task in the list.
-    [read] = [call.args[0] for call in list_inputs.await_args_list if call.args[0]]
-    assert sorted(read) == sorted(inputs)
 
 
 async def test_updates_show_a_run_that_dbos_lost_and_the_last_error_of_an_agent(client, druks_db):

@@ -10,7 +10,7 @@ const helpdesk: AppSettings = {
   builtin: false, bot: 'helpdesk.bot', botAccess: 'public', instructions: [], workflows: [], settings: [],
 }
 
-const numbers = '/api/chat/services/twilio/numbers'
+const numbers = '/api/apps/chat/services/twilio/numbers'
 const answers: Record<string, unknown> = {
   [`${numbers}?app=helpdesk`]: [{ id: 'number-1', number: '+15550100', revokedAt: null }],
   [`${numbers}/unlinked`]: [],

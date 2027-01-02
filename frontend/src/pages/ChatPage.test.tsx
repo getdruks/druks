@@ -1271,7 +1271,7 @@ describe('Chat blocks', () => {
     const note = (text: string, controls: Action[]): Block => ({ block: 'section', title: 'Note 7', name: 'note', controls, follows: null, blocks: [{ block: 'text', text }] })
     vi.spyOn(api, 'listApps').mockResolvedValue([{
       name: 'field_notes', icon: 'notebook', description: '', builtin: false, subjectTypes: ['note'], hasFrontend: false, hasAppFile: false, navigation: [], pages: [],
-      operations: [{ id: 'archive_note', method: 'POST', path: '/api/field_notes/notes/{note_id}/archive' }],
+      operations: [{ id: 'archive_note', method: 'POST', path: '/api/apps/field_notes/notes/{note_id}/archive' }],
     }] as App[])
     const readPage = vi.spyOn(api, 'readPage').mockImplementation(async () => ({
       title: 'Note 7', description: '', controls: [], follows: null,
@@ -1288,7 +1288,7 @@ describe('Chat blocks', () => {
     fireEvent.click(turn.getByRole('button', { name: 'Archive' }))
 
     expect(await turn.findByText('The note is archived.')).toBeTruthy()
-    expect(callOperation).toHaveBeenCalledWith('POST', '/api/field_notes/notes/7/archive', {})
+    expect(callOperation).toHaveBeenCalledWith('POST', '/api/apps/field_notes/notes/7/archive', {})
     expect(readPage).toHaveBeenLastCalledWith('field_notes', '/notes/7')
   })
 

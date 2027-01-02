@@ -3,31 +3,44 @@ import json
 import sys
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import jwt as pyjwt
 import pytest
-from blinker import default_namespace, signal
 from cryptography.hazmat.primitives.asymmetric import rsa
-from dbos import DBOS
-from druks import tracing, workflows
+from druks import registry, tracing, workflows
 from druks.accounts import jwt as assertion
 from druks.accounts.context import current_start_confirmed
+from druks.accounts.enums import Role
 from druks.accounts.models import Account
+from druks.api.dependencies import SessionDep
 from druks.api.server import app
 from druks.apps import App
+from druks.catalog import writer
+from druks.catalog.enums import MadeWith
+from druks.catalog.files import FileSet, SourceFile
+from druks.catalog.models import Release
+from druks.catalog.reader import get_stamp
 from druks.chat.service import publish
-from druks.database import create_engine_from_url
+from druks.database import create_engine_from_url, session_scope
 from druks.db import db_session
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
-from druks.durable.engine import _QUEUES, _workflow_schedules
+from druks.durable.engine import _QUEUES
 from druks.durable.enums import AgentCallStatus
 from druks.harnesses.providers import AnthropicProvider
-from druks.manifests import steps
+from druks.manifests import build, check, definitions
+from druks.manifests.candidate import Candidate
+from druks.manifests.definitions import Definitions
+from druks.manifests.exceptions import ManifestError
+from druks.manifests.files import ManifestFile
+from druks.manifests.pointer import pointer
+from druks.manifests.release_files import ReleaseFiles
+from druks.manifests.spec import ManifestSet
 from druks.mcp.catalog import mcp_server_registry
 from druks.models import Base
 from druks.registry import (
@@ -53,7 +66,6 @@ from druks.testing import (
     seed_call,
     seed_run,
 )
-from druks.webhooks import WebhookEvent
 from druks.workflows import Workflow, current_workflow
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
@@ -106,6 +118,26 @@ class ConfigOutput(InstructionOutput):
     ok: bool
 
 
+class InTestModule:
+    """An app that a test declares next to its workflows. It is no package, so it has
+    nothing to import and no files of its own."""
+
+    @classmethod
+    def discover(cls) -> list[ModuleType]:
+        return []
+
+    @classmethod
+    def package_dir(cls) -> None:
+        return
+
+
+async def admin_account(session: SessionDep) -> Account:
+    """An admin in the session of the request, as ``current_account`` gives one."""
+    account = await Account.get_or_create(session, "admin@example.com")
+    account.role = Role.ADMIN
+    return account
+
+
 class Probes(App):
     name = "probes"
     config_probe = workflows.Instruction(prompt="probe.md", contract=ConfigOutput)
@@ -135,7 +167,7 @@ def header_client(tmp_path: Path) -> TestClient:
 async def read_model_card(client: httpx.AsyncClient, username: str) -> dict:
     """The block that the model card of Set up Druks holds for ``username``: the ways to
     connect a model, or the connected model."""
-    page = await client.get("/api/chat/pages/model", headers={IDENTITY_HEADER: username})
+    page = await client.get("/api/apps/chat/pages/model", headers={IDENTITY_HEADER: username})
     assert page.status_code == 200, page.text
     [card] = page.json()["blocks"]
     [block] = card["blocks"]
@@ -255,17 +287,12 @@ def tmp_data_dir(tmp_path):
 def registered_apps():
     # A test that calls load_installed_apps() leaves the registries as found.
     saved = {
-        registry: dict(registry._items)
-        for registry in (
-            app_registry,
-            workflow_registry,
-            instruction_registry,
-        )
+        held: dict(held._items) for held in (app_registry, workflow_registry, instruction_registry)
     }
     yield
-    for registry, items in saved.items():
-        registry._items.clear()
-        registry._items.update(items)
+    for held, items in saved.items():
+        held._items.clear()
+        held._items.update(items)
 
 
 @pytest.fixture(autouse=True)
@@ -303,10 +330,10 @@ def _no_durable_dispatch(request, monkeypatch):
     # undoes both in reverse order and puts the real attribute back.
     monkeypatch.setattr(Workflow, "start", classmethod(_noop))
     monkeypatch.setattr("druks.workflows.set_run_phase", _phase_noop)
-    monkeypatch.setattr("dbos.DBOS.cancel_workflow_async", _dbos_cancel)
-    monkeypatch.setattr("dbos.DBOS.list_workflow_steps_async", _no_steps)
-    monkeypatch.setattr("dbos.DBOS.start_workflow_async", _noop)
-    monkeypatch.setattr("dbos.DebouncerClient.debounce_async", _noop)
+    monkeypatch.setattr("druks.durable.engine.cancel_workflow", _dbos_cancel)
+    monkeypatch.setattr("druks.durable.engine.list_workflow_steps", _no_steps)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", _noop)
+    monkeypatch.setattr("druks.durable.engine.debounce_workflow", _noop)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -375,35 +402,111 @@ def declared_apps():
     restore()
 
 
-def list_events_with_manifest_receiver() -> set[str]:
-    return {
-        name
-        for name, event in default_namespace.items()
-        if steps.start_on_event in event.receivers_for(name)
-    }
+@pytest.fixture(autouse=True)
+def release_as_found():
+    """Put back the release that the process runs. A class of a file holds the services and the
+    apps of its test, so no other test gets it."""
+    found, generation = registry.get_definitions(), pointer.generation
+    release_id = found.release_id
+    kept = [(held, dict(held)) for held in (definitions._classes, definitions._releases)]
+    yield
+    # An install names its release on the definitions that the process loaded.
+    found.release_id = release_id
+    registry.set_definitions(found)
+    pointer.__init__()
+    pointer.generation = generation
+    for held, items in kept:
+        held.clear()
+        held.update(items)
+
+
+def read_manifests(folder: Path) -> FileSet:
+    """The manifest files of ``folder`` as a release holds them. A file that Druks refuses
+    stands for one that an older Druks installed."""
+    return FileSet(tuple(ManifestFile.list_sources(ReleaseFiles.read_folder(folder))))
+
+
+async def install_manifests(folder: Path) -> str:
+    """Make the files of ``folder`` the current release, as ``druks apps install --only``
+    does, with no check and no catalog. A process runs them after ``load_installed_apps``."""
+    async with session_scope() as session:
+        parent = await FileSet.current(session)
+        installed = parent.put(read_manifests(folder).files, is_whole=True)
+        files = [
+            ManifestFile.of_source(file) for file in installed.own_files if file.kind != "Agent"
+        ]
+        manifests = ManifestSet({file.path: file.manifest for file in files})
+        # A file that Druks refuses stands for an installed one, so its release has the same
+        # watchers of the services as before.
+        if all(manifests.values()):
+            installed = installed.replace_service_files(list_service_files(manifests))
+        release = await Release.install(
+            session,
+            installed,
+            parent=parent.release_id,
+            made_with=MadeWith.CLI,
+        )
+    return release.id
+
+
+async def read_installed() -> dict[str, str]:
+    """The text of each installed file, by file name."""
+    async with session_scope() as session:
+        release = await FileSet.current(session)
+    return {file.file_name: file.text for file in release.own_files}
+
+
+def list_service_files(manifests: ManifestSet) -> list[SourceFile]:
+    """The watchers of the services that ``manifests`` leave, as the load adds them."""
+    return [
+        replace(file.source, origin=f"service:{file.manifest.watches}")
+        for file in check.read_service_watchers(manifests)
+    ]
+
+
+# What a test of the process itself puts back.
+build_in_own_process = Candidate._build
+
+
+@pytest.fixture(autouse=True)
+def checks_candidates_here(monkeypatch):
+    """Check the files of a candidate in the process of the test. Druks does it in a process of
+    its own, which takes five seconds and knows nothing that a test declares."""
+
+    async def check_here(candidate: Candidate) -> build.Build:
+        given = candidate.files
+        files, files_before = (
+            [ManifestFile.of_source(file) for file in each.own_files]
+            for each in (given, candidate.before)
+        )
+        try:
+            right, stays = check.check_change(files, files_before)
+        except ManifestError as error:
+            return build.Build(problems=build.group_by_file(error.refusals, given))
+        kept = build.group_by_file(stays, given)
+        yaml_files = {file.path for file in files if file.type_name != "Agent"}
+        own = ManifestSet({path: right[path] for path in yaml_files & right.keys()})
+        if own.keys() != yaml_files:
+            return build.Build(files=given.files, kept=kept)
+        files = given.replace_service_files(list_service_files(own))
+        with registry.pin(Definitions.read(files)):
+            rows = writer.dump(writer.describe(app))
+        return build.Build(files=files.files, kept=kept, stamp=get_stamp(), rows=rows)
+
+    monkeypatch.setattr(Candidate, "_build", check_here)
 
 
 @pytest.fixture
-def manifests(tmp_path, tmp_data_dir, registered_apps):
-    """The manifests folder of an installation whose data directory is the test's."""
+def manifests(tmp_path, tmp_data_dir, registered_apps, monkeypatch):
+    """A folder of manifest files. ``load_installed_apps`` loads them as the files of the
+    current release, and ``install_manifests`` makes them one in the database."""
     folder = tmp_path / "manifests"
     folder.mkdir()
+    monkeypatch.setattr(FileSet, "read_start", lambda: read_manifests(folder))
     restore_apps = snapshot_apps()
     tables = set(Base.metadata.tables)
-    events = set(event_registry)
-    received = list_events_with_manifest_receiver()
-    schedules = list(_workflow_schedules)
     yield folder
     restore_apps()
-    # A later test that launches DBOS runs each schedule of the process.
-    _workflow_schedules[:] = schedules
-    # Druks runs the watcher of a service in each later test while its event has a receiver.
-    for name in list_events_with_manifest_receiver() - received:
-        signal(name).disconnect(steps.start_on_event)
-    # Python keeps the module of a webhook, so only the event of a Watcher file goes.
-    for name in set(event_registry) - events:
-        if not issubclass(event_registry[name], WebhookEvent):
-            del event_registry[name]
     for name in set(Base.metadata.tables) - tables:
         Base.metadata.remove(Base.metadata.tables[name])
     for name in [name for name in sys.modules if name.startswith("druks_manifest_")]:
@@ -425,6 +528,9 @@ _OWN_DATABASE_MODULES = {
     "test_manifest_apps_durable",
     "test_app_migrations",
     "test_proof_app_migration",
+    "test_worker_process",
+    "test_dbos_client_durable",
+    "test_release_upgrade",
 }
 
 
@@ -643,9 +749,12 @@ def direct_steps(monkeypatch):
 
     async def call_through(options, function, *args, **kwargs):
         steps.append(options)
+        # DBOS numbers the steps of a run from one.
+        step_id = len(steps)
+        monkeypatch.setattr("druks.durable.engine.get_step_id", lambda: step_id)
         return await function(*args, **kwargs)
 
-    monkeypatch.setattr(DBOS, "run_step_async", call_through)
+    monkeypatch.setattr("druks.durable.engine.run_step", call_through)
     monkeypatch.setattr("druks.workflows._notify_account", AsyncMock())
     return steps
 

@@ -53,6 +53,10 @@ function updateText(item: InboxUpdate, timezone: string) {
       return { title, source, action: `Does not run. ${body}`, heading: 'The watcher does not run', body }
     }
     const problems = count === 1 ? '1 problem' : `${count} problems`
+    if (!item.kind) {
+      const body = `Correct ${item.file}, then install it with druks apps install.`
+      return { title, source: 'Files', action: `Not installed. ${item.file} has ${problems}.`, heading: 'Druks refused the file', body }
+    }
     if (item.kind === 'Agent') {
       return { title, source, action: `${item.file} has ${problems}.`, heading: 'Check the agent or its file', body: item.file }
     }
@@ -421,8 +425,8 @@ const FILE_LISTS: Record<string, { href: string; name: string }> = {
 }
 
 function FileDetail({ item }: { item: ItemWith<'file'> }) {
-  // No page opens an Agent file.
-  const isAgent = item.kind === 'Agent'
+  // No page opens an Agent file, or a file that is not installed.
+  const hasPage = item.kind !== null && item.kind !== 'Agent'
   const list = FILE_LISTS[item.kind ?? ''] ?? { href: '/workflows', name: 'Workflows' }
   return (
     <>
@@ -430,9 +434,9 @@ function FileDetail({ item }: { item: ItemWith<'file'> }) {
         <nav className="nv-path" aria-label="Breadcrumb">
           <Link href={list.href}>{list.name}</Link>
           <span aria-hidden="true">/</span>
-          {isAgent ? <span>{item.file}</span> : <Link href={editPath(item.file)}>{item.file}</Link>}
+          {hasPage ? <Link href={editPath(item.file)}>{item.file}</Link> : <span>{item.file}</span>}
         </nav>
-        {!isAgent && <Link className="druks-button druks-button--compact" href={editPath(item.file)}>Open the file</Link>}
+        {hasPage && <Link className="druks-button druks-button--compact" href={editPath(item.file)}>Open the file</Link>}
       </div>
       <UpdateCard item={item} />
     </>

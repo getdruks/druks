@@ -1,7 +1,8 @@
 from datetime import datetime
 
-from dbos import DBOS, WorkflowSerializationFormat
+from dbos import WorkflowSerializationFormat
 
+from druks.durable import engine
 from druks.models import Base
 
 
@@ -14,7 +15,7 @@ async def set_run_phase(
     # A wait for a usage limit gives the model of the limit, and keeps when it began. Only a
     # step gives a model: in the workflow body each event is a checkpoint, and a new one
     # breaks the replay of a run that already waits.
-    if DBOS.workflow_id:
+    if engine.get_workflow_id():
         facts = {"phase": phase}
         if ends_at:
             facts["phase_ends_at"] = ends_at
@@ -22,10 +23,10 @@ async def set_run_phase(
             facts["phase_model"] = model
             facts["phase_started_at"] = Base.utc_now()
         for key, value in facts.items():
-            await DBOS.set_event_async(
+            await engine.set_event(
                 key, value, serialization_type=WorkflowSerializationFormat.PORTABLE
             )
 
 
 async def get_run_phase(run_id: str) -> str | None:
-    return await DBOS.get_event_async(run_id, "phase", timeout_seconds=0)
+    return await engine.get_event(run_id, "phase")

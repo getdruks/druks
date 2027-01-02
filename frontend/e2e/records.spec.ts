@@ -2,9 +2,9 @@ import { fileURLToPath } from 'node:url'
 
 import { expect, test as base, type APIRequestContext, type Page, type Route } from '@playwright/test'
 
-import { compose } from './fixtures'
+import { compose, restartDruks } from './fixtures'
 
-const ACTIONS = '/api/e2e_records/actions/records'
+const ACTIONS = '/api/apps/e2e_records/actions/records'
 const KEY_FIELDS: Record<string, string> = { topic: 'name', post: 'title', parcel: 'code' }
 const APPROVE = 'Approve'
 // Two pictures with one size and other pixels.
@@ -41,10 +41,10 @@ const test = base.extend<{ startRun: (row: Row, workflow: string) => Promise<str
 // A second install of the same file changes nothing, so each run of the suite installs it.
 test.beforeAll(async ({ request }) => {
   // compose runs in the folder of the installation, so the path is absolute.
-  compose('cp', fileURLToPath(new URL('records.yaml', import.meta.url)), 'web:/app/data/manifests/e2e-records.yaml')
+  compose('cp', fileURLToPath(new URL('records.yaml', import.meta.url)), 'web:/tmp/e2e-records.yaml')
+  compose('exec', '-T', 'web', 'druks', 'apps', 'install', '/tmp/e2e-records.yaml')
   compose('run', '--rm', 'web', 'druks', 'init-db')
-  compose('restart', 'web')
-  await expect.poll(() => request.get('/health').then((response) => response.ok(), () => false)).toBe(true)
+  await restartDruks(request)
 })
 
 // The suite runs again on the same install, so each key has a random part.
@@ -81,7 +81,7 @@ async function getRunState(request: APIRequestContext, run: string) {
 
 async function upload(request: APIRequestContext, name: string, buffer: Buffer): Promise<string> {
   // Druks takes the type of a file from its name.
-  const response = await request.post('/api/e2e_records/uploads', { multipart: { file: { name, mimeType: 'application/octet-stream', buffer } } })
+  const response = await request.post('/api/apps/e2e_records/uploads', { multipart: { file: { name, mimeType: 'application/octet-stream', buffer } } })
   expect(response.status(), await response.text()).toBe(200)
   return (await response.json()).id
 }

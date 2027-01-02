@@ -15,7 +15,7 @@ export const SHELL_API = 1
 
 export interface ShellContext {
   shellApi: typeof SHELL_API
-  // The app's backend namespace: '/api/<name>'.
+  // The app's backend namespace: '/api/apps/<name>'.
   apiBase: string
   // Shell-side navigation (pushState in the one shared document). The host
   // re-broadcasts every location change as a ``popstate`` event while the app
@@ -69,7 +69,7 @@ export function InstalledAppHost({ name }: { name: string }) {
     const names = registeredApps().map((ui) => ui.name)
     const ctx: ShellContext = {
       shellApi: SHELL_API,
-      apiBase: `/api/${name}`,
+      apiBase: `/api/apps/${name}`,
       navigate: (path) => navigateRef.current(path),
       theme: { accent: appAccent(names)[name] ?? '' },
       markdown: (source) => <Markdown source={source} />,

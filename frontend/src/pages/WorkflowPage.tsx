@@ -10,7 +10,7 @@ import { Menu } from '../components/Menu'
 import { listInputs } from '../druksui/fieldValues'
 import { GeneratedForm, useAction } from '../druksui/Form'
 import { Page } from '../components/Page'
-import { StepList } from '../components/WorkflowParts'
+import { EarlierRuns, StepList } from '../components/WorkflowParts'
 import { connectionIdentity, servicePath, toggleApp } from '../lib/connections'
 import { changeInputs, connectPath, editPath, eventWords, stepLabels, isFailed, LOOKS, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 import { Status } from '../druksui/RunBlocks'
@@ -152,11 +152,12 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
     href={editPath(workflow.file)}><Pencil size={16} aria-hidden />Edit file</Link>
   const count = workflow.runCount ?? listed.length
   const distinct = new Set(listed.map(item => JSON.stringify(described.inputs[item.id]))).size > 1
+  // Druks uses a saved file at once. It waits only for a changed App file, which a start loads.
   const stateNotes = {
     loaded: null,
-    new: ['This workflow is new', 'It runs after Druks next starts.'],
-    changed: ['The file changed', 'The change counts from the next start. Work that is going on then stops.'],
-    removed: ['This workflow is removed', 'It stops when Druks next starts, and so does work that is going on.'],
+    new: ['This workflow is new', 'It runs after Druks next starts, because an App file changed too.'],
+    changed: ['The file changed', 'The change counts from the next start, because an App file changed too.'],
+    removed: ['This workflow is removed', 'It stops when Druks next starts, because an App file changed too.'],
   }[workflow.state]
   function closeStart() {
     setStarting(false)
@@ -174,6 +175,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
             workflow.isPaused && <Status status={{ label: 'Paused', tone: 'stopped' }} />}
         </div>
         {manifest.description && <p className="dui-description">{manifest.description}</p>}
+        <EarlierRuns />
       </div>
       <div className="dui-page-actions">
         {!(failed && isRefused) && edit}
@@ -204,7 +206,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
           </nav>} />}
         {failed && <WorkflowFailure own step={step?.name ?? workflow.currentSteps[latest.id]} retried={info?.retried}
           status={{ state: latest.state, run: latest.id, label, failure: latest.failure || step?.error, canRetry: Boolean(canRetry), finishedAt: latest.updatedAt }}
-          inputs={info && <RunInputs detail={info} />} first={first} onRetried={() => void reload()}
+          inputs={info && <RunInputs detail={info} />} first={first} canContinue={info?.canContinue} onRetried={() => void reload()}
           change={workflow.reconnect ? <a className="druks-button druks-button--primary" href={connectPath(workflow.reconnect.slug, manifest.name)}>Connect {workflow.reconnect.title}</a> :
             isRefused && edit ? edit : inputs.length > 0 && <Button variant={first ? 'primary' : 'secondary'} onClick={() => setStarting(true)}>
               {change && change.length <= 30 ? change : 'Change and start again'}
@@ -316,7 +318,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
         <header className="dui-dialog-head"><h2 className="dui-dialog-title" id="delete-title">Delete “{label}”?</h2></header>
         <div className="dui-dialog-body">
           <p>The file {workflow.file} is deleted. Past work is kept.</p>
-          {isLoaded && <p>“{label}” stops.</p>}
+          {isLoaded && <p>“{label}” does not start any more. Work that is going on finishes.</p>}
           <p>You cannot undo this.</p>
         </div>
         <footer className="dui-form-submit">

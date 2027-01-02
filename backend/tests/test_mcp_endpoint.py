@@ -37,6 +37,7 @@ from druks.api.exceptions import AgentApiError, InvalidToolArguments
 from druks.api.server import _agent_api_error_handler, mcp_app
 from druks.apps import App, loader
 from druks.browser.constants import BROWSER_TOOLS
+from druks.catalog import writer
 from druks.chat import service as chat
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
@@ -47,18 +48,21 @@ from druks.chat.exceptions import StartConfirmationRequired
 from druks.chat.models import Conversation, Message, Reminder
 from druks.chat.workflows import RunTask
 from druks.contrib.software_factory.app import SoftwareFactory
+from druks.contrib.software_factory.enums import Status
 from druks.contrib.software_factory.models import Project, ProjectRepo, Ticket
 from druks.contrib.software_factory.ticketing.base import Tracker
 from druks.contrib.software_factory.workflows import Build
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.models import Artifact, Run
 from druks.harnesses.providers import OpenAiProvider
+from druks.manifests.pointer import pointer
+from druks.manifests.release_files import ReleaseFiles
 from druks.manifests.tables import change_file_tables
 from druks.mcp import server
 from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import InvalidAgentToolError
 from druks.mcp.inbound import check_arguments
-from druks.mcp.server import create_mcp_app
+from druks.mcp.server import create_mcp_app, get_tools
 from druks.notifications.models import Notification
 from druks.redis import get_client
 from druks.registry import get_workflow
@@ -121,6 +125,7 @@ _BROWSER_TOOL_NAMES = [
 _TOOL_NAMES = [
     "cancel_run",
     "retry_run",
+    "continue_run",
     "list_run_secrets",
     "list_schedules",
     "create_schedule",
@@ -255,8 +260,8 @@ async def test_tools_list_pins_platform_and_app_tools(app, pat_token, mode):
         tools = {tool.name: tool for tool in await client.list_tools()}
 
     assert list(tools)[:6] == _BROWSER_TOOL_NAMES
-    assert list(tools)[6:18] == _TOOL_NAMES
-    assert list(tools)[18:] == [
+    assert list(tools)[6:19] == _TOOL_NAMES
+    assert list(tools)[19:] == [
         "chat_list_conversations",
         "chat_read_thread",
         "chat_read_file",
@@ -527,7 +532,7 @@ def test_invalid_app_agent_route_stops_boot(operation_id, docstring, message):
         operation_id=operation_id,
         tags=["agent"],
     )
-    api.include_router(router, prefix="/api/software_factory", tags=["software_factory"])
+    api.include_router(router, prefix="/api/apps/software_factory", tags=["software_factory"])
 
     with pytest.raises(InvalidAgentToolError, match=message):
         create_mcp_app(api)
@@ -552,7 +557,7 @@ def test_derived_operation_id_collision_stops_boot():
         methods=["POST"],
         operation_id="software_factory_scan",
     )
-    api.include_router(router, prefix="/api/software_factory", tags=["software_factory"])
+    api.include_router(router, prefix="/api/apps/software_factory", tags=["software_factory"])
 
     with pytest.raises(InvalidAgentToolError, match="collides with existing operation id"):
         create_mcp_app(api)
@@ -585,11 +590,11 @@ def test_two_tools_with_one_name_stop_boot(monkeypatch):
         router.add_api_route(
             "/start", start, methods=["POST"], operation_id=operation_id, tags=["agent"]
         )
-        api.include_router(router, prefix=f"/api/{app_name}", tags=[app_name])
+        api.include_router(router, prefix=f"/api/apps/{app_name}", tags=[app_name])
 
     message = (
-        "POST /api/mcp_shop_start_x/start: its tool name 'mcp_shop_start_x_start_y' is also "
-        "the tool name of POST /api/mcp_shop/start"
+        "POST /api/apps/mcp_shop_start_x/start: its tool name 'mcp_shop_start_x_start_y' is also "
+        "the tool name of POST /api/apps/mcp_shop/start"
     )
     with pytest.raises(InvalidAgentToolError, match=re.escape(message)):
         create_mcp_app(api)
@@ -629,7 +634,7 @@ async def test_app_agent_route_derives_the_namespaced_tool(
     router.add_api_route(
         "/scans", endpoint, methods=["POST"], operation_id=operation_id, tags=["agent"]
     )
-    api.include_router(router, prefix="/api/software_factory", tags=["software_factory"])
+    api.include_router(router, prefix="/api/apps/software_factory", tags=["software_factory"])
 
     mcp = create_mcp_app(api)
     held["mcp"] = mcp
@@ -639,9 +644,9 @@ async def test_app_agent_route_derives_the_namespaced_tool(
 
     # The document the provider consumed and every later regeneration carry the
     # derived id, not the bare one the author declared.
-    assert _served_operation_id(api.openapi(), "/api/software_factory/scans") == expected
+    assert _served_operation_id(api.openapi(), "/api/apps/software_factory/scans") == expected
     api.openapi_schema = None
-    assert _served_operation_id(api.openapi(), "/api/software_factory/scans") == expected
+    assert _served_operation_id(api.openapi(), "/api/apps/software_factory/scans") == expected
 
     async with live(api), _client(api, pat_token) as client:
         tools = {tool.name for tool in await client.list_tools()}
@@ -1171,7 +1176,7 @@ async def test_run_task_starts_from_a_schedule_with_no_chat(app, account, druks_
     try:
         async with asgi_client(app) as client:
             response = await client.post(
-                "/api/chat/tasks",
+                "/api/apps/chat/tasks",
                 headers={"Authorization": f"Bearer {token}"},
                 json={"task": "Check the release"},
             )
@@ -1202,7 +1207,7 @@ async def test_a_chat_key_needs_a_chat_and_only_druks_starts_a_run(
     assert await message.mark_delivered(druks_db)
     await druks_db.commit()
     headers = {"Authorization": f"Bearer {token}"}
-    path = "/api/software_factory/reviews"
+    path = "/api/apps/software_factory/reviews"
     values = {"repo": "acme/api", "prNumber": 12}
     async with asgi_client(app) as client:
         missing = await client.post(path, headers=headers, json=values)
@@ -1229,6 +1234,181 @@ async def test_a_chat_key_needs_a_chat_and_only_druks_starts_a_run(
     assert repeated.status_code == 409
     [run] = await druks_db.scalars(select(Run))
     assert run.id == started
+
+
+async def _start_turn(druks_db, account) -> tuple[Conversation, dict[str, str]]:
+    """A chat whose turn goes on, and the headers of a request of its agent."""
+    conversation = await Conversation.create(druks_db, account_id=account.id, body="Build it")
+    message = await conversation.get_unanswered_message(druks_db)
+    assert await message.mark_delivered(druks_db)
+    await druks_db.commit()
+    _, token = await PersonalAccessToken.create(
+        druks_db, account_id=account.id, name="chat", scoped_to=conversation.scoped_to
+    )
+    await druks_db.commit()
+    headers = {"Authorization": f"Bearer {token}", CONVERSATION_HEADER: conversation.id}
+    return conversation, headers
+
+
+async def test_a_chat_asks_before_its_agent_moves_a_ticket_that_starts_a_build(
+    app, account, druks_db, monkeypatch
+):
+    """The worker starts the build after the request, and nobody can confirm it there."""
+    dispatched = []
+
+    async def dispatch(cls, *, ticket, **_):
+        dispatched.append((ticket["identifier"], current_conversation_id.get()))
+
+    monkeypatch.setattr(Build, "dispatch", classmethod(dispatch))
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    repo = await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    ticket = await Ticket.create(project_repo=repo, title="Add an endpoint")
+    read_status = select(Ticket.status).where(Ticket.id == ticket.id)
+    conversation, headers = await _start_turn(druks_db, account)
+
+    async with asgi_client(app) as client:
+        refused = await client.post(
+            f"/api/apps/software_factory/tickets/{ticket.identifier}/status",
+            headers=headers,
+            json={"status": "ready_for_agent"},
+        )
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "START_CONFIRMATION_REQUIRED"
+    assert (await druks_db.scalar(read_status), dispatched) == ("backlog", [])
+
+    # The person confirmed, so Druks runs the tool again.
+    await server.run_tool(
+        druks_db,
+        account.id,
+        "software_factory_set_status",
+        {"identifier": ticket.identifier, "status": "ready_for_agent"},
+        scoped_to=conversation.scoped_to,
+        allowed_tools=Toolkit.ALL,
+        key_name=CHAT_KEY_NAME,
+        conversation_id=conversation.id,
+    )
+
+    assert await druks_db.scalar(read_status) == "ready_for_agent"
+    assert dispatched == [(ticket.identifier, conversation.id)]
+
+
+async def test_a_chat_asks_before_its_agent_ends_a_ticket_that_another_one_waits_for(
+    app, account, druks_db, monkeypatch
+):
+    dispatched = AsyncMock()
+    monkeypatch.setattr(Build, "dispatch", dispatched)
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    repo = await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    blocker = await Ticket.create(project_repo=repo, title="First")
+    waiting = await Ticket.create(project_repo=repo, title="Second")
+    await waiting.replace_blockers([blocker])
+    path = f"/api/apps/software_factory/tickets/{blocker.identifier}/status"
+    read_status = select(Ticket.status).where(Ticket.id == blocker.id)
+    _, headers = await _start_turn(druks_db, account)
+
+    async with asgi_client(app) as client:
+        # The ticket that waits is in the backlog, so nothing starts.
+        for status in ("done", "in_progress"):
+            moved = await client.post(path, headers=headers, json={"status": status})
+            assert moved.is_success, moved.text
+        waiting.status = Status.READY_FOR_AGENT
+        await waiting.save()
+        await druks_db.commit()
+        refused = await client.post(path, headers=headers, json={"status": "done"})
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "START_CONFIRMATION_REQUIRED"
+    assert await druks_db.scalar(read_status) == "in_progress"
+    dispatched.assert_not_awaited()
+
+
+GREET_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: greet-moved-tickets
+runs:
+  onEvent:
+    ticket.transitioned: {when: "{{ event.status == 'In Review' }}"}
+steps:
+  - {name: greet, run: "true"}
+"""
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        GREET_FILE,
+        """
+apiVersion: druks/v1
+kind: App
+name: moved_tickets
+records:
+  - name: Move
+    fields:
+      - {name: identifier, type: text, key: true}
+    saves:
+      onEvent:
+        ticket.transitioned: {when: "{{ event.status == 'In Review' }}"}
+workflows:
+  - name: greet_move
+    record: Move
+    runs: {onRecordAdd: true}
+    steps:
+      - {name: greet, run: "true"}
+""",
+    ],
+    ids=["onEvent", "onRecordAdd"],
+)
+async def test_a_chat_asks_before_its_agent_publishes_an_event_that_starts_a_file(
+    app, account, druks_db, manifests, file
+):
+    (manifests / "greets.yaml").write_text(file)
+    loader.load_installed_apps()
+    await (await druks_db.connection()).run_sync(change_file_tables)
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    repo = await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    ticket = await Ticket.create(project_repo=repo, title="First")
+    path = f"/api/apps/software_factory/tickets/{ticket.identifier}/status"
+    read_status = select(Ticket.status).where(Ticket.id == ticket.id)
+    _, headers = await _start_turn(druks_db, account)
+
+    async with asgi_client(app) as client:
+        moved = await client.post(path, headers=headers, json={"status": "in_progress"})
+        assert moved.is_success, moved.text
+        refused = await client.post(path, headers=headers, json={"status": "in_review"})
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "START_CONFIRMATION_REQUIRED"
+    assert await druks_db.scalar(read_status) == "in_progress"
+
+
+async def test_a_chat_asks_for_a_file_that_someone_saved_while_druks_ran(
+    app, account, druks_db, manifests, tmp_path
+):
+    await writer.install(druks_db, app)
+    await druks_db.commit()
+    await pointer.follow()
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    repo = await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    ticket = await Ticket.create(project_repo=repo, title="First")
+    path = f"/api/apps/software_factory/tickets/{ticket.identifier}/status"
+    _, headers = await _start_turn(druks_db, account)
+
+    async with asgi_client(app) as client:
+        for status in ("in_review", "in_progress"):
+            moved = await client.post(path, headers=headers, json={"status": status})
+            assert moved.is_success, moved.text
+        (tmp_path / "greets.yaml").write_text(GREET_FILE)
+        await ReleaseFiles.install([tmp_path / "greets.yaml"], is_whole=False)
+        await pointer.follow()
+        refused = await client.post(path, headers=headers, json={"status": "in_review"})
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "START_CONFIRMATION_REQUIRED"
 
 
 async def test_the_chat_keeps_the_whole_start_and_rolls_back_its_work(
@@ -1377,7 +1557,7 @@ async def test_create_schedule_with_a_room_stores_the_room_and_makes_no_conversa
     )
     monkeypatch.setattr(SlackChannel, "list_channel_names", AsyncMock(return_value={"C1": "eng"}))
     monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
-    monkeypatch.setattr("dbos.DBOS.list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     conversation = await Conversation.create(
         druks_db, account_id=account.id, body="Check releases", agent_id=schedule_agent.id
     )
@@ -1415,7 +1595,7 @@ async def test_a_schedule_in_a_chat_keeps_its_chat(
     app, account, druks_db, monkeypatch, pat_token, schedule_agent
 ):
     monkeypatch.setattr("druks.schedules.service.apply_schedule", AsyncMock())
-    monkeypatch.setattr("dbos.DBOS.list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     conversation = await Conversation.create(
         druks_db, account_id=account.id, agent_id=schedule_agent.id
     )
@@ -1475,7 +1655,7 @@ async def test_a_schedule_calls_its_tool_as_its_owner_from_its_chat(
     monkeypatch.setattr(Workflow, "start", classmethod(_START_WORKFLOW))
     apply = AsyncMock()
     monkeypatch.setattr("druks.schedules.service.apply_schedule", apply)
-    monkeypatch.setattr("dbos.DBOS.list_schedules_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
     inputs = []
 
     async def enqueue(session, options, subject, input_):
@@ -1875,7 +2055,7 @@ async def test_each_account_sees_the_start_tool_of_an_on_demand_workflow_file(ma
     assert [path for path in api.openapi()["paths"] if path.startswith("/api/workflows/")] == [
         "/api/workflows/osv-scan-dependencies/start",
     ]
-    assert "osv-sort-findings" not in api.state.chat_commands
+    assert "osv-sort-findings" not in get_tools(api).commands
 
 
 async def test_a_workflow_file_waits_for_the_person_unless_they_name_it(

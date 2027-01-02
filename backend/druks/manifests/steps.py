@@ -45,7 +45,7 @@ from zoneinfo import ZoneInfo
 
 import jinja2
 import pydantic
-from dbos import DBOS
+from blinker import signal
 from dbos import error as dbos_error
 from githubkit.exception import RequestError, RequestFailed
 from pydantic_core import to_json, to_jsonable_python
@@ -55,9 +55,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import druks.workflows
 from druks import registry, ui
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.core.models import uuid7_str
-from druks.durable import FatalError, Run, RunState
+from druks.durable import Run, RunState, engine
 from druks.durable.engine import autocommit_session, bound_session, step_session
+from druks.durable.exceptions import FatalError
 from druks.files import File
 from druks.files.exceptions import FileError
 from druks.prompts.constants import TEMPLATE_ERRORS
@@ -77,10 +79,11 @@ from druks.services.github.exceptions import (
     GitHubUnavailableError,
     RepositoryNotFoundError,
 )
+from druks.signals import every_signal
 from druks.workflows import AskReply, step
 from druks.workspaces import RepoWorkspace, Workspace
 
-from . import constants, exceptions, python_types, schemas, spec
+from . import constants, exceptions, python_types, schemas, spec, starts
 from .cells import Clock, ValueCells
 from .contracts import ManifestOutput, StoredFile
 from .datastructures import NoBox
@@ -238,6 +241,9 @@ class StepRunner:
 
     # Whether the step is finished when a person stops the run at it.
     is_finished_by_stop: ClassVar[bool] = False
+    # The model of an answer that the step gives. A run that continues on this file brings such
+    # answers.
+    answer_model: type[pydantic.BaseModel] = ManifestOutput
 
     @staticmethod
     def get_class(
@@ -565,6 +571,7 @@ class AskStep(StepRunner):
             },
             ManifestOutput,
         )
+        self.answer_model = self.edits_model
 
     def list_checkpoints(self) -> dict[str, Callable]:
         checkpoints = super().list_checkpoints() | {"read": self.read}
@@ -922,6 +929,9 @@ class OutputStep(StepRunner):
         self.printed_names = list(printed_types)
         self.printed_model = python_types.create_model(
             f"{workflow_step.name}_answer", printed_types, ManifestOutput
+        )
+        self.answer_model = python_types.create_model(
+            f"{workflow_step.name}_answers", printed_types | filled_types, ManifestOutput
         )
 
     def type_output(self, output: spec.Output, declaration: spec.Entry) -> tuple:
@@ -1430,9 +1440,7 @@ class CallStep(AnswerStep):
         self, run: "ManifestWorkflow", values: dict, acting: dict | None, *, is_first_try: bool
     ) -> dict | None:
         if self.step.once:
-            title = await DBOS.get_event_async(
-                run.workflow_id, self.name_checkpoint("started"), timeout_seconds=0
-            )
+            title = await engine.get_event(run.workflow_id, self.name_checkpoint("started"))
 
             if title:
                 raise self.get_unanswered_error(run, title)
@@ -1471,8 +1479,8 @@ class CallStep(AnswerStep):
             raise FatalError(f"{failure} did not run: {error}") from error
         called = f"{failure} called {self.step.call}"
 
-        if self.step.once and DBOS.workflow_id:
-            await DBOS.set_event_async(self.name_checkpoint("started"), service.title)
+        if self.step.once and engine.get_workflow_id():
+            await engine.set_event(self.name_checkpoint("started"), service.title)
         try:
             service_answer = await getattr(client, method)(**arguments)
             if self.file_outputs and service_answer:
@@ -1681,8 +1689,8 @@ class AgentStep(OutputStep):
     def get_instruction(self, run: "ManifestWorkflow") -> druks.workflows.Instruction:
         # The instruction of a Step file has the name of the file.
         if self.step_file:
-            return registry.get_instruction(self.step_file.name)
-        return registry.get_instruction(f"{run.get_file_name()}.{self.step.instruction}")
+            return run.instructions[self.step_file.name]
+        return run.instructions[f"{run.get_file_name()}.{self.step.instruction}"]
 
     async def get_github_secret(self, run: "ManifestWorkflow", sign_in_id: str) -> SandboxSecret:
         # GitHub can name the owner of the token. The body calls the agent, so a checkpoint
@@ -1752,15 +1760,18 @@ class CalledStep(OutputStep):
             return await self.list_starts(run, given)
 
     async def list_starts(self, run: "ManifestWorkflow", given: dict) -> list[dict]:
-        return await self.check_starts([self.make_start(await self.get_called_inputs(run, given))])
+        inputs = await self.get_called_inputs(run, given)
+        return await self.check_starts([await self.make_start(run, inputs)])
 
     async def get_called_inputs(self, run: "ManifestWorkflow", given: dict) -> dict:
         """The inputs that the step gives to the workflow of the file."""
         shaped = await self.shape(run, given)
         return {name: shaped["workflow"][name] for name in self.used.input_names}
 
-    def make_start(self, inputs: dict) -> Start:
-        return Start(registry.get_workflow(self.used.file.name), inputs=inputs)
+    async def make_start(self, run: "ManifestWorkflow", inputs: dict) -> Start:
+        definitions = await starts.get_definitions(run._release_id)
+        with registry.pin(definitions):
+            return Start(definitions.get_workflow(self.used.file.name), inputs=inputs)
 
     async def check_starts(self, starts: list[Start]) -> list[dict]:
         """Each of ``starts`` after ``Start.check``, for a checkpoint to keep."""
@@ -1781,7 +1792,7 @@ class CalledStep(OutputStep):
         called_run = f"the workflow '{self.used.file.name}'"
         if start.is_refused:
             raise FatalError(f"{failure} did not start {called_run}: {start.reason}")
-        called = await DBOS.retrieve_workflow_async(start.run_id, existing_workflow=False)
+        called = await engine.retrieve_workflow(start.run_id, existing_workflow=False)
         try:
             return await called.get_result()
         except dbos_error.DBOSUnexpectedStepError:
@@ -1864,7 +1875,8 @@ class ForEachStep(CalledStep):
         if not items:
             return []
         inputs = await self.get_called_inputs(run, given)
-        return [self.make_start(inputs | {self.item_name: item}).as_dict() for item in items]
+        starts = [await self.make_start(run, inputs | {self.item_name: item}) for item in items]
+        return [start.as_dict() for start in starts]
 
     async def list_items(self, run: "ManifestWorkflow", given: dict) -> list:
         try:
@@ -1888,7 +1900,7 @@ class ForEachStep(CalledStep):
     async def check_pass(self, run: "ManifestWorkflow", listed: list[dict]) -> dict:
         """The checkpoint ``for_each``: each start of ``listed`` after ``Start.check``, in
         ``starts``, and the id of this run in ``caller``."""
-        starts = [Start.from_dict(held) for held in listed]
+        starts = [await Start.from_dict(held) for held in listed]
         return {"caller": run.workflow_id, "starts": await self.check_starts(starts)}
 
     async def run_listed(self, run: "ManifestWorkflow", listed: list[dict]) -> dict:
@@ -2029,9 +2041,13 @@ async def continue_waiting_runs(name: str, /, **published) -> None:
             )
         )
         for run in runs:
-            if run.workflow and run.app in published["apps"]:
+            workflow = await Catalog.for_run(session, run)
+            if workflow and workflow.app in published["apps"]:
                 # A round that the person answered at the same moment goes on already.
                 await run.resume(action="continue", answered_by=account.username)
+
+
+signal("oauth.apps_changed").connect(continue_waiting_runs, weak=False)
 
 
 async def get_box_secrets(
@@ -2195,22 +2211,29 @@ def get_asked(
 
 async def start_on_event(name: str, /, **published) -> None:
     """Save the rows of the event ``name``, and then start each workflow of the files
-    that names the event in ``onEvent``, as ``EventDelivery`` lists them.
-    ``signals.publish`` sends the name of the event as the sender, so the loader connects
-    this one function to each event that a workflow or the ``saves`` of a record names.
-    blinker keeps a receiver once, so a file that is loaded twice still saves once and
-    starts one run.
+    that names the event in ``onEvent``, as ``EventDelivery`` lists them. It gets every signal,
+    so it reads at each one what the files of the current release name.
 
     Druks drops an event of a kind in ``DROPPED_EVENTS``: it saves no row and starts no
     workflow.
 
-    A webhook publishes in the session of its delivery, so the rows stay and the runs
+    The signal of a webhook is delivered in one session, so the rows stay and the runs
     start only when it commits. A watcher publishes in the body of its run. There the
     rows are one checkpoint, as ``starts.run_recorded`` says, and DBOS records each start
-    as a child of the run, so a replay saves no row and starts no run again."""
-    if any(published.get(field) is value for field, value in constants.DROPPED_EVENTS.items()):
+    as a child of the run, so a replay saves no row and starts no run again. So that a replay
+    finds the same checkpoints, the files of the release of the run say whether it has them."""
+    if EventDelivery.is_dropped(published):
+        return
+    definitions = registry.get_definitions()
+    run = druks.workflows.current_workflow.get(None)
+    if run and not engine.is_in_step():
+        definitions = await starts.get_definitions(run._release_id)
+    if not definitions.takes(name):
         return
     listed = await run_recorded(
         f"{name}.rows", lambda session: EventDelivery.take(session, name, published)
     )
     await Start.run_for_trigger(listed, f"The event {name}")
+
+
+every_signal.connect(start_on_event, weak=False)

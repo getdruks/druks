@@ -34,6 +34,11 @@ class RetryRunResponse(Schema):
     message: str
 
 
+class ContinueRunResponse(Schema):
+    run: str
+    message: str
+
+
 class RunDetailResponse(Schema):
     # ast-grep-ignore: rule-2 -- False reports a rejection. None means no answer.
     approved: bool | None = Field(None, exclude_if=lambda value: value is None)
@@ -59,6 +64,9 @@ class RunDetailResponse(Schema):
     phase: str | None = None
     phase_ends_at: datetime | None = None
     cost: float | None = None
+    # The run stopped, and its file changed since it started. Druks can still refuse to
+    # continue it, when the file does not have the steps that it finished.
+    can_continue: bool
 
 
 class IssuedSandboxSecretResponse(Schema):

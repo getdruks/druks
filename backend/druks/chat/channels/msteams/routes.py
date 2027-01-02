@@ -34,7 +34,9 @@ async def link_account(
     card = await MicrosoftTeams.get()
     linked_account = await MsteamsChannel.lookup_account(session, card, activity)
     if not linked_account and not has_connected:
-        link_page = quote(f"/api/chat/services/msteams/link/{token}?has_connected=true", safe="")
+        link_page = quote(
+            f"/api/apps/chat/services/msteams/link/{token}?has_connected=true", safe=""
+        )
         return RedirectResponse(f"/api/oauth/microsoft_teams/connect?next={link_page}")
     if linked_account and linked_account.id == account.id:
         conversation = await MsteamsChannel.route_message(session, card, activity)

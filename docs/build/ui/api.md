@@ -5,21 +5,21 @@ title: "Page responses and errors"
 The dashboard opens `/<app><page path>` and requests the corresponding API route.
 
 ```text
-GET /api/<app>/pages<page path>
+GET /api/apps/<app>/pages<page path>
 ```
 
 The path of the landing page has no trailing slash:
 
 ```text
-GET /api/night_watch/pages
-GET /api/night_watch/pages/peers
-GET /api/night_watch/pages/peers/7
-GET /api/night_watch/pages/peers/7/history
+GET /api/apps/night_watch/pages
+GET /api/apps/night_watch/pages/peers
+GET /api/apps/night_watch/pages/peers/7
+GET /api/apps/night_watch/pages/peers/7/history
 ```
 
 FastAPI validates path parameters against the page function signature. A wrong type returns HTTP 422. Druks requires an authenticated account.
 
-Druks reserves `pages`, `uploads` and `actions` under `/api/<app>`. Using one as a subject type or router prefix prevents startup.
+Druks reserves `pages`, `uploads` and `actions` under `/api/apps/<app>`. Using one as a subject type or router prefix prevents startup.
 
 ## Page and Follows
 

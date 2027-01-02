@@ -45,7 +45,7 @@ channels:
     instructions: Answer in the thread.
 ```
 
-All three channels accept `instructions`. Only `phone` and `whatsapp` accept `apps`. Startup adds or updates the channels you name and leaves the others alone.
+All three channels accept `instructions`. Only `phone` and `whatsapp` accept `apps`. Druks adds or updates the channels you name and leaves the others alone.
 
 An admin [assigns addresses](/use/agent-channels) and removes channels in the editor. **Inbox → Updates** lists files with missing addresses. Saving writes all channels to the file but omits their addresses.
 
@@ -53,8 +53,10 @@ An admin [assigns addresses](/use/agent-channels) and removes channels in the ed
 
 Druks skips invalid files and keeps the last valid settings. Check **Inbox → Updates** for duplicate labels or slugs, a private agent with that slug, an unavailable skill, service or guest app, or a default model that cannot run Chat. A missing parent leaves the agent ungrouped.
 
+After you correct the cause outside the file, such as a missing skill, Druks loads the file at the next change of any file or at its next start.
+
 ## Edit or remove the file
 
 - On the [agent page](/use/agents), **Save changes** and **Move to instructions** write the file immediately. Druks removes comments in the YAML settings. **Try it** leaves the file alone.
-- After you change or remove the file on the server, restart Druks before saving in the editor. Removing the file or changing `name` leaves the original agent in **Studio → Agents**.
+- [Installing a change](/operate/install-files) updates the agent at once. Removing the file or changing `name` leaves the original agent in **Studio → Agents**.
 - To remove both the agent and the file, select [**Delete agent**](/use/agents#delete-an-agent). An agent created in the editor has no file.

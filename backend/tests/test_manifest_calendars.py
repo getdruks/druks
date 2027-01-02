@@ -36,7 +36,7 @@ FOLLOW_UP = datetime(2026, 12, 4, 10, tzinfo=UTC)
 
 async def get_december_calendar(client, app):
     """The calendar block for December on the list of leads."""
-    page = await client.get(f"/api/{app}/pages/lead?view=calendar&month=2026-12-01")
+    page = await client.get(f"/api/apps/{app}/pages/lead?view=calendar&month=2026-12-01")
     return page.json()["blocks"][-1]["blocks"][0]
 
 
@@ -51,8 +51,8 @@ async def test_the_first_view_opens_with_the_choices_in_file_order(
     records = await load_records(manifests, druks_db, "lead_views", app_file)
     await add_row(druks_db, records.Lead, {"code": "acme"})
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/lead_views/pages/lead")).json()
-        listing = (await client.get("/api/lead_views/pages/lead?view=table")).json()
+        page = (await client.get("/api/apps/lead_views/pages/lead")).json()
+        listing = (await client.get("/api/apps/lead_views/pages/lead?view=table")).json()
 
     [switch] = page["filters"]
     assert (switch["field"], switch["name"], switch["value"]) == ("radio", "view", "")
@@ -71,7 +71,7 @@ async def test_the_calendar_keeps_the_header_add_action_and_metrics(
     records = await load_records(manifests, druks_db, "lead_header", LEAD_CALENDAR)
     await add_row(druks_db, records.Lead, {"code": "acme"})
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/lead_header/pages/lead?view=calendar")).json()
+        page = (await client.get("/api/apps/lead_header/pages/lead?view=calendar")).json()
 
     assert (page["title"], page["description"]) == ("Leads", "Companies to call.")
     [add] = page["controls"]
@@ -86,7 +86,7 @@ async def test_an_unknown_view_is_a_bad_page_parameter(manifests, declared_servi
     """The page route refuses a view outside the choices of the record."""
     await load_records(manifests, druks_db, "lead_choice", LEAD_CALENDAR)
     async with asgi_client(mount_app_files()) as client:
-        response = await client.get("/api/lead_choice/pages/lead?view=unknown")
+        response = await client.get("/api/apps/lead_choice/pages/lead?view=unknown")
 
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["query", "view"]
@@ -164,7 +164,9 @@ async def test_the_address_selects_the_month_on_the_home_list(
     records = await load_records(manifests, druks_db, "lead_month", LEAD_CALENDAR)
     await add_row(druks_db, records.Lead, {"code": "acme"})
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/lead_month/pages?view=calendar&month=2027-02-01")).json()
+        page = (
+            await client.get("/api/apps/lead_month/pages?view=calendar&month=2027-02-01")
+        ).json()
 
     assert page["blocks"][-1]["blocks"][0]["month"] == "2027-02-01"
 
@@ -183,7 +185,7 @@ async def test_no_month_opens_today_in_the_callers_time_zone(
     async with call_as(ana) as client:
         with patch("druks.manifests.cells.datetime", wraps=datetime) as clock:
             clock.now.side_effect = instant.astimezone
-            page = (await client.get("/api/lead_today/pages/lead?view=calendar")).json()
+            page = (await client.get("/api/apps/lead_today/pages/lead?view=calendar")).json()
 
     assert page["blocks"][-1]["blocks"][0]["month"] == "2027-01-01"
 
@@ -204,7 +206,7 @@ async def test_only_a_question_for_the_caller_says_needs_you(
 
     async with call_as(ana) as client:
         page = (
-            await client.get("/api/lead_questions/pages/lead?view=calendar&month=2026-12-01")
+            await client.get("/api/apps/lead_questions/pages/lead?view=calendar&month=2026-12-01")
         ).json()
 
     assert page["questionCount"] == 1
@@ -248,7 +250,7 @@ async def test_a_calendar_alone_has_no_switch(manifests, declared_services, druk
     records = await load_records(manifests, druks_db, "only_calendar", app_file)
     await add_row(druks_db, records.Lead, {"code": "acme"})
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/only_calendar/pages/lead")).json()
+        page = (await client.get("/api/apps/only_calendar/pages/lead")).json()
 
     assert page["filters"] == []
     assert page["blocks"][-1]["blocks"][0]["block"] == "calendar"
@@ -267,7 +269,7 @@ async def test_an_empty_month_offers_the_later_of_two_equally_near_months(
 
     async with asgi_client(mount_app_files()) as client:
         page = (
-            await client.get("/api/lead_dates/pages/lead?view=calendar&month=2026-12-01")
+            await client.get("/api/apps/lead_dates/pages/lead?view=calendar&month=2026-12-01")
         ).json()
 
     assert page["calendarOptions"]["nearest"] == "2027-01-01"
@@ -285,7 +287,7 @@ async def test_a_calendar_names_the_owner_without_a_call(manifests, declared_ser
     lead = await add_row(druks_db, records.Lead, {"code": "acme", "company": "Acme"})
     await add_row(druks_db, records.Call, {"code": "A", "called_at": FOLLOW_UP, "_lead_id": lead})
     async with asgi_client(mount_app_files()) as client:
-        response = await client.get("/api/no_calls/pages/lead?view=calendar&month=2026-12-01")
+        response = await client.get("/api/apps/no_calls/pages/lead?view=calendar&month=2026-12-01")
     assert response.status_code == 200
     [note] = response.json()["missingValues"]
     assert note["rows"][0]["text"] == "Empty"
@@ -304,7 +306,7 @@ async def test_a_choice_takes_its_colour_from_its_place_in_the_file(
 
     async with asgi_client(mount_app_files()) as client:
         page = (
-            await client.get("/api/lead_stages/pages/lead?view=calendar&month=2026-12-01")
+            await client.get("/api/apps/lead_stages/pages/lead?view=calendar&month=2026-12-01")
         ).json()
 
     assert page["calendarOptions"]["choices"] == {

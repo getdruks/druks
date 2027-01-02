@@ -2,7 +2,6 @@ import contextlib
 from unittest.mock import AsyncMock
 
 import pytest
-from dbos import DBOS
 from druks import ui
 from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation
@@ -82,7 +81,7 @@ async def test_a_report_with_a_part_that_has_no_text_form_fails_before_its_step(
     summarize, monkeypatch
 ):
     step = AsyncMock()
-    monkeypatch.setattr(DBOS, "run_step_async", step)
+    monkeypatch.setattr("druks.durable.engine.run_step", step)
 
     with pytest.raises(NoTextFormError):
         await summarize.report([ui.Form(action=ui.Action(label="Save", operation="write_note"))])
@@ -113,7 +112,7 @@ async def test_a_park_names_what_the_run_waits_for_and_a_resume_shows_the_report
         parked["shown"] = await _draw_status(druks_db, summarize.workflow_id)
         return reply
 
-    monkeypatch.setattr(DBOS, "recv_async", answer)
+    monkeypatch.setattr("druks.durable.engine.recv", answer)
 
     await wait(summarize)
 
@@ -139,7 +138,7 @@ async def test_the_end_of_a_run_gives_each_step_in_progress_its_outcome(
     druks_db, summarize, monkeypatch, failure, callout, step
 ):
     # A failed run that no chat started queues a notice to its account.
-    monkeypatch.setattr(DBOS, "enqueue_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", AsyncMock())
     run = await druks_db.get(Run, summarize.workflow_id)
 
     async def body():
@@ -153,6 +152,7 @@ async def test_the_end_of_a_run_gives_each_step_in_progress_its_outcome(
             kind=run.kind,
             subject=summarize._subject,
             account_id=run.account_id,
+            input_={},
             body=body,
         )
 

@@ -4,7 +4,7 @@ title: "Review a phone call"
 
 Each [linked number](/services/calls) belongs to an agent or an app. Use a signed-in operator account. Chat and personal access tokens cannot show calls.
 
-- **Agent number** — While the channel belongs to the agent, anyone who can see that agent can read its calls through the API. Use the channel’s `connectionId` as `number_id` in `GET /api/chat/services/twilio/numbers/{number_id}/calls`. Append `/{call_id}` for the transcript.
+- **Agent number** — While the channel belongs to the agent, anyone who can see that agent can read its calls through the API. Use the channel’s `connectionId` as `number_id` in `GET /api/apps/chat/services/twilio/numbers/{number_id}/calls`. Append `/{call_id}` for the transcript.
 - **App number** — Open the app’s settings and select **Channels**. Choose a call under the number. Anyone with app access can read the calls, even after the number is removed.
 
 ## Answer a request from a call

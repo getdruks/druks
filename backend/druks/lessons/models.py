@@ -326,7 +326,7 @@ class Lesson(Model, Uuid7Pk):
 
     async def move(self, session: AsyncSession, *, moved_by: Account) -> None:
         """Add the lesson's text to the end of the agent's instructions."""
-        async with Agent.lock_with_folder(session, self.agent_id) as agent:
+        async with Agent.lock_with_release(session, self.agent_id) as agent:
             await self._lock_accepted(session)
             if self.state != LessonState.ACCEPTED:
                 raise ValidationError(
@@ -334,7 +334,7 @@ class Lesson(Model, Uuid7Pk):
                     "instructions."
                 )
             agent.instructions = "\n\n".join(filter(None, (agent.instructions.rstrip(), self.text)))
-            await agent.write_file(session)
+            await Agent.write_files(session, [agent], editor=moved_by)
             self.state = LessonState.MOVED
             self.retired_by = moved_by.id
             self.retired_at = self.utc_now()

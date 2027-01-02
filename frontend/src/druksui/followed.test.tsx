@@ -349,7 +349,7 @@ describe('a row header', () => {
           state: 'failed', failure: null, gate: null, createdAt: '2026-12-20T10:00:00Z',
           updatedAt: '2026-12-20T10:05:00Z', accountUsername: 'op', agentCalls: [], ...run,
         },
-        documents: [], texts: {}, steps: [], ...results,
+        documents: [], texts: {}, steps: [], canContinue: false, ...results,
       }
     }
 
@@ -605,7 +605,7 @@ describe('a row header', () => {
     const page = { ...row({}), follows: otherSubject }
     renderPage(page)
     await screen.findByText('Working')
-    expect(sse.mock.calls.map(([url]) => url)).toContain('/api/field_notes/note/9/stream')
+    expect(sse.mock.calls.map(([url]) => url)).toContain('/api/apps/field_notes/note/9/stream')
 
     readPage.mockResolvedValue({ ...page, status: row({ state: 'failed' }).status })
     await fireSnapshot()
@@ -750,14 +750,14 @@ describe('a followed region', () => {
     renderPage(snapshot([region('decision', 'waiting')]))
 
     await waitFor(() => expect(screen.getByText('waiting')).toBeTruthy())
-    expect(sse.mock.calls.at(-1)?.[0]).toBe('/api/field_notes/note/7/stream')
+    expect(sse.mock.calls.at(-1)?.[0]).toBe('/api/apps/field_notes/note/7/stream')
   })
 
   it('watches every subject of the type through the board stream', async () => {
     renderPage(snapshot([region('board', 'waiting', { subjectApp: 'field_notes', subjectType: 'note', subjectId: '' })]))
 
     await waitFor(() => expect(screen.getByText('waiting')).toBeTruthy())
-    expect(sse.mock.calls.at(-1)?.[0]).toBe('/api/field_notes/note/stream')
+    expect(sse.mock.calls.at(-1)?.[0]).toBe('/api/apps/field_notes/note/stream')
   })
 
   it('opens no stream for a page that follows nothing', async () => {

@@ -1,7 +1,6 @@
 from unittest.mock import AsyncMock
 
 import pytest
-from dbos import DBOS
 from dbos import error as dbos_error
 from druks import ui
 from druks.accounts.models import Account
@@ -54,7 +53,7 @@ async def test_valid_reply_records_the_request_round_before_current_fields_clear
     druks_db, request_reply, monkeypatch
 ):
     run_id, call = request_reply
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value={"action": "approve"}))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value={"action": "approve"}))
 
     reply = await call
 
@@ -103,7 +102,7 @@ async def test_the_answer_keeps_the_questions_that_it_answers(druks_db, direct_s
         }
     ]
     reply = {"action": "approve", "answers": {"placement": "top"}}
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=reply))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value=reply))
     try:
         await OperatorReply.wait(input_request={**_ASK, "questions": questions})
     finally:
@@ -121,7 +120,9 @@ async def test_yes_no_parks_with_its_own_controls(druks_db, direct_steps, monkey
     workflow._workflow_id = run.id
     workflow._subject = note.identity
     token = current_workflow.set(workflow)
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value={"action": "yes", "note": "go"}))
+    monkeypatch.setattr(
+        "druks.durable.engine.recv", AsyncMock(return_value={"action": "yes", "note": "go"})
+    )
     try:
         reply = await YesNo.wait(input_request={"presentation": "in_app", "label": "Keep it?"})
     finally:
@@ -153,7 +154,7 @@ async def test_an_in_app_ask_checks_its_approver(druks_db, direct_steps, monkeyp
     workflow._workflow_id = run.id
     workflow._subject = note.identity
     token = current_workflow.set(workflow)
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value={"action": "yes"}))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value={"action": "yes"}))
     ask = {"presentation": "in_app", "label": "Keep it?"}
     try:
         with pytest.raises(ObjectNotFound):
@@ -223,7 +224,7 @@ async def test_the_ask_keeps_its_context_and_a_guiding_one_spares_request_change
         asks.append(parked.input_request)
         return {"action": "approve"}
 
-    monkeypatch.setattr(DBOS, "recv_async", answer)
+    monkeypatch.setattr("druks.durable.engine.recv", answer)
 
     await summarize.review(context=context)
 
@@ -260,7 +261,7 @@ async def test_a_block_context_reads_where_the_work_stands_each_time(
         stored.append(parked.input_request)
         return {"action": "approve"}
 
-    monkeypatch.setattr(DBOS, "recv_async", answer)
+    monkeypatch.setattr("druks.durable.engine.recv", answer)
 
     await summarize.review(
         context=[
@@ -313,7 +314,7 @@ async def test_review_refuses_an_action_that_names_no_write_of_its_app_before_it
 async def test_review_stores_an_action_inside_a_block_with_the_page_of_its_run(
     druks_db, summarize, monkeypatch
 ):
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value={"action": "approve"}))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value={"action": "approve"}))
     go = ui.Action(label="Go", operation="write_note")
     table = ui.Table(columns=[ui.TableColumn("Do")], rows=[ui.TableRow([ui.ControlsValue([go])])])
 
@@ -353,7 +354,7 @@ async def test_invalid_reply_or_timeout_records_no_receipt(
     druks_db, request_reply, monkeypatch, payload
 ):
     run_id, call = request_reply
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=payload))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value=payload))
 
     with pytest.raises(GateTimeout if payload is None else ValidationError):
         await call
@@ -371,7 +372,8 @@ async def test_invalid_reply_or_timeout_records_no_receipt(
 async def test_cancel_records_no_receipt(druks_db, request_reply, monkeypatch):
     run_id, call = request_reply
     monkeypatch.setattr(
-        DBOS, "recv_async", AsyncMock(side_effect=dbos_error.DBOSWorkflowCancelledError(run_id))
+        "druks.durable.engine.recv",
+        AsyncMock(side_effect=dbos_error.DBOSWorkflowCancelledError(run_id)),
     )
 
     with pytest.raises(dbos_error.DBOSWorkflowCancelledError):

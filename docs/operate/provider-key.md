@@ -21,17 +21,18 @@ model = "anthropic/claude-sonnet-5.6"
 
 ```yaml
 services:
-  web:
+  web: &secrets
     environment:
       DRUKS_SECRETS_DIR: /run/secrets
     volumes:
       - ./secrets:/run/secrets:ro
+  worker: *secrets
 ```
 
-4. From `~/druks`, run `docker compose up -d --force-recreate web`. Check for **Managed by configuration** in **Settings → Providers**. A missing model or key file prevents startup.
+4. From `~/druks`, run `docker compose up -d --force-recreate web worker`. Check for **Managed by configuration** in **Settings → Providers**. A missing model or key file prevents startup.
 
 ## Change the model or key
 
 If the shared defaults lack a working credential, Druks selects the first configured model and runs it with OpenCode on the provider’s key. Changing `model` later leaves working defaults in place. Select the model in **Settings → Instructions**.
 
-To rotate the key, replace the file and restart `web`. To remove the provider, choose another default first, then remove both the table and the file and restart `web`.
+To rotate the key, replace the file and restart `web` and `worker`. To remove the provider, choose another default first, then remove both the table and the file and restart `web` and `worker`.

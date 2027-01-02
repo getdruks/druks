@@ -92,7 +92,7 @@ async def _park(druks_db, note, *, controls: list[dict] | None = None):
 
 
 def test_openapi_names_every_app_operation_for_its_app(client: TestClient):
-    operation = app.openapi()["paths"]["/api/field_notes/notes"]["post"]
+    operation = app.openapi()["paths"]["/api/apps/field_notes/notes"]["post"]
 
     assert operation["operationId"] == "field_notes_write_note"
 
@@ -122,10 +122,10 @@ def test_openapi_pins_platform_and_app_agent_routes(client: TestClient):
         if "agent" in operation.get("tags", [])
     }
     assert {key: found[key]["operationId"] for key in _MCP_ROUTES} == _MCP_ROUTES
-    review = found[("post", "/api/software_factory/reviews")]
+    review = found[("post", "/api/apps/software_factory/reviews")]
     assert review["operationId"] == "software_factory_review"
     assert (
-        found[("post", "/api/software_factory/work-items/{ticket}/start")]["operationId"]
+        found[("post", "/api/apps/software_factory/work-items/{ticket}/start")]["operationId"]
         == "software_factory_start"
     )
 
@@ -149,7 +149,7 @@ def test_openapi_pins_platform_and_app_agent_routes(client: TestClient):
     assert not {name for name in review if name.startswith("x-")}
     assert not {
         name
-        for name in found[("post", "/api/software_factory/work-items/{ticket}/start")]
+        for name in found[("post", "/api/apps/software_factory/work-items/{ticket}/start")]
         if name.startswith("x-")
     }
 
@@ -176,7 +176,7 @@ async def test_review_request_returns_the_run_id_start_hands_back(
 
     responses = [
         client.post(
-            "/api/software_factory/reviews",
+            "/api/apps/software_factory/reviews",
             json={"repo": "Acme/App", "prNumber": 7, "note": "Mind the upgrade path."},
         )
         for _ in range(2)
@@ -257,7 +257,7 @@ async def test_software_factory_start_dispatches_the_tracker_ticket(
     monkeypatch.setattr(Build, "dispatch", classmethod(dispatch))
 
     response = client.post(
-        "/api/software_factory/work-items/ENG-831/start", json={"repo": "acme/app"}
+        "/api/apps/software_factory/work-items/ENG-831/start", json={"repo": "acme/app"}
     )
 
     assert response.status_code == 202
@@ -273,7 +273,7 @@ def test_software_factory_start_takes_a_github_key(client: TestClient, monkeypat
     monkeypatch.setattr(SoftwareFactory, "get_tracker", _tracker_stub(fake))
 
     client.post(
-        "/api/software_factory/work-items/acme/widget%2312/start", json={"repo": "acme/widget"}
+        "/api/apps/software_factory/work-items/acme/widget%2312/start", json={"repo": "acme/widget"}
     )
 
     assert fake.calls[0] == ("get_ticket", "acme/widget#12")
@@ -286,7 +286,7 @@ def test_software_factory_start_translates_an_unknown_tracker_ticket(
     monkeypatch.setattr(SoftwareFactory, "get_tracker", _tracker_stub(fake))
 
     response = client.post(
-        "/api/software_factory/work-items/ENG-9999/start", json={"repo": "acme/app"}
+        "/api/apps/software_factory/work-items/ENG-9999/start", json={"repo": "acme/app"}
     )
 
     assert response.status_code == 404
@@ -302,7 +302,7 @@ def test_software_factory_start_reports_a_missing_tracker_configuration(client: 
     # The default settings select Linear but carry no API key. No tracker resolves.
     # That is an error of the operator's configuration, not a 404 or a 500.
     response = client.post(
-        "/api/software_factory/work-items/ENG-1/start", json={"repo": "acme/app"}
+        "/api/apps/software_factory/work-items/ENG-1/start", json={"repo": "acme/app"}
     )
 
     assert response.status_code == 503
@@ -316,7 +316,7 @@ def test_software_factory_start_reports_a_tracker_refusal(client: TestClient, mo
     monkeypatch.setattr(SoftwareFactory, "get_tracker", _tracker_stub(fake))
 
     response = client.post(
-        "/api/software_factory/work-items/ENG-831/start", json={"repo": "acme/app"}
+        "/api/apps/software_factory/work-items/ENG-831/start", json={"repo": "acme/app"}
     )
 
     assert response.status_code == 502
@@ -337,7 +337,7 @@ async def test_review_request_refuses_when_github_is_not_connected(client: TestC
     monkeypatch.setattr(PullRequestReview, "start", classmethod(start))
 
     response = client.post(
-        "/api/software_factory/reviews", json={"repo": "acme/app", "prNumber": 7}
+        "/api/apps/software_factory/reviews", json={"repo": "acme/app", "prNumber": 7}
     )
 
     assert response.status_code == 409
@@ -358,7 +358,7 @@ def test_agent_routes_sit_behind_the_gate(tmp_path, druks_db):
         assert anonymous.get("/api/open-subjects").status_code == 401
         assert anonymous.get("/api/usage/summary").status_code == 401
         start = anonymous.post(
-            "/api/software_factory/work-items/ENG-831/start", json={"repo": "acme/app"}
+            "/api/apps/software_factory/work-items/ENG-831/start", json={"repo": "acme/app"}
         )
         assert start.status_code == 401
 
@@ -425,7 +425,7 @@ async def test_a_member_on_the_apps_team_sees_its_runs(client: TestClient, druks
     summarize = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="failed")
     build = await seed_run(druks_db, kind=Build.kind, subject=note)
 
-    detail = client.get(f"/api/field_notes/note/{note.id}").json()
+    detail = client.get(f"/api/apps/field_notes/note/{note.id}").json()
 
     assert [run["id"] for run in detail["timeline"]] == [summarize.id, build.id]
     assert client.get(f"/api/runs/{build.id}").status_code == 200
@@ -439,7 +439,7 @@ async def test_a_member_sees_only_the_runs_of_the_apps_they_can_use(client: Test
     summarize = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="failed")
     await seed_run(druks_db, kind=Build.kind, subject=note)
 
-    detail = client.get(f"/api/field_notes/note/{note.id}").json()
+    detail = client.get(f"/api/apps/field_notes/note/{note.id}").json()
     open_subjects = client.get("/api/open-subjects").json()["subjects"]
     endpoints = {
         route.path: route.endpoint for route in FieldNotes._get_subject_routes(Note).routes
@@ -982,7 +982,7 @@ async def test_usage_agent_route_matches_the_service(client: TestClient, druks_d
     )
     assert len(response.content) <= 4 * 1024
 
-    today = client.get("/api/usage/today").json()
+    today = client.get("/api/apps/usage/today").json()
     providers = today["providers"]
     assert body["spendTodayUsd"] == pytest.approx(1.75)
     assert sum(

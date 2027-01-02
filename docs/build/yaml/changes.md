@@ -2,7 +2,7 @@
 title: "Add, edit and remove rows"
 ---
 
-Use the snake case record name in `/api/<app>/actions/records/<record>`. The paths in this table follow that base.
+Use the snake case record name in `/api/apps/<app>/actions/records/<record>`. The paths in this table follow that base.
 
 | Operation | Method and path | Agent tool |
 | --- | --- | --- |

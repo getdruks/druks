@@ -14,7 +14,7 @@ import { WorkflowPanels } from '../components/WorkflowPanels'
 import { WorkflowStepList } from '../components/WorkflowStepList'
 import { readWorkflow, type WorkflowDraft } from '../lib/workflowFile'
 import { declareInputs, firstSentence, stepProblems, workflowSteps, type Panel } from '../lib/workflowSteps'
-import { EXAMPLES, STATE_NOTES, workflowAgent, workflowEventsQuery, workflowLabel, workflowMapQuery } from '../lib/workflows'
+import { EXAMPLES, KEEPS_VERSION, workflowAgent, workflowEventsQuery, workflowLabel, workflowMapQuery } from '../lib/workflows'
 import { initials } from '../lib/format'
 import '../agents.css'
 import '../workflows.css'
@@ -230,13 +230,14 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
     setIsBusy(true)
     setFailure(null)
     try {
-      if (file) await api.updateWorkflowFile(file, text, (edited ?? saved.data!).changedAt!)
-      else await api.createWorkflowFile(text)
+      const { earlierRuns } = file
+        ? await api.updateWorkflowFile(file, text, (edited ?? saved.data!).changedAt!)
+        : await api.createWorkflowFile(text)
       await queryClient.invalidateQueries({ queryKey: ['page', ''] })
       if (check!.manifest!.kind === 'Watcher') {
         await queryClient.invalidateQueries({ queryKey: workflowEventsQuery.queryKey })
         navigate('/watchers')
-      } else navigate(`${base}/${check!.manifest!.name}`)
+      } else navigate(`${base}/${check!.manifest!.name}`, { state: { earlierRuns } })
     } catch (caught) {
       setFailure(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -252,7 +253,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
       <PageHeading
         title={isReadOnly ? file ?? workflowLabel(watcher!) : copy ? 'New watcher' : !file ? 'New workflow' : isStep ? `Edit ${savedName ? workflowLabel(savedName) : 'step'}` : savedName ? workflowLabel(savedName) : file}
         description={file ? draft?.description : watcherName
-          ? 'This watcher comes with its service, so it does not change here. A copy is a new file of the manifests folder.'
+          ? 'This watcher comes with its service, so it does not change here. A copy is a file of your own.'
           : 'A workflow does the same steps each time. For work that changes each time, make an agent and talk to it.'}
         icon={isStep ? <Puzzle aria-hidden="true" /> : undefined}
         actions={watcher && saved.data && <Link className="druks-button druks-button--primary druks-button--compact" href={`/workflows/new?copy=${encodeURIComponent(watcher)}`}>Copy</Link>}
@@ -353,15 +354,15 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
             </p>
             : <p className="wf-note wf-feedback">{!check ? 'Checking the file…' : problems.length
             ? `${problems.length === 1 ? '1 problem' : `${problems.length} problems`}${lineWords.length ? `, at ${lineWords.join(' and ')}` : ''}. Fix ${problems.length === 1 ? 'it' : 'them'} to save the file.`
-            : isStep ? 'The file is valid. At its next start, Druks uses the change and cancels the live runs of workflows that use this step.'
+            : isStep ? `The file is valid. Each new run of the workflows that use this step uses the change. ${KEEPS_VERSION}`
             : check.manifest!.kind === 'Watcher' ? <>
               {hasRun ? <CircleAlert className="wf-bad" size={16} aria-hidden="true" /> : <CircleCheck size={16} aria-hidden="true" />}
-              {hasRun ? "Druks cannot save a watcher with 'run' here. Write the watcher with 'call', or install it on the server." : 'Ready to save. Druks uses the file after its next start.'}
+              {hasRun ? "Druks cannot save a watcher with 'run' here. Write the watcher with 'call', or install it on the server." : 'Ready to save. Druks uses the file at once.'}
               {' '}{check.replacedWatchers.length
                 ? `It replaces the ${check.replacedWatchers.length === 1 ? 'watcher' : 'watchers'} ${new Intl.ListFormat('en-GB').format(check.replacedWatchers.map(workflowLabel))} of the service, because it has the same name or event.`
                 : 'It runs next to the other watchers, when a workflow or a record takes its event.'}
             </>
-            : <><CircleCheck size={16} aria-hidden="true" />Ready to save. {file ? STATE_NOTES.changed : STATE_NOTES.new}</>}</p>}
+            : <><CircleCheck size={16} aria-hidden="true" />Ready to save. Druks uses the file at once.{file && ` ${KEEPS_VERSION}`}</>}</p>}
           <div>
             <Button onClick={() => navigate(file && savedName ? `${base}/${savedName}` : list)} disabled={isBusy}>Cancel</Button>
             <Button variant="primary" onClick={() => void save()} disabled={isBusy || !check?.manifest || Boolean(problems.length) || hasRun}>Save</Button>

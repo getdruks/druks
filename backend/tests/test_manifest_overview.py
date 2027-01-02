@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from conftest import hide_row, record_queries
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.testing import asgi_client, seed_run
 from sqlalchemy.ext.hybrid import hybrid_method
 from test_manifest_apps import (
@@ -30,7 +31,7 @@ async def read_overview(client, name):
         patch("druks.core.utils.time.datetime", clock),
     ):
         clock.now.side_effect = NOW.astimezone
-        page = (await client.get(f"/api/{name}/pages")).json()
+        page = (await client.get(f"/api/apps/{name}/pages")).json()
     sections = [block for block in page["blocks"] if block["block"] == "section"]
     return [section for section in sections if section["title"] in ("Needs you", "Failed")], [
         section for section in sections if section["name"].startswith("next_")
@@ -293,6 +294,8 @@ async def test_overview_reads_one_lead_and_many_with_the_same_number_of_queries(
     records = await load_records(manifests, druks_db, "desk_reads", LEADS_TO_FOLLOW_UP)
     logo = await store_file("desk_reads", "logo.png", "image/png")
     counts = []
+    # A transaction asks once which release is current.
+    await Catalog.current(druks_db)
     async with asgi_client(mount_app_files()) as client:
         for companies in (["One"], ["Two", "Three", "Four"]):
             for company in companies:
@@ -329,7 +332,7 @@ workflows:
 """,
     )
     async with asgi_client(mount_app_files()) as client:
-        page = (await client.get("/api/rounds/pages")).json()
+        page = (await client.get("/api/apps/rounds/pages")).json()
 
     attention, work = page["blocks"]
     assert attention["blocks"][0]["text"] == "Nothing needs you."
@@ -361,8 +364,8 @@ async def test_a_short_question_stays_on_overview_and_the_list(
     )
     await add_row(druks_db, records.Lead, {"code": "lamp", "company": "Lamp", "follow_up_at": NOW})
     async with call_as(owner) as client:
-        home = (await client.get("/api/short_question/pages")).json()
-        listing = (await client.get("/api/short_question/pages/lead")).json()
+        home = (await client.get("/api/apps/short_question/pages")).json()
+        listing = (await client.get("/api/apps/short_question/pages/lead")).json()
 
     for page in [home, listing]:
         question = page["blocks"][0]

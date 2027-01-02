@@ -10,6 +10,7 @@ from sqlalchemy import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.models import Account
+from druks.catalog import Catalog
 from druks.database import session_scope
 from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.live import keepalive_comment, serialize_model_event
@@ -31,6 +32,7 @@ from .schemas import (
 )
 
 if TYPE_CHECKING:
+    from druks.catalog.records import WorkflowRecord
     from druks.workflows import Workflow
 
 _TRANSCRIPT_POLL_SECONDS = 0.5
@@ -79,7 +81,7 @@ async def get_subject_status(
     subject_type: str,
     subject_id: str,
     *,
-    workflows: "Sequence[type[Workflow]]",
+    workflows: "Sequence[type[Workflow] | WorkflowRecord]",
     account: Account | None = None,
 ) -> SubjectStatus:
     identity = (subject_app, subject_type, subject_id)
@@ -95,7 +97,7 @@ async def get_subject_statuses(
     subject_type: str,
     subject_ids: list[str],
     *,
-    workflows: "Sequence[type[Workflow]]",
+    workflows: "Sequence[type[Workflow] | WorkflowRecord]",
     account: Account | None = None,
 ) -> dict[str, SubjectStatus]:
     """The status of every subject on a board, keyed by subject id — one read of the
@@ -115,7 +117,7 @@ async def get_statuses_for_subjects(
     session: AsyncSession,
     identities: list[tuple[str, str, str]],
     *,
-    workflows: "Sequence[type[Workflow]]",
+    workflows: "Sequence[type[Workflow] | WorkflowRecord]",
     account: Account | None = None,
 ) -> dict[tuple[str, str, str], SubjectStatus]:
     """The status of each ``(subject_app, subject_type, subject_id)`` from the runs of
@@ -128,10 +130,11 @@ async def get_statuses_for_subjects(
     runs = [run for run, _ in found.values()]
     retryable = await Run.list_retryable_ids(session, runs, account)
     decisions = await Run.approval_answers(session, runs)
+    catalog = await Catalog.current(session)
     statuses = {}
     for identity in identities:
         run, needs_answer = found.get(identity, (None, False))
-        status = _status(run, retryable)
+        status = _status(run, retryable, catalog)
         if run and run.input_request and status.gate:
             status.is_approval = bool(run.input_request.get("approves"))
             if account and not needs_answer:
@@ -170,40 +173,58 @@ async def list_active_runs_for_conversation(
     """The runs of the conversation that still work or wait, each with what it does
     now: the runs that it started, and the run that Druks made it for."""
     return [
-        ActiveRunResponse.model_validate(run)
+        ActiveRunResponse(
+            id=run.id,
+            label=await run.get_label(),
+            state=run.state,
+            subject_key=run.subject_key,
+            agent_label=run.running_agent,
+            phase=run.live_phase,
+            phase_ends_at=run.live_phase_ends_at,
+        )
         for run in await Run.list_active_for_conversation(session, conversation_id)
     ]
 
 
 async def _timeline(runs: list[Run]) -> list[RunResponse]:
     ordered_runs = sorted(runs, key=lambda run: (run.created_at, run.id))
-    return [await get_run_response(run) for run in ordered_runs]
+    return [
+        await get_run_response(
+            run, ask=await read_ask(run.session, run) if run.open_request else None
+        )
+        for run in ordered_runs
+    ]
 
 
 async def read_ask(session: AsyncSession, run: Run) -> dict:
     """The ask that ``run`` is parked on, as Druks shows it. The run's app reads an ask
     whose context holds blocks, so that each status in them holds where the work on its
     subject stands at this read."""
+    workflow = await Catalog.for_run(session, run)
     match run.input_request:
         # A context of text holds no blocks, and an ask with no blocks needs no app. A
         # Workflow file has no app, and its ask holds no status.
-        case {"presentation": "in_app", "context": [_, *_]} if run.app:
-            return await get_app(run.app).read_ask(session, run)
+        case {"presentation": "in_app", "context": [_, *_]} if workflow.app:
+            return await get_app(workflow.app).read_ask(session, run)
     return await run.get_ask()
 
 
-async def get_run_response(run: Run) -> RunResponse:
+async def get_run_response(run: Run, *, ask: dict | None = None) -> RunResponse:
+    """The run as Druks shows it. ``ask`` is its question as ``read_ask`` gives it. With
+    none, the answer has the question as the run stored it."""
     # Chat imports the durable package.
     from druks.chat.workflows import RunTask  # noqa: PLC0415
 
-    ask = await read_ask(run.session, run) if run.input_request else None
-    tasks = await RunTask.list_tasks([run])
-    return RunResponse.model_validate(run).model_copy(
+    if run.open_request and not ask:
+        ask = await run.get_ask()
+    tasks = RunTask.list_tasks([run])
+    workflow = await Catalog.for_run(run.session, run)
+    return RunResponse.from_run(run, workflow).model_copy(
         update={"input_request": ask, **tasks.get(run.id, {})}
     )
 
 
-def _status(status_run: Run | None, retryable_run_ids: set[str]) -> SubjectStatus:
+def _status(status_run: Run | None, retryable_run_ids: set[str], catalog: Catalog) -> SubjectStatus:
     # Facts only. The app's UI renders its copy from them.
     if not status_run:
         # The subject has no status run. It wears no run's state.
@@ -224,7 +245,7 @@ def _status(status_run: Run | None, retryable_run_ids: set[str]) -> SubjectStatu
         state=RunState(status_run.state),
         run=status_run.id,
         kind=status_run.kind,
-        label=status_run.workflow.get_label(),
+        label=catalog.workflows[status_run.kind].label,
         can_retry=status_run.id in retryable_run_ids,
         agent=agent,
         gate=status_run.input_gate if is_parked else None,

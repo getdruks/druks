@@ -105,7 +105,7 @@ class AgentChannelResponse(Schema):
     room_id: str | None
     connection_id: str | None
     instructions: str
-    guest_apps: list[str] = Field(validation_alias="installed_guest_app_names")
+    guest_apps: list[str]
 
 
 class AgentResponse(Schema):

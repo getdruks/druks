@@ -99,7 +99,7 @@ def teams(monkeypatch, refusals):
 @pytest.fixture
 def delivery(monkeypatch):
     started = AsyncMock()
-    monkeypatch.setattr("druks.chat.channels.msteams.channel.DBOS.start_workflow_async", started)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", started)
     return started
 
 

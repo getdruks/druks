@@ -2,12 +2,10 @@
 title: "Google · Watch Gmail"
 ---
 
-Use [local Druks](/start/local) or your own server. New workflows [require a restart](/operate/install-files#on-druks-cloud).
-
 **New mail can trigger a run even if a filter archives it.** Druks excludes mail in Sent, Drafts, Spam or Trash unless it is also in the Inbox. A message to yourself can trigger a run. Moving an old message does not.
 
 1. As an admin, enable the [Gmail API](https://developers.google.com/workspace/gmail/api/reference/rest) and [connect Gmail](/services/google).
-2. In the [workflow editor](/build/editor), choose **Gmail → A new email arrives**. Add a **Question**. Under **Shown with the question**, select **Subject**. [Save and load](/operate/install-files).
+2. In the [workflow editor](/build/editor), choose **Gmail → A new email arrives**. Add a **Question**. Under **Shown with the question**, select **Subject**. Save the workflow.
 3. As the mailbox owner, sign in under **Settings → Connections → Gmail**. Allow the workflow. Reconnect if `gmail.read` (`gmail.readonly`) is missing.
 4. Have the admin [check the first poll](/fix/triggers#check-the-first-poll). Email the connected mailbox with the subject `Invoice test`. Check that Gmail received it.
 5. As the owner, find `Invoice test` in **Inbox → Needs you** and select **Confirm**. Only you can open [this run](/build/yaml/sign-in-events).
@@ -39,11 +37,11 @@ runs:
 with: {label: INBOX}
 ```
 
-[Save and restart Druks](/operate/install-files). The copy keeps the saved position. To restore the original watcher, remove the copy from `manifests/` and restart.
+Save the copy. It keeps the saved position. To restore the original watcher, [remove the copy](/operate/install-files#read-remove-or-restore-files).
 
 ## Watch one label
 
-To include older mail when labeled, install this [Watcher file](/build/yaml/watcher) on the server. The editor cannot save Python polls. Both watchers run. Select `acme.billing_mail` in your workflow.
+To include older mail when labeled, install this [Watcher file](/build/yaml/watcher) on [local Druks](/start/local) or your own server. The editor cannot save Python polls. Both watchers run. Select `acme.billing_mail` in your workflow.
 
 ```yaml
 apiVersion: druks/v1

@@ -5,7 +5,6 @@ import mimetypes
 import secrets
 from html.parser import HTMLParser
 
-from dbos import DBOS
 from microsoft_teams import cards
 from microsoft_teams.api import MessageActivityInput
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,18 +13,19 @@ from druks import ui
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
+from druks.catalog import Catalog
 from druks.chat.channels.base import Channel
 from druks.chat.constants import QUESTION_LIMIT
 from druks.chat.enums import ConversationSource
 from druks.chat.exceptions import ChannelHasNoThreadsError, FormError
 from druks.chat.models import Conversation, Message
 from druks.chat.service import deliver
+from druks.durable import engine
 from druks.files.datastructures import File
 from druks.notifications.constants import CLOSED_MESSAGE
 from druks.notifications.models import Notification, mint_correlation_token
 from druks.prompts import render_prompt
 from druks.redis import get_client
-from druks.registry import iter_apps
 from druks.secrets.models import VaultSecret
 from druks.services.base import BearerAuth
 from druks.services.microsoft import MicrosoftError
@@ -146,7 +146,7 @@ class MsteamsChannel(Channel):
         account = await cls.lookup_account(session, row, activity)
         if not account:
             if is_addressed:
-                await cls.send_link(activity)
+                await cls.send_link(session, activity)
             return
         agent = None
         if tag:
@@ -230,7 +230,7 @@ class MsteamsChannel(Channel):
         else:
             return conversation
         await session.commit()
-        await DBOS.start_workflow_async(deliver, conversation.id)
+        await engine.start_workflow(deliver, conversation.id)
         return conversation
 
     @classmethod
@@ -279,17 +279,18 @@ class MsteamsChannel(Channel):
         )
 
     @classmethod
-    async def get_welcome(cls) -> str:
+    async def get_welcome(cls, session: AsyncSession) -> str:
         """What the bot says when it meets a team or a person, for this installation's apps
         and address."""
+        apps = (await Catalog.current(session)).apps.values()
         return await render_prompt(
             constants.WELCOME_TEMPLATE,
-            apps=[app for app in iter_apps() if app.description and not app.builtin],
+            apps=[app for app in apps if app.description and not app.builtin],
             endpoint=get_settings().urls.endpoint.rstrip("/"),
         )
 
     @classmethod
-    async def send_link(cls, activity: dict) -> None:
+    async def send_link(cls, session: AsyncSession, activity: dict) -> None:
         """Hold the message under a private link, and send the person the link in their
         personal chat, after the welcome if they have not had it. In a team channel, first
         tell them in the thread where the link is."""
@@ -311,11 +312,13 @@ class MsteamsChannel(Channel):
             ex=constants.WELCOME_TTL_SECONDS,
         )
         if is_first_contact:
-            await delivery.post(chat_id, await cls.get_welcome())
+            await delivery.post(chat_id, await cls.get_welcome(session))
         endpoint = get_settings().urls.endpoint.rstrip("/")
         await delivery.post(
             chat_id,
-            constants.LINK_MESSAGE.format(url=f"{endpoint}/api/chat/services/msteams/link/{token}"),
+            constants.LINK_MESSAGE.format(
+                url=f"{endpoint}/api/apps/chat/services/msteams/link/{token}"
+            ),
         )
 
     @classmethod

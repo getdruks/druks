@@ -2,19 +2,21 @@ import json
 from contextlib import suppress
 from datetime import datetime
 
-from dbos import DBOS, StepOptions, WorkflowSerializationFormat, WorkflowStatusString
+from dbos import StepOptions, WorkflowSerializationFormat, WorkflowStatusString
 from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import lazyload, load_only
 
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
+from druks.catalog import Catalog
 from druks.chat import service as chat_service
 from druks.chat.channels.base import Channel
 from druks.chat.constants import REFUSED_MESSAGE, SKIPPED_MESSAGE
 from druks.chat.enums import MessageRole
 from druks.chat.models import Conversation
 from druks.chat.workflows import RunTask
+from druks.durable import engine
 from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import step_session
 from druks.durable.enums import RunState
@@ -25,7 +27,7 @@ from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import ToolCallRefused
 from druks.mcp.server import get_argument_text, list_argument_rows, run_tool
 from druks.notifications.outbox import notify_account
-from druks.registry import channel_registry, workflow_registry
+from druks.registry import channel_registry
 from druks.services.exceptions import ServiceNotConnectedError
 
 from . import constants
@@ -36,31 +38,27 @@ from .models import Schedule
 async def apply_schedule(schedule: Schedule) -> None:
     """Make or replace the DBOS schedule that fires the schedule's due times, in the
     timezone of its account. A time that passes while Druks is down does not fire later."""
-    await DBOS.apply_schedules_async(
-        [
-            {
-                "schedule_name": schedule.schedule_name,
-                "workflow_fn": run_schedule,
-                "schedule": schedule.cron,
-                "context": {"schedule_id": schedule.id},
-                "cron_timezone": schedule.account.local_timezone,
-            }
-        ]
+    await engine.set_schedule(
+        schedule.schedule_name,
+        workflow_name=constants.RUN_SCHEDULE_WORKFLOW,
+        cron=schedule.cron,
+        timezone=schedule.account.local_timezone,
+        context={"schedule_id": schedule.id},
     )
 
 
-@DBOS.workflow(name=constants.RUN_SCHEDULE_WORKFLOW)
+@engine.workflow(name=constants.RUN_SCHEDULE_WORKFLOW)
 async def run_schedule(scheduled_at: datetime, context: dict) -> None:
     """Make the schedule's tool calls at a due time, one for each item. When Druks skips a
     call, the owner hears why, and the due time fails after the last item."""
     schedule_id = context["schedule_id"]
-    items = await DBOS.run_step_async(
+    items = await engine.run_step(
         StepOptions(name=f"{constants.RUN_SCHEDULE_WORKFLOW}.items"), list_items, schedule_id
     )
     skipped = []
     for item in items:
         try:
-            await DBOS.run_step_async(
+            await engine.run_step(
                 StepOptions(name=f"{constants.RUN_SCHEDULE_WORKFLOW}.call"),
                 call_tool,
                 schedule_id,
@@ -71,16 +69,16 @@ async def run_schedule(scheduled_at: datetime, context: dict) -> None:
             skipped.append({"item": item, "reason": reason})
             if item:
                 reason = f"{json.dumps(item, ensure_ascii=False)}: {reason}"
-            conversation_id = await DBOS.run_step_async(
+            conversation_id = await engine.run_step(
                 StepOptions(name=f"{constants.RUN_SCHEDULE_WORKFLOW}.report_skip"),
                 report_skip,
                 schedule_id,
                 reason,
             )
             if conversation_id:
-                await DBOS.start_workflow_async(chat_service.deliver, conversation_id)
+                await engine.start_workflow(chat_service.deliver, conversation_id)
     if skipped:
-        await DBOS.set_event_async(
+        await engine.set_event(
             constants.SKIPPED_CALLS_EVENT,
             skipped,
             serialization_type=WorkflowSerializationFormat.PORTABLE,
@@ -110,7 +108,7 @@ async def call_tool(schedule_id: str, item: dict | None = None) -> None:
         # every tool.
         allowed_tools = Toolkit.ALL
         if schedule.conversation:
-            allowed_tools = chat_service.get_agent_tools(schedule.conversation)
+            allowed_tools = await chat_service.get_agent_tools(session, schedule.conversation)
         try:
             await run_tool(
                 session,
@@ -188,11 +186,11 @@ async def list_room_names(schedules: list[Schedule]) -> dict[str, str]:
     return names
 
 
-async def list_usable_tools(account: Account, tool_apps: dict[str, str]) -> set[str]:
-    """The tools of Druks, and of the apps that ``account`` can use. ``tool_apps`` names the
-    app of each loaded tool."""
+async def list_usable_tools(session: AsyncSession, account: Account) -> set[str]:
+    """The tools of Druks, and of the apps that ``account`` can use."""
+    catalog = await Catalog.current(session)
     apps = {app.name for app in await account.list_usable_apps()}
-    return {tool for tool, app in tool_apps.items() if not app or app in apps}
+    return {tool.name for tool in catalog.tools.values() if not tool.app or tool.app in apps}
 
 
 def can_read_calls(schedule: Schedule, account: Account) -> bool:
@@ -221,9 +219,9 @@ def list_fields(parameters: dict) -> list[dict]:
     return fields
 
 
-def get_details(schedule: Schedule, account: Account, parameters: dict[str, dict]) -> dict:
+def get_details(schedule: Schedule, account: Account, catalog: Catalog) -> dict:
     """What ``account`` reads of the calls: all of them for the owner, and the task and its
-    items for everyone else. ``parameters`` holds the input schema of each loaded tool."""
+    items for everyone else."""
     details = {"task": None, "arguments": None, "for_each": [], "fields": []}
     if schedule.tool == constants.TASK_TOOL:
         details["task"] = schedule.arguments.get("task")
@@ -235,8 +233,8 @@ def get_details(schedule: Schedule, account: Account, parameters: dict[str, dict
         details["arguments"] = schedule.arguments
         details["for_each"] = schedule.for_each
         # A schedule outlives its tool when its app is removed.
-        if schedule.tool in parameters:
-            details["fields"] = list_fields(parameters[schedule.tool])
+        if tool := catalog.tools.get(schedule.tool):
+            details["fields"] = list_fields(tool.parameters)
     return details
 
 
@@ -257,15 +255,15 @@ def get_start_question(schedule: Schedule, *, title: str, room: str | None = Non
     return "\n\n".join([title, "\n".join(rows)])
 
 
-def list_answer_names(kind: str) -> list[str]:
+def list_answer_names(kind: str, catalog: Catalog) -> list[str]:
     """The outputs of a workflow that can hold its answer in text, the first choice first."""
     if kind == RunTask.kind:
         # A run from before the summary has only its answer.
         return ["summary", "answer"]
-    if kind in workflow_registry:
-        workflow = workflow_registry.get(kind)
-        if workflow.manifest:
-            return workflow.manifest.list_text_outputs(workflow.manifest.instructions)
+    workflow = catalog.workflows.get(kind)
+    # No app owns a Workflow file.
+    if workflow and not workflow.app and workflow.manifest:
+        return workflow.manifest.list_text_outputs(workflow.manifest.instructions)
     return []
 
 
@@ -274,12 +272,13 @@ async def add_result_texts(
 ) -> list[dict]:
     """Each result with its run, the links the account can open, and the first line of
     the answer or of the reason that there is none."""
+    catalog = await Catalog.current(session)
     finished = [
         result["id"]
         for result in results
-        if result["state"] == RunState.FINISHED and list_answer_names(result["kind"])
+        if result["state"] == RunState.FINISHED and list_answer_names(result["kind"], catalog)
     ]
-    outputs = await Run.list_outputs(finished) if finished else {}
+    outputs = await Run.list_results(session, finished)
     conversation_ids = {row["conversation_id"] for row in results if row["conversation_id"]}
     conversations = {}
     if conversation_ids:
@@ -305,7 +304,7 @@ async def add_result_texts(
             text = result["reason"]
         elif result["id"] in outputs:
             output = outputs[result["id"]]
-            answers = [output.get(name) for name in list_answer_names(result["kind"])]
+            answers = [output.get(name) for name in list_answer_names(result["kind"], catalog)]
             text = next(filter(None, answers), None)
         with_texts.append(
             {

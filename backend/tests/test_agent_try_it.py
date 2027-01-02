@@ -8,7 +8,6 @@ from conftest import (
     seed_call,
     seed_note_run,
 )
-from dbos import DBOS
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
@@ -50,7 +49,7 @@ def app(tmp_path):
 
 @pytest.fixture
 async def client(app, editor, monkeypatch):
-    monkeypatch.setattr(DBOS, "start_workflow_async", AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
     try:
         async with asgi_client(app) as client:
             client.headers.update({IDENTITY_HEADER: editor.username})
@@ -167,11 +166,11 @@ async def test_a_real_turn_uses_the_draft_and_keeps_the_saved_agent_unchanged(
     assert draft["instructions"] in str(starts[0])
     host.upload_dir.assert_awaited_once()
     assert host.upload_dir.await_args.kwargs["members"] == ["review"]
-    thread = (await client.get(f"/api/chat/conversations/{conversation.id}")).json()
+    thread = (await client.get(f"/api/apps/chat/conversations/{conversation.id}")).json()
     assert thread["messages"][-1]["body"] == "marmalade"
     reopened = await client.get(f"/api/agents/previews/{agent_id or conversation.agent_id}")
     assert reopened.json()["id"] == conversation.id
-    assert (await client.get("/api/chat/conversations")).json() == []
+    assert (await client.get("/api/apps/chat/conversations")).json() == []
     listed = (await client.get("/api/agents")).json()
     assert [each["id"] for each in listed] == ([agent_id] if saved else [])
     if saved:
@@ -225,7 +224,7 @@ async def test_only_who_can_change_and_talk_to_an_agent_previews_its_draft(
         other = await Account.get_or_create(druks_db, email)
         headers = {IDENTITY_HEADER: other.username}
         assert (
-            await client.get(f"/api/chat/conversations/{preview['id']}", headers=headers)
+            await client.get(f"/api/apps/chat/conversations/{preview['id']}", headers=headers)
         ).status_code == 404
         assert (
             await client.get(f"/api/agents/previews/{preview['agentId']}", headers=headers)
@@ -265,7 +264,7 @@ async def test_a_message_keeps_its_draft_until_the_turn_ends_and_next_message_us
     message = await conversation.get_unanswered_message(druks_db)
     assert (
         await client.post(
-            f"/api/chat/conversations/{conversation.id}/messages", json={"body": "No draft"}
+            f"/api/apps/chat/conversations/{conversation.id}/messages", json={"body": "No draft"}
         )
     ).status_code == 409
     message.state = MessageState.REPLIED
@@ -328,7 +327,7 @@ async def test_clearing_a_preview_stops_its_active_runs(
     for run in runs:
         await druks_db.refresh(run)
     assert [run.state for run in runs] == ["cancelled", "cancelled", "cancelled", "finished"]
-    assert (await client.get(f"/api/chat/conversations/{old.id}")).json()["deletedAt"]
+    assert (await client.get(f"/api/apps/chat/conversations/{old.id}")).json()["deletedAt"]
 
 
 async def test_preview_cost_and_work_stay_out_of_agent_reads(druks_db, editor, client, monkeypatch):
@@ -382,8 +381,10 @@ async def test_preview_cost_and_work_stay_out_of_agent_reads(druks_db, editor, c
     run.conversation_id = conversation.id
     (await seed_call(druks_db, run, "summarize")).cost_usd = 8
     await druks_db.commit()
-    monkeypatch.setattr(DBOS, "list_schedules_async", AsyncMock(return_value=[]))
-    assert (await client.get(f"/api/chat/conversations/{conversation.id}")).json()["costUsd"] == 3.5
+    monkeypatch.setattr("druks.durable.engine.list_schedules", AsyncMock(return_value=[]))
+    assert (await client.get(f"/api/apps/chat/conversations/{conversation.id}")).json()[
+        "costUsd"
+    ] == 3.5
     detail = (await client.get(f"/api/agents/{agent['id']}")).json()
     assert detail["activity"] == {"runs": 0, "people": 0, "lastAskAt": None, "costUsd": 0}
     assert (await client.get(f"/api/agents/{agent['id']}/conversations")).json() == []
@@ -420,7 +421,7 @@ async def test_three_tools_are_refused_for_a_preview(druks_db, editor, client):
         ),
         "chat_create_reminder": (
             "POST",
-            "/api/chat/reminders",
+            "/api/apps/chat/reminders",
             {"body": "Hello", "delay_seconds": 5},
         ),
     }

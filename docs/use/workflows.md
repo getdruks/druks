@@ -12,7 +12,7 @@ Open a scheduled workflow to see its next three runs and its history. Check the 
 
 For a workflow without a record, choose a start time under **History**. **Progress** lists the steps in file order, with outputs, repeated attempts and links to work they started. Expand a transcript to read the agent’s work.
 
-**Skipped** means the step did not apply. **Not reached** means the run never got there. Druks matches steps by name against the current file. Renaming a step can make it appear unreached in an older run.
+**Skipped** means the step did not apply. **Not reached** means the run never got there. The steps are those of the file that the run started on. When Druks no longer keeps that version, it matches steps by name against the current file. A renamed step can then appear unreached.
 
 [Stopping the workflow](/build/yaml/uses#stop-a-workflow) also stops unfinished workflows it is waiting for.
 

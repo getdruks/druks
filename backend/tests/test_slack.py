@@ -18,6 +18,7 @@ from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.dependencies import request_session
 from druks.browser.models import BrowserEntry, BrowserRecording
+from druks.catalog import Catalog
 from druks.chat import service
 from druks.chat.bridge import Bridge
 from druks.chat.channels.slack.channel import SlackChannel
@@ -116,7 +117,7 @@ def slack(monkeypatch):
 @pytest.fixture
 def delivery(monkeypatch):
     started = AsyncMock()
-    monkeypatch.setattr("druks.chat.channels.slack.channel.DBOS.start_workflow_async", started)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", started)
     return started
 
 
@@ -668,7 +669,7 @@ async def test_connect_slack_asks_for_user_scopes_and_keeps_the_token_from_authe
 def test_create_slack_app_opens_slack_with_the_whole_manifest(tmp_path):
     settings = make_settings(tmp_path, urls={"endpoint": "https://druks.example"})
     with TestClient(configure_app_for_test(settings=settings)) as client:
-        response = client.get("/api/core/services/slack/manifest", follow_redirects=False)
+        response = client.get("/api/apps/core/services/slack/manifest", follow_redirects=False)
         manifest = Slack.get_manifest()
 
     location = urlparse(response.headers["location"])
@@ -1077,9 +1078,7 @@ async def test_a_click_on_an_agents_question_does_not_take_the_thread_back(
     await receive(
         room_event(user="U200", text=f"<@{BOT}> Designer make a logo", ts="11.0", thread_ts="10.0")
     )
-    monkeypatch.setattr(
-        "druks.notifications.clicks.DBOS", SimpleNamespace(start_workflow_async=AsyncMock())
-    )
+    monkeypatch.setattr("druks.durable.engine.start_workflow", AsyncMock())
 
     await take_choice(
         druks_db,
@@ -1388,7 +1387,7 @@ async def test_an_unlinked_person_who_tags_the_bot_gets_the_link_by_direct_messa
 
     [(_, welcome), (_, direct_message), (_, reply)] = slack
     assert welcome["channel"] == direct_message["channel"] == ANA
-    assert "/api/chat/services/slack/link/" in direct_message["text"]
+    assert "/api/apps/chat/services/slack/link/" in direct_message["text"]
     assert (reply["channel"], reply["thread_ts"]) == ("C1", "10.0")
     assert f"<@{ANA}>" in reply["text"] and "/link/" not in reply["text"]
     delivery.assert_not_awaited()
@@ -1436,7 +1435,7 @@ async def test_an_admin_accepts_an_automation_and_its_tags_reach_the_default_acc
     [automation] = await Automation.list_for_connection(druks_db, card.id)
 
     accepted = await druks_client.post(
-        f"/api/chat/services/slack/automations/{automation.id}/accept"
+        f"/api/apps/chat/services/slack/automations/{automation.id}/accept"
     )
     await receive(bot_event(user, ts="11.0"))
 
@@ -1514,7 +1513,7 @@ async def test_an_automations_tags_reach_the_agent_that_they_name(
     await receive(bot_event(None, text=tag))
     [automation] = await Automation.list_for_connection(druks_db, card.id)
 
-    await druks_client.post(f"/api/chat/services/slack/automations/{automation.id}/accept")
+    await druks_client.post(f"/api/apps/chat/services/slack/automations/{automation.id}/accept")
     await receive(bot_event(None, text=tag, ts="11.0"))
 
     conversations = await Conversation.list_for_account(druks_db, admin)
@@ -1555,11 +1554,16 @@ async def test_a_person_hears_the_welcome_once_before_their_first_link(
     card, slack, endpoint, monkeypatch
 ):
     monkeypatch.setattr(
-        "druks.chat.channels.slack.channel.iter_apps",
-        lambda: [
-            SimpleNamespace(description="Builds features.", builtin=False),
-            SimpleNamespace(description="The platform.", builtin=True),
-        ],
+        Catalog,
+        "current",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                apps={
+                    "builder": SimpleNamespace(description="Builds features.", builtin=False),
+                    "platform": SimpleNamespace(description="The platform.", builtin=True),
+                }
+            )
+        ),
     )
 
     await receive(message_event())
@@ -1938,11 +1942,10 @@ async def test_a_schedule_accepts_a_slack_channel_name_mention_or_id(
     apply_schedule = AsyncMock()
     monkeypatch.setattr("druks.schedules.service.apply_schedule", apply_schedule)
     monkeypatch.setattr(
-        "dbos.DBOS.list_schedules_async",
+        "druks.durable.engine.list_schedules",
         AsyncMock(
-            side_effect=lambda **query: [
-                {"schedule_name": name, "status": "ACTIVE"}
-                for name in query["schedule_name_prefix"]
+            side_effect=lambda names: [
+                {"schedule_name": name, "status": "ACTIVE"} for name in names
             ]
         ),
     )
@@ -1981,7 +1984,7 @@ async def test_a_schedule_accepts_a_slack_channel_name_mention_or_id(
             },
             headers=session_headers,
         )
-        listed = await client.get("/api/chat/conversations", headers=headers)
+        listed = await client.get("/api/apps/chat/conversations", headers=headers)
 
     assert (made.status_code, again.status_code, on_page.status_code) == (201, 201, 201)
     assert made.json()["conversationId"] is None and again.json()["conversationId"] is None

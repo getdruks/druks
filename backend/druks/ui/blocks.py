@@ -31,6 +31,8 @@ from .fields import Field as FormField
 from .fields import MultiUploadField, Option, UploadField
 
 if TYPE_CHECKING:
+    from druks.catalog.records import PageRecord
+
     from .page import PageRoute
 
 Part = TypeVar("Part", bound=Schema)
@@ -314,7 +316,7 @@ class Link(PageBlock):
             "Set exactly one of them."
         )
 
-    def get_address(self, app: str, pages: Sequence["PageRoute"]) -> str:
+    def get_address(self, app: str, pages: "Sequence[PageRoute | PageRecord]") -> str:
         """Where the link opens. That is its ``url``, or the dashboard path of its page
         or its subject, as ``app`` routes it with ``pages``. A subject opens the page
         that the app declares for it, or else its own page. A page that is not in
@@ -324,7 +326,7 @@ class Link(PageBlock):
             subject_type, subject_id = self.subject.subject_type, self.subject.subject_id
             address = f"/{app}/{quote(subject_type, safe='')}/{quote(subject_id, safe='')}"
             for page in pages:
-                if page.subject and page.subject.subject_type == subject_type:
+                if page.subject_type == subject_type:
                     address = f"/{app}{page.get_path(dict.fromkeys(page.parameters, subject_id))}"
         elif self.page:
             for page in pages:

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, Check, Download, Hash, Info, List, Pencil, Trash2, Bot, CircleDashed, CircleHelp, CircleSlash, Clock, Play, Plug, Puzzle, Terminal, Workflow, Zap } from 'lucide-react'
 import { Link } from 'wouter'
+import { useLocationProperty } from 'wouter/use-browser-location'
 
 import { api } from '../api/client'
 import type { RunState, Service, WorkflowEvents, WorkflowManifest, WorkflowRun } from '../api/types'
@@ -141,5 +142,15 @@ export function ExampleCards({ current, onSelect }: { current?: string, onSelect
         </Link>
       ))}
     </div>
+  )
+}
+
+/** After a save, the live runs that go on with the earlier version of the file. */
+export function EarlierRuns() {
+  const count: number = useLocationProperty(() => window.history.state?.earlierRuns ?? 0)
+  return count > 0 && (
+    <p className="wf-note" role="status">
+      Saved. {count === 1 ? '1 run goes' : `${count} runs go`} on with the earlier version.
+    </p>
   )
 }

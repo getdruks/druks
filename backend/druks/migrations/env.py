@@ -4,6 +4,7 @@ from logging.config import fileConfig
 import druks.accounts.models  # noqa: F401
 import druks.agents.models  # noqa: F401
 import druks.browser.models  # noqa: F401
+import druks.catalog.models  # noqa: F401
 import druks.chat.models  # noqa: F401
 import druks.contrib.software_factory.models  # noqa: F401
 import druks.durable.models  # noqa: F401
@@ -18,6 +19,7 @@ import druks.services.models  # noqa: F401
 import druks.skills.models  # noqa: F401
 import druks.teams.models  # noqa: F401
 import druks.user_settings.models  # noqa: F401
+import druks.webhooks.models  # noqa: F401
 from alembic import context
 from druks.alembic_support import run_alembic_env
 

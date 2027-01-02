@@ -2,12 +2,13 @@ import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
-from dbos import DBOS, StepOptions
+from dbos import StepOptions
 
 from druks.accounts.models import Account
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.db import atomic, db_session
+from druks.durable import engine
 from druks.durable.engine import step_session
 from druks.durable.models import Run
 from druks.exceptions import PermissionDenied, ValidationError
@@ -74,14 +75,14 @@ class RunTask(Workflow):
         }
 
     @classmethod
-    async def list_tasks(cls, runs: Sequence[Run]) -> dict[str, dict[str, str | None]]:
+    def list_tasks(cls, runs: Sequence[Run]) -> dict[str, dict[str, str | None]]:
         """The task and the item of each run of this workflow in ``runs``, from its input,
-        by run id. A run whose input DBOS no longer keeps has none."""
-        inputs = await Run.list_inputs([run.id for run in runs if run.kind == cls.kind])
+        by run id."""
         # A run that started before RunTask took an item has no item in its input.
         return {
-            run_id: {"task": arguments["task"], "item": arguments.get("item")}
-            for run_id, arguments in inputs.items()
+            run.id: {"task": run.input["task"], "item": run.input.get("item")}
+            for run in runs
+            if run.kind == cls.kind and run.input
         }
 
 
@@ -128,7 +129,7 @@ class DraftAgent(Workflow):
                         for catalog_model in catalog.models
                     )
         if not choices:
-            raise ValidationError(
+            raise FatalError(
                 "No model can run this agent. Connect a subscription or add a shared API key "
                 "in Settings → Providers."
             )
@@ -296,12 +297,12 @@ class ProposeLesson(Workflow):
             return lesson.id
 
 
-@DBOS.workflow(name=LESSON_REVIEW_WORKFLOW)
+@engine.workflow(name=LESSON_REVIEW_WORKFLOW)
 async def start_review(conversation_id: str, until_message_id: str) -> None:
     """DBOS runs this when the conversation stayed quiet: ``service.queue_review`` delays
     it. The start names no account, so the review runs as the default account."""
     options = StepOptions(name="chat.lesson_review.read")
-    if await DBOS.run_step_async(options, has_lesson_reviews, conversation_id):
+    if await engine.run_step(options, has_lesson_reviews, conversation_id):
         await ProposeLesson.start(
             subject=None, conversation_id=conversation_id, until_message_id=until_message_id
         )
@@ -312,20 +313,20 @@ async def has_lesson_reviews(conversation_id: str) -> bool:
         return (await session.get(Conversation, conversation_id)).has_lesson_reviews
 
 
-@DBOS.workflow(name="chat.wait_for_sign_in")
+@engine.workflow(name="chat.wait_for_sign_in")
 async def wait_for_sign_in(
     account_id: str, flow_id: str, onboarding_id: str, interval: int
 ) -> None:
     """Poll the person's ChatGPT sign-in until they approve it, cancel it, or it ends.
     Then their open Set up Druks reads the model card again."""
     options = StepOptions(name="chat.wait_for_sign_in.poll")
-    poll = await DBOS.run_step_async(options, poll_sign_in, account_id, flow_id)
+    poll = await engine.run_step(options, poll_sign_in, account_id, flow_id)
     while poll["is_waiting"]:
-        await DBOS.sleep_async(interval)
-        poll = await DBOS.run_step_async(options, poll_sign_in, account_id, flow_id)
+        await engine.sleep(interval)
+        poll = await engine.run_step(options, poll_sign_in, account_id, flow_id)
     await service.publish(onboarding_id, {"type": "messages"})
     if poll["conversation_id"]:
-        await DBOS.start_workflow_async(service.deliver, poll["conversation_id"])
+        await engine.start_workflow(service.deliver, poll["conversation_id"])
 
 
 async def poll_sign_in(account_id: str, flow_id: str) -> dict:

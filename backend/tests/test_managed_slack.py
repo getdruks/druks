@@ -134,7 +134,7 @@ def slack(monkeypatch):
 @pytest.fixture
 def delivery(monkeypatch):
     started = AsyncMock()
-    monkeypatch.setattr("druks.chat.channels.slack.channel.DBOS.start_workflow_async", started)
+    monkeypatch.setattr("druks.durable.engine.start_workflow", started)
     return started
 
 

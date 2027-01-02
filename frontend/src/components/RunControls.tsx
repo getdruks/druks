@@ -10,6 +10,7 @@ import { fileSize } from '../druksui/RunBlocks'
 import { PostFigure } from '../druksui/PreviewTabs'
 import { PREVIEWS } from '../druksui/previews'
 import { ConfirmDialog } from './ConfirmDialog'
+import { Button } from './Control'
 import { Markdown } from './Markdown'
 import './RunControls.css'
 
@@ -55,6 +56,38 @@ export function RetryRun({
         {isPending ? 'retrying…' : 'retry run'}
       </button>
       {error && <span className="review-error">{error}</span>}
+    </>
+  )
+}
+
+export function ContinueRun({
+  runId,
+  onContinued,
+}: {
+  runId: string
+  onContinued: (runId: string) => void
+}) {
+  const [isPending, setIsPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function goOn() {
+    setIsPending(true)
+    setError(null)
+    try {
+      onContinued((await api.continueRun(runId)).run)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Druks could not continue it.')
+    } finally {
+      setIsPending(false)
+    }
+  }
+
+  return (
+    <>
+      <Button size="compact" disabled={isPending} onClick={goOn}>
+        {isPending ? 'Continuing…' : 'Continue on the current file'}
+      </Button>
+      {error && <span className="review-error" role="alert">{error}</span>}
     </>
   )
 }

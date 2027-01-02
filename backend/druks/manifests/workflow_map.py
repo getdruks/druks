@@ -4,38 +4,38 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from functools import cached_property
 
-from blinker import signal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from druks import registry
 from druks.accounts.models import Account
 from druks.agents.models import Agent
+from druks.catalog import Catalog
 from druks.durable import Run
 from druks.durable.enums import ACTIVE_STATES
 from druks.settings import get_settings
 
 from . import spec
-from .events import get_event_service, list_webhook_events
 from .files import FILE_CLASSES, WatcherFile
-from .folder import ManifestFolder
+from .release_files import ReleaseFiles
 from .schemas import WorkflowMapPart
 
 
 class WorkflowMap:
-    """The parts of the installation that ``folder`` belongs to, and the parts that each one
-    uses. ``<kind>:<name>`` is the key of a part, such as ``Step:send-email``."""
+    """The parts of the installation with the files ``release`` that runs ``catalog``, and the
+    parts that each one uses. ``<kind>:<name>`` is the key of a part, such as
+    ``Step:send-email``."""
 
-    def __init__(self, folder: ManifestFolder) -> None:
-        self.folder = folder
-        self.manifests = folder.manifests
+    def __init__(self, release: ReleaseFiles, catalog: Catalog) -> None:
+        self.release = release
+        self.catalog = catalog
+        self.manifests = release.manifests
 
     @cached_property
     def file_keys(self) -> dict[str, str]:
         """The key of each Step and Workflow file, by the name that a ``uses`` step gives."""
         return {
             file.name: f"{file.type_name}:{file.name}"
-            for file in self.folder.files
+            for file in self.release.files
             if file.manifest and file.can_be_used
         }
 
@@ -43,11 +43,11 @@ class WorkflowMap:
     def events(self) -> dict[str, str]:
         """The key of the part that each event comes from: a service or a watcher."""
         events = {
-            name: f"Service:{service.slug}"
-            for name, event in list_webhook_events().items()
-            if (service := get_event_service(event))
+            name: f"Service:{event.service}"
+            for name, event in self.catalog.events.items()
+            if event.source == "webhook" and event.service
         }
-        for file in self.folder.list_files(WatcherFile):
+        for file in self.release.list_files(WatcherFile):
             if file.manifest:
                 events[file.manifest.emits.name] = f"Watcher:{file.name}"
         return events
@@ -64,16 +64,6 @@ class WorkflowMap:
     def list_service_links(names: Iterable[str]) -> set[str]:
         """The part of the service that each name starts with: ``gmail`` of ``gmail.read``."""
         return {f"Service:{name.partition('.')[0]}" for name in names}
-
-    @staticmethod
-    def list_subscriptions(package: str, events: Iterable[str]) -> set[str]:
-        """Each of ``events`` that the code of ``package`` subscribes to."""
-        return {
-            name
-            for name in events
-            for receiver in signal(name).receivers_for(name)
-            if f"{receiver.__module__}.".startswith(f"{package}.")
-        }
 
     def list_workflow_links(
         self, kind: str, workflow: spec.Workflow | spec.AppWorkflow
@@ -124,10 +114,10 @@ class WorkflowMap:
                         targets[name].append({**user, "label": record.get_label_plural()})
 
         events = self.manifests.watchers_by_event
-        for subscriber in registry.app_registry.all():
-            if not subscriber.builtin:
-                for name in self.list_subscriptions(subscriber.package, events):
-                    targets[name].append({"kind": "App", "name": subscriber.name, "label": None})
+        for subscription in self.catalog.subscriptions.values():
+            app = subscription.python_app
+            if app and not self.catalog.apps[app].builtin and subscription.event in events:
+                targets[subscription.event].append({"kind": "App", "name": app, "label": None})
         return targets
 
     def list_file_parts(self, live: dict[str, int]) -> dict[str, dict]:
@@ -135,7 +125,7 @@ class WorkflowMap:
         or a field of a workflow gives. ``live`` gives the number of live runs of each kind of
         run."""
         parts = {}
-        for file in self.folder.files:
+        for file in self.release.files:
             manifest = file.manifest
             if not manifest:
                 continue
@@ -209,9 +199,9 @@ class WorkflowMap:
         return files
 
     def list_unreadable_parts(self) -> dict[str, dict]:
-        """The part of each file of the folder that Druks cannot read."""
+        """The part of each file that Druks cannot read."""
         parts = {}
-        for file in self.folder.files:
+        for file in self.release.files:
             if file.file_name and not file.manifest:
                 # A file of no known type can be a Workflow file.
                 kind = file.type_name if file.type_name in FILE_CLASSES else "Workflow"
@@ -228,9 +218,6 @@ class WorkflowMap:
 
     def list_package_parts(self, live: dict[str, int]) -> dict[str, dict]:
         """The part of each app that only a Python package declares."""
-        used_by = {
-            service.slug: service.list_used_by() for service in registry.service_registry.declared()
-        }
         return {
             f"App:{app.name}": {
                 "kind": "App",
@@ -238,33 +225,36 @@ class WorkflowMap:
                 "title": app.title,
                 "icon": app.icon,
                 "description": app.description or None,
-                "live": sum(live.get(workflow.kind, 0) for workflow in app.workflows.all()),
-                "uses": {f"Service:{slug}" for slug, names in used_by.items() if app.name in names},
+                "live": sum(
+                    live.get(workflow.kind, 0)
+                    for workflow in self.catalog.workflows.values()
+                    if workflow.app == app.name
+                ),
+                "uses": {f"Service:{slug}" for slug in app.used_services},
             }
-            for app in registry.app_registry.all()
+            for app in self.catalog.apps.values()
             if not (app.builtin or app.has_app_file)
         }
 
     async def list_parts(
         self, session: AsyncSession, account: Account
     ) -> dict[str, WorkflowMapPart]:
-        """Each part by its key. The folder is the one of ``ManifestFolder.check_all``.
+        """Each part by its key. The files are those of ``ReleaseFiles.check_all``.
         ``uses`` holds the keys of the parts that it uses. ``live`` counts the live runs that
         ``account`` may see."""
         counts = await session.execute(
             select(Run.kind, func.count())
-            .where(Run.state.in_(ACTIVE_STATES), Run.is_visible_to(account))
+            .where(Run.state.in_(ACTIVE_STATES), Run.is_visible_to(account, self.catalog))
             .group_by(Run.kind)
         )
         live = dict(counts.all())
         parts = self.list_file_parts(live)
         parts |= self.list_unreadable_parts()
         parts |= self.list_package_parts(live)
-        for app in registry.app_registry.all():
-            if f"App:{app.name}" in parts:
-                parts[f"App:{app.name}"]["uses"] |= {
-                    self.events[name] for name in self.list_subscriptions(app.package, self.events)
-                }
+        for subscription in self.catalog.subscriptions.values():
+            key = f"App:{subscription.python_app}"
+            if key in parts and subscription.event in self.events:
+                parts[key]["uses"].add(self.events[subscription.event])
 
         used = set().union(*(part["uses"] for part in parts.values()))
         for key, part in list(parts.items()):
@@ -287,9 +277,9 @@ class WorkflowMap:
                 "uses": set(),
             }
 
-        problems = {file.file_name: file.problems for file in self.folder.files if file.file_name}
+        problems = {file.file_name: file.problems for file in self.release.files if file.file_name}
         used = set().union(*(part["uses"] for part in parts.values()))
-        for service in registry.service_registry.declared():
+        for service in self.catalog.services.values():
             key = f"Service:{service.slug}"
             file = parts[key]["file"] if key in parts else None
             # A service that nothing uses is on Connections. The map shows it only when its
@@ -304,7 +294,7 @@ class WorkflowMap:
                 "description": service.description or None,
                 "file": file,
                 "has_sign_in": await service.has_sign_in(session),
-                "is_connected": await service.is_connected(),
+                "is_connected": await service.is_connected(session),
                 "uses": set(),
             }
         for part in parts.values():
@@ -315,11 +305,10 @@ class WorkflowMap:
                 workflow["uses"] = sorted(workflow["uses"] & parts.keys())
         return {key: WorkflowMapPart.model_validate(part) for key, part in parts.items()}
 
-    @staticmethod
-    async def read_schedule(session: AsyncSession, kind: str) -> dict:
-        """The schedule of the workflow ``kind`` that this process runs, which an admin can
-        change or pause. Empty when it has none."""
-        workflow = registry.get_workflow(kind)
+    async def read_schedule(self, session: AsyncSession, kind: str) -> dict:
+        """The schedule of the workflow ``kind`` that Druks runs, which an admin can change or
+        pause. Empty when it has none."""
+        workflow = self.catalog.workflows.get(kind)
         if not workflow or not workflow.every:
             return {}
         return {

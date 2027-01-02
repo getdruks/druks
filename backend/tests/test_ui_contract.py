@@ -21,7 +21,9 @@ def failing_page(monkeypatch, project) -> FastAPI:
     api.add_exception_handler(PageReadError, _page_read_error_handler)
     api.dependency_overrides[current_account] = lambda: None
     api.include_router(
-        app._get_page_routes(), prefix="/api/field_notes", dependencies=[Depends(current_account)]
+        app._get_page_routes(),
+        prefix="/api/apps/field_notes",
+        dependencies=[Depends(current_account)],
     )
     return api
 
@@ -32,7 +34,7 @@ async def test_a_page_that_raises_says_which_page_and_nothing_more(monkeypatch):
 
     api = failing_page(monkeypatch, raising)
     async with asgi_client(api) as client:
-        response = await client.get("/api/field_notes/pages/notes/1")
+        response = await client.get("/api/apps/field_notes/pages/notes/1")
 
     assert response.status_code == 500
     detail = response.json()["detail"]
@@ -51,7 +53,7 @@ async def test_a_page_that_answers_with_something_else_says_so(monkeypatch):
 
     api = failing_page(monkeypatch, not_a_page)
     async with asgi_client(api) as client:
-        response = await client.get("/api/field_notes/pages/notes/1")
+        response = await client.get("/api/apps/field_notes/pages/notes/1")
 
     assert response.status_code == 500
     assert "not a Page" in response.json()["detail"]
@@ -63,7 +65,7 @@ async def test_a_page_naming_an_operation_the_app_lacks_says_which(monkeypatch):
 
     api = failing_page(monkeypatch, bad_action)
     async with asgi_client(api) as client:
-        response = await client.get("/api/field_notes/pages/notes/1")
+        response = await client.get("/api/apps/field_notes/pages/notes/1")
 
     assert response.status_code == 500
     assert "nowhere" in response.json()["detail"]
@@ -92,7 +94,7 @@ async def test_a_page_that_follows_a_subject_that_its_app_does_not_serve_says_so
 
     api = failing_page(monkeypatch, stray)
     async with asgi_client(api) as client:
-        response = await client.get("/api/field_notes/pages/notes/1")
+        response = await client.get("/api/apps/field_notes/pages/notes/1")
 
     assert response.status_code == 500
     assert says in response.json()["detail"]
@@ -108,7 +110,7 @@ async def test_every_page_answers_for_the_proof_app(druks_client: httpx.AsyncCli
         f"/notes/{note.id}",
         f"/notes/{note.id}/history",
     ]:
-        response = await druks_client.get(f"/api/field_notes/pages{path}")
+        response = await druks_client.get(f"/api/apps/field_notes/pages{path}")
         assert response.status_code == 200, path
         assert response.json()["title"], path
 
@@ -120,7 +122,7 @@ async def test_every_page_answers_for_the_proof_app(druks_client: httpx.AsyncCli
 async def test_a_page_read_that_cannot_resolve_says_which(
     druks_client: httpx.AsyncClient, path, says
 ):
-    assert (await druks_client.get(f"/api/field_notes/pages{path}")).status_code == says
+    assert (await druks_client.get(f"/api/apps/field_notes/pages{path}")).status_code == says
 
 
 def test_the_test_plugin_claims_every_installed_app():

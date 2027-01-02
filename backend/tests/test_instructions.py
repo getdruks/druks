@@ -202,7 +202,7 @@ def _inline_agent_steps(monkeypatch, direct_steps):
     """Return the options of each step that ran in place. Also return the durable sleep,
     which returns at once."""
     sleep = AsyncMock()
-    monkeypatch.setattr(workflows.DBOS, "sleep_async", sleep)
+    monkeypatch.setattr("druks.durable.engine.sleep", sleep)
     return direct_steps, sleep
 
 
@@ -299,7 +299,7 @@ async def person_asks(druks_db, summarize, monkeypatch):
         asks.append(parked.input_request)
         return {"action": "continue"}
 
-    monkeypatch.setattr(workflows.DBOS, "recv_async", answer)
+    monkeypatch.setattr("druks.durable.engine.recv", answer)
     return asks
 
 
@@ -391,7 +391,7 @@ async def test_a_replayed_call_starts_no_browser(monkeypatch, current_run, lent_
     async def replay(options, function, *_args):
         return DummyOutput(ok=True)
 
-    monkeypatch.setattr(workflows.DBOS, "run_step_async", replay)
+    monkeypatch.setattr("druks.durable.engine.run_step", replay)
 
     assert await BROWSER_INSTRUCTION() == DummyOutput(ok=True)
     assert lent_browser == []
@@ -2484,7 +2484,7 @@ async def test_a_wait_of_more_than_six_hours_notifies_the_account_of_the_run(
         scrapes=[{"weeks": [week]}, {"weeks": [{**week, "percent_left": 40}]}],
     )
     enqueue = AsyncMock()
-    monkeypatch.setattr(workflows.DBOS, "enqueue_workflow_async", enqueue)
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", enqueue)
     account = await Account.get_default(druks_db)
     account.timezone = "Europe/Madrid"
     await druks_db.flush()
@@ -3206,7 +3206,7 @@ async def test_in_step_transient_retry_uses_asyncio_sleep(monkeypatch, current_r
     memory_sleep = AsyncMock()
     durable_sleep = AsyncMock()
     monkeypatch.setattr(workflows.asyncio, "sleep", memory_sleep)
-    monkeypatch.setattr(workflows.DBOS, "sleep_async", durable_sleep)
+    monkeypatch.setattr("druks.durable.engine.sleep", durable_sleep)
 
     result = await DUMMY_INSTRUCTION()
 
@@ -3228,7 +3228,7 @@ async def test_in_step_wait_errors_fail_without_sleeping(monkeypatch, current_ru
     memory_sleep = AsyncMock()
     durable_sleep = AsyncMock()
     monkeypatch.setattr(workflows.asyncio, "sleep", memory_sleep)
-    monkeypatch.setattr(workflows.DBOS, "sleep_async", durable_sleep)
+    monkeypatch.setattr("druks.durable.engine.sleep", durable_sleep)
 
     with pytest.raises(error_class) as raised:
         await DUMMY_INSTRUCTION()
@@ -3314,7 +3314,7 @@ async def test_provisioning_failure_recovers_in_step_retry(
     memory_sleep = AsyncMock()
     durable_sleep = AsyncMock()
     monkeypatch.setattr(workflows.asyncio, "sleep", memory_sleep)
-    monkeypatch.setattr(workflows.DBOS, "sleep_async", durable_sleep)
+    monkeypatch.setattr("druks.durable.engine.sleep", durable_sleep)
 
     result = await DUMMY_INSTRUCTION()
 

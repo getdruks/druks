@@ -7,12 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks import ui
 from druks.accounts.models import Account
 from druks.browser.models import BrowserEntry
+from druks.catalog import Catalog
 from druks.chat.channels.constants import IMAGE_CONTENT_TYPES, TRUNCATION_MARKER
 from druks.chat.models import Conversation
 from druks.files import File
 from druks.files.constants import FILE_URL_PREFIX
 from druks.files.models import FileRecord
-from druks.registry import app_registry
 from druks.settings import get_settings
 from druks.ui.blocks import iter_parts
 
@@ -71,6 +71,7 @@ async def get_image_files(
     # An image names a Druks file by the address of the file, alone or after the endpoint.
     endpoint = get_settings().urls.endpoint.rstrip("/")
     files = {}
+    catalog = await Catalog.current(session)
     for image in iter_parts(blocks, ui.Image):
         path = image.url.removeprefix(endpoint)
         if path.startswith(FILE_URL_PREFIX):
@@ -80,7 +81,7 @@ async def get_image_files(
                 and not record.deleted_at
                 and record.content_type in IMAGE_CONTENT_TYPES
                 and record.size <= limit
-                and (app := app_registry.get(record.app))
+                and (app := catalog.apps.get(record.app))
                 and await account.can_use_app(app)
                 and (
                     not (conversation := await Conversation.get_for_file(session, record.id))

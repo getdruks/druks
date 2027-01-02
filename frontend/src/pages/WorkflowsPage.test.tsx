@@ -75,7 +75,7 @@ describe('WorkflowsPage', () => {
 
     // The table, and the list of a narrow screen.
     expect(await screen.findAllByText(/^Not valid\./)).toHaveLength(2)
-    expect(screen.getAllByText('Druks runs this workflow after its next start.')).toHaveLength(2)
+    expect(screen.getAllByText('Druks runs this workflow after its next start, because an App file changed too.')).toHaveLength(2)
   })
 
   it('gives a member the workflows to start, and no new workflow', async () => {

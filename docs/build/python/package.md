@@ -39,7 +39,7 @@ class NightWatch(App):
 ```
 
 Druks uses the app class directly. Keep request and run state out of class attributes. Druks
-mounts every router found in its `routes` modules under `/api/night_watch`. It
+mounts every router found in its `routes` modules under `/api/apps/night_watch`. It
 supplies transcript routes. It serves `druks_night_watch/dist/` under
 `/app/night_watch` when that folder contains `entry.js`.
 

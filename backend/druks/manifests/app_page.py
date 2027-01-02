@@ -15,6 +15,7 @@ from druks.prompts.resolver import render_text
 from . import cells, schemas, spec
 from .forms import Add, FormFields
 from .models import RecordRow
+from .questions import Question
 from .reads import AppReads
 
 
@@ -121,12 +122,12 @@ class AppPage(AppReads):
                     titles[row].image = ui.FileSummary.model_validate(picture)
         return titles
 
-    async def get_requests(self, ids: Sequence[str | None]) -> dict[str, Run]:
-        """The runs ``ids``, which hold the question that each waits on."""
+    async def get_requests(self, ids: Sequence[str | None]) -> dict[str, Question]:
+        """The question that each of the runs ``ids`` waits on, by the id of the run."""
         if not ids:
             return {}
         runs = await self.session.scalars(select(Run).where(Run.id.in_(ids)))
-        return {run.id: run for run in runs}
+        return {run.id: await Question.read(self.session, run) for run in runs}
 
     async def get_listed_row_facts(
         self, model: type[RecordRow], rows: Sequence[RecordRow]
@@ -136,7 +137,7 @@ class AppPage(AppReads):
         the lists, and links to the row or to the list of the rows."""
         if not rows or not self.manifest.list_listed_subjects(model.record):
             return {}
-        statement = self.select_listed_work(model)
+        statement = await self.select_listed_work(model)
         owner_id = statement.selected_columns.owner_id
         found = (
             await self.session.execute(statement.where(owner_id.in_([row.id for row in rows])))

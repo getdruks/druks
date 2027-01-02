@@ -28,8 +28,8 @@ from druks.ui import (
 from fastapi import APIRouter
 
 OPERATIONS = {
-    "write_note": Operation(id="write_note", method="POST", path="/api/field_notes/notes"),
-    "read_note": Operation(id="read_note", method="GET", path="/api/field_notes/notes/1"),
+    "write_note": Operation(id="write_note", method="POST", path="/api/apps/field_notes/notes"),
+    "read_note": Operation(id="read_note", method="GET", path="/api/apps/field_notes/notes/1"),
 }
 
 
@@ -436,9 +436,9 @@ def test_the_app_names_each_operation_once_with_its_method_and_path():
     operations = app.operations()
 
     assert operations["write_note"] == Operation(
-        id="write_note", method="POST", path="/api/field_notes/notes"
+        id="write_note", method="POST", path="/api/apps/field_notes/notes"
     )
-    assert operations["clear_gist"].path == "/api/field_notes/notes/{note_id}/gist"
+    assert operations["clear_gist"].path == "/api/apps/field_notes/notes/{note_id}/gist"
 
 
 def test_two_routes_cannot_share_one_operation(monkeypatch):

@@ -157,13 +157,16 @@ async def tick(session: AsyncSession) -> list[Run]:
 
 
 async def poll(run: Run):
-    instance, _ = _bind_instance(run.workflow, await run.get_subject(), {}, account=run.account)
+    instance, _ = _bind_instance(
+        get_workflow(run.kind), await run.get_subject(), {}, account=run.account
+    )
     instance._workflow_id = run.id
     with patch.object(signals, "publish") as publish:
         await instance.run_multistep()
 
     [event] = publish.await_args_list
-    return event
+    # The first argument is the session.
+    return call(*event.args[1:], **event.kwargs)
 
 
 async def require_connection(cls, connection) -> "LedgerClient":

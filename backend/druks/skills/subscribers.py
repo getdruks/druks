@@ -1,8 +1,8 @@
-from dbos import DebouncerClient, EnqueueOptions
+from dbos import EnqueueOptions
 
 from druks.db import db_session
+from druks.durable import engine
 from druks.durable.constants import TASK_QUEUE
-from druks.durable.engine import get_dbos_client
 from druks.registry import service_registry
 from druks.signals import subscribe
 from druks.skills.constants import SYNC_DELAY_LIMIT_SECONDS, SYNC_DELAY_SECONDS
@@ -27,19 +27,20 @@ async def forgejo_push_syncs_its_skills(*, repo: str, **_: object) -> None:
 
 
 async def _queue_skill_sync(host: str, repo: str) -> None:
-    # A task, not a sync here: a subscriber that raises fails the webhook, and the subscribers
-    # after it do not run. DBOS joins the pushes that come while the sync waits into that
-    # sync, which reads the branch when it starts. The wait is outside the transaction of the
-    # webhook, so a webhook that fails later still leaves its sync.
+    # A task, not a sync here: a subscriber that raises rolls back what the others did, and
+    # the worker runs them all again. DBOS joins the pushes that come while the sync waits into
+    # that sync, which reads the branch when it starts. The wait is outside the transaction of
+    # the subscribers, so a push whose other subscriber fails still leaves its sync.
     collection = await SkillCollection.get_for_repo(db_session(), host, repo)
     if collection:
         options: EnqueueOptions = {
             "workflow_name": sync_skill_collection.name,
             "queue_name": TASK_QUEUE,
         }
-        syncs = DebouncerClient(
-            get_dbos_client(), options, debounce_timeout_sec=SYNC_DELAY_LIMIT_SECONDS
-        )
-        await syncs.debounce_async(
-            collection.id, SYNC_DELAY_SECONDS, {"collection_id": collection.id}
+        await engine.debounce_workflow(
+            options,
+            collection.id,
+            {"collection_id": collection.id},
+            delay_seconds=SYNC_DELAY_SECONDS,
+            limit_seconds=SYNC_DELAY_LIMIT_SECONDS,
         )

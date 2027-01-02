@@ -7,6 +7,57 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Breaking changes
 
+- **Druks keeps the manifest files in Postgres and reads the `manifests/` folder
+  once.** The first `druks init-db` after the upgrade installs the files of the
+  folder. A later change in the folder does nothing. Install a changed file with
+  `druks apps install <folder>`. A changed App file also needs `druks init-db` and a
+  restart. If Druks refuses one YAML file of the folder, it installs no YAML file of
+  it. `druks init-db` and the Inbox name each problem. Before the upgrade, run
+  `druks check manifest` on the files of the folder.
+- **An app answers under `/api/apps/<app>/`.** The old path `/api/<app>/` answers
+  404. This also moves the built-in apps, such as `/api/apps/chat/`. A frontend in an
+  app package that reads `ctx.apiBase` needs no change. Change each other
+  address: a script, a link in an app, and a test of an app that calls its routes.
+  The paths of Druks itself, such as `/api/runs` and `/api/workflows`, and the
+  static files at `/app/<app>/` do not move.
+- **A Python workflow returns `None`, a model or a JSON value.** Druks keeps the
+  result of each run as JSON. A run that returns something else, such as a row of a
+  table, fails with `result_not_json` after its work is done. An app does not load
+  when the return annotation of a workflow allows only such a value.
+- **Druks runs two processes, `web` and `worker`.** `druks worker` runs every
+  workflow, schedule and chat turn, and `web` serves HTTP. The Compose files have
+  both. An installation with its own process manager starts `druks worker` beside
+  the server, once. Give `worker` the image, the secrets and the mounts that
+  your `compose.override.yaml` gives `web`.
+- **The subscribers of a request's signal run in the `worker`, after the request
+  commits.** This is so for a webhook, a route and a command. A subscriber that
+  raises no longer fails the request or makes the provider send the delivery again:
+  Druks runs it five times at most. What a subscriber writes no longer commits
+  with the request. A run still notifies its own subscribers in place.
+- **Druks never processes an accepted webhook delivery again.** It keeps the key of
+  each delivery in Postgres for 30 days, where Redis kept it for 24 hours. To process
+  an event again after a subscriber failed, trigger a new one at the provider. Druks
+  processes a delivery from before the upgrade again if the provider sends it again.
+- **A signal carries only JSON values.** `publish()` and `announce()` raise
+  `SignalNotJson` for any other value, such as a `datetime`. An event class with
+  a `datetime` field needs no change.
+- **`web` loads no installed app.** It sends each request for an app, a webhook, a
+  service or `/mcp` to `worker`, and answers 503 `WORKER_UNAVAILABLE` while no worker
+  runs. Both must run one build of Druks and share Redis and the network of the host.
+  `uvicorn druks.api.server:app` alone serves only the dashboard. Set `DRUKS_ROLE=worker`
+  for a program that loads the apps itself. `druks.testing` sets it for tests.
+- **The Compose Postgres allows 300 connections.** An external database needs
+  room for the pools of both processes.
+- **A test that patches DBOS patches `druks.durable.engine`.** Druks calls
+  `engine.run_step`, `engine.recv` and `engine.start_workflow`, not `DBOS`.
+- **Druks does not start with a subject whose `owner_id` is not a column.** It names
+  the class. In a Python app, map `owner_id` to a column of the table. It also
+  refuses a `StoredSubject` with its own `is_visible_to` or `is_owned_by`, and a
+  `Subject`, which has no table, that gives an `owner_id`.
+- **An `Account` must be a row of a session before you ask what it can use.**
+  `can_use_workflow`, `list_usable_apps` and `list_usable_workflows` raise
+  `DetachedRowError` for a loose `Account(...)`, also for an admin. In a test, take the
+  account from `Account.get_or_create`.
 - **An App file with a record named `guest` does not load.** `guest` is now a
   type of a field, and a type is a reserved name for a record. Give the record
   another name.
@@ -47,6 +98,11 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Added
 
+- **Each change of the manifest files is a release.** `druks apps install` checks the
+  files together and installs all of them or none, `druks apps releases` lists who
+  changed what and when, and `druks apps export` writes the files of a release to a
+  folder. The page of a run shows its workflow as it was in the release that the run
+  started on.
 - **A workflow and the workflows that it calls can work in one sandbox.** A
   workflow of an App file or a Workflow file with `sandbox: shared` gives one box
   and one clone of its repository to its agent steps and to the agent steps of
@@ -162,6 +218,8 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - **A form keeps the text that you typed when a block above it comes or goes.**
   Before, the text was lost when a coworker started or cancelled a workflow on the
   row, or commented on the Software Factory ticket.
+- The page of a workflow shows what each run of its schedule gave, as it does for
+  the other runs.
 
 ## [0.16.0] — 2026-12-24
 

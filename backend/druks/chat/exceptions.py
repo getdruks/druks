@@ -9,6 +9,8 @@ class StartConfirmationRequired(AgentApiError):
 
     status_code = 409
     code = "START_CONFIRMATION_REQUIRED"
+    # The kind of the workflow that a subscriber of a signal could not start.
+    workflow: str | None = None
 
 
 class ChatError(DruksError):

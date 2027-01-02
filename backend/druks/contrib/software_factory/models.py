@@ -665,7 +665,21 @@ class Ticket(Base):
                 await self._emit_transitioned()
 
     async def _emit_transitioned(self) -> None:
+        from druks.contrib.software_factory.workflows import Build
+
+        if self.status == Status.READY_FOR_AGENT or await self._frees_a_waiting_ticket():
+            await Build.require_start_confirmation()
         await TicketTransitioned(**await self.to_tracker_ticket(), team=None).publish()
+
+    async def _frees_a_waiting_ticket(self) -> bool:
+        """Whether the ticket is Done and blocks one at Ready for Agent, which can build now."""
+        waiting = (
+            select(Ticket.id)
+            .join(ticket_blockers, ticket_blockers.c.ticket_id == Ticket.id)
+            .where(ticket_blockers.c.blocker_id == self.id, Ticket.status == Status.READY_FOR_AGENT)
+            .limit(1)
+        )
+        return self.status == Status.DONE and bool(await db_session().scalar(waiting))
 
     async def to_tracker_ticket(self) -> dict:
         """The ticket in the shape of a ``ticket.transitioned`` event, with no team."""

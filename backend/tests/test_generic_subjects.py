@@ -1,10 +1,11 @@
 from pathlib import Path
 
 import pytest
-from conftest import installation_key, record_queries
+from conftest import InTestModule, installation_key, record_queries
 from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.apps.base import App
+from druks.catalog import Catalog
 from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.datastructures import PullRequest
 from druks.contrib.software_factory.workflows import PullRequestReview
@@ -76,7 +77,7 @@ class Inbox(Subject):
         return []
 
 
-class _ThingApp(App):
+class _ThingApp(InTestModule, App):
     name = "faketest"
     # Its subjects are declared in this module, so the app owns them.
     package = __name__
@@ -146,7 +147,7 @@ async def client(tmp_path: Path, druks_db, monkeypatch):
 
     # A subject's timeline lists the runs of installed apps only.
     installed = iter_apps()
-    monkeypatch.setattr("druks.accounts.models.iter_apps", lambda: [*installed, _ThingApp])
+    monkeypatch.setattr("druks.registry.iter_apps", lambda: [*installed, _ThingApp])
 
     for subject_id in TITLES:
         await druks_db.merge(Thing(id=subject_id))
@@ -160,7 +161,9 @@ async def client(tmp_path: Path, druks_db, monkeypatch):
     for subject_class in (Thing, Ticket):
         # Through the app, so the routes get its request dependencies like a
         # loaded app's do; then ahead of the catch-all, where the loader puts them.
-        app.include_router(_ThingApp._get_subject_routes(subject_class), prefix="/api/faketest")
+        app.include_router(
+            _ThingApp._get_subject_routes(subject_class), prefix="/api/apps/faketest"
+        )
     added = app.router.routes[mounted:]
     del app.router.routes[mounted:]
     app.router.routes[catchall:catchall] = added
@@ -224,7 +227,7 @@ async def test_status_aggregates_across_runs_and_timeline_spans_them(client: Tes
     live = await _seed_run(druks_db, subject_id="1", state="running")
     await _seed_call(druks_db, live, agent="implement", status="running")
 
-    detail = (await client.get("/api/faketest/thing/1")).json()
+    detail = (await client.get("/api/apps/faketest/thing/1")).json()
     assert detail["summary"] == {"id": "1", "key": "thing 1", "title": "First"}
     assert detail["status"]["state"] == "running"
     assert [entry["kind"] for entry in detail["timeline"]] == [Survey.kind, Flow.kind]
@@ -237,7 +240,7 @@ async def test_work_in_progress_takes_precedence_over_a_newer_failure(client, dr
     active_run = await _seed_run(druks_db, subject_id="1", kind=Flow.kind, state="running")
     await _seed_run(druks_db, subject_id="1", kind=Survey.kind, state="failed")
 
-    detail = (await client.get("/api/faketest/thing/1")).json()
+    detail = (await client.get("/api/apps/faketest/thing/1")).json()
 
     assert detail["status"]["run"] == active_run.id
 
@@ -272,7 +275,7 @@ async def test_parked_run_surfaces_needs_you(client: TestClient, druks_db):
     )
     await _seed_call(druks_db, run, agent="generate_plan")
 
-    detail = (await client.get("/api/faketest/thing/1")).json()
+    detail = (await client.get("/api/apps/faketest/thing/1")).json()
     assert detail["status"]["state"] == "parked"
     assert detail["status"]["gate"] == "approve_plan"
     parked = detail["timeline"][-1]
@@ -284,12 +287,12 @@ async def test_status_carries_the_latest_run_failure(client: TestClient, druks_d
     # "why" without walking the timeline. An active or finished subject carries none.
     await _seed_run(druks_db, subject_id="1", state="failed", failure="profiler boom")
 
-    status = (await client.get("/api/faketest/thing/1")).json()["status"]
+    status = (await client.get("/api/apps/faketest/thing/1")).json()["status"]
     assert status["state"] == "failed"
     assert status["failure"] == "profiler boom"
 
     await _seed_run(druks_db, subject_id="2", state="running")
-    running = (await client.get("/api/faketest/thing/2")).json()["status"]
+    running = (await client.get("/api/apps/faketest/thing/2")).json()["status"]
     assert running["failure"] is None
 
 
@@ -321,7 +324,7 @@ async def test_a_board_reads_status_in_the_same_queries_however_many_rows(
         engine = druks_db.bind.sync_connection
         event.listen(engine, "before_cursor_execute", record)
         try:
-            body = (await client.get("/api/faketest/ticket")).json()
+            body = (await client.get("/api/apps/faketest/ticket")).json()
         finally:
             event.remove(engine, "before_cursor_execute", record)
         return body["rows"], len(run_reads)
@@ -386,6 +389,8 @@ async def test_a_system_call_has_no_caller_even_with_a_default_account(druks_db)
 async def test_a_status_read_uses_the_given_account_without_loading_it_again(druks_db):
     account = await Account.get_or_create(druks_db, "reader@example.com")
     druks_db.expunge(account)
+    # A transaction asks once which release is current.
+    await Catalog.current(druks_db)
 
     async with record_queries(druks_db) as queries:
         await get_statuses_for_subjects(
@@ -418,7 +423,7 @@ async def test_list_returns_every_subject_with_status(client: TestClient, druks_
     live = await _seed_run(druks_db, subject_id="1", state="running")
     await _seed_call(druks_db, live, agent="implement", status="running")
 
-    body = (await client.get("/api/faketest/thing")).json()
+    body = (await client.get("/api/apps/faketest/thing")).json()
     rows = {row["summary"]["id"]: row for row in body["rows"]}
     assert rows["1"]["summary"]["title"] == "First"
     assert rows["1"]["status"]["state"] == "running"
@@ -547,15 +552,15 @@ async def test_the_board_and_its_stream_hand_the_caller_to_list_summaries(druks_
 
 
 async def test_unknown_subject_is_404(client: TestClient, druks_db):
-    assert (await client.get("/api/faketest/thing/nope")).status_code == 404
+    assert (await client.get("/api/apps/faketest/thing/nope")).status_code == 404
     # An id the subject could never wear misses the same way, row or no row.
-    assert (await client.get("/api/faketest/ticket/nope")).status_code == 404
+    assert (await client.get("/api/apps/faketest/ticket/nope")).status_code == 404
 
 
 async def test_the_subject_route_returns_404_when_the_subject_refuses_access(client, monkeypatch):
     monkeypatch.setattr(Ticket, "is_visible_to", lambda self, account: False)
 
-    response = await client.get("/api/faketest/ticket/owner/repo%237")
+    response = await client.get("/api/apps/faketest/ticket/owner/repo%237")
 
     assert response.status_code == 404
 
@@ -567,10 +572,10 @@ async def test_an_id_spanning_separators_reaches_the_board_and_its_page(
     # separator and the fragment marker, and both reads still key on the whole id.
     await _seed_run(druks_db, subject_type="ticket", subject_id="owner/repo#7", state="parked")
 
-    board = (await client.get("/api/faketest/ticket")).json()
+    board = (await client.get("/api/apps/faketest/ticket")).json()
     assert [row["summary"]["id"] for row in board["rows"]] == ["owner/repo#7"]
 
-    detail = (await client.get("/api/faketest/ticket/owner/repo%237")).json()
+    detail = (await client.get("/api/apps/faketest/ticket/owner/repo%237")).json()
     assert detail["summary"] == {"id": "owner/repo#7", "key": "owner/repo#7", "title": "7"}
     assert detail["status"]["state"] == "parked"
     assert [entry["kind"] for entry in detail["timeline"]] == ["faketest.flow"]
@@ -583,7 +588,7 @@ async def test_a_subjects_stream_wins_over_the_greedy_id_matcher(
     # The id matcher spans separators, so ``/stream`` has to stay a suffix and not
     # get swallowed into the id — whatever shape the id is. A stream for a subject
     # that names nothing says so and closes at once, which is what proves it got there.
-    response = await client.get(f"/api/faketest/{path}/stream")
+    response = await client.get(f"/api/apps/faketest/{path}/stream")
 
     assert response.status_code == 200
     assert response.text == "event: gone\ndata: {}\n\n"

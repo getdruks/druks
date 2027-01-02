@@ -87,6 +87,69 @@ class RunNotFailed(AgentApiError):
         super().__init__(f"Run {run_id} did not fail.")
 
 
+class FilesRemoved(AgentApiError):
+    status_code = 409
+    code = "FILES_REMOVED"
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(
+            f"Run {run_id} cannot start again on its own version of the file: Druks does not "
+            "have that version, or cannot run it any more. Continue the run on the current file, "
+            "or start the workflow again."
+        )
+
+
+class CannotContinue(AgentApiError):
+    status_code = 409
+    code = "CANNOT_CONTINUE"
+
+    def __init__(self, run_id: str, reason: str) -> None:
+        super().__init__(
+            f"Run {run_id} cannot continue on the current file: {reason}. Start the workflow again."
+        )
+
+
+class RunHasCurrentFile(AgentApiError):
+    status_code = 409
+    code = "RUN_HAS_CURRENT_FILE"
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(f"Run {run_id} has the current file already. Answer its question.")
+
+
+class RunNotStopped(AgentApiError):
+    status_code = 409
+    code = "RUN_NOT_STOPPED"
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(
+            f"Run {run_id} neither failed nor waits for a person. Only such a run can continue "
+            "on the current file."
+        )
+
+
+class RunIsCalled(AgentApiError):
+    status_code = 409
+    code = "RUN_IS_CALLED"
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(
+            f"Run {run_id} cannot continue alone, because another run started it for its result. "
+            "If the other run failed, continue that one. If it still waits, answer the question "
+            f"of run {run_id}, or stop the other run and start it again."
+        )
+
+
+class WorkflowUnavailable(AgentApiError):
+    status_code = 503
+    code = "APP_UNAVAILABLE"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Druks cannot run this Workflow file. The log of Druks says why. Ask an operator."
+        )
+
+
 class ConversationDeleted(AgentApiError):
     status_code = 409
     code = "CONVERSATION_DELETED"
@@ -139,3 +202,25 @@ class InvalidToolArguments(AgentApiError):
 
     def __init__(self, tool: str, reason: str) -> None:
         super().__init__(f"{tool}: {reason}. Call it with the arguments its input schema declares.")
+
+
+class WorkerUnavailableError(DruksError):
+    """``web`` has a request for the worker, and no live worker took it or finished it.
+    ``state`` is where the worker stands: ``starting``, ``stopping`` or ``stopped``."""
+
+    def __init__(self, state: str) -> None:
+        self.state = state
+        super().__init__(
+            f"The Druks worker is {state}. Try again in a moment. If this goes on, read the log "
+            "of the worker service."
+        )
+
+
+class VersionMismatchError(DruksError):
+    """The worker runs another build of Druks than ``web``, so the two can have other routes."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The worker service runs another version of Druks than the web service. Start both "
+            "from the same image."
+        )

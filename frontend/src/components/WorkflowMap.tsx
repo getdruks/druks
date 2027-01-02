@@ -7,7 +7,7 @@ import { Link } from 'wouter'
 import type { WorkflowMap as Parts, WorkflowMapPart as Part, WorkflowValue } from '../api/types'
 import { EmptyPanel, PAGE_MARKS } from '../druksui/Blocks'
 import { cronWords } from '../lib/cron'
-import { changeReaches, partPath, whenItStarts, workflowEventsQuery, workflowLabel } from '../lib/workflows'
+import { changeReaches, KEEPS_VERSION, partPath, whenItStarts, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 import { AppGlyph } from './AppGlyph'
 import { SearchField } from './SearchField'
 import './WorkflowMap.css'
@@ -210,7 +210,7 @@ export function WorkflowMap({ parts }: { parts: Parts }) {
           <div className="wf-map-chips">{users.map(([id, part]) => node(id, part, true))}</div></div>
       })}
       {live > 0 && <p className="wf-now">{live === 1 ? '1 task is' : live + ' tasks are'} running now.</p>}
-      {!!(affected.length || live) && <p>At its next start, Druks uses the change.</p>}
+      {!!(affected.length || live) && <p>Each new run uses the change. {KEEPS_VERSION}</p>}
       {!!active.uses.length && <div><h3>Uses</h3><div className="wf-map-chips">{active.uses.map(id => node(id, parts[id]!, true))}</div></div>}
       {!!active.inputs.length && <p>Inputs · {fields(active.inputs)}</p>}
       {!!active.outputs.length && <p>Outputs · {fields(active.outputs)}</p>}

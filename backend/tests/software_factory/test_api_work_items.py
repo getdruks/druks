@@ -63,7 +63,7 @@ async def _resolve(repo, pr_number, *, merged=True):
 
 
 # The generic subject read-side — Build declares subject = WorkItem, so the
-# platform mounts /api/software_factory/work_item (list) and /{id} (detail). WorkItem supplies
+# platform mounts /api/apps/software_factory/work_item (list) and /{id} (detail). WorkItem supplies
 # only the domain summary; status (RunState-aggregated) and the timeline are the
 # platform's. See test_generic_subjects.py for the platform-side contract.
 
@@ -80,7 +80,7 @@ async def test_subject_list_shows_active_and_excludes_resolved(client: TestClien
 
     rows = {
         r["summary"]["title"]: r
-        for r in (await client.get("/api/software_factory/work_item")).json()["rows"]
+        for r in (await client.get("/api/apps/software_factory/work_item")).json()["rows"]
     }
     assert "building" in rows
     assert "merged one" not in rows
@@ -106,7 +106,7 @@ async def test_subject_detail_composes_summary_status_and_timeline(client: TestC
     )
     await seed_call(druks_db, run, "generate_plan")
 
-    detail = (await client.get(f"/api/software_factory/work_item/{item.id}")).json()
+    detail = (await client.get(f"/api/apps/software_factory/work_item/{item.id}")).json()
     summary = detail["summary"]
     assert summary["id"] == str(item.id)
     assert summary["ticketKey"] == "ACME-5"
@@ -125,7 +125,7 @@ async def test_subject_detail_composes_summary_status_and_timeline(client: TestC
 
 
 async def test_subject_detail_unknown_is_404(client: TestClient):
-    assert (await client.get("/api/software_factory/work_item/9999")).status_code == 404
+    assert (await client.get("/api/apps/software_factory/work_item/9999")).status_code == 404
 
 
 async def test_pending_gate_surfaces_input_request_on_the_run(druks_db):
@@ -178,7 +178,7 @@ async def test_history_returns_only_done_work_items(client: TestClient, druks_db
     await (await WorkItem.get_or_none(id=failed_id)).update(pr_number=2)
     await _seed_op(druks_db, failed_id, state="failed")
 
-    items = (await client.get("/api/software_factory/work-items/history")).json()["items"]
+    items = (await client.get("/api/apps/software_factory/work-items/history")).json()["items"]
     titles = [it["title"] for it in items]
     assert "merged one" in titles
     assert "still running" not in titles
@@ -195,7 +195,7 @@ async def test_pr_closed_without_merge_is_closed_in_history(client: TestClient, 
     await _seed_op(druks_db, wid, state="finished")
     await _resolve(repo, 7, merged=False)
 
-    items = (await client.get("/api/software_factory/work-items/history")).json()["items"]
+    items = (await client.get("/api/apps/software_factory/work-items/history")).json()["items"]
     row = next(it for it in items if it["title"] == "abandoned")
     assert row["resolution"] == "closed"
     # History's time column is the verdict's, not the row's last touch.
@@ -212,13 +212,13 @@ async def test_history_clamps_limit(client: TestClient, druks_db):
         await _resolve("ClawHaven/acme-app", i + 1)
 
     # limit > cap → clamps down, doesn't 400.
-    response = await client.get("/api/software_factory/work-items/history?limit=10000")
+    response = await client.get("/api/apps/software_factory/work-items/history?limit=10000")
     assert response.status_code == 200
     items = response.json()["items"]
     assert len(items) == 3  # all three merged; cap doesn't truncate here
 
     # limit < 1 → clamps up to 1.
-    response = await client.get("/api/software_factory/work-items/history?limit=0")
+    response = await client.get("/api/apps/software_factory/work-items/history?limit=0")
     assert response.status_code == 200
     items = response.json()["items"]
     assert len(items) == 1
@@ -277,7 +277,7 @@ async def test_detail_carries_the_running_phase(client: TestClient, druks_db):
         druks_db, run, phase="waiting_for_quota", phase_ends_at="2099-08-01T14:19:00.000Z"
     )
 
-    detail = (await client.get(f"/api/software_factory/work_item/{item.id}")).json()
+    detail = (await client.get(f"/api/apps/software_factory/work_item/{item.id}")).json()
     assert detail["status"]["phase"] == "waiting_for_quota"
     assert detail["status"]["phaseEndsAt"] == "2099-08-01T14:19:00Z"
 
@@ -289,7 +289,7 @@ async def test_detail_omits_a_phase_end_that_has_passed(client: TestClient, druk
         druks_db, run, phase="waiting_for_quota", phase_ends_at="2000-01-01T00:00:00.000Z"
     )
 
-    detail = (await client.get(f"/api/software_factory/work_item/{item.id}")).json()
+    detail = (await client.get(f"/api/apps/software_factory/work_item/{item.id}")).json()
 
     assert not detail["status"]["phaseEndsAt"]
 
@@ -301,6 +301,6 @@ async def test_detail_has_no_phase_when_not_running(client: TestClient, druks_db
     )
     await _seed_phase(druks_db, run, phase="agent_running")
 
-    detail = (await client.get(f"/api/software_factory/work_item/{item.id}")).json()
+    detail = (await client.get(f"/api/apps/software_factory/work_item/{item.id}")).json()
     assert not detail["status"]["phase"]
     assert not detail["status"]["phaseEndsAt"]

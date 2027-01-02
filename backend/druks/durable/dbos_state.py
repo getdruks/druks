@@ -31,10 +31,16 @@ workflow_status = sa.Table(
 )
 
 # Read-only handle on the steps that a run recorded. DBOS owns and migrates the real table.
+# It pickles the error of a step, so Druks reads only whether there is one.
 operation_outputs = sa.Table(
     "operation_outputs",
     sa.MetaData(schema=DBOS_SYSTEM_SCHEMA),
     sa.Column("workflow_uuid", sa.String),
+    sa.Column("function_id", sa.Integer),
+    sa.Column("function_name", sa.String),
+    sa.Column("error", sa.Text),
+    sa.Column("child_workflow_id", sa.String),
+    sa.Column("started_at_epoch_ms", sa.BigInteger),
 )
 
 # Read-only handle on the events a run sets, such as its live phase. DBOS owns and
@@ -85,8 +91,9 @@ class WorkflowStatus:
         # from crashing reads; it reads as running until mapped.
         status = cls.status
         return sa.case(
-            # A run's row commits with or after its workflow's, so a missing workflow row
-            # is deleted for good (DBOS system tables wiped): the run will never start.
+            # A run's row commits with or after its workflow's, and only the one of a retry a
+            # moment before. So a missing workflow row is deleted for good (DBOS system tables
+            # wiped): the run will never start.
             (cls.workflow_uuid.is_(None), RunState.ORPHANED.value),
             (status.is_(None) | status.in_(("ENQUEUED", "DELAYED")), RunState.SCHEDULED.value),
             ((status == "PENDING") & input_gate.is_not(None), RunState.PARKED.value),

@@ -6,7 +6,8 @@ import { Link } from 'wouter'
 import { api } from '../api/client'
 import type { WorkflowMap, WorkflowMapPart } from '../api/types'
 import { initials, relativeTimeInWords, relTimeFromIso, secondsSince } from '../lib/format'
-import { changeReaches, liveWords, partPath, whenItStarts, workflowEventsQuery, workflowLabel } from '../lib/workflows'
+import { changeReaches, KEEPS_VERSION, liveWords, partPath, whenItStarts, workflowEventsQuery, workflowLabel } from '../lib/workflows'
+import { EarlierRuns } from './WorkflowParts'
 import '../workflows.css'
 
 export function FileText({ text }: { text: string }) {
@@ -47,6 +48,7 @@ export function ManifestDetails({ part, parts }: { part: WorkflowMapPart, parts:
   const lines = file.data?.text.trimEnd().split('\n').length
   return <div className="wf-columns">
     <aside>
+      <EarlierRuns />
       <section className="druks-panel wf-card">
         <h2>Setup</h2>
         <dl className="wf-setup">
@@ -72,13 +74,13 @@ export function ManifestDetails({ part, parts }: { part: WorkflowMapPart, parts:
       {isApp ? (
         <div className="druks-callout druks-callout--info wf-impact" role="note">
           <Table2 aria-hidden="true" /><div><strong>A record is a table</strong>
-            <p>After you change the file on the server, run <code>druks init-db</code>. A new field adds a column. A field that you remove keeps its column and its data. Druks refuses a change of type. Restart Druks to use the file.</p>
+            <p>After you install a change of the file, run <code>druks init-db</code>. A new field adds a column. A field that you remove keeps its column and its data. Druks refuses a change of type. Restart Druks to use the file.</p>
           </div>
         </div>
       ) : reaches.length > 0 && (
         <div className="druks-callout druks-callout--warning wf-impact" role="note">
           <TriangleAlert aria-hidden="true" /><div><strong>A change reaches {reaches.length === 1 ? reaches[0]!.title : `all ${reaches.length}`}</strong>
-            <p>At its next start, Druks uses the change and cancels the live runs of workflows that use this step. {live > 0 && <span className="wf-now">{liveWords(live)}.</span>}</p>
+            <p>Each new run uses the change. {KEEPS_VERSION} {live > 0 && <span className="wf-now">{liveWords(live)}.</span>}</p>
           </div>
         </div>
       )}

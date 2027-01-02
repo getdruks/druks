@@ -14,7 +14,7 @@ async def test_notes_routes_create_and_list_notes(druks_client, monkeypatch):
     monkeypatch.setattr(Summarize, "dispatch", staticmethod(dispatch))
 
     created = await druks_client.post(
-        "/api/field_notes/notes",
+        "/api/apps/field_notes/notes",
         json={"body": "the pump ran hot"},
     )
 
@@ -23,7 +23,7 @@ async def test_notes_routes_create_and_list_notes(druks_client, monkeypatch):
     assert (note.body, note.written_by) == ("the pump ran hot", "op@example.com")
     assert summarized == [note.id]
 
-    listed = await druks_client.get("/api/field_notes/notes")
+    listed = await druks_client.get("/api/apps/field_notes/notes")
 
     assert listed.status_code == 200
     assert listed.json()[0]["body"] == "the pump ran hot"
@@ -34,8 +34,8 @@ async def test_repository_board_and_detail_read_the_subject(druks_client):
     repository = await Repository.create(repo="acme/widgets")
     newer = await Repository.create(repo="acme/gadgets")
 
-    board = await druks_client.get("/api/field_notes/repository")
-    detail = await druks_client.get(f"/api/field_notes/repository/{repository.id}")
+    board = await druks_client.get("/api/apps/field_notes/repository")
+    detail = await druks_client.get(f"/api/apps/field_notes/repository/{repository.id}")
 
     assert board.status_code == 200
     assert [row["summary"]["key"] for row in board.json()["rows"]] == [newer.repo, repository.repo]
@@ -44,8 +44,8 @@ async def test_repository_board_and_detail_read_the_subject(druks_client):
 
 
 async def test_a_missing_note_is_a_404_on_a_route_and_an_empty_state_on_a_page(druks_client):
-    route = await druks_client.post("/api/field_notes/notes/999/gist")
-    page = await druks_client.get("/api/field_notes/pages/notes/999")
+    route = await druks_client.post("/api/apps/field_notes/notes/999/gist")
+    page = await druks_client.get("/api/apps/field_notes/pages/notes/999")
 
     assert route.status_code == 404
     assert route.json() == {"error": "HTTP_404", "detail": "No note with id 999"}

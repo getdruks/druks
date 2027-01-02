@@ -1,6 +1,5 @@
 from collections.abc import Callable
 
-from dbos import DBOS
 from pydantic_core import to_json
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,6 +10,7 @@ from druks.chat.constants import CLICK_ANSWER_MESSAGE
 from druks.chat.forms import get_answer
 from druks.chat.models import Conversation
 from druks.chat.service import deliver
+from druks.durable import engine
 from druks.durable.engine import step_session
 from druks.durable.models import Run
 from druks.exceptions import LockHeldError, ObjectNotFound
@@ -100,7 +100,7 @@ async def take_choice(
             raise exceptions.AlreadyAcknowledgedError()
         await conversation.create_message(session, message)
         await session.commit()
-        await DBOS.start_workflow_async(deliver, conversation.id)
+        await engine.start_workflow(deliver, conversation.id)
         if not run and notification.fields:
             # The words are the answers that the agent got. A click can lack an input, and
             # the value that a field of a form holds is its default, not an answer.
@@ -175,7 +175,7 @@ async def check_action(
     return request["notification"], answers
 
 
-@DBOS.step(name="notifications.call_action")
+@engine.step(name="notifications.call_action")
 async def call_action(
     notification_id: str, position: list[int], *, values: dict, account_id: str, user: str
 ) -> None:

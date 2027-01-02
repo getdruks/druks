@@ -21,6 +21,16 @@ TERMINAL_STATES = (RunState.FINISHED, *STOPPED_STATES)
 OPEN_STATES = (*ACTIVE_STATES, RunState.FAILED)
 
 
+class FailureKind(StrEnum):
+    # A FatalError: the workflow stopped on purpose, and the failure says why.
+    FATAL = "fatal"
+    # A HarnessError: an agent call failed.
+    HARNESS = "harness"
+    # A replay met a step that the code of the workflow no longer has at that place.
+    STEP_CHANGED = "step_changed"
+    CRASH = "crash"
+
+
 class WorkflowEvent(StrEnum):
     # Each state's signal topic, and what the feed stores. Naming them makes a
     # subscriber's topic typo-proof — a bare string can silently subscribe to a

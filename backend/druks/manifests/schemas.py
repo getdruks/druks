@@ -337,7 +337,7 @@ class WorkflowCheck(Schema):
 
 
 class ManifestText(Schema):
-    """The text of a file of the manifests folder, or of a watcher that comes with a service.
+    """The text of an installed file, or of a watcher that comes with a service.
     ``kind`` and ``name`` are ``None`` when the text does not give them."""
 
     model_config = pydantic.ConfigDict(from_attributes=True)
@@ -369,8 +369,8 @@ class WorkflowSignIn(Schema):
 
 
 class WorkflowWatcher(Schema):
-    """The watcher that emits an event. ``file`` is its file of the manifests folder, or
-    ``None`` when the watcher comes with its service. Only a file of the folder changes."""
+    """The watcher that emits an event. ``file`` is its installed file, or ``None``
+    when the watcher comes with its service. Only an installed file changes."""
 
     name: str
     file: str | None
@@ -393,6 +393,14 @@ class WorkflowEventChoice(Schema):
     sign_in: WorkflowSignIn | None
     schedule: str | None
     watcher: WorkflowWatcher | None
+
+
+class SavedFile(Schema):
+    """What a change of a file did. ``earlier_runs`` counts the live runs that go on with the
+    version of their file that they started on."""
+
+    file: str
+    earlier_runs: int
 
 
 class WatcherTarget(Schema):

@@ -11,4 +11,4 @@ sidebarTitle: "Choose a path"
 
 [YAML instructions](/build/yaml/instructions#skills-and-tools) include browser tools. A [saved agent](/build/yaml/agent#restrict-services-for-one-step) can add service tools. [Python instructions](/build/python/instructions#limit-tool-access) enable plugins and MCP servers by default.
 
-**On Cloud**, you can [schedule an agent](/use/schedules) without a restart. To [load new files yourself](/operate/install-files), use a local installation or your own server.
+**On Cloud**, you can [save a workflow in the editor](/build/editor) or [schedule an agent](/use/schedules). To [install an App file](/operate/install-files#on-druks-cloud), use a local installation or your own server.

@@ -3,22 +3,17 @@ from fastapi import APIRouter, Depends, HTTPException
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.api.forwarding import WorkerAwareRoute, served_by_worker
 from druks.apps.exceptions import InvalidSettingsError
+from druks.catalog import Catalog
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Reminder
-from druks.durable.engine import apply_schedules
 from druks.harnesses.base import Harness
 from druks.harnesses.config import check_agent_configs
 from druks.harnesses.providers import get_provider
 from druks.harnesses.registry import get_harnesses
 from druks.models import Base
-from druks.registry import (
-    channel_registry,
-    get_app,
-    get_bot,
-    get_instruction,
-    get_workflow,
-)
+from druks.registry import channel_registry, get_app, get_workflow
 from druks.schedules.models import Schedule
 from druks.schedules.service import apply_schedule
 from druks.secrets.datastructures import Audience
@@ -39,7 +34,7 @@ from .schemas import (
     UpdateSettingsRequest,
 )
 
-router = APIRouter(prefix="/api/settings", tags=["settings"])
+router = APIRouter(prefix="/api/settings", tags=["settings"], route_class=WorkerAwareRoute)
 
 _EXECUTION_DEFAULTS = (
     "default_harness",
@@ -157,6 +152,7 @@ async def get_app_settings(
 
 
 @router.get("/apps/choices", dependencies=[Depends(require_named_app_access)])
+@served_by_worker
 async def get_app_setting_choices(app: str) -> dict[str, list[dict[str, str]]]:
     """The live choices of an app's settings. The settings page asks for them when it
     opens the app."""
@@ -169,11 +165,13 @@ async def get_app_setting_choices(app: str) -> dict[str, list[dict[str, str]]]:
     response_model=AppsSettingsResponse,
     response_model_by_alias=True,
 )
+@served_by_worker
 async def update_app_settings(
     session: SessionDep,
     body: AppsSettingsUpdate,
     account: Account = Depends(current_admin_account),
 ) -> AppsSettingsResponse:
+    catalog = await Catalog.current(session)
     for name, harness in body.instruction_harnesses.items():
         await SettingsOverride.set_agent_harness(session, name, harness)
     for name, model in body.instruction_models.items():
@@ -183,7 +181,7 @@ async def update_app_settings(
     # A cell set alone must still fit the two that it inherits. The check thus reads the
     # stored triple. A rejection rolls the writes back.
     for name in {*body.instruction_harnesses, *body.instruction_models, *body.instruction_billings}:
-        if not get_instruction(name) and not get_bot(name):
+        if name not in catalog.instructions and name not in catalog.bots:
             raise HTTPException(
                 status_code=422,
                 detail=f"Druks has no instruction or bot {name!r}. Select one that an installed "
@@ -240,9 +238,11 @@ async def update_app_settings(
         "schedule" in changes or "schedule_enabled" in changes
         for changes in body.workflow_settings.values()
     ):
-        # Update the DBOS crons immediately, not at the next launch. The reconciler reads the
-        # overrides that the session of this request wrote.
-        await apply_schedules(session)
+        # A task needs its app, and the server imports the routes before it loads the apps.
+        from druks.core.tasks import apply_schedules  # noqa: PLC0415
+
+        # The worker updates the crons of DBOS once this transaction commits.
+        await apply_schedules.enqueue()
 
     if body.instruction_models or body.instruction_billings:
         await Instruction.wake_runs_waiting_for_provider(session)

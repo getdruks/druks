@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from dbos import DBOS
 from druks import ui
 from druks.chat.models import Conversation
 from druks.contrib.software_factory.workflows import PullRequestReview
@@ -47,7 +46,7 @@ async def test_the_roster_carries_the_page_table(druks_client: httpx.AsyncClient
 
 
 async def test_the_landing_page_answers_at_the_bare_pages_path(druks_client: httpx.AsyncClient):
-    response = await druks_client.get("/api/field_notes/pages")
+    response = await druks_client.get("/api/apps/field_notes/pages")
 
     assert response.status_code == 200
     page = response.json()
@@ -67,7 +66,7 @@ async def test_the_landing_page_answers_at_the_bare_pages_path(druks_client: htt
 
 
 async def test_a_page_projects_the_app_data(druks_client: httpx.AsyncClient, note: Note):
-    page = (await druks_client.get("/api/field_notes/pages")).json()
+    page = (await druks_client.get("/api/apps/field_notes/pages")).json()
 
     (section,) = page["blocks"]
     assert section["block"] == "section"
@@ -89,7 +88,7 @@ async def test_a_page_projects_the_app_data(druks_client: httpx.AsyncClient, not
 
 
 async def test_a_page_reads_its_route_parameter(druks_client: httpx.AsyncClient, note: Note):
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+    page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}")).json()
 
     assert page["title"] == f"Note {note.id}"
     assert page["blocks"][0]["action"]["arguments"] == {"note_id": note.id}
@@ -98,34 +97,34 @@ async def test_a_page_reads_its_route_parameter(druks_client: httpx.AsyncClient,
 async def test_a_route_parameter_the_signature_rejects_answers_422(
     druks_client: httpx.AsyncClient,
 ):
-    response = await druks_client.get("/api/field_notes/pages/notes/not-a-number")
+    response = await druks_client.get("/api/apps/field_notes/pages/notes/not-a-number")
 
     assert response.status_code == 422
 
 
 async def test_a_literal_segment_answers_before_a_parameter(druks_client: httpx.AsyncClient):
-    page = (await druks_client.get("/api/field_notes/pages/notes/new")).json()
+    page = (await druks_client.get("/api/apps/field_notes/pages/notes/new")).json()
 
     assert page["title"] == "Write a note"
     assert [block["block"] for block in page["blocks"]] == ["callout", "divider", "form"]
 
 
 async def test_a_child_page_answers_under_its_parent(druks_client: httpx.AsyncClient, note: Note):
-    response = await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")
+    response = await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}/history")
 
     assert response.status_code == 200
     assert response.json()["title"] == f"Note {note.id} history"
 
 
 async def test_a_static_child_of_the_landing_page_answers(druks_client: httpx.AsyncClient):
-    response = await druks_client.get("/api/field_notes/pages/recent")
+    response = await druks_client.get("/api/apps/field_notes/pages/recent")
 
     assert response.status_code == 200
     assert response.json()["title"] == "Recent notes"
 
 
 async def test_the_new_note_menu_offers_an_action_and_a_link(druks_client: httpx.AsyncClient):
-    page = (await druks_client.get("/api/field_notes/pages/recent")).json()
+    page = (await druks_client.get("/api/apps/field_notes/pages/recent")).json()
 
     [menu] = page["controls"]
     assert (menu["block"], menu["label"]) == ("menu", "New note")
@@ -137,7 +136,7 @@ async def test_the_new_note_menu_offers_an_action_and_a_link(druks_client: httpx
 async def test_the_note_page_serves_one_form_with_and_without_edit(
     druks_client: httpx.AsyncClient, note: Note
 ):
-    path = f"/api/field_notes/pages/notes/{note.id}"
+    path = f"/api/apps/field_notes/pages/notes/{note.id}"
     page = (await druks_client.get(path)).json()
     editor = (await druks_client.get(path, params={"edit": 1})).json()
 
@@ -157,9 +156,9 @@ async def test_the_note_page_serves_one_form_with_and_without_edit(
 
 async def test_the_note_form_shows_the_saved_body(druks_client: httpx.AsyncClient, note: Note):
     response = await druks_client.post(
-        f"/api/field_notes/notes/{note.id}/body", json={"body": "Fan replaced."}
+        f"/api/apps/field_notes/notes/{note.id}/body", json={"body": "Fan replaced."}
     )
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+    page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}")).json()
 
     assert response.json()["message"] == f"Note {note.id} saved."
     field, _ = page["blocks"][0]["fields"]
@@ -169,7 +168,7 @@ async def test_the_note_form_shows_the_saved_body(druks_client: httpx.AsyncClien
 async def test_a_page_of_plain_values_serves_typed_values(
     druks_client: httpx.AsyncClient, note: Note
 ):
-    response = await druks_client.get("/api/field_notes/pages/recent")
+    response = await druks_client.get("/api/apps/field_notes/pages/recent")
 
     assert response.status_code == 200
     metrics, columns, _, _ = response.json()["blocks"][0]["blocks"]
@@ -198,7 +197,7 @@ async def test_a_page_of_plain_values_serves_typed_values(
 
 
 async def test_an_undeclared_page_path_answers_404(druks_client: httpx.AsyncClient):
-    response = await druks_client.get("/api/field_notes/pages/nowhere/at/all")
+    response = await druks_client.get("/api/apps/field_notes/pages/nowhere/at/all")
 
     assert response.status_code == 404
 
@@ -206,7 +205,7 @@ async def test_an_undeclared_page_path_answers_404(druks_client: httpx.AsyncClie
 async def test_a_page_carries_the_region_that_follows_its_subject(
     druks_client: httpx.AsyncClient, note: Note
 ):
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+    page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}")).json()
 
     region = page["blocks"][2]
     assert region["block"] == "section"
@@ -235,7 +234,7 @@ async def test_a_parked_run_puts_gate_controls_in_the_followed_region(
     run.input_requested_at = datetime.now(UTC)
     await druks_db.flush()
 
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+    page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}")).json()
 
     [controls] = page["blocks"][2]["blocks"]
     assert controls["status"]["run"] == run.id
@@ -249,7 +248,7 @@ async def test_the_note_page_shows_when_work_was_cancelled_without_offering_a_re
         druks_db, kind=Summarize.kind, subject=note, state="cancelled", failure="Wrong note."
     )
 
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+    page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}")).json()
 
     [controls] = page["blocks"][2]["blocks"]
     status = controls["status"]
@@ -267,7 +266,7 @@ async def test_a_deleted_conversation_prevents_a_retry_on_the_note_page(
     await druks_db.flush()
 
     async def read_can_retry():
-        page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}")).json()
+        page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}")).json()
         [controls] = page["blocks"][2]["blocks"]
         return controls["status"]["canRetry"]
 
@@ -284,7 +283,7 @@ async def test_a_page_shows_where_the_work_on_each_subject_stands(
         druks_db, kind=Summarize.kind, subject=note, state="failed", failure="The model timed out."
     )
 
-    page = (await druks_client.get("/api/field_notes/pages/recent")).json()
+    page = (await druks_client.get("/api/apps/field_notes/pages/recent")).json()
 
     table = next(block for block in page["blocks"][0]["blocks"] if block["block"] == "table")
     status = table["rows"][0]["cells"][2]
@@ -302,7 +301,7 @@ async def test_a_page_shows_only_its_own_apps_runs_on_a_subject(
     own = await seed_run(druks_db, kind=Summarize.kind, subject=note, state="failed")
     await seed_run(druks_db, kind=PullRequestReview.kind, subject=note, state="running")
 
-    page = (await druks_client.get("/api/field_notes/pages/recent")).json()
+    page = (await druks_client.get("/api/apps/field_notes/pages/recent")).json()
 
     table = next(block for block in page["blocks"][0]["blocks"] if block["block"] == "table")
     assert table["rows"][0]["cells"][2]["status"]["run"] == own.id
@@ -311,7 +310,7 @@ async def test_a_page_shows_only_its_own_apps_runs_on_a_subject(
 async def test_the_history_page_shows_the_domain_and_points_at_the_platform(
     druks_client: httpx.AsyncClient, note: Note
 ):
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
+    page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}/history")).json()
 
     activity, timeline, chart, progress, pointer = page["blocks"]
     assert activity["lines"] == []
@@ -340,12 +339,12 @@ async def test_note_activity_reads_the_review_and_the_workflows_summary(
 ):
     note = await summarize.subject
     reply = {"action": "approve", "answered_by": "sam@example.com", "note": "Ready."}
-    monkeypatch.setattr(DBOS, "recv_async", AsyncMock(return_value=reply))
+    monkeypatch.setattr("druks.durable.engine.recv", AsyncMock(return_value=reply))
     await summarize.review()
     await summarize.announce("note.gist_approved")
     await summarize.announce("note.printed", summary="Sent to the printer.")
 
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
+    page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}/history")).json()
     activity = ui.SubjectActivity.model_validate(page["blocks"][0])
     assert [line["text"] for line in activity.lines] == [
         "Sent to the printer.",
@@ -371,7 +370,7 @@ async def test_note_activity_leaves_out_a_note_of_another_app_with_the_same_id(
             facts={"summary": summary},
         )
 
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
+    page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}/history")).json()
 
     assert [line["text"] for line in page["blocks"][0]["lines"]] == ["Sent to the printer."]
 
@@ -400,7 +399,7 @@ async def test_note_activity_shows_the_200_newest_announcements_and_no_field_wri
         is_feed_only=True,
     )
 
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
+    page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}/history")).json()
 
     assert [line["text"] for line in page["blocks"][0]["lines"]] == [
         f"Copy {number}." for number in range(200, 0, -1)
@@ -418,7 +417,7 @@ async def test_note_activity_names_the_workflow_of_a_failure_with_no_text(
         kind=Summarize.kind,
     )
 
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
+    page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}/history")).json()
 
     assert page["blocks"][0]["lines"][0]["text"] == "“Summarize” failed."
 
@@ -435,6 +434,6 @@ async def test_note_activity_says_that_a_person_started_a_workflow_again(
         facts={"person": "sam@example.com"},
     )
 
-    page = (await druks_client.get(f"/api/field_notes/pages/notes/{note.id}/history")).json()
+    page = (await druks_client.get(f"/api/apps/field_notes/pages/notes/{note.id}/history")).json()
 
     assert page["blocks"][0]["lines"][0]["text"] == "sam@example.com started “Summarize” again."

@@ -63,25 +63,27 @@ async def _dispatch(item) -> str:
     )
 
 
-async def test_dispatch_leaves_the_item_alone(druks_db, monkeypatch) -> None:
-    """Dispatch starts the build and changes nothing else. The scheduled reaction
-    clears the previous attempt (test_lane_reactions)."""
+async def test_dispatch_clears_the_previous_attempt_before_the_build_starts(
+    druks_db, monkeypatch
+) -> None:
+    """The build writes its branch and its PR on the item, so nothing clears them after the
+    start."""
     await _connect_github()
     await seed_run(druks_db, kind=Build.kind, run_id="run-old")
     await seed_run(druks_db, kind=Build.kind, run_id="run-new")
     item = await make_test_work_item(repo="o/r", title="t", ticket_key="ACME-2")
     await item.update(pr_number=7, branch="agent/old")
     await item.resolve(Resolution.CLOSED, at=datetime.now(UTC))
+    found = []
 
-    async def fake_start(cls, **kwargs):
+    async def fake_start(cls, *, subject, **kwargs):
+        found.append((subject.branch, subject.pr_number, subject.resolution, subject.resolved_at))
         return "run-new"
 
     monkeypatch.setattr(Build, "start", classmethod(fake_start))
     await _dispatch(item)
 
-    assert item.pr_number == 7
-    assert item.branch == "agent/old"
-    assert item.resolution == "closed"
+    assert found == [(None, None, None, None)]
 
 
 async def test_dispatch_announces_and_refuses_without_github(druks_db, monkeypatch) -> None:
@@ -124,6 +126,7 @@ async def test_the_tracker_funnel_swallows_the_missing_identity(druks_db, monkey
     monkeypatch.setattr(Build, "start", classmethod(fake_start))
 
     await publish(
+        druks_db,
         "ticket.transitioned",
         **_ticket(item, source=settings.tracker, status=settings.trigger_status),
     )
@@ -297,6 +300,7 @@ async def test_a_done_ticket_starts_each_ticket_it_blocks_at_the_trigger_status(
     _use_tracker(monkeypatch, tracker)
 
     await publish(
+        druks_db,
         "ticket.transitioned",
         **_ticket(ready_item, identifier="ACME-22", status=settings.done_status),
     )
@@ -319,6 +323,7 @@ async def test_a_done_ticket_leaves_a_ticket_with_another_open_blocker(
     _use_tracker(monkeypatch, tracker)
 
     await publish(
+        druks_db,
         "ticket.transitioned",
         **_ticket(item, identifier="ACME-25", status=settings.done_status),
     )
@@ -339,6 +344,7 @@ async def test_a_blocker_at_another_status_starts_nothing(druks_db, monkeypatch,
     _use_tracker(monkeypatch, tracker)
 
     await publish(
+        druks_db,
         "ticket.transitioned",
         **_ticket(item, identifier="ACME-28", status=settings.in_review_status),
     )
@@ -558,6 +564,7 @@ async def test_a_blockers_pr_starts_the_tickets_it_blocks_when_it_leaves_draft_n
     _use_blockers_pull_request(monkeypatch)
 
     await publish(
+        druks_db,
         "github.pr_opened",
         repo="o/r",
         pr_number=53,
@@ -568,7 +575,7 @@ async def test_a_blockers_pr_starts_the_tickets_it_blocks_when_it_leaves_draft_n
 
     assert started == []
 
-    await publish("github.pr_ready_for_review", repo="o/r", pr_number=53, is_fork=False)
+    await publish(druks_db, "github.pr_ready_for_review", repo="o/r", pr_number=53, is_fork=False)
 
     assert started == ["ACME-52"]
 
@@ -746,7 +753,7 @@ async def test_a_push_to_a_blocker_or_its_merge_moves_each_branch_that_follows_i
         monkeypatch, blocker=_OPEN_BLOCKER, pr_base="agent/ACME-80"
     )
 
-    await publish(topic, repo="o/r", pr_number=81, **payload)
+    await publish(druks_db, topic, repo="o/r", pr_number=81, **payload)
 
     follow_blocker.enqueue.assert_awaited_once_with(work_item_id=item.id)
 
@@ -768,6 +775,7 @@ async def test_only_the_blockers_pr_that_closes_without_a_merge_stops_the_builds
     run = await seed_build_run(druks_db, work_item_id=item.id, state="running")
 
     await publish(
+        druks_db,
         "github.pr_closed",
         repo="o/r",
         pr_number=pr_number,
@@ -790,6 +798,7 @@ async def test_a_branch_that_follows_a_blockers_pr_moves_when_its_own_pr_opens(
     await item.update(pr_number=None)
 
     await publish(
+        druks_db,
         "github.pr_opened",
         repo="o/r",
         pr_number=83,
@@ -808,6 +817,7 @@ async def test_a_review_wakes_the_build_that_waits_for_its_blocker(druks_db, mon
     )
 
     await publish(
+        druks_db,
         "github.pr_review_submitted",
         repo="o/r",
         pr_number=83,

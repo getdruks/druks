@@ -24,7 +24,7 @@ Under **Who it is**, set **Shown under** to a top-level **Everyone** agent you c
 
 You own agents you create here. You and admins with access can edit or delete them. An admin can transfer ownership. For public agents, **No owner** limits edits and deletion to admins.
 
-**Save changes** applies edits on the next turn. For an [Agent file](/build/agent-file#edit-or-remove-the-file), it also updates the file on the server. All tabs share one draft. It survives a reload and keeps your edits when someone else saves. Druks sends only the fields you change.
+**Save changes** applies edits on the next turn. For an [Agent file](/build/agent-file#edit-or-remove-the-file), it also updates the installed file. All tabs share one draft. It survives a reload and keeps your edits when someone else saves. Druks sends only the fields you change.
 
 **Duplicate** creates a private draft with the same description, instructions, skills, services, model and effort. Choose a new name. The picture and channels stay with the original.
 

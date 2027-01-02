@@ -8,7 +8,7 @@ For private issue details, [restrict the workflow to a team](/build/choose). The
 
 1. [Connect Sentry](/services/sentry) with **Read** on **Organization** and **Issue & Event**.
 2. In the [workflow editor](/build/editor), choose **Sentry → A new issue appears**. Add a step, such as creating a ticket from the issue title and URL.
-3. [Save and load the workflow](/operate/install-files). [Check the first poll](/fix/triggers#check-the-first-poll). Create a test issue.
+3. Save the workflow. [Check the first poll](/fix/triggers#check-the-first-poll). Create a test issue.
 
 The editor adds an optional input for each field of `sentry.issue_created` that a step reads.
 

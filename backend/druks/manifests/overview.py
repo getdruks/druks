@@ -9,6 +9,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import selectinload, undefer
 
 from druks import models, ui
+from druks.catalog import Catalog
 from druks.core.utils.time import format_time
 from druks.durable.enums import ACTIVE_STATES, RunState
 from druks.durable.models import Run
@@ -78,10 +79,12 @@ class BaseHomePage(AppPage):
         """The questions for the account and the failures. A run on a row is there only when
         the account can open the row, and a failure on no row only until a later run replaces
         it."""
+        catalog = await Catalog.current(self.session)
         workflows = self.app.workflows.all()
         on_rows = [run_id for _, _, _, run_id, *_ in await self.list_rows_needing_attention()]
         questions = (
             Run.get_open_subjects(
+                catalog,
                 workflows=workflows,
                 states=(RunState.PARKED,),
                 include_subjectless=True,
@@ -96,7 +99,7 @@ class BaseHomePage(AppPage):
         failed_on_no_row = and_(
             Run.subject_id.is_(None),
             Run.is_run_of(workflows),
-            Run.is_visible_to(self.account),
+            Run.is_visible_to(self.account, catalog),
             Run.state.in_([RunState.FAILED, RunState.ORPHANED]),
             ~Run.has_newer_start(),
         )
@@ -123,13 +126,14 @@ class BaseHomePage(AppPage):
         titles = {}
         for run in runs:
             link = ui.Link(url=f"/runs/{run.id}")
+            label = await run.get_label()
             if row := rows.get(identities[run.id]):
-                titles[run.id] = row_titles[row].model_copy(update={"description": run.label})
+                titles[run.id] = row_titles[row].model_copy(update={"description": label})
             elif run.subject_id:
-                titles[run.id] = schemas.RowTitle(run.subject_key, link=link, description=run.label)
+                titles[run.id] = schemas.RowTitle(run.subject_key, link=link, description=label)
             else:
                 titles[run.id] = schemas.RowTitle(
-                    run.label, link=link, description=inputs.get(run.id, "")
+                    label, link=link, description=inputs.get(run.id, "")
                 )
         return titles
 
@@ -144,7 +148,8 @@ class BaseHomePage(AppPage):
             ]
             for run in runs
         }
-        given = await Run.list_inputs([run_id for run_id, entries in cells.items() if entries])
+        ids = [run_id for run_id, entries in cells.items() if entries]
+        given = await Run.list_inputs(self.session, ids)
         lines = {}
         for run_id, values in given.items():
             parts = []
@@ -156,7 +161,7 @@ class BaseHomePage(AppPage):
             lines[run_id] = " · ".join(parts[:2])
         return lines
 
-    def get_questions_section(
+    async def get_questions_section(
         self, runs: Sequence[Run], titles: dict[str, schemas.RowTitle]
     ) -> ui.Section:
         """The questions that ``runs`` wait on, longest wait first."""
@@ -164,7 +169,7 @@ class BaseHomePage(AppPage):
             return ui.Section(title="Needs you", blocks=[ui.Text("Nothing needs you.")])
         is_short = len(runs) <= constants.SHORT_QUESTIONS
         items = [
-            Question(run).get_item(titles[run.id], is_short=is_short)
+            (await Question.read(self.session, run)).get_item(titles[run.id], is_short=is_short)
             for run in sorted(runs, key=lambda run: (run.input_requested_at, run.id))
         ]
         items[0].primary = len(items) == 1
@@ -287,7 +292,7 @@ class OverviewPage(BaseHomePage):
         failures = [run for run in attention if run.state != RunState.PARKED]
         sections = []
         if questions or not failures:
-            sections.append(self.get_questions_section(questions, titles))
+            sections.append(await self.get_questions_section(questions, titles))
         if failures:
             sections.append(await self._get_failures_section(failures, titles))
         if recent:
@@ -336,7 +341,7 @@ class OverviewPage(BaseHomePage):
         for kind, runs_of_kind in runs_by_kind.items():
             workflow = self.app.workflows.get(kind).manifest
             names = workflow.list_text_outputs(self.manifest.instructions)
-            results |= await list_results(names, runs_of_kind)
+            results |= await list_results(self.session, names, runs_of_kind)
         items = []
         for run in runs:
             title = titles[run.id]
@@ -465,7 +470,7 @@ class WorkflowsPage(BaseHomePage):
         blocks = []
         if self.manifest.workflows:
             titles = await self.get_run_titles(questions)
-            blocks.append(self.get_questions_section(questions, titles))
+            blocks.append(await self.get_questions_section(questions, titles))
         blocks.extend(await self._list_workflow_blocks(has_questions=bool(questions)))
         return schemas.ListPage(
             self.app.title,
@@ -514,10 +519,11 @@ class WorkflowsPage(BaseHomePage):
             item.detail = run.failure or ""
             if await Run.list_retryable_ids(session, [run], self.account):
                 item.retry = run.id
-        if schedule := await workflow.get_schedule(session):
+        record = (await Catalog.current(session)).workflows[workflow.kind]
+        if schedule := await record.get_schedule(session):
             item.schedule = schedule
             item.zone = get_settings().timezone
-            if await workflow.has_enabled_schedule(session):
+            if await record.has_enabled_schedule(session):
                 item.next_at = next(iter(list_next_runs(schedule, 1)), None)
             else:
                 item.meta = "Paused"

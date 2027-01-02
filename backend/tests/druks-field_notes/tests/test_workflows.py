@@ -3,7 +3,6 @@ from unittest import mock
 
 import pytest
 from conftest import connect_service
-from dbos import DBOS
 from druks import ui
 from druks.browser.enums import BrowserSessionStatus
 from druks.notifications.models import Notification
@@ -50,10 +49,10 @@ async def test_a_review_shows_its_facts_and_table_on_the_dashboard_and_in_the_ap
         shown["approval"] = await get_rendered_ask(druks_db, run)
         return {"action": "approve"}
 
-    monkeypatch.setattr(DBOS, "run_step_async", call_through)
+    monkeypatch.setattr("druks.durable.engine.run_step", call_through)
     # Druks sends the approval from a queue of its own.
-    monkeypatch.setattr(DBOS, "enqueue_workflow_async", mock.AsyncMock())
-    monkeypatch.setattr(DBOS, "recv_async", answer)
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", mock.AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.recv", answer)
 
     context = [
         ui.Facts([ui.Fact("Body", note.body)]),
@@ -97,9 +96,9 @@ async def test_a_review_offers_an_action_of_the_app_and_its_approval_keeps_it(
         shown["approval"] = await get_rendered_ask(druks_db, run)
         return {"action": "approve"}
 
-    monkeypatch.setattr(DBOS, "run_step_async", call_through)
-    monkeypatch.setattr(DBOS, "enqueue_workflow_async", mock.AsyncMock())
-    monkeypatch.setattr(DBOS, "recv_async", answer)
+    monkeypatch.setattr("druks.durable.engine.run_step", call_through)
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", mock.AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.recv", answer)
     archive = ui.Action(
         label="Archive",
         operation="archive_note",
@@ -135,9 +134,9 @@ async def test_a_review_offers_a_form_of_the_app_and_its_approval_keeps_it(druks
         shown["approval"] = await get_rendered_ask(druks_db, run)
         return {"action": "approve"}
 
-    monkeypatch.setattr(DBOS, "run_step_async", call_through)
-    monkeypatch.setattr(DBOS, "enqueue_workflow_async", mock.AsyncMock())
-    monkeypatch.setattr(DBOS, "recv_async", answer)
+    monkeypatch.setattr("druks.durable.engine.run_step", call_through)
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", mock.AsyncMock())
+    monkeypatch.setattr("druks.durable.engine.recv", answer)
     form = ui.Form(
         title="Rack 3",
         fields=[ui.TextAreaField(name="body", label="Note", is_required=True)],
@@ -163,10 +162,12 @@ async def test_summarize_keeps_one_status_that_each_report_replaces(druks_db, mo
     async def call_through(options, function, *args, **kwargs):
         return await function(*args, **kwargs)
 
-    monkeypatch.setattr(DBOS, "run_step_async", call_through)
+    monkeypatch.setattr("druks.durable.engine.run_step", call_through)
     # Druks sends the approval from a queue of its own.
-    monkeypatch.setattr(DBOS, "enqueue_workflow_async", mock.AsyncMock())
-    monkeypatch.setattr(DBOS, "recv_async", mock.AsyncMock(return_value={"action": "approve"}))
+    monkeypatch.setattr("druks.durable.engine.enqueue_workflow", mock.AsyncMock())
+    monkeypatch.setattr(
+        "druks.durable.engine.recv", mock.AsyncMock(return_value={"action": "approve"})
+    )
     monkeypatch.setattr(FieldNotes, "summarize", staticmethod(summarize))
     token = current_workflow.set(workflow)
     try:

@@ -42,22 +42,22 @@ SESSION_ONLY_API_ROUTES = {
     ("POST", "/api/browsers/profiles/{profile_id}/login-window/cancel"),
     ("POST", "/api/browsers/profiles/{profile_id}/login-window/save"),
     ("DELETE", "/api/browsers/profiles/{profile_id}/permissions/{permission_id}"),
-    ("POST", "/api/chat/conversations"),
-    ("GET", "/api/chat/conversations/{conversation_id}"),
-    ("GET", "/api/chat/conversations/{conversation_id}/active-runs"),
-    ("GET", "/api/chat/conversations/{conversation_id}/statuses"),
-    ("PATCH", "/api/chat/conversations/{conversation_id}"),
-    ("POST", "/api/chat/conversations/{conversation_id}/messages"),
-    ("POST", "/api/chat/conversations/{conversation_id}/messages/{message_id}/retry"),
-    ("POST", "/api/chat/conversations/{conversation_id}/cancel"),
-    ("POST", "/api/chat/conversations/{conversation_id}/read"),
-    ("GET", "/api/chat/onboarding/model/sign-ins/anthropic"),
-    ("POST", "/api/chat/onboarding/model/sign-ins/anthropic/code"),
-    ("POST", "/api/chat/onboarding/model/sign-ins/anthropic/token"),
-    ("POST", "/api/chat/onboarding/model/sign-ins/openai"),
-    ("POST", "/api/chat/onboarding/model/message"),
-    ("POST", "/api/chat/messages/{message_id}/browser-card"),
-    ("DELETE", "/api/chat/onboarding/model/sign-ins/{provider_id}"),
+    ("POST", "/api/apps/chat/conversations"),
+    ("GET", "/api/apps/chat/conversations/{conversation_id}"),
+    ("GET", "/api/apps/chat/conversations/{conversation_id}/active-runs"),
+    ("GET", "/api/apps/chat/conversations/{conversation_id}/statuses"),
+    ("PATCH", "/api/apps/chat/conversations/{conversation_id}"),
+    ("POST", "/api/apps/chat/conversations/{conversation_id}/messages"),
+    ("POST", "/api/apps/chat/conversations/{conversation_id}/messages/{message_id}/retry"),
+    ("POST", "/api/apps/chat/conversations/{conversation_id}/cancel"),
+    ("POST", "/api/apps/chat/conversations/{conversation_id}/read"),
+    ("GET", "/api/apps/chat/onboarding/model/sign-ins/anthropic"),
+    ("POST", "/api/apps/chat/onboarding/model/sign-ins/anthropic/code"),
+    ("POST", "/api/apps/chat/onboarding/model/sign-ins/anthropic/token"),
+    ("POST", "/api/apps/chat/onboarding/model/sign-ins/openai"),
+    ("POST", "/api/apps/chat/onboarding/model/message"),
+    ("POST", "/api/apps/chat/messages/{message_id}/browser-card"),
+    ("DELETE", "/api/apps/chat/onboarding/model/sign-ins/{provider_id}"),
     ("GET", "/api/agents"),
     ("POST", "/api/agents"),
     ("POST", "/api/agents/draft"),
@@ -82,16 +82,16 @@ SESSION_ONLY_API_ROUTES = {
     ("GET", "/api/agents/billing"),
     ("GET", "/api/agents/services"),
     ("GET", "/api/agents/{agent_id}/usage"),
-    ("GET", "/api/chat/services/waha/sessions"),
-    ("GET", "/api/chat/services/twilio/numbers"),
-    ("GET", "/api/chat/services/twilio/numbers/{number_id}/calls"),
-    ("GET", "/api/chat/services/twilio/numbers/{number_id}/calls/{call_id}"),
-    ("GET", "/api/chat/services/twilio/numbers/unlinked"),
-    ("GET", "/api/chat/services/mcp/connections"),
-    ("POST", "/api/chat/connections/{connection_id}/pairing"),
-    ("DELETE", "/api/chat/connections/{connection_id}/pairing"),
-    ("GET", "/api/chat/services/slack/link/{token}"),
-    ("GET", "/api/chat/services/msteams/link/{token}"),
+    ("GET", "/api/apps/chat/services/waha/sessions"),
+    ("GET", "/api/apps/chat/services/twilio/numbers"),
+    ("GET", "/api/apps/chat/services/twilio/numbers/{number_id}/calls"),
+    ("GET", "/api/apps/chat/services/twilio/numbers/{number_id}/calls/{call_id}"),
+    ("GET", "/api/apps/chat/services/twilio/numbers/unlinked"),
+    ("GET", "/api/apps/chat/services/mcp/connections"),
+    ("POST", "/api/apps/chat/connections/{connection_id}/pairing"),
+    ("DELETE", "/api/apps/chat/connections/{connection_id}/pairing"),
+    ("GET", "/api/apps/chat/services/slack/link/{token}"),
+    ("GET", "/api/apps/chat/services/msteams/link/{token}"),
     ("GET", "/api/auth/personal-tokens"),
     ("POST", "/api/auth/personal-tokens"),
     ("DELETE", "/api/auth/personal-tokens/{pat_id}"),
@@ -133,24 +133,24 @@ ADMIN_API_ROUTES = {
     ("DELETE", "/api/workflows/files/{file_name}"),
     ("GET", "/api/workflows/watchers/{name}"),
     ("PATCH", "/api/auth/accounts/{account_id}"),
-    ("POST", "/api/chat/services/twilio/numbers"),
-    ("DELETE", "/api/chat/services/twilio/numbers/{number_id}"),
-    ("POST", "/api/chat/services/mcp/connections"),
-    ("DELETE", "/api/chat/services/mcp/connections/{connection_id}"),
-    ("GET", "/api/chat/services/mcp/costs"),
-    ("GET", "/api/chat/services/slack/automations"),
-    ("POST", "/api/chat/services/slack/automations/{automation_id}/accept"),
-    ("DELETE", "/api/chat/services/slack/automations/{automation_id}"),
-    ("POST", "/api/chat/services/waha/sessions"),
-    ("DELETE", "/api/chat/services/waha/sessions/{session_id}"),
-    ("GET", "/api/chat/services/waha/sessions/{session_id}/qr"),
-    ("POST", "/api/chat/services/waha/sessions/{session_id}/relink"),
-    ("PATCH", "/api/chat/services/waha/sessions/{session_id}"),
-    ("POST", "/api/chat/connections/{connection_id}/one-time-code"),
-    ("POST", "/api/chat/onboarding/model/keys"),
-    ("PUT", "/api/chat/onboarding/tools/{message_id}/settings"),
-    ("GET", "/api/core/services/{slug}/manifest/callback"),
-    ("GET", "/api/core/services/microsoft_teams/package"),
+    ("POST", "/api/apps/chat/services/twilio/numbers"),
+    ("DELETE", "/api/apps/chat/services/twilio/numbers/{number_id}"),
+    ("POST", "/api/apps/chat/services/mcp/connections"),
+    ("DELETE", "/api/apps/chat/services/mcp/connections/{connection_id}"),
+    ("GET", "/api/apps/chat/services/mcp/costs"),
+    ("GET", "/api/apps/chat/services/slack/automations"),
+    ("POST", "/api/apps/chat/services/slack/automations/{automation_id}/accept"),
+    ("DELETE", "/api/apps/chat/services/slack/automations/{automation_id}"),
+    ("POST", "/api/apps/chat/services/waha/sessions"),
+    ("DELETE", "/api/apps/chat/services/waha/sessions/{session_id}"),
+    ("GET", "/api/apps/chat/services/waha/sessions/{session_id}/qr"),
+    ("POST", "/api/apps/chat/services/waha/sessions/{session_id}/relink"),
+    ("PATCH", "/api/apps/chat/services/waha/sessions/{session_id}"),
+    ("POST", "/api/apps/chat/connections/{connection_id}/one-time-code"),
+    ("POST", "/api/apps/chat/onboarding/model/keys"),
+    ("PUT", "/api/apps/chat/onboarding/tools/{message_id}/settings"),
+    ("GET", "/api/apps/core/services/{slug}/manifest/callback"),
+    ("GET", "/api/apps/core/services/microsoft_teams/package"),
     ("DELETE", "/api/mcp-servers/{name}"),
     ("DELETE", "/api/mcp-servers/{name}/client"),
     ("DELETE", "/api/mcp-servers/{name}/grant"),
@@ -168,15 +168,15 @@ ADMIN_API_ROUTES = {
     ("DELETE", "/api/services/{slug}"),
     ("POST", "/api/services/{slug}"),
     ("GET", "/api/oauth/{slug}/install"),
-    ("DELETE", "/api/skills/{collection_id}"),
-    ("PATCH", "/api/skills/{collection_id}/skills/{name}"),
-    ("POST", "/api/skills/{collection_id}/sync"),
-    ("POST", "/api/skills/{collection_id}/upload"),
-    ("POST", "/api/skills"),
-    ("POST", "/api/skills/upload"),
+    ("DELETE", "/api/apps/skills/{collection_id}"),
+    ("PATCH", "/api/apps/skills/{collection_id}/skills/{name}"),
+    ("POST", "/api/apps/skills/{collection_id}/sync"),
+    ("POST", "/api/apps/skills/{collection_id}/upload"),
+    ("POST", "/api/apps/skills"),
+    ("POST", "/api/apps/skills/upload"),
     ("PATCH", "/api/settings"),
     ("PATCH", "/api/settings/apps"),
-    ("GET", "/api/usage/installation"),
+    ("GET", "/api/apps/usage/installation"),
 }
 
 # These writes also admit a personal token.
@@ -194,6 +194,7 @@ TOKEN_WRITE_API_ROUTES = {
     ("POST", "/api/notifications/{notification_id}/read"),
     ("POST", "/api/rig/provision"),
     ("POST", "/api/runs/{run}/cancel"),
+    ("POST", "/api/runs/{run}/continue"),
     ("POST", "/api/runs/{run}/resume"),
     ("POST", "/api/runs/{run}/retry"),
     ("POST", "/api/schedules"),
@@ -223,15 +224,15 @@ READS_WITH_THEIR_OWN_CHECK = {
     "/api/agents/{agent_id}/schedules",  # Agent.get_for_account
     "/api/agents/{agent_id}/waiting",  # Agent.get_for_account
     "/api/browsers/recordings/{recording_id}",  # BrowserRecording.get_for_account
-    "/api/chat/conversations/{conversation_id}",  # Conversation.get_for_account
-    "/api/chat/conversations/{conversation_id}/active-runs",  # Conversation.get_for_account
-    "/api/chat/conversations/{conversation_id}/statuses",  # Conversation.get_for_account
-    "/api/chat/pages/browser/{message_id}",  # Conversation.get_for_account
-    "/api/chat/pages/tools/{message_id}",  # Conversation.get_for_account
-    "/api/chat/services/msteams/link/{token}",  # the account that wrote the message
-    "/api/chat/services/slack/link/{token}",  # the account that wrote the message
-    "/api/chat/thread/files/{file_id}",  # the thread of the caller's own conversation
-    "/api/core/services/{slug}/manifest",  # the same page for everyone
+    "/api/apps/chat/conversations/{conversation_id}",  # Conversation.get_for_account
+    "/api/apps/chat/conversations/{conversation_id}/active-runs",  # Conversation.get_for_account
+    "/api/apps/chat/conversations/{conversation_id}/statuses",  # Conversation.get_for_account
+    "/api/apps/chat/pages/browser/{message_id}",  # Conversation.get_for_account
+    "/api/apps/chat/pages/tools/{message_id}",  # Conversation.get_for_account
+    "/api/apps/chat/services/msteams/link/{token}",  # the account that wrote the message
+    "/api/apps/chat/services/slack/link/{token}",  # the account that wrote the message
+    "/api/apps/chat/thread/files/{file_id}",  # the thread of the caller's own conversation
+    "/api/apps/core/services/{slug}/manifest",  # the same page for everyone
     "/api/events/{seq}/destinations",  # Event.get_history
     "/api/mcp-servers/{name}/connections",  # the same list for everyone
     "/api/mcp-servers/{name}/scopes",  # the same list for everyone
@@ -251,30 +252,30 @@ DUAL_GATED_API_PATHS = {
     "/api/schedules/rooms",
     "/api/schedules/{schedule_id}/runs",
     "/api/schedules/{schedule_id}",
-    "/api/chat/conversations",
-    "/api/chat/conversations/{conversation_id}",
-    "/api/chat/conversations/{conversation_id}/active-runs",
-    "/api/chat/conversations/{conversation_id}/statuses",
-    "/api/chat/conversations/{conversation_id}/messages",
-    "/api/chat/conversations/{conversation_id}/messages/{message_id}/retry",
-    "/api/chat/conversations/{conversation_id}/cancel",
-    "/api/chat/conversations/{conversation_id}/read",
-    "/api/chat/onboarding/model/sign-ins/anthropic",
-    "/api/chat/onboarding/model/sign-ins/anthropic/code",
-    "/api/chat/onboarding/model/sign-ins/anthropic/token",
-    "/api/chat/onboarding/model/sign-ins/openai",
-    "/api/chat/onboarding/model/message",
-    "/api/chat/messages/{message_id}/browser-card",
-    "/api/chat/onboarding/model/sign-ins/{provider_id}",
-    "/api/chat/services/waha/sessions",
-    "/api/chat/services/twilio/numbers",
-    "/api/chat/services/twilio/numbers/{number_id}/calls",
-    "/api/chat/services/twilio/numbers/{number_id}/calls/{call_id}",
-    "/api/chat/services/twilio/numbers/unlinked",
-    "/api/chat/services/mcp/connections",
-    "/api/chat/connections/{connection_id}/pairing",
-    "/api/chat/services/slack/link/{token}",
-    "/api/chat/services/msteams/link/{token}",
+    "/api/apps/chat/conversations",
+    "/api/apps/chat/conversations/{conversation_id}",
+    "/api/apps/chat/conversations/{conversation_id}/active-runs",
+    "/api/apps/chat/conversations/{conversation_id}/statuses",
+    "/api/apps/chat/conversations/{conversation_id}/messages",
+    "/api/apps/chat/conversations/{conversation_id}/messages/{message_id}/retry",
+    "/api/apps/chat/conversations/{conversation_id}/cancel",
+    "/api/apps/chat/conversations/{conversation_id}/read",
+    "/api/apps/chat/onboarding/model/sign-ins/anthropic",
+    "/api/apps/chat/onboarding/model/sign-ins/anthropic/code",
+    "/api/apps/chat/onboarding/model/sign-ins/anthropic/token",
+    "/api/apps/chat/onboarding/model/sign-ins/openai",
+    "/api/apps/chat/onboarding/model/message",
+    "/api/apps/chat/messages/{message_id}/browser-card",
+    "/api/apps/chat/onboarding/model/sign-ins/{provider_id}",
+    "/api/apps/chat/services/waha/sessions",
+    "/api/apps/chat/services/twilio/numbers",
+    "/api/apps/chat/services/twilio/numbers/{number_id}/calls",
+    "/api/apps/chat/services/twilio/numbers/{number_id}/calls/{call_id}",
+    "/api/apps/chat/services/twilio/numbers/unlinked",
+    "/api/apps/chat/services/mcp/connections",
+    "/api/apps/chat/connections/{connection_id}/pairing",
+    "/api/apps/chat/services/slack/link/{token}",
+    "/api/apps/chat/services/msteams/link/{token}",
     "/api/services/{slug}/logo",
     "/api/oauth/{slug}/connect",
     "/api/oauth/callback",
@@ -369,7 +370,7 @@ async def test_a_conversation_of_another_account_is_refused(druks_db, tmp_path):
     with header_client(tmp_path) as client:
         refusals = [
             client.get(path, headers=headers).json()
-            for path in ("/api/inbox/needs-you", "/api/field_notes/notes")
+            for path in ("/api/inbox/needs-you", "/api/apps/field_notes/notes")
         ]
 
     refusal = {"error": "HTTP_404", "detail": "Conversation not found."}
@@ -411,9 +412,24 @@ def test_admin_routes_use_only_the_admin_gate(api_routes):
             assert not _gated_by(route, current_admin_account), route.path
 
 
+def test_only_an_app_has_routes_under_its_path(api_routes):
+    names = {registered_app.name for registered_app in iter_apps()}
+    owners = {
+        route.path: route.path.removeprefix("/api/apps/").partition("/")[0]
+        for route in api_routes
+        if route.path.startswith("/api/apps/")
+    }
+
+    assert set(owners.values()) == names
+    for route in api_routes:
+        # The loader tags every route of an app with its name.
+        if route.path in owners:
+            assert owners[route.path] in route.tags, route.path
+
+
 def test_every_platform_read_by_id_has_an_access_check(api_routes):
     app_prefixes = tuple(
-        f"/api/{registered_app.name}/"
+        f"/api/apps/{registered_app.name}/"
         for registered_app in iter_apps()
         if not registered_app.builtin
     )
@@ -440,7 +456,7 @@ def test_every_platform_write_has_one_access_class(api_routes):
     known_route_keys = {key for route in api_routes for key in _route_keys(route)}
     assert set().union(*known_groups) <= known_route_keys
 
-    app_prefixes = tuple(f"/api/{registered_app.name}/" for registered_app in iter_apps())
+    app_prefixes = tuple(f"/api/apps/{registered_app.name}/" for registered_app in iter_apps())
     for route in api_routes:
         if not route.path.startswith("/api/") or route.path.startswith(app_prefixes):
             continue

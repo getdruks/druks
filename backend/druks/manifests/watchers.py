@@ -13,7 +13,6 @@ import logging
 from collections.abc import Callable
 from typing import ClassVar
 
-from blinker import signal as event_signal
 from dbos import error as dbos_error
 from pydantic import ConfigDict, JsonValue, ValidationError, create_model
 from sqlalchemy import update
@@ -36,12 +35,6 @@ from .models import WatcherPosition
 from .starts import BaseStart, EventDelivery
 
 logger = logging.getLogger(__name__)
-
-
-def is_taken(name: str) -> bool:
-    """Whether something takes the event ``name``: the ``saves`` of a record, the
-    ``onEvent`` of a workflow, or a Python subscriber."""
-    return any(event_signal(name).receivers_for(name))
 
 
 class PollStart(BaseStart):
@@ -288,8 +281,8 @@ class WatcherWorkflow(Workflow):
             sign_in["sign_in"] = read["secret_id"]
         for item in answer["events"]:
             # A subscriber reads the session of the publish, as in a delivery.
-            async with step_session():
-                await signals.publish(self.watcher.emits.name, **item, **sign_in)
+            async with step_session() as session:
+                await signals.publish(session, self.watcher.emits.name, **item, **sign_in)
         return len(answer["events"])
 
 

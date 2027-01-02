@@ -179,7 +179,7 @@ async def test_a_manager_signs_in_the_people_of_every_tenant(
 async def test_entra_refusing_a_refresh_at_the_tenant_revokes_the_sign_in(
     connection, microsoft, monkeypatch
 ):
-    async def publish(name, **values):
+    async def publish(_session, name, **values):
         pass
 
     monkeypatch.setattr("druks.secrets.models.publish", publish)

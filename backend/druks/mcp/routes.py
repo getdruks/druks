@@ -10,6 +10,7 @@ from druks.accounts.context import current_account_id
 from druks.accounts.dependencies import current_admin_account, current_session_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.catalog import Catalog
 from druks.core.templates import render_page
 from druks.mcp import oauth
 from druks.mcp.catalog import mcp_server_registry
@@ -69,9 +70,10 @@ async def list_mcp_servers(session: SessionDep) -> list[McpServerResponse]:
 @router.get("/directory", response_model=list[McpServerDirectoryResponse])
 async def list_mcp_server_directory(session: SessionDep) -> list[dict]:
     directory = json.loads(get_settings().mcp_directory_path.read_text())
+    catalog = await Catalog.current(session)
     entries = []
     for name, entry in directory.items():
-        service = get_host_service(entry["url"])
+        service = get_host_service(entry["url"], catalog)
         uses_service_sign_in = bool(service and await service.has_sign_in(session))
         entries.append({"name": name, **entry, "uses_service_sign_in": uses_service_sign_in})
     return entries

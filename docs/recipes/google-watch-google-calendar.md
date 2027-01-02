@@ -5,7 +5,7 @@ title: "Google · Watch Google Calendar"
 The built-in `google-calendar-new-events` watcher checks the primary calendar of each connected account. Other calendars, including shared calendars, do not trigger this workflow.
 
 1. As an admin, enable the [Calendar API](https://developers.google.com/workspace/calendar/api/v3/reference) and [connect Google Calendar](/services/google).
-2. In the [workflow editor](/build/editor), choose **Google Calendar → A new event is added**. Add a step, such as preparing a customer meeting brief. [Save and load the workflow](/operate/install-files).
+2. In the [workflow editor](/build/editor), choose **Google Calendar → A new event is added**. Add a step, such as preparing a customer meeting brief. Save the workflow.
 3. As the calendar owner, sign in under **Settings → Connections → Google Calendar**. Allow the workflow. Reconnect if the sign-in lacks `google_calendar.read` (`calendar.events.owned.readonly`).
 4. [Check the first poll](/fix/triggers#check-the-first-poll). Create a meeting to test the workflow.
 

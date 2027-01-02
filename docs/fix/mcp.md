@@ -14,6 +14,6 @@ A saved agent sees only its own chats, reminders and schedules for your account.
 
 ## Test a self-hosted endpoint
 
-On the server, send `curl -i -X POST http://127.0.0.1:8001/mcp`. An unauthenticated request should return HTTP 401. If only the public address returns 404 or redirects, check [proxy routing](/operate/network).
+On the server, send `curl -i -X POST http://127.0.0.1:8001/mcp`. An unauthenticated request should return HTTP 401. On HTTP 503, [start `worker`](/fix/startup#worker_unavailable-or-new-runs-stay-scheduled). If only the public address returns 404 or redirects, check [proxy routing](/operate/network).
 
 If a sandbox cannot reach Druks, run `docker compose exec web druks doctor --sandbox` from the Compose directory. This uses a real sandbox. The `sandbox_mcp` check tests the agent’s address. A `CONNECT tunnel failed, response 403` means the secrets proxy refused it. Check [`urls.mcp_url`](/operate/network).

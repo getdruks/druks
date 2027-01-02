@@ -4,8 +4,8 @@ from druks.contrib.software_factory.app import SoftwareFactory
 from druks.contrib.software_factory.enums import Status
 from druks.contrib.software_factory.models import Ticket
 
-_TICKETS = "/api/software_factory/tickets"
-_PROJECTS = "/api/software_factory/projects"
+_TICKETS = "/api/apps/software_factory/tickets"
+_PROJECTS = "/api/apps/software_factory/projects"
 
 
 @pytest.fixture(autouse=True)

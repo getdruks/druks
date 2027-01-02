@@ -28,7 +28,7 @@ async def _passthrough_step(monkeypatch, druks_db):
     async def _run_step(_options, function):
         return await function()
 
-    monkeypatch.setattr("druks.workflows.DBOS.run_step_async", _run_step)
+    monkeypatch.setattr("druks.durable.engine.run_step", _run_step)
     yield
     configure_engine(None)
 

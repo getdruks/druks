@@ -5,7 +5,7 @@ from sqlalchemy import Row
 
 from druks.accounts.dependencies import current_admin_account, current_session_account
 from druks.api.dependencies import SessionDep
-from druks.registry import get_app
+from druks.catalog import Catalog
 from druks.secrets.models import VaultSecret
 from druks.teams.dependencies import require_named_app_access
 
@@ -36,11 +36,10 @@ async def list_connections(session: SessionDep, app: str) -> list[VaultSecret]:
     dependencies=[Depends(current_admin_account)],
 )
 async def connect_app(session: SessionDep, app: Annotated[str, Body(embed=True)]) -> VaultSecret:
-    try:
-        installed_app = get_app(app)
-    except KeyError as error:
-        raise HTTPException(404, f"Druks has no app {app!r}. Select an installed app.") from error
-    return await Mcp.link(session, installed_app)
+    apps = (await Catalog.current(session)).apps
+    if app not in apps:
+        raise HTTPException(404, f"Druks has no app {app!r}. Select an installed app.")
+    return await Mcp.link(session, apps[app])
 
 
 @router.delete(

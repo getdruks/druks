@@ -4,7 +4,7 @@ import os
 import secrets
 import tempfile
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 from unittest import mock
@@ -15,8 +15,11 @@ import psycopg
 import psycopg.sql
 import pytest
 import redis.asyncio as aioredis
-from dbos import run_dbos_database_migrations
+from blinker.base import default_namespace
+from dbos import EnqueueOptions, run_dbos_database_migrations
+from fastapi import FastAPI
 from sqlalchemy import NullPool, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from uuid_utils import uuid7
@@ -31,6 +34,8 @@ with tempfile.NamedTemporaryFile(suffix=".toml", delete=False) as _settings_file
 os.environ.setdefault("DRUKS_CONFIG", str(_settings_path))
 os.environ.setdefault("DRUKS_SECRETS_KEY", base64.b64encode(secrets.token_bytes(32)).decode())
 os.environ.setdefault("DRUKS_LOG_LEVEL", "WARNING")
+# One process runs a test, so it loads the apps and answers every route itself.
+os.environ.setdefault("DRUKS_ROLE", "worker")
 
 import druks.agents.models  # noqa: F401
 import druks.browser.models  # noqa: F401
@@ -47,17 +52,32 @@ import druks.services.models  # noqa: F401
 import druks.skills.models  # noqa: F401
 import druks.teams.models  # noqa: F401
 import druks.user_settings.models  # noqa: F401
+from druks import registry
 from druks.accounts.context import current_account_id
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.apps.loader import import_app_models, load_installed_apps
+from druks.catalog import Catalog
+from druks.catalog.enums import MadeWith
+from druks.catalog.exceptions import CatalogMissingError
+from druks.catalog.files import FileSet
+from druks.catalog.models import CatalogRecord, Release, ReleaseCode
+from druks.catalog.reader import get_stamp
 from druks.database import configure_session, create_engine_from_url
 from druks.db import db_session
-from druks.durable import AgentCall, Run
+from druks.durable import AgentCall, Run, engine
 from druks.durable.datastructures import Subject
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
-from druks.durable.engine import _dbos_database_url, configure_engine
+from druks.durable.deliveries import deliver
+from druks.durable.engine import (
+    _dbos_database_url,
+    configure_engine,
+    enqueue_in_transaction,
+    list_tasks,
+    step_session,
+)
 from druks.exceptions import SessionNotBoundError
+from druks.manifests.definitions import _releases as kept_definitions
 from druks.models import Base, StoredSubject
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -130,6 +150,9 @@ _discovery_error: Exception | None = None
 # A request enters as in production: the task holds no session and none opens
 # on demand, so a read the app never bound fails here as it fails there.
 _in_request: ContextVar[bool] = ContextVar("_in_request", default=False)
+# The signals that the request published, each as its id in the queue, if it has a row there,
+# and what it delivers.
+_request_signals: ContextVar[list[tuple[str | None, tuple]]] = ContextVar("_request_signals")
 
 
 def _test_session() -> AsyncSession:
@@ -138,6 +161,45 @@ def _test_session() -> AsyncSession:
     if _in_request.get():
         raise SessionNotBoundError
     return db_session.session_factory()
+
+
+async def _deliver_signal(
+    session: AsyncSession, options: EnqueueOptions, *published: object
+) -> str:
+    """The queue of the signals in a test that launches no DBOS. No worker takes them, so a
+    signal that a request published reaches its subscribers when the request ends, and any
+    other one reaches them here."""
+    if engine._initialized:
+        return await enqueue_in_transaction(session, options, *published)
+    queued_id = None
+    # A test with a database of its own can have no tables of DBOS in it.
+    if _fixture_connection and session.bind is _fixture_connection:
+        queued_id = await enqueue_in_transaction(session, options, *published)
+    if _in_request.get():
+        _request_signals.get().append((queued_id, published))
+    else:
+        await _run_subscribers(queued_id, published)
+    return options["workflow_id"]
+
+
+async def _run_subscribers(queued_id: str | None, published: tuple) -> None:
+    """Deliver the signal as the worker does, one time. An exception of a subscriber comes
+    out, so that the test shows it."""
+    if queued_id:
+        # A request that rolled back left no row, and the second request of a webhook
+        # delivery found the row of the first.
+        async with step_session() as session:
+            waiting = await session.execute(
+                update(workflow_status)
+                .where(
+                    workflow_status.c.workflow_uuid == queued_id,
+                    workflow_status.c.status == "ENQUEUED",
+                )
+                .values(status="SUCCESS")
+            )
+        if not waiting.rowcount:
+            return
+    await deliver(*published)
 
 
 class _ProductionRequest:
@@ -154,9 +216,14 @@ class _ProductionRequest:
         previous = db_session() if db_session.registry.has() else None
         db_session.registry.clear()
         token = _in_request.set(True)
+        published = []
+        signals_token = _request_signals.set(published)
         try:
             await self.app(scope, receive, send)
+            for signal in published:
+                await _run_subscribers(*signal)
         finally:
+            _request_signals.reset(signals_token)
             _in_request.reset(token)
             if previous:
                 db_session.registry.set(previous)
@@ -182,6 +249,8 @@ def pytest_load_initial_conftests(early_config, parser, args) -> None:
     # App commits become savepoints inside the fixture's outer transaction, which
     # remains available for rollback at test teardown.
     db_session.session_factory.configure(join_transaction_mode="create_savepoint")
+    # A test database holds no installed manifest file.
+    FileSet.given = FileSet()
     # A Workflow class resolves its declaring app at definition time, so
     # ownership must be claimed before collection imports a module that defines one.
     try:
@@ -195,6 +264,12 @@ def _restore_settings():
     settings = get_settings()
     yield
     configure_settings(settings)
+
+
+@pytest.fixture(autouse=True)
+def _signals_reach_subscribers() -> Iterator[None]:
+    with mock.patch("druks.durable.deliveries.enqueue_in_transaction", _deliver_signal):
+        yield
 
 
 def _create_worker_database() -> None:
@@ -229,6 +304,101 @@ def init_db(engine: Engine) -> None:
     with engine.begin() as connection:
         connection.execute(text("CREATE EXTENSION IF NOT EXISTS citext"))
     Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        # A migration adds this row to another database.
+        connection.execute(
+            insert(ReleaseCode).values(id=ReleaseCode.IMAGE).on_conflict_do_nothing()
+        )
+    _releases.pop(engine.url, None)
+
+
+# The last release that the harness added to each database: what the process had loaded,
+# the records of it, and the id of the release.
+_releases: dict[URL, tuple[list, dict, str]] = {}
+# Each release that the harness added.
+_added: set[str] = set()
+_read_current_catalog = Catalog.current.__func__
+
+
+def _list_loaded(api: FastAPI) -> list:
+    """What a declaration, a load or a patch of a test changes. Two lists of one content
+    have the same records, unless a test changed an object that one of the classes holds."""
+    holders = [
+        *registry.iter_apps(),
+        *registry.iter_workflows(),
+        *registry.service_registry.declared(),
+    ]
+    held = [
+        *(value for holder in holders for value in vars(holder).values()),
+        *registry.iter_instructions(),
+        *registry.iter_events().values(),
+    ]
+    receivers = sum(len(signal.receivers) for signal in default_namespace.values())
+    return [
+        (get_stamp(), registry.get_definitions().files.digest),
+        id(api),
+        receivers,
+        list_tasks(),
+        [*map(id, holders), *map(id, held)],
+    ]
+
+
+async def _read_loaded_catalog(cls: type[Catalog], session: AsyncSession) -> Catalog:
+    """``Catalog.current``, after the harness described what the process has loaded now. A
+    test declares an app, a workflow or a setting at any time, and a server only before its
+    start, where it installs them. The harness adds a release that no pointer names, because
+    a test can hold the row of the pointer. It commits the release in a session of its own, so
+    the rollback of the test keeps it, and a later test finds it or adds another. A release that
+    the process itself installed, or moved to, has a catalog and stays as it is."""
+    # Druks loads its settings again when it assembles its API.
+    settings = get_settings()
+    from druks.api.server import app
+    from druks.catalog import writer
+
+    configure_settings(settings)
+    # ast-grep-ignore: rule-3 -- A test can put one answer in the place of the API.
+    if not isinstance(app, FastAPI):
+        return await _read_current_catalog(cls, session)
+    definitions = registry.get_definitions()
+    if definitions.release_id and (registry.get_pinned() or definitions.release_id not in _added):
+        with suppress(CatalogMissingError):
+            return await _read_current_catalog(cls, session)
+    url = session.get_bind().engine.url
+    loaded = _list_loaded(app)
+    was_loaded, installed, release_id = _releases.get(url, (None, None, None))
+    # A description takes up to 0.1 s, in which nothing else runs. A run of a durable test
+    # opens many sessions, so it goes by what is loaded alone. ``druks_db``, which has one
+    # connection, looks again in each transaction.
+    transaction = session.sync_session.get_transaction()
+    is_known = loaded == was_loaded and (
+        session.get_bind() is session.get_bind().engine
+        or (transaction and transaction is session.info.get("described"))
+    )
+    if not is_known:
+        rows = writer.dump(writer.describe(app))
+        records = {(row["kind"], row["name"]): row["record"] for row in rows}
+        if installed != records or was_loaded[0] != loaded[0]:
+            engine = create_async_engine(url, poolclass=NullPool)
+            async with AsyncSession(engine) as own_session:
+                release = Release(files_digest=definitions.files.digest, made_with=MadeWith.BOOT)
+                own_session.add(release)
+                await own_session.flush()
+                release_id = release.id
+                await CatalogRecord.write(own_session, release_id, get_stamp(), rows)
+                await own_session.commit()
+            await engine.dispose()
+            _added.add(release_id)
+        # The pages of an App file, which the description lists, set an attribute of its class.
+        _releases[url] = _list_loaded(app), records, release_id
+    # A run of this release finds its files here. The release in the database holds none.
+    definitions.release_id = release_id
+    kept_definitions[release_id] = definitions
+    catalog = await _read_current_catalog(cls, session)
+    session.info["described"] = session.sync_session.get_transaction()
+    return catalog
+
+
+Catalog.current = classmethod(_read_loaded_catalog)
 
 
 @pytest.fixture(scope="session")
@@ -399,9 +569,9 @@ def druks_without_dispatch() -> Iterator[None]:
     with (
         mock.patch.object(Workflow, "start", classmethod(_noop)),
         mock.patch("druks.workflows.set_run_phase", _phase_noop),
-        mock.patch("dbos.DBOS.cancel_workflow_async", _cancel),
-        mock.patch("dbos.DBOS.list_workflow_steps_async", _no_steps),
-        mock.patch("dbos.DebouncerClient.debounce_async", _noop),
+        mock.patch("druks.durable.engine.cancel_workflow", _cancel),
+        mock.patch("druks.durable.engine.list_workflow_steps", _no_steps),
+        mock.patch("druks.durable.engine.debounce_workflow", _noop),
     ):
         yield
 
@@ -449,7 +619,10 @@ async def run_workflow(
     token = current_workflow.set(instance)
     account_token = current_account_id.set(account.id)
     try:
-        return await body.__wrapped__(instance, **run_kwargs)
+        result = await body.__wrapped__(instance, **run_kwargs)
+        # A run fails on a result that is not JSON, so a test of the workflow does too.
+        workflow_class._dump_result(result)
+        return result
     finally:
         current_account_id.reset(account_token)
         current_workflow.reset(token)
@@ -466,6 +639,8 @@ async def seed_run(
     input_request: dict | None = None,
     failure: str | None = None,
     account_id: str | None = None,
+    input: dict | None = None,
+    result: object = None,
 ) -> Run:
     if state == "parked" and not input_gate:
         raise ValueError("input_gate is required for a parked run")
@@ -480,6 +655,8 @@ async def seed_run(
         input_requested_at=Base.utc_now() if input_gate else None,
         failure=failure,
         account_id=account_id,
+        input=input,
+        result=result,
     )
     session.add(run)
     await session.flush()

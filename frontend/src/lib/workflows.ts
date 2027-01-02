@@ -101,11 +101,13 @@ export const isFailed = (run: WorkflowRun) => run.state === 'failed' || run.stat
 
 export const NOT_VALID = 'Not valid. Druks cannot start again until you fix this file.'
 
-// Druks loads a file only when it starts, so a saved change waits for that start.
+export const KEEPS_VERSION = 'A run that goes on keeps the version that it started on.'
+
+// Druks uses a saved file at once. It waits only for a changed App file, which a start loads.
 export const STATE_NOTES: Partial<Record<FileState, string>> = {
-  new: 'Druks runs this workflow after its next start.',
-  changed: 'Druks runs the change after its next start. That start cancels the live runs of this workflow.',
-  removed: 'Druks stops this workflow at its next start. That start cancels its live runs.',
+  new: 'Druks runs this workflow after its next start, because an App file changed too.',
+  changed: 'Druks runs the change after its next start, because an App file changed too.',
+  removed: 'Druks stops this workflow at its next start, because an App file changed too.',
 }
 
 export const LOOKS: Record<RunState, [string, typeof CircleCheck, string]> = {

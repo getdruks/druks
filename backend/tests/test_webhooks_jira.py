@@ -96,7 +96,7 @@ def test_a_delivery_without_the_initiator_header_is_rejected(tmp_path):
 async def test_emits_normalized_ticket_transition(tmp_path, druks_db, monkeypatch):
     captured = {}
 
-    async def _emit(event_type, **kwargs):
+    async def _emit(_session, event_type, **kwargs):
         captured.update({"event": event_type, **kwargs})
 
     await _connect_jira()

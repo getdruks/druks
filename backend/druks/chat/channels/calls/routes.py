@@ -7,10 +7,10 @@ from druks.accounts.dependencies import current_admin_account, current_session_a
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
+from druks.catalog import Catalog
 from druks.chat.enums import BotAccess, ConversationSource
 from druks.chat.models import Conversation
 from druks.exceptions import ObjectNotFound
-from druks.registry import get_app
 from druks.secrets.models import VaultSecret
 from druks.services.twilio import Twilio
 from druks.teams.dependencies import check_app, require_named_app_access
@@ -70,10 +70,10 @@ async def link_number(
     sid: Annotated[str, Body(embed=True)],
 ) -> VaultSecret:
     """Link a Twilio number to an app's public Bot. The number gets its own bot account."""
-    try:
-        bot = get_app(app).bot
-    except KeyError as error:
-        raise HTTPException(404, f"Druks has no app {app!r}. Select an installed app.") from error
+    catalog = await Catalog.current(session)
+    if app not in catalog.apps:
+        raise HTTPException(404, f"Druks has no app {app!r}. Select an installed app.")
+    bot = catalog.get_bot(app)
     if not bot or bot.access != BotAccess.PUBLIC:
         raise HTTPException(
             404, f"App {app!r} declares no public Bot. Select an app that declares a public Bot."
