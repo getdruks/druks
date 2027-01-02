@@ -1,8 +1,10 @@
 import importlib
 import pkgutil
 from collections import UserDict
-from collections.abc import Callable
-from types import ModuleType
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING
 
 from druks.exceptions import AppsNotRegisteredError, RegistryUnavailableError
@@ -57,6 +59,65 @@ def _check_open(name: str) -> None:
         raise RegistryUnavailableError(name)
 
 
+class Definitions:
+    """What the files of one release declare, each by its name: the workflow of each Workflow
+    file and of each watcher that polls, the instructions of the files that belong to no app,
+    the event of each Watcher file, and the service of each Service file. This one declares
+    nothing, which is all that ``web`` needs. ``druks.manifests.definitions`` makes the one
+    of the worker."""
+
+    # Why Druks cannot make what a file declares, by the name of that.
+    failures: Mapping[str, Exception] = MappingProxyType({})
+    workflows: "Mapping[str, type[Workflow]]" = MappingProxyType({})
+    instructions: "Mapping[str, Instruction]" = MappingProxyType({})
+    events: "Mapping[str, type[BaseModel]]" = MappingProxyType({})
+    services: "Mapping[str, type[Service]]" = MappingProxyType({})
+
+    def __init__(self, release_id: str | None = None) -> None:
+        self.release_id = release_id
+
+    def get_app_workflows(self, app: "type[App]") -> "Mapping[str, type[Workflow]]":
+        """The workflows of the App file of ``app``, by kind."""
+        return {}
+
+    def takes(self, event: str) -> bool:
+        """Whether a workflow or a record of the files takes the event ``event``."""
+        return False
+
+
+# The definitions of the release that this process runs. It is one variable, so a reader
+# never sees a part of one release and a part of another.
+_current = Definitions()
+# The definitions that a request or a tick keeps to its end, when the process moves on.
+_pinned: ContextVar[Definitions | None] = ContextVar("pinned_definitions", default=None)
+
+
+def get_definitions() -> Definitions:
+    """The definitions of the release that the caller works on: the one that ``pin`` holds
+    for it, or else the one that this process runs."""
+    return _pinned.get() or _current
+
+
+def set_definitions(definitions: Definitions) -> None:
+    """Make ``definitions`` what this process runs."""
+    global _current
+    _current = definitions
+
+
+@contextmanager
+def pin(definitions: Definitions) -> Iterator[None]:
+    """Keep ``definitions`` for the block, also when this process moves to another release."""
+    token = _pinned.set(definitions)
+    try:
+        yield
+    finally:
+        _pinned.reset(token)
+
+
+def get_pinned() -> Definitions | None:
+    return _pinned.get()
+
+
 class Registry:
     """A named collection of self-registering capabilities, keyed by a string
     derived from each item. Re-registering the *same* item is idempotent (a
@@ -69,7 +130,9 @@ class Registry:
         self._key = key
         self._items = {}
 
-    def _read(self) -> dict:
+    @property
+    def items(self) -> Mapping:
+        """What the registry holds, by key."""
         return self._items
 
     def register(self, item):
@@ -87,29 +150,53 @@ class Registry:
         self._items.clear()
 
     def get(self, key: str):
-        return self._read().get(key)
+        return self.items.get(key)
 
     def all(self) -> list:
-        items = self._read()
+        items = self.items
         return [items[key] for key in sorted(items)]
 
     def __contains__(self, key: str) -> bool:
-        return key in self._read()
+        return key in self.items
 
     def __len__(self) -> int:
-        return len(self._read())
+        return len(self.items)
 
 
 class InstalledRegistry(Registry):
     """What the installed apps, the services and the files bring. ``seal`` closes it."""
 
-    def _read(self) -> dict:
+    @property
+    def items(self) -> Mapping:
         _check_open(self.name)
-        return super()._read()
+        return super().items
+
+
+class FileRegistry(InstalledRegistry):
+    """A registry that also holds what the files of the release declare: ``name`` of its
+    ``Definitions``. None of that registers, because another release has other definitions."""
+
+    @property
+    def items(self) -> Mapping:
+        return {**super().items, **getattr(get_definitions(), self.name)}
+
+
+class AppFileRegistry(Registry):
+    """The workflows of an app that has an App file: each one that a module of its package
+    registers, and those that the App file declares in the release."""
+
+    def __init__(self, app: "type[App]") -> None:
+        super().__init__("workflows", key=lambda workflow: workflow.kind)
+        self._app = app
+
+    @property
+    def items(self) -> Mapping:
+        return {**super().items, **get_definitions().get_app_workflows(self._app)}
 
 
 class EventRegistry(UserDict):
-    """The class of each event, by the name of the event. ``seal`` closes it."""
+    """The class of each event that a service or an app gives, by the name of the event.
+    ``seal`` closes it."""
 
     def __init__(self) -> None:
         self._registered = {}
@@ -125,10 +212,10 @@ class EventRegistry(UserDict):
         return self._registered.setdefault(name, event)
 
 
-class ServiceRegistry(InstalledRegistry):
-    """The services that druks.toml leaves in the installation. Druks reads the
-    file when a service is looked up, not when its class is defined, so importing
-    a service needs no configuration."""
+class ServiceRegistry(FileRegistry):
+    """The services that druks.toml leaves in the installation: each one of Python, and the
+    one of each Service file of the release. Druks reads druks.toml when a service is looked
+    up, not when its class is defined, so importing a service needs no configuration."""
 
     def get(self, key: str):
         service = super().get(key)
@@ -139,12 +226,12 @@ class ServiceRegistry(InstalledRegistry):
         nothing to set up, so no list of services shows it."""
         return [
             service
-            for service in super().all()
+            for service in self.declared()
             if service.is_enabled() and service.settings_model.model_fields
         ]
 
-    def declared(self):
-        """Every service that Python defines, enabled or not. It reads no
+    def declared(self) -> list:
+        """Every service that Python or a file defines, enabled or not. It reads no
         configuration, so it answers where no installation is configured."""
         return super().all()
 
@@ -182,22 +269,20 @@ def autodiscover(package: str, roles: frozenset[str] = _ROLES) -> list[ModuleTyp
     return modules
 
 
-# What the installation holds under a name of its own. Each registers when Python
-# defines its class, and needs no app.
+# What the installation holds under a name of its own. Each class of Python registers when
+# Python defines it, and needs no app.
 service_registry = ServiceRegistry("services", key=lambda cls: cls.slug)
 webhook_registry = InstalledRegistry(
     "webhooks", key=lambda cls: f"{cls.__module__}.{cls.__qualname__}"
 )
 # The ways people reach a Bot. A channel's name is the source of its conversations.
 channel_registry = Registry("channels", key=lambda cls: cls.name)
-# The workflow of each Workflow file, and its instructions. No app owns them, and
-# every account can use them.
-workflow_registry = InstalledRegistry("workflows", key=lambda cls: cls.kind)
-instruction_registry = InstalledRegistry("instructions", key=lambda instruction: instruction.id)
+# The workflow of each Workflow file and each Watcher file of the release, and the
+# instructions of its files. No app owns them, and every account can use them.
+workflow_registry = FileRegistry("workflows", key=lambda cls: cls.kind)
+instruction_registry = FileRegistry("instructions", key=lambda instruction: instruction.id)
 
-# The class of each event that a manifest file can listen to, by the name of the event.
-# A ``WebhookEvent`` adds its own class. The loader of a Watcher file adds a model of
-# the event of the file, whose fields take any value.
+# Each ``WebhookEvent`` adds itself. ``get_event`` also finds the event of a Watcher file.
 event_registry = EventRegistry()
 
 app_registry = InstalledRegistry("apps", key=lambda app: app.name)
@@ -307,7 +392,7 @@ def _list(registry: str) -> list:
     # One order for the whole installation, whatever order the apps loaded in.
     items = {}
     for app in _app_classes.values():
-        items.update(getattr(app, registry)._items)
+        items.update(getattr(app, registry).items)
     return [items[name] for name in sorted(items)]
 
 
@@ -320,6 +405,17 @@ def get_workflow(kind: str) -> "type[Workflow] | None":
 def iter_workflows() -> "list[type[Workflow]]":
     workflows = [*_list("workflows"), *workflow_registry.all()]
     return sorted(workflows, key=lambda workflow: workflow.kind)
+
+
+def get_event(name: str) -> "type[BaseModel] | None":
+    """The class of the event ``name`` that a manifest file can listen to. The fields of the
+    event of a Watcher file take any value."""
+    return get_definitions().events.get(name) or event_registry.get(name)
+
+
+def iter_events() -> "dict[str, type[BaseModel]]":
+    """The class of each event, by its name."""
+    return {**event_registry, **get_definitions().events}
 
 
 def get_instruction(id: str) -> "Instruction | None":

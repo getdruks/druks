@@ -326,7 +326,7 @@ class Service:
     # that holds accounts of the service names its fields for them in ``preview``.
     preview_inputs: ClassVar[dict[str, tuple[str, ...]]] = {}
 
-    def __init_subclass__(cls, **kwargs) -> None:
+    def __init_subclass__(cls, *, is_registered: bool = True, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
         if "name" in cls.__dict__:
             raise TypeError(
@@ -430,7 +430,9 @@ class Service:
             if isinstance(value, type) and issubclass(value, Resource):
                 value.service = cls
                 cls.resources[value.slug] = value
-        service_registry.register(cls)
+        # The ``Definitions`` of a release hold the service of a Service file.
+        if is_registered:
+            service_registry.register(cls)
 
     @classmethod
     async def verify(cls, settings: BaseModel) -> dict:

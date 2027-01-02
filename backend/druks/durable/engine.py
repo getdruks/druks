@@ -11,11 +11,10 @@ that the process does not declare. A module calls a function here as
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
-from datetime import datetime
 from functools import cache
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from dbos import (
     DBOS,
@@ -38,6 +37,7 @@ from dbos._registrations import get_dbos_func_name, get_func_info
 from opentelemetry import context as trace_context
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from uuid_utils import uuid7
 
 from druks.catalog import Catalog
 from druks.database import create_async_engine_from_url, session_scope
@@ -47,21 +47,21 @@ from druks.durable.constants import (
     PAUSE_QUEUE,
     PLATFORM_QUEUE,
     RUN_QUEUE,
+    SCHEDULES_LOCK,
     SIGNALS_QUEUE,
     SUBJECT_RUN_QUEUE,
     TASK_QUEUE,
+    TICK_WORKFLOW,
     WORKER_THREADS,
 )
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_events, workflow_status
 from druks.durable.exceptions import FatalError, ScheduleUnavailable, WorkerOnlyError
 from druks.harnesses.exceptions import HarnessError
+from druks.locks import lock
 from druks.schedules.constants import RUN_SCHEDULE_WORKFLOW
 from druks.settings import get_settings
 from druks.tracing import is_tracing
 from druks.user_settings.models import InstallationSettings
-
-if TYPE_CHECKING:
-    from druks.workflows import Workflow
 
 _APPLICATION_NAME = "druks"
 
@@ -78,13 +78,28 @@ _QUEUES = {
     SIGNALS_QUEUE: {"partition_concurrency": 1, "polling_interval_sec": 0.1},
 }
 
-_workflow_schedules: list["type[Workflow]"] = []
 # The name and the cron of each scheduled task.
 _task_schedules: list[tuple[str, str]] = []
 
 # Whether this process runs the workflows. Only the worker calls init_dbos().
 _initialized = False
 _engine = None
+
+
+class _Workflows(dict[str, Callable]):
+    """The workflows of this worker by name. DBOS looks one up when it takes a run from a
+    queue, and a run of a name that it does not find waits for the next start. Someone can
+    save a manifest file at any time, and ``web`` can start a run of it at once, so the look-up
+    itself makes the workflow of such a file. The name of one has no dot."""
+
+    def get(self, name: str, default: Callable | None = None) -> Callable | None:
+        if name not in self and "." not in name.removesuffix(".scheduled"):
+            # The workflows module imports this one.
+            from druks.workflows import get_file_entry, get_file_tick  # noqa: PLC0415
+
+            kind = name.removesuffix(".scheduled")
+            get_file_entry(kind) if name == kind else get_file_tick(kind)
+        return super().get(name, default)
 
 
 def _dbos_database_url(database_url: str) -> str:
@@ -133,6 +148,8 @@ def init_dbos() -> None:
             )
         )
     )
+    registry = _get_or_create_dbos_registry()
+    registry.workflow_info_map = _Workflows(registry.workflow_info_map)
     DBOS(config=config)
     _initialized = True
 
@@ -160,6 +177,11 @@ def _get_dbos() -> type[DBOS] | DBOSClient:
 def _require_worker(action: str) -> None:
     if not _initialized:
         raise WorkerOnlyError(action)
+
+
+def is_worker() -> bool:
+    """Whether this process runs the workflows."""
+    return _initialized
 
 
 def workflow(name: str) -> Callable[[Callable], Callable]:
@@ -309,23 +331,22 @@ async def fork_workflow(
     start_step: int,
     *,
     queue_name: str,
+    fork_id: str | None = None,
     queue_partition_key: str | None = None,
     replacement_children: dict[str, str] | None = None,
 ) -> str:
-    """Enqueue a copy of the workflow that keeps the results of the steps before
-    ``start_step``, and return its id."""
-    handle = await _get_dbos().fork_workflow_async(
-        workflow_id,
-        start_step,
-        queue_name=queue_name,
-        queue_partition_key=queue_partition_key,
-        replacement_children=replacement_children,
-    )
-    return handle.workflow_id
-
-
-async def merge_workflow_attributes(workflow_id: str, attributes: dict[str, Any]) -> None:
-    await _get_dbos().update_workflow_attributes_async(workflow_id, attributes, merge=True)
+    """Enqueue a copy of the workflow as ``fork_id``, or under an id of its own, and give the
+    id. The copy keeps the results of the steps before ``start_step``."""
+    fork_id = fork_id or str(uuid7())
+    with SetWorkflowID(fork_id):
+        await _get_dbos().fork_workflow_async(
+            workflow_id,
+            start_step,
+            queue_name=queue_name,
+            queue_partition_key=queue_partition_key,
+            replacement_children=replacement_children,
+        )
+    return fork_id
 
 
 async def list_workflows(
@@ -417,15 +438,6 @@ async def resume_schedule(name: str) -> None:
     await _get_dbos().resume_schedule_async(name)
 
 
-def register_schedule(workflow_class: "type[Workflow]", run: Callable[[dict], Awaitable]) -> None:
-    # DBOS requires the scheduled time and context in this signature.
-    @workflow(name=f"{workflow_class.kind}.scheduled")
-    async def scheduled_workflow(_scheduled_at: datetime, context: dict | None = None) -> None:
-        await run(context or {})
-
-    _workflow_schedules.append(workflow_class)
-
-
 def register_task_schedule(name: str, cron: str) -> None:
     _task_schedules.append((name, cron))
 
@@ -437,17 +449,22 @@ def list_tasks() -> list[tuple[str, str]]:
 
 async def apply_schedules(session: AsyncSession) -> None:
     """Bring the schedules of DBOS to what the release declares and to the settings. A
-    schedule that it does not declare goes away."""
+    schedule that it does not declare goes away. Two calls at once do what one does."""
     if not _initialized:
         raise WorkerOnlyError(
             "applies the schedules", instead="Enqueue druks.core.tasks.apply_schedules."
         )
+    async with lock(SCHEDULES_LOCK):
+        await _apply_schedules(session)
+
+
+async def _apply_schedules(session: AsyncSession) -> None:
     # The schedules module imports this one, so this import cannot be at the top.
     from druks.schedules.models import Schedule  # noqa: PLC0415
 
     catalog = await Catalog.current(session)
-    declared = {workflow.kind for workflow in catalog.workflows.values() if workflow.every}
-    declared |= catalog.tasks.keys()
+    scheduled = [workflow for workflow in catalog.workflows.values() if workflow.every]
+    declared = {workflow.kind for workflow in scheduled} | catalog.tasks.keys()
     rows = await list_schedules()
     # A person's schedules are rows, not declarations: this keeps them and only moves
     # each one to the timezone of its account.
@@ -474,11 +491,7 @@ async def apply_schedules(session: AsyncSession) -> None:
                 timezone=account_timezone,
                 context=row["context"],
             )
-    for workflow_class in _workflow_schedules:
-        # ``declared`` leaves out a workflow whose app the release does not hold.
-        workflow = catalog.workflows.get(workflow_class.kind)
-        if not workflow:
-            continue
+    for workflow in scheduled:
         cron = await workflow.get_schedule(session)
         current = existing.get(workflow.kind)
         if not cron:
@@ -487,12 +500,13 @@ async def apply_schedules(session: AsyncSession) -> None:
         is_enabled = await workflow.has_enabled_schedule(session)
         if current and not is_enabled:
             await pause_schedule(workflow.kind)
-        if not current or current["schedule"] != cron or current["cron_timezone"] != timezone:
+        name, context = f"{workflow.kind}.scheduled", None
+        if workflow.is_manifest:
+            name, context = TICK_WORKFLOW, {"kind": workflow.kind}
+        wanted = {"workflow_name": name, "schedule": cron, "cron_timezone": timezone}
+        if not current or any(current[key] != value for key, value in wanted.items()):
             await set_schedule(
-                workflow.kind,
-                workflow_name=f"{workflow.kind}.scheduled",
-                cron=cron,
-                timezone=timezone,
+                workflow.kind, workflow_name=name, cron=cron, timezone=timezone, context=context
             )
         if is_enabled:
             await resume_schedule(workflow.kind)

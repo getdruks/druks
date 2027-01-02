@@ -363,7 +363,8 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             # changed after the load.
             if loaded_hashes.get(file.file_name) != file.source.digest:
                 file.problems.append(
-                    "Druks has not loaded this file. It loads the file at its next start."
+                    "Druks has not loaded this file. It loads the file after the next change "
+                    "of a file, and at its next start."
                 )
                 continue
             if manifest.parent and not await cls.get_for_slug(session, manifest.parent):

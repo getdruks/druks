@@ -32,7 +32,6 @@ from druks.notifications.exceptions import (
     UnknownTokenError,
 )
 from druks.notifications.models import Notification
-from druks.registry import get_workflow
 from druks.teams.models import Team
 from druks.ui.blocks import iter_parts
 from druks.ui.page import get_route_path, list_route_parameters
@@ -401,7 +400,8 @@ async def validate_in_app_answer(
     if control == "continue" and (covered := ask.get("covered_values")):
         edited = reply.get("edits", {})
         shown = {name: value for name, value in covered.items() if name not in edited}
-        if changed_fields := await get_workflow(run.kind).list_changed_fields(session, run, shown):
+        workflow = await run.load_workflow()
+        if changed_fields := await workflow.list_changed_fields(session, run, shown):
             reply["changed_fields"] = changed_fields
     return reply
 

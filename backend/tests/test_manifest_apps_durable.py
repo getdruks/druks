@@ -1,11 +1,14 @@
 import asyncio
+import base64
 import json
 import logging
 import mimetypes
 import os
+import pickle
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import wraps
@@ -20,6 +23,7 @@ import httpx
 import psycopg
 import pytest
 import pytest_asyncio
+import yaml
 from blinker import signal
 from conftest import (
     PINNED,
@@ -42,11 +46,13 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents import routes as agent_routes
 from druks.agents.models import Agent
 from druks.api import runs as runs_api
+from druks.api.exceptions import AgentApiError
+from druks.api.server import _agent_api_error_handler
 from druks.apps import loader
 from druks.catalog import Catalog
-from druks.catalog.enums import MadeWith
-from druks.catalog.files import FileSet
-from druks.catalog.models import CatalogRecord, Release
+from druks.catalog.enums import ReleaseState
+from druks.catalog.files import FileSet, SourceFile
+from druks.catalog.models import Release
 from druks.chat import routes as chat_routes
 from druks.chat import service as chat
 from druks.chat.channels.msteams.delivery import get_question
@@ -58,9 +64,10 @@ from druks.database import configure_session, get_session, session_scope
 from druks.db import db_session
 from druks.durable import AgentCall, FatalError, Run, RunState, get_run_phase
 from druks.durable.constants import (
-    CALLER_FILE_CHANGED_FAILURE,
+    CONTINUED_FAILURE,
     DELIVER_SIGNAL_WORKFLOW,
     FILE_CHANGED_FAILURE,
+    TICK_WORKFLOW,
 )
 from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import (
@@ -82,10 +89,12 @@ from druks.harnesses.exceptions import HarnessSandboxError
 from druks.harnesses.providers import AnthropicProvider
 from druks.inbox import reads
 from druks.inbox.schemas import FinishedUpdate
-from druks.manifests import actions, constants, pages, steps
+from druks.manifests import actions, constants, definitions, pages, steps
 from druks.manifests.check import check_manifests
+from druks.manifests.definitions import Definitions
 from druks.manifests.exceptions import StepCheckError
 from druks.manifests.models import WatcherPosition
+from druks.manifests.pointer import converge
 from druks.manifests.workflow_pages import list_texts
 from druks.mcp.gateway import routes as gate_routes
 from druks.models import Base
@@ -98,9 +107,11 @@ from druks.notifications.services import get_rendered_ask, validate_in_app_answe
 from druks.redis import get_client
 from druks.registry import (
     app_registry,
+    get_definitions,
     get_workflow,
     instruction_registry,
     service_registry,
+    set_definitions,
     workflow_registry,
 )
 from druks.sandbox.constants import SHARED_SANDBOX_ENDED_KEY, SHARED_SANDBOX_KEY
@@ -136,7 +147,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from githubkit_schemas.latest.models import AppPermissions
 from slack_sdk.errors import SlackApiError
-from sqlalchemy import NullPool, create_engine, delete, func, insert, select, update
+from sqlalchemy import NullPool, create_engine, delete, func, insert, select, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 from test_manifest_apps import read_row_form
@@ -2045,7 +2056,7 @@ async def runtime(tmp_path_factory):
             database_url=URL, data_dir=data_dir, urls=Urls(mcp_url="https://druks.example/mcp")
         )
     )
-    original_files = FileSet.given, FileSet.loaded
+    original_files, original_definitions = FileSet.given, get_definitions()
     FileSet.given = read_manifests(data_dir / "manifests")
     loader.load_installed_apps()
     workflow = get_workflow("run_peers.score_peer")
@@ -2127,7 +2138,8 @@ async def runtime(tmp_path_factory):
         shutdown()
         await engine.dispose()
         configure_settings(original_settings)
-        FileSet.given, FileSet.loaded = original_files
+        FileSet.given = original_files
+        set_definitions(original_definitions)
         restore_webhooks()
         for registry, items in saved.items():
             registry._items.clear()
@@ -4740,28 +4752,55 @@ async def replay(run_id):
     await DBOS.resume_workflow_async(run_id)
 
 
-async def test_a_live_run_of_a_file_that_changed_is_cancelled_with_the_reason(
-    runtime, box, monkeypatch
+async def start_before_releases_had_files(runtime, run_id, fingerprint):
+    """Make the run ``run_id`` one of a Druks that kept no files: it names no release, and its
+    attributes hold the fingerprint of the file that it started on."""
+    async with session_scope(runtime.engine) as session:
+        is_run = workflow_status.c.workflow_uuid == run_id
+        stored = await session.scalar(
+            text("SELECT inputs FROM dbos.workflow_input WHERE workflow_uuid = :id"), {"id": run_id}
+        )
+        inputs = pickle.loads(base64.b64decode(stored))
+        inputs["args"][1].pop("__release__")
+        await session.execute(
+            text("UPDATE dbos.workflow_input SET inputs = :inputs WHERE workflow_uuid = :id"),
+            {"inputs": base64.b64encode(pickle.dumps(inputs)).decode(), "id": run_id},
+        )
+        await session.execute(
+            workflow_status.update()
+            .where(is_run)
+            .values(attributes=workflow_status.c.attributes.op("||")({"fingerprint": fingerprint}))
+        )
+        await session.execute(update(Run).where(Run.id == run_id).values(release_id=None))
+
+
+async def test_a_run_from_before_releases_had_files_goes_on_only_when_its_file_is_the_same(
+    runtime, box
 ):
     workflow = get_workflow("run_peers.ask_peer")
-    _, run_id = await ask_peer(runtime, box, "getdruks/changed", questions=["Which plan?"])
-    await wait_for_the_ask(runtime.engine, run_id)
-    async with get_session(runtime.engine) as session:
-        assert run_id not in [run.id for run in await Run.list_changed(session)]
+    same, changed = [
+        (await ask_peer(runtime, box, f"getdruks/{name}", questions=["Which plan?"]))[1]
+        for name in ("same", "changed")
+    ]
+    for run_id, fingerprint in ((same, workflow._fingerprint), (changed, "another file")):
+        await wait_for_the_ask(runtime.engine, run_id)
+        await start_before_releases_had_files(runtime, run_id, fingerprint)
+        await replay(run_id)
 
-    # The file of the workflow changed before Druks started again.
-    monkeypatch.setattr(workflow, "_fingerprint", "changed")
+    failed = await wait_for_the_end(runtime.engine, changed)
+    assert failed.state == RunState.FAILED
+    # The run failed before its first step, so a task records the reason.
     async with session_scope(runtime.engine) as session:
-        [run] = [run for run in await Run.list_changed(session) if run.id == run_id]
-        await get_dbos_client().cancel_workflow_async(run_id)
-        await run.cancel(failure=FILE_CHANGED_FAILURE)
+        [stopped] = [run for run in await Run.list_step_changed(session) if run.id == changed]
+        await stopped.record_step_change()
+    async with asyncio.timeout(15):
+        while (await wait_for_the_end(runtime.engine, changed)).failure != FILE_CHANGED_FAILURE:
+            await asyncio.sleep(0.1)
 
-    run = await wait_for_the_end(runtime.engine, run_id)
-    assert (run.state, run.input_gate, run.failure) == (
-        RunState.CANCELLED,
-        None,
-        FILE_CHANGED_FAILURE,
-    )
+    await answer_the_ask(runtime.engine, same, "continue", {"0": "Team"})
+    finished = await wait_for_the_end(runtime.engine, same)
+    assert (finished.state, finished.failure) == (RunState.FINISHED, None)
+    assert finished.release_id == get_definitions().release_id
 
 
 def answering_scripts(box, **answers):
@@ -5108,7 +5147,7 @@ async def test_a_finished_workflow_file_starts_listeners_with_no_row_and_a_retry
 
 
 async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_it_again(
-    runtime, box, monkeypatch
+    runtime, box
 ):
     judged = []
 
@@ -5135,33 +5174,27 @@ async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_i
         "The step 'rate' of the workflow 'follow_teams.rate_team' did not finish, because "
         "the workflow 'rate-a-team' failed: "
     )
-    started_on = rate._fingerprint
-    for workflow in (rate, get_workflow("rate-a-team")):
-        monkeypatch.setattr(workflow, "_fingerprint", "changed")
     async with session_scope(runtime.engine) as session:
         retry_id = await (await session.get(Run, run_id)).retry()
     retry = await wait_for_the_end(runtime.engine, retry_id)
     [again] = await list_new_runs(runtime, "rate-a-team", rated | {called.id})
     assert (retry.state, again.state) == (RunState.FINISHED, RunState.FINISHED)
-    # The retry of the caller keeps steps of the old file. The called run keeps none.
-    marks = [
-        (await DBOS.get_workflow_status_async(each)).attributes["fingerprint"]
-        for each in (retry_id, again.id)
-    ]
-    assert marks == [started_on, "changed"]
     # The start names no account. Its called runs and its retry copy its mark.
     run_ids = (run_id, called.id, retry_id, again.id)
     assert [await is_unattended(each) for each in run_ids] == [True] * 4
 
 
-async def move_release(runtime):
-    """The id of the current release, and of a newer one that takes its place."""
+async def save_file(runtime, *texts) -> str:
+    """Save each of ``texts`` as a manifest file, and return the id of the release that this
+    makes the current one of the process."""
+    headers = [(text, yaml.safe_load(text)) for text in texts]
+    files = [
+        SourceFile(header["kind"], header["name"], f"{header['name']}.yaml", text)
+        for text, header in headers
+    ]
+    set_definitions(Definitions.read(get_definitions().files.put(files)))
     async with session_scope(runtime.engine) as session:
-        first = (await Catalog.current(session)).release_id
-        # The newest release is the current one of a database with no pointer.
-        release = await Release.add(session, FileSet.loaded, parent=first, made_with=MadeWith.CLI)
-        await CatalogRecord.copy(session, first, release.id)
-    return first, release.id
+        return (await Catalog.current(session)).release_id
 
 
 async def test_a_retry_and_a_called_run_keep_a_release_that_is_not_current_any_more(
@@ -5170,8 +5203,8 @@ async def test_a_retry_and_a_called_run_keep_a_release_that_is_not_current_any_m
     judged = []
 
     async def script(command, **kwargs):
-        if command[2] == "judge":
-            judged.append(kwargs["stdin"])
+        if command[2] in ("judge", "grade"):
+            judged.append(command[2])
             # The first run of the Workflow file fails, and the next ones end well.
             return subprocess.CompletedProcess(
                 [], len(judged) == 1, stdout='{"rating": 8}', stderr=""
@@ -5184,12 +5217,13 @@ async def test_a_retry_and_a_called_run_keep_a_release_that_is_not_current_any_m
     rated = await list_run_ids(runtime, "rate-a-team")
     failed = await wait_for_the_end(runtime.engine, await rate.start(subject=team))
     [called] = await list_new_runs(runtime, "rate-a-team", rated)
-    first, newest = await move_release(runtime)
+    newest = await save_file(runtime, RATE_WORKFLOW_FILE.replace("run: judge", "run: grade"))
 
     async with session_scope(runtime.engine) as session:
         retry_id = await (await session.get(Run, failed.id)).retry()
     retry = await wait_for_the_end(runtime.engine, retry_id)
     [again] = await list_new_runs(runtime, "rate-a-team", rated | {called.id})
+    rate = get_workflow("follow_teams.rate_team")
     started = await wait_for_the_end(runtime.engine, await rate.start(subject=team))
     ticked = await wait_for_the_end(runtime.engine, await trigger_schedule("review-a-push"))
 
@@ -5198,8 +5232,218 @@ async def test_a_retry_and_a_called_run_keep_a_release_that_is_not_current_any_m
         RunState.FINISHED,
         RunState.FINISHED,
     )
+    first = failed.release_id
+    assert first != newest
     assert [run.release_id for run in (failed, called, retry, again)] == [first] * 4
     assert [run.release_id for run in (started, ticked)] == [newest] * 2
+    assert judged == ["judge", "judge", "grade"]
+
+
+POST_FILE = """
+apiVersion: druks/v1
+kind: Workflow
+name: draft-a-post
+runs: {onDemand: true}
+inputs:
+  - {name: topic, type: text}
+outputs:
+  - {name: post}
+steps:
+  - name: draft
+    run: draft
+    outputs:
+      - {name: post, type: text}
+  - name: check
+    run: check
+"""
+ASK_FILE = POST_FILE.replace(
+    "  - name: check\n    run: check\n",
+    "  - {name: confirm, ask: [post]}\n  - {name: send, run: send}\n",
+)
+
+
+def count_scripts(box) -> dict[str, int]:
+    """How often each script ran."""
+    return dict(Counter(call.args[0][2] for call in box.script.await_args_list))
+
+
+def runs_api_of_an_admin() -> FastAPI:
+    """The routes of the runs, called as an admin. A refusal has its code, as in the server."""
+    api = FastAPI()
+    api.include_router(runs_api.router)
+    api.add_exception_handler(AgentApiError, _agent_api_error_handler)
+    api.dependency_overrides[current_account] = admin_account
+    return api
+
+
+async def continue_run(run_id) -> httpx.Response:
+    async with asgi_client(runs_api_of_an_admin()) as client:
+        return await client.post(f"/api/runs/{run_id}/continue")
+
+
+async def read_run(run_id) -> dict:
+    async with asgi_client(runs_api_of_an_admin()) as client:
+        return (await client.get(f"/api/runs/{run_id}")).json()
+
+
+async def test_a_failed_run_continues_on_the_current_file_with_the_steps_that_it_finished(
+    runtime, box
+):
+    async def script(command, **kwargs):
+        if command[2] == "draft":
+            return printing({"post": "A post"})
+        return subprocess.CompletedProcess([], command[2] == "check", stdout="{}", stderr="")
+
+    box.script = AsyncMock(side_effect=script)
+    first = await save_file(runtime, POST_FILE)
+    run_id = await get_workflow("draft-a-post").start({"topic": "Rain"}, subject=None)
+    failed = await wait_for_the_end(runtime.engine, run_id)
+    assert (failed.state, failed.release_id) == (RunState.FAILED, first)
+    # The run has the current file, so a retry does all that Continue could.
+    assert not (await read_run(run_id))["canContinue"]
+
+    # The prompt or the script of a finished step can change: it does not run again.
+    newest = await save_file(
+        runtime,
+        POST_FILE.replace("run: check", "run: check-again").replace("run: draft", "run: redraft"),
+    )
+    assert (await read_run(run_id))["canContinue"]
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, run_id)).retry()
+    retry = await wait_for_the_end(runtime.engine, retry_id)
+    assert (retry.state, retry.release_id) == (RunState.FAILED, first)
+    answer = await continue_run(retry_id)
+
+    assert answer.status_code == 200, answer.text
+    continued = await wait_for_the_end(runtime.engine, answer.json()["run"])
+    assert (continued.state, continued.release_id) == (RunState.FINISHED, newest)
+    assert count_scripts(box) == {"draft": 1, "check": 2, "check-again": 1}
+    async with get_session(runtime.engine) as session:
+        given = await session.scalar(select(Run.result).where(Run.id == continued.id))
+        assert given == {"post": "A post"}
+        assert (await session.get(Run, retry_id)).state == RunState.FAILED
+    # The run that goes on shows each step, also those that the run before it did.
+    shown = await list_shown_steps(continued.id)
+    assert [step["name"] for step in shown] == ["draft", "check"]
+
+
+async def test_a_waiting_run_ends_and_asks_again_on_the_current_file(runtime, box):
+    answering_scripts(box, draft={"post": "A post"})
+    first = await save_file(runtime, ASK_FILE)
+    run_id = await get_workflow("draft-a-post").start({"topic": "Rain"}, subject=None)
+    await wait_for_the_ask(runtime.engine, run_id)
+    early = await continue_run(run_id)
+    assert (early.status_code, early.json()["code"]) == (409, "RUN_HAS_CURRENT_FILE")
+    newest = await save_file(
+        runtime,
+        ASK_FILE.replace("ask: [post]", "ask: [topic, post]").replace("run: send", "run: send-it"),
+    )
+
+    answer = await continue_run(run_id)
+
+    assert answer.status_code == 200, answer.text
+    stopped = await wait_for_the_end(runtime.engine, run_id)
+    assert (stopped.state, stopped.failure, stopped.release_id) == (
+        RunState.CANCELLED,
+        CONTINUED_FAILURE,
+        first,
+    )
+    _, ask = await wait_for_the_ask(runtime.engine, answer.json()["run"])
+    assert "Rain" in json.dumps(ask) and "A post" in json.dumps(ask)
+    await answer_the_ask(runtime.engine, answer.json()["run"], "continue", {})
+    continued = await wait_for_the_end(runtime.engine, answer.json()["run"])
+    assert (continued.state, continued.release_id) == (RunState.FINISHED, newest)
+    assert count_scripts(box) == {"draft": 1, "send-it": 1}
+    twice = await continue_run(run_id)
+    assert (twice.status_code, twice.json()["code"]) == (409, "RUN_NOT_STOPPED")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        (
+            "name: draft\n",
+            "name: write\n",
+            "the run finished the step 'draft' where the current file has the step 'write'",
+        ),
+        (
+            "steps:\n",
+            "steps:\n  - {name: look, run: look}\n",
+            "the run finished the step 'draft' where the current file has the step 'look'",
+        ),
+        (
+            "      - {name: post, type: text}",
+            "      - {name: post, type: text}\n      - {name: title, type: text}",
+            "what the step 'draft' gave does not fit its outputs in the current file: title",
+        ),
+        (
+            "  - {name: topic, type: text}",
+            "  - {name: topic, type: text}\n  - {name: tone, type: text, optional: true}",
+            "the current file has the new input tone",
+        ),
+    ],
+)
+async def test_a_run_does_not_continue_on_a_file_that_does_not_fit_what_it_finished(
+    runtime, box, old, new, reason
+):
+    answering_scripts(box, draft={"post": "A post"})
+    await save_file(runtime, ASK_FILE)
+    run_id = await get_workflow("draft-a-post").start({"topic": "Rain"}, subject=None)
+    await wait_for_the_ask(runtime.engine, run_id)
+    await save_file(runtime, ASK_FILE.replace(old, new))
+
+    answer = await continue_run(run_id)
+
+    assert (answer.status_code, answer.json()["code"]) == (409, "CANNOT_CONTINUE"), answer.text
+    assert f"cannot continue on the current file: {reason}. Start the" in answer.json()["message"]
+    # The run still waits on its own file, and it goes on there.
+    assert await list_run_ids(runtime, "draft-a-post") >= {run_id}
+    await answer_the_ask(runtime.engine, run_id, "continue", {})
+    assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
+
+
+async def test_a_run_whose_release_is_gone_continues_but_does_not_start_again(runtime, box):
+    async def script(command, **kwargs):
+        if command[2] == "draft":
+            return printing({"post": "A post"})
+        return subprocess.CompletedProcess([], command[2] == "check", stdout="{}", stderr="")
+
+    box.script = AsyncMock(side_effect=script)
+    first = await save_file(runtime, POST_FILE)
+    run_id = await get_workflow("draft-a-post").start({"topic": "Rain"}, subject=None)
+    await wait_for_the_end(runtime.engine, run_id)
+    await save_file(runtime, POST_FILE.replace("run: check", "run: check-again"))
+    async with session_scope(runtime.engine) as session:
+        await session.execute(
+            update(Release).where(Release.id == first).values(state=ReleaseState.REMOVED)
+        )
+    definitions._releases.pop(first)
+
+    async with asgi_client(runs_api_of_an_admin()) as client:
+        refused = await client.post(f"/api/runs/{run_id}/retry")
+    assert (refused.status_code, refused.json()["code"]) == (409, "FILES_REMOVED")
+    assert "Continue the run on the current file" in refused.json()["message"]
+    answer = await continue_run(run_id)
+    assert answer.status_code == 200, answer.text
+    continued = await wait_for_the_end(runtime.engine, answer.json()["run"])
+    assert continued.state == RunState.FINISHED
+
+
+async def test_a_called_run_waits_on_the_file_of_its_caller_and_does_not_continue_alone(
+    runtime, box
+):
+    answering_scripts(box)
+    run_id, checking, confirming = await call_to_confirm(runtime, "called-continues")
+    changed = CONFIRM_TEAM_FILE + "  - {name: note, run: note}\n"
+    await save_file(runtime, changed)
+
+    answer = await continue_run(confirming)
+
+    assert (answer.status_code, answer.json()["code"]) == (409, "RUN_IS_CALLED"), answer.text
+    await answer_the_ask(runtime.engine, confirming, "continue", {})
+    for each in (confirming, checking, run_id):
+        assert (await wait_for_the_end(runtime.engine, each)).state == RunState.FINISHED
+    assert "note" not in count_scripts(box)
 
 
 async def test_a_replay_of_a_tick_keeps_its_release_after_another_one_is_current(
@@ -5221,7 +5465,8 @@ async def test_a_replay_of_a_tick_keeps_its_release_after_another_one_is_current
     async with asyncio.timeout(15):
         while not given:
             await asyncio.sleep(0.05)
-    first, newest = await move_release(runtime)
+    first = get_definitions().release_id
+    newest = await save_file(runtime, RATE_WORKFLOW_FILE.replace("run: judge", "run: grade"))
     async with get_session(runtime.engine) as session:
         assert (await Catalog.current(session)).release_id == newest
 
@@ -5289,27 +5534,6 @@ async def test_a_stop_of_a_caller_stops_each_run_below_it_and_a_retry_calls_them
     await answer_the_ask(runtime.engine, confirming, "continue", {})
     for run_id in (confirming, checking, retry_id):
         assert (await wait_for_the_end(runtime.engine, run_id)).state == RunState.FINISHED
-
-
-async def test_a_run_of_a_changed_file_stops_its_called_runs_with_a_reason_of_their_own(
-    runtime, box, monkeypatch
-):
-    run_ids = await call_to_confirm(runtime, "caller-changed")
-
-    # Only the file of the first workflow changed before Druks started again. Startup
-    # cancels its run in DBOS before the launch, and then with ``Run.cancel``.
-    monkeypatch.setattr(get_workflow("follow_teams.confirm_team"), "_fingerprint", "changed")
-    async with session_scope(runtime.engine) as session:
-        [run] = [run for run in await Run.list_changed(session) if run.id in run_ids]
-        await get_dbos_client().cancel_workflow_async(run.id)
-        await run.cancel(failure=FILE_CHANGED_FAILURE)
-
-    runs = [await wait_for_the_end(runtime.engine, run_id) for run_id in run_ids]
-    assert [(run.state, run.failure) for run in runs] == [
-        (RunState.CANCELLED, FILE_CHANGED_FAILURE),
-        (RunState.CANCELLED, CALLER_FILE_CHANGED_FAILURE),
-        (RunState.CANCELLED, CALLER_FILE_CHANGED_FAILURE),
-    ]
 
 
 async def test_a_stop_of_a_caller_leaves_a_run_that_it_started_with_no_wait(runtime, box):
@@ -7703,6 +7927,44 @@ async def test_a_watcher_of_a_service_file_polls_with_its_key_and_starts_the_wor
     assert (confirmed.state, confirmed.started_by) == (RunState.FINISHED, "watcher")
     assert [await is_unattended(run.id) for run in (second, confirmed)] == [True, True]
     assert [each["workflow"]["order_id"] for each in list_stdins(box, "confirm")] == ["o-7"]
+
+
+async def test_a_saved_watcher_polls_for_a_saved_workflow_with_no_restart(runtime, box, orders_api):
+    answering_scripts(box)
+    late, hear = "acme-late-orders", "hear-late-orders"
+    before = get_definitions()
+    assert not await get_dbos_client().get_schedule_async(late)
+    await save_file(
+        runtime,
+        ORDERS_WATCHER_FILE.replace(ORDERS, late).replace("order_created", "order_late"),
+        CONFIRM_WORKFLOW_FILE.replace(CONFIRM_ORDER, hear).replace("order_created", "order_late"),
+    )
+    # Two moves at once do what one does.
+    await asyncio.gather(converge(), converge())
+    schedule = await get_dbos_client().get_schedule_async(late)
+    assert (schedule["workflow_name"], schedule["context"]) == (TICK_WORKFLOW, {"kind": late})
+    order = {"order_id": "o-9", "customer": "Globex", "url": "https://orders.acme.example/o-9"}
+    orders_api.answers = [
+        httpx.Response(200, json={"cursor": "c1", "orders": []}),
+        httpx.Response(200, json={"cursor": "c2", "orders": [order]}),
+    ]
+
+    for _ in range(2):
+        [polled] = await tick_runs(runtime, late)
+        assert polled.state == RunState.FINISHED
+
+    [heard] = await list_new_runs(runtime, hear, set())
+    assert (heard.state, heard.started_by) == (RunState.FINISHED, "watcher")
+    assert [each["workflow"]["order_id"] for each in list_stdins(box, "confirm")] == ["o-9"]
+    # The files go again, and a tick that fired before that polls nothing.
+    set_definitions(before)
+    tick_id = await trigger_schedule(late)
+    await (await DBOS.retrieve_workflow_async(tick_id)).get_result()
+    assert len(orders_api.requests) == 2
+    await converge()
+    assert not await get_dbos_client().get_schedule_async(late)
+    async with session_scope(runtime.engine) as session:
+        await session.execute(delete(WatcherPosition).where(WatcherPosition.name == late))
 
 
 async def test_a_refusal_of_the_api_fails_the_watcher_with_its_answer_and_never_shows_the_key(

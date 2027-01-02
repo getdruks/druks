@@ -4,7 +4,7 @@ command prints."""
 import argparse
 import asyncio
 from collections.abc import AsyncIterator, Coroutine, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from sqlalchemy import select
@@ -12,9 +12,12 @@ from sqlalchemy import select
 # A model names the models of these packages, and a command line loads no apps.
 import druks.agents.models  # noqa: F401
 import druks.teams.models  # noqa: F401
+from druks.catalog import Catalog
+from druks.catalog.exceptions import CatalogMissingError
 from druks.catalog.files import FileSet
 from druks.catalog.models import Installation, Release
 from druks.database import configure_session, create_async_engine_from_url, session_scope
+from druks.durable import Run
 from druks.exceptions import DruksError
 from druks.settings import get_settings
 
@@ -92,8 +95,18 @@ async def print_install(paths: list[Path], *, is_whole: bool) -> int:
     if release.id == before.release_id:
         print(f"Nothing changed. Release {release.id} has these files.")
         return 0
+    earlier_runs = 0
     async with session_scope() as session:
         changes = (await FileSet.of(session, release.id)).list_changes(before)
+        # This build of Druks can have no description of the release before, or of a release
+        # with an old problem.
+        with suppress(CatalogMissingError):
+            if before.release_id:
+                earlier_runs = await Run.count_on_earlier_files(
+                    session,
+                    await Catalog.of(session, before.release_id),
+                    await Catalog.of(session, release.id),
+                )
     for change, file in changes:
         print(f"{change} {file.file_name} ({file.kind} {file.name})")
     print(f"Release {release.id} is current.")
@@ -104,16 +117,17 @@ async def print_install(paths: list[Path], *, is_whole: bool) -> int:
             print(line)
     # Druks leaves the agent of a wrong Agent file as it is, and starts.
     if any(not name.endswith(".md") for name in problems):
-        print("Druks does not start until you correct them.")
+        print("Druks does not run this release, and does not start, until you correct them.")
         return 0
     # Nothing runs the name of a file.
     changed = {file.kind for change, file in changes if change != "Renamed"}
     if "App" in changed:
         print("Run `druks init-db`, which changes the tables of the App files. Then restart Druks.")
     elif changed:
-        print("Restart Druks to run it.")
-    if changed & {"App", "Workflow", "Step"}:
-        print("The start cancels each live run of a workflow whose file changed.")
+        print("A running Druks uses it at once.")
+    if earlier_runs:
+        runs = "1 run goes" if earlier_runs == 1 else f"{earlier_runs} runs go"
+        print(f"{runs} on with the earlier version of the file.")
     return 0
 
 

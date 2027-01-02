@@ -349,7 +349,7 @@ describe('a row header', () => {
           state: 'failed', failure: null, gate: null, createdAt: '2026-12-20T10:00:00Z',
           updatedAt: '2026-12-20T10:05:00Z', accountUsername: 'op', agentCalls: [], ...run,
         },
-        documents: [], texts: {}, steps: [], ...results,
+        documents: [], texts: {}, steps: [], canContinue: false, ...results,
       }
     }
 

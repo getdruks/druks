@@ -19,7 +19,7 @@ from druks.manifests import loader
 from druks.manifests.check import check_manifests
 from druks.manifests.steps import take_event
 from druks.manifests.tables import change_file_tables
-from druks.registry import get_workflow, service_registry
+from druks.registry import get_app, get_workflow, service_registry
 from druks.services.exceptions import (
     OauthExchangeError,
     ServiceConnectError,
@@ -808,8 +808,7 @@ steps:
         value: "{{ workflow.title }}{% if workflow.is_trashed %} (trash){% endif %}"
 """)
     manifest = check_manifests([path])[path]
-    loader.declare_workflow_file(manifest, {}, {}, [])
-    workflow = get_workflow(manifest.name)()
+    workflow = loader.declare_workflow_file(manifest, {}, {}, [])()
     workflow.account = SimpleNamespace(local_timezone="UTC")
     properties = {"Trip no. 1": {"type": "title", "title": [{"plain_text": "Madrid"}]}}
     page = {**PAGE, "properties": properties, "in_trash": True}
@@ -952,7 +951,8 @@ workflows:
 """)
     manifest = check_manifests([path])[path]
     loader.declare_app(manifest, {}, {}, [])
-    workflow = get_workflow("lead_board.import_leads")()
+    declared = loader.declare_workflows(get_app("lead_board"), manifest, {}, {})
+    workflow = declared["lead_board.import_leads"]()
     workflow.account = SimpleNamespace(local_timezone="UTC")
     notion_api.answers = [
         listed(lead("page-1", Name={"type": "title", "title": [{"plain_text": "Ana Lima"}]}))

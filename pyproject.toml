@@ -153,6 +153,8 @@ ignore = ["SIM108"]
 "druks.registry.service_registry".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
 "druks.registry.webhook_registry".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
 "druks.registry.event_registry".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.get_event".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
+"druks.registry.iter_events".msg = "describe it from druks.catalog; only a module that runs what it finds reads the registry"
 
 [tool.ruff.lint.per-file-ignores]
 # The seams that bind the registry, the author surface, and the author-style
@@ -197,19 +199,19 @@ ignore = ["SIM108"]
 "backend/druks/cli.py" = ["TID251"]
 "backend/druks/core/routes.py" = ["TID251"]
 "backend/druks/doctor.py" = ["TID251"]
+"backend/druks/durable/models.py" = ["TID251"]
 "backend/druks/durable/reads.py" = ["TID251"]
 "backend/druks/manifests/actions.py" = ["TID251"]
 "backend/druks/manifests/check.py" = ["TID251"]
 "backend/druks/manifests/datastructures.py" = ["TID251"]
+"backend/druks/manifests/definitions.py" = ["TID251"]
 "backend/druks/manifests/loader.py" = ["TID251"]
 "backend/druks/manifests/spec.py" = ["TID251"]
 "backend/druks/manifests/steps.py" = ["TID251"]
 "backend/druks/manifests/tables.py" = ["TID251"]
 "backend/druks/manifests/watchers.py" = ["TID251"]
-"backend/druks/mcp/gateway/services.py" = ["TID251"]
 "backend/druks/mcp/models.py" = ["TID251"]
 "backend/druks/mcp/server.py" = ["TID251"]
-"backend/druks/notifications/services.py" = ["TID251"]
 "backend/druks/prompts/resolver.py" = ["TID251"]
 "backend/druks/sandbox/templates.py" = ["TID251"]
 "backend/druks/secrets/models.py" = ["TID251"]

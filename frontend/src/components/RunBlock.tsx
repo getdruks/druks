@@ -6,7 +6,7 @@ import { AppPagesProvider } from '../druksui/AppPage'
 import { GateControls } from '../druksui/GateControls'
 import { httpUrl, relTimeFromIso, taskWords } from '../lib/format'
 import { isActiveRun } from '../lib/states'
-import { CancelRun, RetryRun } from './RunControls'
+import { CancelRun, ContinueRun, RetryRun } from './RunControls'
 import { RunTranscript } from './RunTranscript'
 import { StatusGlyph } from './StatusGlyph'
 import { WatchBrowser } from './WatchBrowser'
@@ -18,6 +18,7 @@ export function RunBlock({
   expected,
   failureBelow,
   callBelow,
+  canContinue,
   onRetried,
 }: {
   run: RunSummary
@@ -28,6 +29,9 @@ export function RunBlock({
   failureBelow?: boolean
   /** The page shows the last agent call below the block, at the step that made it. */
   callBelow?: boolean
+  /** The file of the run changed since the run started, and the run stopped. */
+  canContinue?: boolean
+  /** Opens the run that takes the place of this one. */
   onRetried?: (runId: string) => void
 }) {
   const ask = run.state === 'parked' ? run.inputRequest : null
@@ -58,6 +62,7 @@ export function RunBlock({
         ))}
         {isActiveRun(run) && <CancelRun runId={run.id} />}
         {run.state === 'failed' && newest && <RetryRun runId={run.id} onRetried={onRetried} />}
+        {canContinue && newest && onRetried && <ContinueRun runId={run.id} onContinued={onRetried} />}
       </div>
       {task && <p className="run-task" title={task}>{task}</p>}
       {ask?.presentation !== 'external' && (expected || ask?.presentation === 'in_app') && (

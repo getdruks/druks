@@ -1,6 +1,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from drukbox_sdk import Secret
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +22,9 @@ from .base import Harness
 from .models import ProviderCatalog
 from .providers import get_provider, is_registered, provider_label
 from .registry import get_harness, get_provider_harness
+
+if TYPE_CHECKING:
+    from druks.workflows import Instruction
 
 
 @dataclass(frozen=True)
@@ -190,13 +194,17 @@ async def get_config(
     account_id: str | None,
     *,
     subscription_provider: str | None = None,
+    instruction: "Instruction | None" = None,
 ) -> AgentConfig:
     """Resolve an instruction's or a Bot's shared execution settings and the supplied or
     default account's credential. ``subscription_provider`` runs the row on the account's
-    subscription at that provider, as in ``get_agent_execution``. A missing credential
-    raises."""
-    catalog = await Catalog.current(session)
-    agent = catalog.instructions.get(agent_name) or catalog.bots.get(agent_name)
+    subscription at that provider, as in ``get_agent_execution``. ``instruction`` is the one
+    that a run calls: the current release can have another of that name, or none. A missing
+    credential raises."""
+    agent = instruction
+    if not agent:
+        catalog = await Catalog.current(session)
+        agent = catalog.instructions.get(agent_name) or catalog.bots.get(agent_name)
     if not agent:
         raise KeyError(f"no instruction or bot is registered as {agent_name!r}")
     settings = await InstallationSettings.get_or_create(session)

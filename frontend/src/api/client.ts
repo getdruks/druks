@@ -31,6 +31,7 @@ import type {
   WorkflowDetail,
   WorkflowRunPage,
   WorkflowEvents,
+  SavedFile,
   WorkflowFile,
   WorkflowMap,
   WorkflowList,
@@ -327,9 +328,9 @@ export const api = {
   readWorkflowFile: (file: string, duplicate = false) =>
     getJSON<WorkflowFile>(`/api/workflows/files/${encodeURIComponent(file)}${duplicate ? '?duplicate=true' : ''}`),
   readWatcher: (name: string) => getJSON<WorkflowFile>(`/api/workflows/watchers/${encodeURIComponent(name)}`),
-  createWorkflowFile: (text: string) => postJSON<{ file: string }>('/api/workflows/files', { text }),
+  createWorkflowFile: (text: string) => postJSON<SavedFile>('/api/workflows/files', { text }),
   updateWorkflowFile: (file: string, text: string, changedAt: string) =>
-    postJSON<{ file: string }>(`/api/workflows/files/${encodeURIComponent(file)}`, { text, changedAt }, 'PUT'),
+    postJSON<SavedFile>(`/api/workflows/files/${encodeURIComponent(file)}`, { text, changedAt }, 'PUT'),
   // ``path`` is the location under the app's own root: "" for the landing
   // page, "/notes/7" for a detail page.
   readPage: (app: string, path: string, search?: string) =>
@@ -362,6 +363,8 @@ export const api = {
     postJSON<{ run: string; result: string }>(`/api/runs/${runId}/cancel`, { reason }),
   retryRun: (runId: string) =>
     postJSON<{ run: string; message: string }>(`/api/runs/${runId}/retry`, undefined),
+  continueRun: (runId: string) =>
+    postJSON<{ run: string; message: string }>(`/api/runs/${runId}/continue`, undefined),
   listEvents: (params: EventFilters & { limit?: number; before?: string } = {}) => {
     const query = eventQuery(params)
     return getJSON<FeedResponse>(`/api/events${query ? `?${query}` : ''}`)

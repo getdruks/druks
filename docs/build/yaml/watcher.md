@@ -5,7 +5,7 @@ sidebarTitle: "Watcher"
 
 A Watcher file checks a service on a schedule and publishes an event for each new item. Use [`call` or a Python `poll` function](/build/yaml/poll) to read items.
 
-Druks only polls when a record uses `saves`, a workflow uses `onEvent` or a Python subscriber listens for that event. At startup, Druks logs each unused watcher.
+Druks only polls when a record uses `saves`, a workflow uses `onEvent` or a Python subscriber listens for that event. When Druks loads the files, it logs each unused watcher.
 
 A watcher can come with a service. When Druks loads the service, an admin can
 select its event in **New workflow** before anyone signs in. You need no
@@ -13,7 +13,7 @@ local file for that watcher. If you disable the service, Druks omits its
 watchers.
 
 To change the poll or the schedule, [install](/operate/install-files) a local
-Watcher file and restart Druks. A local file with the same
+Watcher file. A local file with the same
 YAML `name` or the same `emits.name` replaces the watcher of the service. The file
 name alone has no effect. Two local files cannot share a name or emit the
 same event. A watcher cannot emit the event of a webhook.
@@ -59,6 +59,6 @@ When a provider ends a sign-in, Druks notifies the owner and stops polling that 
 
 Check external effects before retrying. Druks sends one notification for consecutive failures until a poll succeeds.
 
-To change the interval, install the file with another cron and restart. Keep the name to reuse the position. A new name starts from null. Removing an override restores the shipped watcher and its saved position.
+To change the interval, install the file with another cron. Keep the name to reuse the position. A new name starts from null. Removing an override restores the shipped watcher and its saved position.
 
 [Write the poll](/build/yaml/poll) · [Use a sign-in](/build/yaml/sign-in-events)

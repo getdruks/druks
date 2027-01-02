@@ -6,16 +6,18 @@ from uuid import UUID
 
 import pytest
 from conftest import record_queries
-from druks import testing
+from druks import registry, testing
 from druks.api.server import app
 from druks.apps import App, loader
 from druks.apps.exceptions import SettingsDeclarationError
 from druks.catalog import Catalog, reader, records, writer
 from druks.catalog.exceptions import CatalogMissingError, NoReleaseError, SubjectOwnerError
+from druks.catalog.files import FileSet
 from druks.catalog.models import CatalogRecord, Installation, Release
 from druks.durable.datastructures import Subject
+from druks.manifests.definitions import Definitions
 from druks.mcp.exceptions import InvalidAgentToolError
-from druks.mcp.server import create_mcp_app
+from druks.mcp.server import create_mcp_app, get_tools
 from druks.models import StoredSubject
 from druks.registry import get_app, get_workflow
 from druks.settings import configure_settings, get_settings
@@ -43,6 +45,7 @@ async def installation(druks_db, monkeypatch):
     """A database where nothing started yet, read as a server reads it."""
     monkeypatch.setattr(Catalog, "current", classmethod(testing._read_current_catalog))
     await druks_db.execute(text("TRUNCATE installation, releases CASCADE"))
+    registry.set_definitions(Definitions.read(FileSet()))
     return druks_db
 
 
@@ -67,13 +70,13 @@ async def test_a_start_with_the_definitions_of_a_tool_in_another_order_keeps_the
 ):
     await writer.install(installation, app)
     before = await get_installation(installation)
-    name, parameters = next(
-        (name, parameters)
-        for name, parameters in app.state.tool_parameters.items()
-        if len(parameters.get("$defs", ())) > 1
+    tool = next(
+        tool
+        for tool in get_tools(app).by_name.values()
+        if len(tool.parameters.get("$defs", ())) > 1
     )
-    definitions = dict(reversed(parameters["$defs"].items()))
-    monkeypatch.setitem(app.state.tool_parameters, name, {**parameters, "$defs": definitions})
+    definitions = dict(reversed(tool.parameters["$defs"].items()))
+    monkeypatch.setattr(tool, "parameters", {**tool.parameters, "$defs": definitions})
 
     await writer.install(installation, app)
 
@@ -151,7 +154,7 @@ async def test_a_move_from_a_release_that_is_not_current_changes_nothing(install
     assert await Installation.move(installation, release.id, parent=before[0])
 
 
-async def test_a_transaction_asks_for_the_release_once(installation):
+async def test_a_process_reads_its_release_with_no_query(installation):
     await writer.install(installation, app)
 
     async with record_queries(installation) as queries:
@@ -159,7 +162,7 @@ async def test_a_transaction_asks_for_the_release_once(installation):
         second = await Catalog.current(installation)
 
     assert first is second
-    assert len([query for query in queries if "FROM installation" in query]) == 1
+    assert not [query for query in queries if "FROM installation" in query]
 
 
 def test_the_stamp_holds_what_druks_toml_turns_off_and_no_other_value():

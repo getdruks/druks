@@ -1,5 +1,6 @@
-"""The manifest files of the current release, as the pages read and change them. Druks loads
-them only when it starts, so they can differ from what the worker runs."""
+"""The manifest files of the current release, as the pages read and change them. Each process
+runs a new release at once, but not one with another App file: only a start can load that, and
+until then the files differ from what Druks runs."""
 
 import asyncio
 import logging
@@ -43,7 +44,7 @@ class ManifestFile:
     and ``None`` when Druks cannot read the file. ``problems`` says why Druks refuses the
     file, one text for each problem.
 
-    ``loaded`` is the manifest of this kind and name that the worker runs. Druks runs a
+    ``loaded`` is the manifest of this kind and name that Druks runs. Druks runs a
     Workflow file and a Watcher file, so only these two have it, and only they have a
     ``state``.
 
@@ -74,7 +75,7 @@ class ManifestFile:
 
     @property
     def shown_manifest(self) -> spec.Manifest | None:
-        """What a page shows: what the worker runs, or else what the file declares."""
+        """What a page shows: what Druks runs, or else what the file declares."""
         return self.loaded or self.manifest
 
     @property
@@ -185,7 +186,7 @@ class ManifestFile:
             self.problems = str(error).splitlines()
 
     def find_loaded(self, catalog: Catalog) -> None:
-        """Set ``loaded`` to the workflow or the watcher of this name that the worker runs."""
+        """Set ``loaded`` to the workflow or the watcher of this name that Druks runs."""
         loaded = catalog.get_file(self.name)
         if loaded and self.kind == loaded.kind:
             self.loaded = loaded
@@ -203,9 +204,9 @@ class ManifestFile:
 
     @classmethod
     async def compare_all(cls, session: AsyncSession, catalog: Catalog) -> list[Self]:
-        """The files of ``read_all``, compared with what the worker runs, each with the problems
-        that the release keeps of it. Then each workflow and each watcher that the worker runs
-        until its next start although the release no longer has the file."""
+        """The files of ``read_all``, compared with what Druks runs, each with the problems
+        that the release keeps of it. Then each workflow and each watcher that it runs until
+        its next start although the release no longer has the file."""
         files = await cls.read_all(session, catalog)
         problems = await session.scalar(
             select(Release.problems).join(Installation, Installation.current_release == Release.id)
@@ -228,7 +229,7 @@ class ManifestFile:
         return files
 
     def compare(self, manifests: dict[str, spec.Manifest], catalog: Catalog) -> None:
-        """Set ``state``, from what the worker runs and what the file declares now.
+        """Set ``state``, from what Druks runs and what the file declares now.
         ``manifests`` holds each file by name."""
         if self.loaded and self.manifest:
             named = [
@@ -489,7 +490,9 @@ class ManifestFile:
         a file of that name."""
         async with lock(RELEASE_LOCK):
             release = await cls._read_parent()
-            return await cls()._save(release, text, editor)
+            file = await cls()._save(release, text, editor)
+        await cls._follow()
+        return file
 
     @classmethod
     async def update(cls, file_name: str, text: str, changed_at: datetime, editor: Account) -> None:
@@ -505,6 +508,7 @@ class ManifestFile:
                     "again, and put your change in the new text."
                 )
             await file._save(release, text, editor)
+        await cls._follow()
 
     @classmethod
     async def remove(cls, file_name: str, editor: Account) -> None:
@@ -529,3 +533,14 @@ class ManifestFile:
                 raise ManifestError("\n".join(refusals))
             files = release.drop(file.kind, file.name)
             await Candidate(release, files, MadeWith.API, editor.id).install()
+        await cls._follow()
+
+    @staticmethod
+    async def _follow() -> None:
+        """Move this process to the release that it installed, so that the next read of the
+        person who saved the file shows it. The worker takes the lock of the release for the
+        agents, so the caller does not hold it."""
+        # The pointer moves the agents, and an agent reads its file.
+        from .pointer import pointer  # noqa: PLC0415
+
+        await pointer.follow()

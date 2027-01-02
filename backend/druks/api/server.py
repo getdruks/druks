@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -37,6 +38,7 @@ from druks.browser.routes import agent_browser_router
 from druks.browser.routes import router as browser_profiles_router
 from druks.catalog import writer
 from druks.catalog.exceptions import CatalogMissingError, NoReleaseError, ReleaseMovedError
+from druks.catalog.models import CatalogRecord
 from druks.chat.channels.calls.exceptions import CallsLinkError
 from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError
 from druks.chat.dependencies import current_conversation
@@ -48,16 +50,14 @@ from druks.database import (
     session_scope,
 )
 from druks.durable import deliveries  # noqa: F401  # registers the workflow of the signals
-from druks.durable.constants import FILE_CHANGED_FAILURE
 from druks.durable.engine import (
-    cancel_workflow,
     configure_engine,
     init_dbos,
     launch,
+    list_workflow_names,
     shutdown,
 )
 from druks.durable.exceptions import AgentCallNotFound
-from druks.durable.models import Run
 from druks.events.routes import router as events_router
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
 from druks.files.routes import external_router as files_external_router
@@ -68,6 +68,7 @@ from druks.harnesses.routes import router as providers_router
 from druks.inbox.routes import router as inbox_router
 from druks.lessons.routes import router as lessons_router
 from druks.manifests.exceptions import BuildFailedError, ManifestError
+from druks.manifests.pointer import ReleaseHeader, pointer
 from druks.manifests.routes import router as workflows_router
 from druks.manifests.tables import check_file_tables
 from druks.mcp.catalog import load_mcp_catalog
@@ -75,7 +76,6 @@ from druks.mcp.gateway import exceptions as gate_errors
 from druks.mcp.gateway.routes import router as gateway_router
 from druks.mcp.routes import router as mcp_router
 from druks.mcp.server import create_mcp_app, set_agent_tools
-from druks.models import Base
 from druks.notifications.routes import external_router as notifications_external_router
 from druks.notifications.routes import router as notifications_router
 from druks.redis import close_client
@@ -101,6 +101,7 @@ from druks.tracing import init_tracing, instrument_app
 from druks.ui.exceptions import PageReadError
 from druks.user_settings.routes import router as settings_router
 from druks.webhooks import router as webhooks_router
+from druks.workflows import get_file_entry, get_file_tick
 
 from .routes import router as health_router
 
@@ -125,8 +126,8 @@ async def start_worker(app: FastAPI) -> None:
     # Everything after this reads the catalog. web reads it too, and writes none: it does not
     # load what a catalog describes.
     async with session_scope(app.state.engine) as session:
-        release = await writer.install(session, app)
-        release.activated_at = Base.utc_now()
+        await writer.install(session, app)
+    await pointer.follow()
     # Before DBOS launches, because a recovered workflow reads a card, a provider key or an
     # agent at once.
     async with session_scope(app.state.engine) as session:
@@ -134,22 +135,16 @@ async def start_worker(app: FastAPI) -> None:
         await connections.sync_configuration(session)
     async with session_scope(app.state.engine) as session:
         await Agent.load_files(session)
-    # DBOS.launch() recovers each live run at once, so a run of a file that changed
-    # is cancelled before it. The client cancels with no launch, and DBOS recovers
-    # and dequeues no cancelled run. The read ends before the launch, which can change the
-    # tables of DBOS.
+    # DBOS.launch() recovers each live run at once, also one of a file that went away. The read
+    # ends before the launch, which can change the tables of DBOS.
     async with session_scope(app.state.engine) as session:
-        changed = [run.id for run in await Run.list_changed(session)]
-    for run_id in changed:
-        await cancel_workflow(run_id)
+        kinds = await CatalogRecord.list_file_kinds(session)
+    # A Python class can have the kind of an earlier file.
+    for kind in {*kinds} - list_workflow_names():
+        get_file_entry(kind)
+        get_file_tick(kind)
     init_dbos()
     await launch()
-    # Run.cancel() needs the launched DBOS. Its DBOS cancel finds the run cancelled
-    # already, and the rest records the failure and tells the person.
-    async with session_scope(app.state.engine) as session:
-        for run_id in changed:
-            run = await session.get_one(Run, run_id)
-            await run.cancel(failure=FILE_CHANGED_FAILURE)
     # Each app converges its own runtime state (e.g. schedules) here, after
     # DBOS is live. Druks logs a failing hook and goes on. One app cannot stop the
     # boot.
@@ -181,10 +176,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await resolve_single_operator(session)
         if settings.role == "worker":
             await start_worker(app)
+        listener = asyncio.create_task(pointer.listen())
 
     try:
         yield
     finally:
+        if created_engine:
+            listener.cancel()
         shutdown()
         if created_engine:
             await created_engine.dispose()
@@ -599,3 +597,4 @@ class SpaCacheControl:
 
 serve_spa(app)
 app.add_middleware(SpaCacheControl)
+app.add_middleware(ReleaseHeader)

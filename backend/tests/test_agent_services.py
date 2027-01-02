@@ -400,7 +400,6 @@ async def test_cancel_run_paths(druks_db):
 async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
     item = await make_test_note()
     run = await seed_note_run(druks_db, note=item, state="failed")
-    retried_run_id = "retried-run"
     for function_id, name, error in (
         (2, "run.running:propagate", None),
         (6, f"{run.kind}.fetch", "first"),
@@ -424,15 +423,17 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
     events = []
 
     async def _fork(
-        workflow_id, start_step, *, queue_name, queue_partition_key, replacement_children
+        workflow_id, start_step, *, fork_id, queue_name, queue_partition_key, replacement_children
     ):
+        # A fork can begin at once, and it reads its row.
+        assert await druks_db.get(Run, fork_id)
         await seed_dbos_status(
             druks_db,
-            retried_run_id,
+            fork_id,
             "scheduled",
             subject=item.identity,
         )
-        return retried_run_id
+        return fork_id
 
     async def _publish(_session, event, **facts):
         events.append((event, facts))
@@ -445,12 +446,16 @@ async def test_run_retry_forks_from_the_failed_step(druks_db, monkeypatch):
     monkeypatch.setattr("druks.durable.engine.get_workflow_status", get_status)
     monkeypatch.setattr("druks.durable.models.publish", _publish)
 
-    result = await run.retry()
+    retried_run_id = await run.retry()
 
-    assert result == retried_run_id
     list_steps.assert_awaited_once_with(run.id)
     fork.assert_awaited_once_with(
-        run.id, 8, queue_name=RUN_QUEUE, queue_partition_key=None, replacement_children={}
+        run.id,
+        8,
+        fork_id=retried_run_id,
+        queue_name=RUN_QUEUE,
+        queue_partition_key=None,
+        replacement_children={},
     )
     druks_db.expunge_all()
     retried = await druks_db.get(Run, retried_run_id)

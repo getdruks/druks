@@ -19,6 +19,9 @@ from sqlalchemy.engine import make_url
 URL = make_url(TEST_DATABASE_URL).set(database=f"{make_url(TEST_DATABASE_URL).database}_upgrade")
 # The head of the release before Druks kept the manifest files in Postgres.
 BEFORE = "e3b7a1c94d52"
+# The head at which ``recorded_runs.sql`` was recorded.
+RECORDED_AT = "d2c84e6f9b15"
+RECORDED_RUNS = Path(__file__).with_name("recorded_runs.sql")
 
 HELLO = """\
 apiVersion: druks/v1
@@ -50,8 +53,9 @@ Look after the release.
 
 
 @pytest.fixture
-def old_database():
-    """An empty database with the tables of ``BEFORE``, and those of DBOS."""
+def old_database(request):
+    """An empty database with the tables of ``BEFORE``, or of the head that the test names, and
+    those of DBOS."""
     dsn = URL.set(drivername="postgresql").render_as_string(hide_password=False)
     admin = URL.set(drivername="postgresql", database="postgres")
     with psycopg.connect(
@@ -60,13 +64,14 @@ def old_database():
         connection.execute(f"DROP DATABASE IF EXISTS {URL.database} WITH (FORCE)")
         connection.execute(f"CREATE DATABASE {URL.database}")
         run_dbos_database_migrations(dsn, schema="dbos")
-        command.upgrade(get_core_config(URL.render_as_string(hide_password=False)), BEFORE)
+        core_config = get_core_config(URL.render_as_string(hide_password=False))
+        command.upgrade(core_config, getattr(request, "param", BEFORE))
         with psycopg.connect(dsn, autocommit=True) as database:
             yield database
         connection.execute(f"DROP DATABASE {URL.database} WITH (FORCE)")
 
 
-# A start and a stop of the worker, which cancels the runs whose file changed.
+# A start and a stop of the worker.
 START = """
 import asyncio
 from druks.api.server import app
@@ -214,8 +219,8 @@ def test_an_upgrade_reads_the_folder_once_and_keeps_the_live_runs(old_database, 
     releases = old_database.execute("SELECT DISTINCT release_id FROM durable_runs")
     assert releases.fetchall() == [(None,)]
 
-    # Nothing reads the folder again. The first start cancels the runs whose file is another
-    # one in the release, or none.
+    # Nothing reads the folder again, and the start cancels no run. A run whose file is
+    # another one in the release, or none, fails when it goes on.
     first = read_pointer()
     (folder / "say-hello.yaml").write_text(BYE)
     druks(tmp_path, "init-db")
@@ -225,8 +230,8 @@ def test_an_upgrade_reads_the_folder_once_and_keeps_the_live_runs(old_database, 
         read_states(old_database).items()
         >= {
             "same": "PENDING",
-            "changed": "CANCELLED",
-            "gone": "CANCELLED",
+            "changed": "PENDING",
+            "gone": "PENDING",
         }.items()
     )
 
@@ -314,3 +319,99 @@ def test_a_save_of_an_agent_and_a_save_of_a_file_each_keep_the_change_of_the_oth
     assert len(releases) == 5
     assert [parent for _, parent, _ in releases] == [None, *(each[0] for each in releases[:-1])]
     assert {state for _, _, state in releases} == {"live"}
+
+
+# The worker goes on with the recorded runs. A person answers each question, and the next one
+# of the same run tree, until every run that the arguments name ended.
+FINISH = """
+import asyncio
+import json
+import sys
+
+from druks.api.server import app
+from druks.database import session_scope
+from druks.durable import Run
+from druks.notifications.services import validate_in_app_answer
+from sqlalchemy import select
+from sqlalchemy.orm import undefer
+
+
+async def finish(run_ids):
+    while True:
+        async with session_scope() as session:
+            runs = (await session.scalars(select(Run).options(undefer(Run.result)))).all()
+            for run in runs:
+                if run.is_parked:
+                    reply = await validate_in_app_answer(
+                        session, run, account_id=run.account_id, control="continue", answers={},
+                        edits=None, note="",
+                    )
+                    await run.resume(**reply)
+            if all(not run.is_active for run in runs if run.id in run_ids):
+                return {run.id: [run.kind, run.state, run.result, run.release_id] for run in runs}
+        await asyncio.sleep(0.2)
+
+
+async def main():
+    async with app.router.lifespan_context(app):
+        async with asyncio.timeout(60):
+            print("RUNS " + json.dumps(await finish(sys.argv[1:])))
+
+
+asyncio.run(main())
+"""
+
+
+@pytest.mark.parametrize("old_database", [RECORDED_AT], indirect=True)
+def test_the_runs_that_an_older_druks_recorded_go_on_after_the_upgrade(old_database, tmp_path):
+    old_database.execute("TRUNCATE installation, releases, accounts CASCADE")
+    old_database.execute(RECORDED_RUNS.read_text())
+    # The time to answer starts now.
+    old_database.execute("UPDATE durable_runs SET input_expires_at = now() + interval '14 days'")
+    old_database.execute(
+        "UPDATE dbos.operation_outputs SET output = (extract(epoch FROM now()) + 86400)::text "
+        "WHERE function_name = 'DBOS.sleep'"
+    )
+    recorded = dict(old_database.execute("SELECT id, kind FROM durable_runs").fetchall())
+    [[started_on, current]] = old_database.execute(
+        "SELECT previous_release, current_release FROM installation"
+    ).fetchall()
+
+    def read_steps() -> set[tuple[str, int, str]]:
+        rows = old_database.execute(
+            "SELECT workflow_uuid, function_id, function_name FROM dbos.operation_outputs"
+        )
+        return set(rows.fetchall())
+
+    steps = read_steps()
+    druks(tmp_path, "init-db")
+    # The upgrade and a change of the file together: each run keeps the file that it started on.
+    [[text]] = old_database.execute(
+        "SELECT text FROM manifest_texts JOIN release_files USING (digest) "
+        "WHERE name = 'confirm-a-topic' AND release_id = %s",
+        (current,),
+    ).fetchall()
+    (tmp_path / "confirm-a-topic.yaml").write_text(text.replace("}}, closed", "}}, changed"))
+    druks(tmp_path, "apps", "install", str(tmp_path / "confirm-a-topic.yaml"))
+
+    printed = run(tmp_path, "-c", FINISH, *recorded)
+
+    [line] = [line for line in printed.splitlines() if line.startswith("RUNS ")]
+    ended = json.loads(line.removeprefix("RUNS "))
+    assert {run_id: each[:2] for run_id, each in ended.items() if run_id in recorded} == {
+        run_id: [kind, "finished"] for run_id, kind in recorded.items()
+    }
+    # The caller started its second run of the file after the upgrade.
+    [second] = ended.keys() - recorded
+    topics = {run_id: each for run_id, each in ended.items() if each[0] == "confirm-a-topic"}
+    assert len(topics) == 3 and second in topics
+    assert {tuple(each[2].items()) for each in topics.values()} == {(("closed", "Rain, closed"),)}
+    assert {each[3] for each in topics.values()} == {started_on}
+    # Each run kept the checkpoints that it had, at their places.
+    assert steps and not steps - read_steps()
+    # The schedule goes on in the one workflow of each tick.
+    schedules = old_database.execute(
+        "SELECT workflow_name FROM dbos.workflow_schedules WHERE schedule_name = %s",
+        ("confirm-each-year",),
+    )
+    assert schedules.fetchall() == [("manifest.tick",)]

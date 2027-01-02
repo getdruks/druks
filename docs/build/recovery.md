@@ -13,4 +13,10 @@ For example, a run reads a ticket, sends an email and saves the message ID. If t
 
 A worker can reattach to a compatible sandbox that survived. If the sandbox is gone, the interrupted operation can run again. A restart cannot guarantee exactly one external effect.
 
+## Which version of a file a run uses
+
+A run keeps the version of the [manifest files](/manifest-files) that it started on, even if it waits for days on an approval. A workflow that it calls with [`uses`](/build/yaml/uses) runs in the same version.
+
+Saved agents, connections, settings and Service files are not part of that version. A step reads the current ones when it runs.
+
 [Write a Python workflow](/build/python/workflows) · [Handle a failed run](/fix/runs)

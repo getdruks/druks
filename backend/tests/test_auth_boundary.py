@@ -194,6 +194,7 @@ TOKEN_WRITE_API_ROUTES = {
     ("POST", "/api/notifications/{notification_id}/read"),
     ("POST", "/api/rig/provision"),
     ("POST", "/api/runs/{run}/cancel"),
+    ("POST", "/api/runs/{run}/continue"),
     ("POST", "/api/runs/{run}/resume"),
     ("POST", "/api/runs/{run}/retry"),
     ("POST", "/api/schedules"),

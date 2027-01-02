@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from pydantic import JsonValue, TypeAdapter
 
+from druks import registry
 from druks.apps import loader
 from druks.apps.exceptions import AppNotProvided
 from druks.catalog.files import FOLDER, FileSet, SourceFile
@@ -63,7 +64,8 @@ def group_by_file(refusals: Iterable[str], files: FileSet) -> dict[str, list[str
 def list_refused_tables() -> dict[str, list[str]]:
     """Why Druks cannot change the tables of an App file to match it, by the name of the
     file."""
-    names = {file.name: file.file_name for file in FileSet.loaded.files if file.kind == "App"}
+    files = registry.get_definitions().files.files
+    names = {file.name: file.file_name for file in files if file.kind == "App"}
     engine = create_engine_from_url(get_settings().database_url.get_secret_value())
     with contextlib.closing(engine.connect()) as connection:
         refusals = list_refused_changes(connection)
@@ -112,7 +114,8 @@ def build(given: FileSet, before: FileSet) -> Build:
     except Exception as error:
         logging.getLogger(__name__).exception("Druks cannot load")
         return Build(error=f"{type(error).__name__}: {error}")
-    return Build(files=FileSet.loaded.files, kept=kept, stamp=reader.get_stamp(), rows=rows)
+    files = registry.get_definitions().files.files
+    return Build(files=files, kept=kept, stamp=reader.get_stamp(), rows=rows)
 
 
 def main() -> None:

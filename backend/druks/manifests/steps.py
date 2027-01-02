@@ -54,6 +54,7 @@ from zoneinfo import ZoneInfo
 
 import jinja2
 import pydantic
+from blinker import signal
 from dbos import StepOptions, WorkflowSerializationFormat
 from dbos import error as dbos_error
 from fastapi import HTTPException
@@ -77,6 +78,7 @@ from druks.core.models import uuid7_str
 from druks.durable import FatalError, Run, engine
 from druks.durable.engine import autocommit_session, bound_session, step_session
 from druks.durable.enums import RunState
+from druks.durable.exceptions import DefinitionError
 from druks.events.models import Event
 from druks.exceptions import PermissionDenied
 from druks.files import File
@@ -98,6 +100,7 @@ from druks.services.github.exceptions import (
     GitHubUnavailableError,
     RepositoryNotFoundError,
 )
+from druks.signals import every_signal
 from druks.webhooks import WebhookEvent
 from druks.workflows import AskReply, Workflow, step
 from druks.workspaces import RepoWorkspace
@@ -456,6 +459,9 @@ def declare_steps(
     # What the body runs of each step, by the name of the step. An ``ask`` step has one
     # only to save its approval.
     runs = {}
+    # The model of each answer that a step gives, by the name of the step. A run that continues
+    # on this file brings such answers.
+    answer_models = {}
     # What ``try_step`` runs of each step, the part that holds its script, and the values
     # that a run has before it, by the name of the step.
     trials = {}
@@ -507,7 +513,7 @@ def declare_steps(
             *(step_file.outputs if step_file else []),
             *(workflow_file.outputs if workflow_file else []),
         ]
-        methods, runs[workflow_step.name], get_skip_reason, shape, try_answer = declare_step(
+        methods, runs[workflow_step.name], get_skip_reason, shape, try_answer, model = declare_step(
             workflow_step,
             record=record,
             columns=columns,
@@ -527,6 +533,7 @@ def declare_steps(
         # Workflow makes each @step of the class a checkpoint named after its attribute.
         # A name with a dot is no Python name, so it never hides a method of Workflow.
         attributes |= {name: step(method) for name, method in methods.items()}
+        answer_models[workflow_step.name] = model
         trials[workflow_step.name] = (get_skip_reason, shape, try_answer, holder, set(known))
         known |= {output.name for output in outputs}
         if workflow_step.ask:
@@ -846,6 +853,7 @@ def declare_steps(
 
     attributes["run_multistep"] = run_multistep
     attributes["try_step"] = try_step
+    attributes["answer_models"] = answer_models
     attributes["list_changed_fields"] = classmethod(list_changed_fields)
     # The run ends its body after this step, and only a run that finishes gets there.
     # Its own work is done, so a failure that passes gets more attempts.
@@ -884,7 +892,14 @@ def declare_step(
     holders: dict[str, str],
     outputs: list[spec.Output],
     givers: list[spec.Entry],
-) -> tuple[dict[str, Callable], Callable | None, Callable, Callable, Callable | None]:
+) -> tuple[
+    dict[str, Callable],
+    Callable | None,
+    Callable,
+    Callable,
+    Callable | None,
+    type[pydantic.BaseModel],
+]:
     """The methods that run ``workflow_step``, by the name of their attribute. Each one
     becomes a ``@step``. DBOS keeps a step result with pickle, so the step returns its
     answers as plain JSON. ``holder`` is the part that holds the ``run``, the ``prompt`` and the
@@ -1081,6 +1096,9 @@ def declare_step(
     )
     printed_model = python_types.create_model(
         f"{workflow_step.name}_answer", printed_types, ManifestOutput
+    )
+    answer_model = python_types.create_model(
+        f"{workflow_step.name}_answers", printed_types | filled_types, ManifestOutput
     )
     column_names = {field.name for field in columns}
     link_names = set(link_keys)
@@ -1746,11 +1764,9 @@ def declare_step(
         return await write(self, [], fallbacks=fallbacks)
 
     def get_agent(self: Workflow) -> druks.workflows.Instruction:
-        # The instruction of a Step file has the name of the file. A Workflow file has no
-        # app, and its name is its kind.
         if step_file:
-            return registry.get_instruction(step_file.name)
-        return registry.get_instruction(f"{self.app or self.kind}.{workflow_step.instruction}")
+            return self.step_instructions[step_file.name]
+        return self.instructions[workflow_step.instruction]
 
     async def finish_write(self: Workflow, result: dict) -> None:
         if result["written"]:
@@ -1849,13 +1865,18 @@ def declare_step(
                 return []
         shaped = await shape(self, given)
         inputs = {name: shaped["workflow"][name] for name in input_types}
-        listener = registry.get_workflow(workflow_file.name)
+        # The called workflow is of the release of this run.
+        definitions = await get_definitions(self._release_id)
+        listener = definitions.get_workflow(workflow_file.name)
         if for_each:
             return [
                 get_listed_start(listener, None, inputs=inputs | {item_name: item}, account_id=None)
+                | {"release": self._release_id}
                 for item in items
             ]
-        start = get_listed_start(listener, None, inputs=inputs, account_id=None)
+        start = get_listed_start(listener, None, inputs=inputs, account_id=None) | {
+            "release": self._release_id
+        }
         return (await check_calls(self, [start]))["starts"]
 
     async def check_calls(self: Workflow, listed: list[dict]) -> dict:
@@ -1995,8 +2016,8 @@ def declare_step(
         methods[f"{attribute}.read"] = read_asked
         if workflow_step.approves:
             methods[f"{attribute}.write"] = write_approval
-            return methods, save_answer, get_skip_reason, shape, None
-        return methods, None, get_skip_reason, shape, None
+            return methods, save_answer, get_skip_reason, shape, None, answer_model
+        return methods, None, get_skip_reason, shape, None, answer_model
     if workflow_file:
         methods |= {f"{attribute}.read": read_call, f"{attribute}.write": write_called_outputs}
         if for_each:
@@ -2013,7 +2034,7 @@ def declare_step(
         methods[f"{attribute}.actor"] = read_actor
         run = run_as_user(run)
     methods[f"{attribute}.left_out"] = write_left_out
-    return methods, empty_when_skipped(run), get_skip_reason, shape, try_answer
+    return methods, empty_when_skipped(run), get_skip_reason, shape, try_answer, answer_model
 
 
 async def get_pin(repo: str | None) -> dict | None:
@@ -2172,10 +2193,13 @@ async def continue_waiting_runs(name: str, /, **published) -> None:
             )
         )
         for run in runs:
-            workflow = registry.get_workflow(run.kind)
+            workflow = await Catalog.for_run(session, run)
             if workflow and workflow.app in published["apps"]:
                 # A round that the person answered at the same moment goes on already.
                 await run.resume(action="continue", answered_by=account.username)
+
+
+signal("oauth.apps_changed").connect(continue_waiting_runs, weak=False)
 
 
 def get_input_lines(inputs: list[spec.Field], values: dict) -> dict[str, str]:
@@ -2429,6 +2453,21 @@ def get_reasons(error: pydantic.ValidationError) -> str:
     return "; ".join(reasons)
 
 
+async def get_definitions(release_id: str | None) -> registry.Definitions:
+    """The definitions of the release that a run or a start names. A start from before it
+    named its release, and one whose release Druks does not keep, get the current ones."""
+    # The definitions make the classes of this module.
+    from .definitions import Definitions  # noqa: PLC0415
+
+    if release_id:
+        try:
+            async with step_session() as session:
+                return await Definitions.of(session, release_id)
+        except DefinitionError:
+            logger.info("Druks does not keep the release %s any more.", release_id)
+    return registry.get_definitions()
+
+
 def get_listed_start(
     listener: type[Workflow],
     row: models.StoredSubject | Connection | None,
@@ -2440,10 +2479,12 @@ def get_listed_start(
     sign-in, or on no row, as plain JSON: a step returns it, and ``start_listed`` starts
     it. It holds the id and the key of the row, so the start reads no row.
     ``account_id`` is the account of the run, or None for the account of the caller.
-    ``label`` is how a feed line names the start."""
+    ``release`` is the release that the run keeps, also when a replay makes the start
+    after someone saved a file. ``label`` is how a feed line names the start."""
     name = listener.manifest.name
     return {
         "workflow": listener.kind,
+        "release": registry.get_definitions().release_id,
         "row": row.id if row else None,
         "key": row.key if row else None,
         "inputs": inputs,
@@ -2458,7 +2499,8 @@ async def check_listed(
     """``listed``, a start on ``row`` from ``get_listed_start``, after
     ``actions.check_start``. A start that the check refuses holds why as ``reason``,
     and ``start_listed`` does not start it."""
-    listener = registry.get_workflow(listed["workflow"])
+    with registry.pin(await get_definitions(listed.get("release"))):
+        listener = registry.get_workflow(listed["workflow"])
     try:
         inputs = await actions.check_start(session, listener, listed["inputs"], row, guest=None)
     except StartRefusedError as error:
@@ -2469,7 +2511,8 @@ async def check_listed(
 async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[dict]:
     """Start a run for each start of ``listed`` that holds no ``reason``. Give each start
     with the id of its run as ``run``, or with why it did not start as ``reason``: what
-    it held, why Druks refused the account, or that the chain of runs is too long.
+    it held, why Druks refused the account, that the chain of runs is too long, or that the
+    files have no such workflow any more.
     ``is_called`` marks the starts of a ``uses`` step, which takes the outputs of each run.
 
     Call it in a workflow body, or in the session of a delivery, and never in a
@@ -2482,27 +2525,32 @@ async def start_listed(listed: list[dict], *, is_called: bool = False) -> list[d
         if "reason" in entry:
             entries.append(entry)
             continue
-        listener = registry.get_workflow(entry["workflow"])
-        subject = None
-        if entry["row"]:
-            subject = {
-                "app": listener.subject.subject_app,
-                "type": listener.subject.subject_type,
-                "id": entry["row"],
-            }
-        try:
-            run_id = await listener._start(
-                entry["inputs"],
-                subject=subject,
-                subject_key=entry["key"],
-                account_id=entry["account"],
-                actor=entry.get("actor"),
-                is_called=is_called,
-            )
-        except (PermissionDenied, FatalError) as error:
-            entries.append(entry | {"reason": str(error)})
-        else:
-            entries.append(entry | {"run": run_id})
+        with registry.pin(await get_definitions(entry.get("release"))):
+            listener = registry.get_workflow(entry["workflow"])
+            if not listener:
+                reason = f"Druks has no workflow {entry['workflow']} any more."
+                entries.append(entry | {"reason": reason})
+                continue
+            subject = None
+            if entry["row"]:
+                subject = {
+                    "app": listener.subject.subject_app,
+                    "type": listener.subject.subject_type,
+                    "id": entry["row"],
+                }
+            try:
+                run_id = await listener._start(
+                    entry["inputs"],
+                    subject=subject,
+                    subject_key=entry["key"],
+                    account_id=entry["account"],
+                    actor=entry.get("actor"),
+                    is_called=is_called,
+                )
+            except (PermissionDenied, FatalError) as error:
+                entries.append(entry | {"reason": str(error)})
+            else:
+                entries.append(entry | {"run": run_id})
     return entries
 
 
@@ -2530,8 +2578,9 @@ async def start_from_trigger(listed: list[dict], trigger: str) -> list[dict]:
     async def announce(session: AsyncSession) -> None:
         for entry in refused:
             line = f"{entry['label']}: {entry['reason']}"
-            subject = registry.get_workflow(entry["workflow"]).subject
-            if entry["row"] and subject is not Connection:
+            workflow = registry.get_workflow(entry["workflow"])
+            subject = workflow and workflow.subject
+            if entry["row"] and subject and subject is not Connection:
                 # A row that is gone has no feed.
                 if row := await session.get(subject, entry["row"]):
                     await Event.announce(session, row, "workflow.not_started", {"summary": line})
@@ -2583,8 +2632,9 @@ async def list_change_starts(
     app = registry.get_app_name(module.__name__)
     listed = []
     for entry in [*not_started, *starts]:
+        # A run of an earlier App file can name a workflow that the app lost since.
         listener = registry.get_workflow(f"{app}.{entry['workflow']}")
-        if listener.kind != own:
+        if listener and listener.kind != own:
             row = await session.get(listener.subject, entry["row"])
             start = get_listed_start(listener, row, inputs={}, account_id=None)
             if "needs" in entry:
@@ -2666,11 +2716,8 @@ def is_empty(value) -> bool:
 
 async def start_on_event(name: str, /, **published) -> None:
     """Save the rows of the event ``name``, and then start each workflow of the files
-    that names the event in ``onEvent``, as ``take_event`` lists them.
-    ``signals.publish`` sends the name of the event as the sender, so the loader connects
-    this one function to each event that a workflow or the ``saves`` of a record names.
-    blinker keeps a receiver once, so a file that is loaded twice still saves once and
-    starts one run.
+    that names the event in ``onEvent``, as ``take_event`` lists them. It gets every signal,
+    so it reads at each one what the files of the current release name.
 
     Druks drops an event of a kind in ``DROPPED_EVENTS``: it saves no row and starts no
     workflow.
@@ -2678,13 +2725,23 @@ async def start_on_event(name: str, /, **published) -> None:
     The signal of a webhook is delivered in one session, so the rows stay and the runs
     start only when it commits. A watcher publishes in the body of its run. There the
     rows are one checkpoint, as ``run_recorded`` says, and DBOS records each start as a
-    child of the run, so a replay saves no row and starts no run again."""
+    child of the run, so a replay saves no row and starts no run again. So that a replay
+    finds the same checkpoints, the files of the release of the run say whether it has them."""
     if is_dropped(published):
+        return
+    definitions = registry.get_definitions()
+    run = druks.workflows.current_workflow.get(None)
+    if run and not engine.is_in_step():
+        definitions = await get_definitions(run._release_id)
+    if not definitions.takes(name):
         return
     listed = await run_recorded(
         f"{name}.rows", lambda session: take_event(session, name, published)
     )
     await start_from_trigger(listed, f"The event {name}")
+
+
+every_signal.connect(start_on_event, weak=False)
 
 
 async def require_event_confirmation(session: AsyncSession, name: str, published: dict) -> None:
@@ -2796,7 +2853,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
     or else the field that the Watcher file names in ``key``, and it shows itself by the
     field that the file names in ``title``. Each run waits on its item. An event that
     names no key starts the run on the sign-in itself, and each such run waits on it."""
-    model = registry.event_registry[name]
+    model = registry.get_event(name)
     event = {field: value for field, value in published.items() if field in model.model_fields}
     given = {"event": event, "now": TemplateTime.now(UTC)}
     # Only a Watcher file names the key and the title of the item of its event.

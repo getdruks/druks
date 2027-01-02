@@ -1,4 +1,4 @@
-"""The manifest files of a release, and the ones that this process loaded."""
+"""The manifest files of a release."""
 
 import json
 from collections.abc import Iterable, Sequence
@@ -44,8 +44,6 @@ class SourceFile:
 class FileSet:
     """The manifest files of one release."""
 
-    # The files that this process loaded at its start.
-    loaded: ClassVar["FileSet"]
     # What this process loads in place of the current release. The process that checks a
     # candidate loads the files of that candidate, and a test the files that it wrote.
     given: ClassVar["FileSet | None"] = None
@@ -157,7 +155,7 @@ class FileSet:
 
     @classmethod
     async def current(cls, session: AsyncSession) -> Self:
-        """The files of the current release. A process loads them at its next start."""
+        """The files of the current release."""
         return await cls.of(session, await session.scalar(select(Installation.current_release)))
 
     @classmethod
@@ -180,6 +178,3 @@ class FileSet:
                 return cls._from_rows(release_id, connection.execute(cls._select(release_id)))
         finally:
             engine.dispose()
-
-
-FileSet.loaded = FileSet()

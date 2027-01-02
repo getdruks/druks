@@ -50,6 +50,7 @@ export function RunPage({ id }: { id: string }) {
         selected={false}
         failureBelow={data!.steps.some((step) => step.error)}
         callBelow={data!.steps.some((step) => step.agentCalls.includes(data!.run.agentCalls.at(-1)?.id ?? ''))}
+        canContinue={data!.canContinue}
         onRetried={(runId) => navigate(`/runs/${runId}`)}
       />
       <RunResults detail={data!} />

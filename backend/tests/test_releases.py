@@ -11,7 +11,7 @@ from conftest import (
     header_app,
     read_installed,
 )
-from druks import doctor, testing
+from druks import doctor, registry, testing
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.agents.models import Agent
@@ -33,19 +33,21 @@ from druks.catalog.models import (
     ReleaseFile,
 )
 from druks.core.tasks import reap_releases
-from druks.durable import Run
+from druks.durable import Run, engine
 from druks.durable.datastructures import Subject
 from druks.durable.dbos_state import workflow_status
+from druks.durable.exceptions import DefinitionError
 from druks.manifests import build, candidate, check, commands, workflow_pages
 from druks.manifests.candidate import Candidate
 from druks.manifests.constants import NOTE_NAME
+from druks.manifests.definitions import Definitions
 from druks.manifests.exceptions import (
     BuildFailedError,
     CandidateRefusedError,
     ManifestFolderError,
 )
 from druks.manifests.files import ManifestFile
-from druks.models import Base
+from druks.manifests.pointer import HEADER, pointer
 from druks.settings import get_settings
 from druks.testing import asgi_client, seed_run
 from sqlalchemy import func, select, text, update
@@ -96,6 +98,7 @@ async def installation(druks_db, manifests, monkeypatch):
     folder of its manifest files."""
     monkeypatch.setattr(Catalog, "current", classmethod(testing._read_current_catalog))
     await druks_db.execute(text("TRUNCATE installation, releases, manifest_texts CASCADE"))
+    registry.set_definitions(Definitions.read(FileSet()))
     return manifests
 
 
@@ -221,7 +224,7 @@ async def test_a_refused_first_folder_installs_no_file_and_shows_each_problem(
     [refused] = await druks_db.scalars(select(Release).where(Release.state == "refused"))
     assert any(line.startswith("stops: ") for line in refused.problems["say-hello.yaml"])
     # The start goes on, with no file.
-    FileSet.loaded = FileSet()
+    registry.set_definitions(Definitions.read(FileSet()))
     await writer.install(druks_db, app)
     await druks_db.commit()
     shown = await workflow_pages.list_files_to_fix(
@@ -236,7 +239,7 @@ async def test_a_refused_first_folder_installs_no_file_and_shows_each_problem(
         .where(workflow_status.c.workflow_uuid == "waiting")
         .values(attributes={"fingerprint": "the file of the folder"})
     )
-    assert not await Run.list_changed(druks_db)
+    assert not await Run.adopt_release(druks_db, "waiting", "say-hello")
 
     # A later start does not try again. The command does.
     (installation / "say-hello.yaml").write_text(HELLO)
@@ -247,10 +250,10 @@ async def test_a_refused_first_folder_installs_no_file_and_shows_each_problem(
     assert await read_installed() == {"say-hello.yaml": HELLO, "say-goodbye.yaml": BYE}
     await druks_db.refresh(refused)
     assert not await Release.get_refused_folder(druks_db)
-    # From now on a file that is not there is gone.
-    FileSet.loaded = FileSet()
-    await druks_db.commit()
-    assert [run.id for run in await Run.list_changed(druks_db)] == ["waiting"]
+    # From now on the file is another one than the run started on.
+    await pointer.follow()
+    with pytest.raises(DefinitionError, match="The file of the workflow changed"):
+        await Run.adopt_release(druks_db, "waiting", "say-hello")
 
 
 async def list_shown(session) -> dict[str, list[str]]:
@@ -278,7 +281,7 @@ async def test_an_operator_corrects_a_refused_first_folder_one_file_at_a_time(
 
     # A wrong Agent file never stopped a start. Without the file its agent would lose it.
     assert await read_installed() == {"release-manager.md": wrong_agent}
-    FileSet.loaded = await FileSet.current(druks_db)
+    registry.set_definitions(Definitions.read(await FileSet.current(druks_db)))
     await writer.install(druks_db, app)
     assert (await list_shown(druks_db)).keys() == {
         "say-hello.yaml",
@@ -303,7 +306,7 @@ async def test_an_operator_corrects_a_refused_first_folder_one_file_at_a_time(
 
     # The other files still wait, and so do the live runs of their workflows.
     assert (await list_shown(druks_db)).keys() == {"say-goodbye.yaml", "release-manager.md"}
-    assert not await Run.list_changed(druks_db)
+    assert not await Run.adopt_release(druks_db, "bye", "say-goodbye")
 
     (installation / "say-goodbye.yaml").write_text(BYE)
     _, release = await ManifestFile.install([installation], is_whole=False)
@@ -545,10 +548,10 @@ async def test_a_renamed_file_is_a_release_and_its_export_has_the_new_name(
 
 
 async def test_a_process_that_loaded_an_older_release_does_not_start(
-    installation, druks_db, tmp_path, monkeypatch
+    installation, druks_db, tmp_path
 ):
     first = await install_texts(tmp_path, hello=HELLO)
-    monkeypatch.setattr(FileSet, "loaded", await FileSet.of(druks_db, first))
+    registry.set_definitions(Definitions.read(await FileSet.of(druks_db, first)))
     newest = await install_texts(tmp_path, goodbye=BYE)
 
     with pytest.raises(ReleaseMovedError, match=first):
@@ -591,8 +594,8 @@ async def test_a_save_that_lost_or_that_druks_cannot_check_changes_nothing(
             assert "say-hello.yaml" not in await read_installed()
 
 
-async def test_each_process_reads_the_release_that_the_worker_started_with_last(
-    installation, druks_db, tmp_path, monkeypatch
+async def test_a_process_goes_only_forward_to_the_release_that_someone_installs(
+    installation, druks_db, tmp_path
 ):
     async def read_current() -> str:
         await druks_db.commit()
@@ -600,23 +603,105 @@ async def test_each_process_reads_the_release_that_the_worker_started_with_last(
 
     loader.load_installed_apps()
     first = await writer.install(druks_db, app)
+    registry.set_definitions(Definitions.read(await FileSet.of(druks_db, first.id)))
     newest = await install_texts(tmp_path, hello=HELLO)
-    # No worker has started, so a process reads what it loaded itself.
     assert await read_current() == first.id
+    assert not registry.get_workflow("say-hello")
 
-    first.activated_at = Base.utc_now()
-    monkeypatch.setattr(FileSet, "loaded", await FileSet.of(druks_db, newest))
-    # Only web has started since the install, and the worker still runs the first release.
-    assert await read_current() == first.id
+    await pointer.follow()
 
-    with monkeypatch.context() as upgrade:
-        upgrade.setenv("DRUKS_BUILD", "the next build")
-        await writer.install(druks_db, app)
-        # The worker of this build has not started, and no record of it describes the first one.
-        assert await read_current() == newest
-
-    (await druks_db.get_one(Release, newest)).activated_at = Base.utc_now()
     assert await read_current() == newest
+    assert pointer.generation == (await get_pointer(druks_db))[2]
+    hello = registry.get_workflow("say-hello")
+    assert hello
+
+    # A second notification of one install reads the same row.
+    await pointer.follow()
+    assert registry.get_workflow("say-hello") is hello
+    # A slow read of an older row moves nothing back.
+    await install_texts(tmp_path, goodbye=BYE)
+    pointer.generation += 2
+    await pointer.follow()
+    assert await read_current() == newest
+
+
+async def test_a_release_with_another_app_file_waits_for_a_start(
+    installation, druks_db, tmp_path, caplog, monkeypatch
+):
+    # This process describes only the App files that it loaded.
+    monkeypatch.setattr(Candidate, "_build", build_in_own_process)
+    loader.load_installed_apps()
+    first = await writer.install(druks_db, app)
+    registry.set_definitions(Definitions.read(await FileSet.of(druks_db, first.id)))
+    await install_texts(tmp_path, vendors=VENDORS)
+
+    await pointer.follow()
+    await pointer.follow()
+
+    assert registry.get_definitions().release_id == first.id
+    waiting = [
+        each.message for each in caplog.records if "does not run the release" in each.message
+    ]
+    assert len(waiting) == 1
+    assert "An App file changed. Run `druks init-db`, then restart Druks." in waiting[0]
+    # A later change of another file holds the App file too.
+    await install_texts(tmp_path, hello=HELLO)
+    await pointer.follow()
+    assert not registry.get_workflow("say-hello")
+
+    # A release whose App files are those of the process again is one that it can run.
+    files = (await FileSet.current(druks_db)).files
+    (tmp_path / "back").mkdir()
+    for file in files:
+        if file.kind == "Workflow":
+            (tmp_path / "back" / file.file_name).write_text(file.text)
+    await ManifestFile.install([tmp_path / "back"], is_whole=True)
+    await pointer.follow()
+    assert registry.get_workflow("say-hello")
+
+
+async def test_a_save_moves_its_process_before_it_answers(
+    installation, druks_db, tmp_path, monkeypatch
+):
+    await Account.get_or_create(druks_db, "admin@example.com")
+    await writer.install(druks_db, app)
+    await druks_db.commit()
+    await pointer.follow()
+    before = pointer.generation
+    admin = {IDENTITY_HEADER: "admin@example.com"}
+    address = "/api/workflows/files/say-hello.yaml"
+
+    async with asgi_client(header_app(tmp_path)) as client:
+        created = await client.post("/api/workflows/files", json={"text": HELLO}, headers=admin)
+        assert created.status_code == 201, created.text
+        # The answer names the release that the next request needs.
+        assert created.headers[HEADER] == str(before + 1)
+        assert registry.get_workflow("say-hello")
+        shown = (await client.get("/api/workflows/say-hello", headers=admin)).json()
+        assert shown["state"] == "loaded"
+
+        opened = (await client.get(address, headers=admin)).json()
+        wrong = {"text": HELLO.replace("steps:", "stops:"), "changedAt": opened["changedAt"]}
+        refused = await client.put(address, json=wrong, headers=admin)
+        assert refused.status_code == 422, refused.text
+        assert refused.headers[HEADER] == str(before + 1)
+
+        removed = await client.delete(address, headers=admin)
+        assert removed.headers[HEADER] == str(before + 2)
+        assert not registry.get_workflow("say-hello")
+
+    # The worker reads the row when web names a later release. web believes no client.
+    await install_texts(tmp_path, goodbye=BYE)
+    newer = admin | {HEADER: str(before + 3)}
+    monkeypatch.setattr("druks.manifests.pointer.converge", converge := AsyncMock())
+    async with asgi_client(header_app(tmp_path)) as client:
+        answer = await client.get("/api/workflows", headers=newer)
+        assert answer.headers[HEADER] == str(before + 2)
+        monkeypatch.setattr(engine, "_initialized", True)
+        for _ in range(2):
+            answer = await client.get("/api/workflows", headers=newer)
+            assert answer.headers[HEADER] == str(before + 3)
+    converge.assert_awaited_once_with()
 
 
 async def test_the_second_of_two_saves_from_one_release_changes_nothing(installation, druks_db):
@@ -653,7 +738,7 @@ async def test_a_refused_install_keeps_its_problems_and_changes_nothing_else(
 
     [release] = await druks_db.scalars(select(Release).where(Release.state == "refused"))
     assert (release.parent_id, release.made_with) == (pointer[0], "cli")
-    assert release.files_digest is release.activated_at is None
+    assert not release.files_digest
     lines = [
         f"{name}: {line}" if name else line
         for name, problems in release.problems.items()
@@ -784,8 +869,7 @@ async def test_the_command_says_what_changed_and_lists_each_release(
     assert capsys.readouterr().out.splitlines() == [
         "Added say-hello.yaml (Workflow say-hello)",
         f"Release {first} is current.",
-        "Restart Druks to run it.",
-        "The start cancels each live run of a workflow whose file changed.",
+        "A running Druks uses it at once.",
     ]
     assert await commands.print_install([tmp_path / "say-hello.yaml"], is_whole=False) == 0
     assert capsys.readouterr().out == f"Nothing changed. Release {first} has these files.\n"
@@ -821,7 +905,7 @@ async def test_a_change_of_an_agent_is_a_release_of_its_editor_with_the_same_cat
 ):
     (tmp_path / "release-manager.md").write_text(AGENT)
     await ManifestFile.install([tmp_path / "release-manager.md"], is_whole=False)
-    FileSet.loaded = await FileSet.current(druks_db)
+    registry.set_definitions(Definitions.read(await FileSet.current(druks_db)))
     await Agent.load_files(druks_db)
     parent = (await get_pointer(druks_db))[0]
     editor = await Account.get_or_create(druks_db, "editor@example.com")
@@ -868,7 +952,7 @@ async def test_a_process_of_its_own_checks_the_files_of_a_candidate(
         hello=HELLO.replace("name: hello", "name: greet"),
         vendors=VENDORS.replace("type: markdown}", "type: markdown, hidden: true}"),
     )
-    FileSet.loaded = await FileSet.current(druks_db)
+    registry.set_definitions(Definitions.read(await FileSet.current(druks_db)))
     await start_runs(druks_db, release_id, {"run_id": "older", "state": "finished"})
     await start_runs(druks_db, None, {"run_id": "before-releases", "state": "finished"})
     await druks_db.commit()
@@ -954,7 +1038,7 @@ async def test_the_reaper_keeps_a_release_that_a_run_can_need_and_removes_the_ot
         return set(await druks_db.scalars(texts))
 
     # The process runs the files of the newest release.
-    FileSet.loaded = await FileSet.current(druks_db)
+    registry.set_definitions(Definitions.read(await FileSet.current(druks_db)))
     await druks_db.commit()
     await reap_releases._function()
 
@@ -976,7 +1060,7 @@ async def test_the_reaper_keeps_the_catalog_of_a_release_that_stays_for_every_bu
     installation, druks_db, tmp_path, monkeypatch
 ):
     await install_texts(tmp_path, hello=HELLO)
-    FileSet.loaded = await FileSet.current(druks_db)
+    registry.set_definitions(Definitions.read(await FileSet.current(druks_db)))
     with monkeypatch.context() as other:
         other.setenv("DRUKS_BUILD", "the build of web")
         await writer.install(druks_db, app)

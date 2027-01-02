@@ -258,7 +258,7 @@ function openRow(
       id, app: 'posts', kind: 'posts.review', label: 'Review', retryFrom: null, state: 'parked', gate: 'ask',
       createdAt: parkedAt, updatedAt: parkedAt, accountUsername: 'op', agentCalls: [],
     },
-    documents: [], texts: {}, steps: [],
+    documents: [], texts: {}, steps: [], canContinue: false,
   }))
   // The workflow takes an accepted answer, so the next read finds its gate closed.
   const answered = new Set<string>()

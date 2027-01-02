@@ -29,25 +29,23 @@ _GROUP = "druks.apps"
 def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     """Fill the apps registry with every installed app and every App file of the current
     release that druks.toml leaves enabled. Check the manifest files of the release and the
-    watchers of the services as one installation. File the workflow and the instructions of
-    each Workflow file and the workflow of each watcher in the registries of the
-    installation, and register the service of each Service file. ``checked`` holds the
-    files as ``check_manifests`` read them, for a caller that ran the check itself. Check
-    that each secret file of an app names a Secret setting of it. Register each service of
-    ``druks.services`` that druks.toml names. A process calls this once where it starts."""
+    watchers of the services as one installation, and make its ``Definitions`` what this
+    process runs. ``checked`` holds the files as ``check_manifests`` read them, for a caller
+    that ran the check itself. Check that each secret file of an app names a Secret setting
+    of it. Register each service of ``druks.services`` that druks.toml names. A process calls
+    this once where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
 
     # druks.workflows imports this module, and the classes of a file are workflows.
     from druks.manifests import loader as manifest_loader
+    from druks.manifests.definitions import Definitions
 
     settings = get_settings()
     tables = settings.apps
     disabled = {name for name, table in tables.items() if not table.get("enabled", True)}
     registry.app_registry.clear()
-    registry.workflow_registry.clear()
-    registry.instruction_registry.clear()
     register_enabled_apps(disabled)
     register_enabled_services(
         {slug for slug, table in settings.services.items() if table.get("enabled", True)}
@@ -78,29 +76,20 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     }
     if missing := [name for name in tables if name not in installed | app_files.keys()]:
         raise exceptions.AppNotProvided(missing)
-    step_files = {
-        manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
-    }
-    workflow_files = {
-        manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Workflow"
-    }
-    watchers = [manifest for manifest in manifests.values() if manifest.kind == "Watcher"]
+    definitions = Definitions(release, manifests.values())
+    registry.set_definitions(definitions)
     for name, manifest in app_files.items():
         if name not in disabled:
-            manifest_loader.declare_app(manifest, step_files, workflow_files, watchers)
-    for manifest in manifests.values():
-        if manifest.kind == "Workflow":
-            manifest_loader.declare_workflow_file(manifest, step_files, workflow_files, watchers)
-        elif manifest.kind == "Service":
-            manifest_loader.declare_service(manifest)
-        elif manifest.kind == "Step" and manifest.prompt:
-            manifest_loader.declare_step_file(manifest)
-    if watchers and app_files:
+            manifest_loader.declare_app(
+                manifest,
+                definitions.step_files,
+                definitions.workflow_files,
+                [*definitions.watcher_files.values()],
+            )
+    if definitions.watcher_files and app_files:
         # A watcher runs only when something takes its event. A Python subscriber, also
         # one in the package of an App file, connects when Python imports its module.
         discover_apps()
-    for manifest in watchers:
-        manifest_loader.declare_watcher(manifest)
     for name, table in tables.items():
         app = registry.app_registry.get(name)
         fields = app.settings_model.model_fields if app and app.settings_model else {}
@@ -110,7 +99,6 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
                     f"The file apps.{name}.{field} in DRUKS_SECRETS_DIR names no Secret "
                     "setting of an enabled app. Remove the file."
                 )
-    FileSet.loaded = release
 
 
 def register_enabled_apps(disabled: set[str]) -> None:
@@ -283,13 +271,13 @@ def mount_platform_apps(api: "FastAPI") -> set[str]:
 
 def load(api: "FastAPI") -> None:
     """API boot: for each app — discover, validate subjects and pages, mount. Then mount
-    the start of each Workflow file, for each account that is signed in."""
+    the starts of the Workflow files, for each account that is signed in."""
     # Local, as in mount: the loader stays importable headlessly.
     from fastapi import Depends
 
     from druks.accounts.dependencies import current_account
     from druks.chat.dependencies import current_conversation
-    from druks.manifests.actions import get_workflow_routes
+    from druks.manifests.actions import StartRouter
 
     # The table-prefix check runs here, not just in makemigrations — an author
     # who hand-writes migrations still can't boot with an unprefixed table.
@@ -303,6 +291,6 @@ def load(api: "FastAPI") -> None:
         mount(api, app, modules)
     discover_services()
     api.include_router(
-        get_workflow_routes(),
+        StartRouter(),
         dependencies=[Depends(current_account), Depends(current_conversation)],
     )

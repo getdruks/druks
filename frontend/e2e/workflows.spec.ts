@@ -1,6 +1,6 @@
 import type { APIRequestContext, Page } from '@playwright/test'
 
-import { expect, Gate, restartDruks, startConversation, test } from './fixtures'
+import { expect, Gate, startConversation, test } from './fixtures'
 
 // The suite runs again on the same install with no cleanup, so each name has a random last word.
 const suffix = Math.random().toString(36).slice(2, 8)
@@ -100,7 +100,6 @@ test.beforeAll(async ({ playwright }) => {
     const response = await request.post('/api/workflows/files', { data: { text } })
     expect(response.status(), await response.text()).toBe(201)
   }
-  await restartDruks(request)
   await request.dispose()
 })
 
@@ -182,7 +181,7 @@ test('Try again after a failed run adds one run', async ({ page, request }) => {
   expect(await getRunState(request, first)).toBe('failed')
 })
 
-test('the run of a deleted workflow keeps its result, and the list drops it after a restart', async ({ page, request }) => {
+test('the run of a deleted workflow keeps its result, and the list drops it at once', async ({ page, request }) => {
   const run = await startRun(request, gone.name)
   await expect.poll(() => getRunState(request, run)).toBe('finished')
 
@@ -191,7 +190,6 @@ test('the run of a deleted workflow keeps its result, and the list drops it afte
   await page.goto(`/runs/${run}`)
   await expect(page.getByRole('region', { name: 'Note' })).toContainText('kept')
 
-  await restartDruks(request)
   await page.goto('/workflows')
   await expect(page.getByRole('link', { name: echo.label, exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: gone.label, exact: true })).toHaveCount(0)

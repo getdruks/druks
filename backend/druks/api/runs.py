@@ -1,7 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
-from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from druks.accounts.context import current_account_id, current_conversation_id
@@ -9,12 +9,16 @@ from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.exceptions import (
+    CannotContinue,
     ConversationDeleted,
     FilesRemoved,
+    RunHasCurrentFile,
+    RunIsCalled,
     RunNotActive,
     RunNotFailed,
     RunNotFound,
     RunNotLatest,
+    RunNotStopped,
     SubjectBusy,
     SubjectDeleted,
     agent_error_responses,
@@ -22,6 +26,7 @@ from druks.api.exceptions import (
 from druks.api.forwarding import WorkerAwareRoute, served_by_worker
 from druks.api.schemas import (
     CancelRunResponse,
+    ContinueRunResponse,
     IssuedSandboxSecretResponse,
     ResumeRequest,
     RetryRunResponse,
@@ -29,7 +34,9 @@ from druks.api.schemas import (
 )
 from druks.catalog import Catalog
 from druks.chat.models import Conversation
+from druks.durable.constants import CALLED_INPUT_KEY
 from druks.durable.enums import RunState
+from druks.durable.exceptions import ContinueRefusedError, DefinitionError
 from druks.durable.models import Artifact, Run
 from druks.durable.reads import get_run_response, read_ask
 from druks.events.feed import FeedItem
@@ -40,6 +47,7 @@ from druks.notifications.services import validate_in_app_answer
 from druks.registry import get_workflow
 from druks.sandbox.models import IssuedSandboxSecret
 from druks.teams.dependencies import require_run_access
+from druks.workflows import Workflow
 
 router = APIRouter(prefix="/api/runs", tags=["runs"], route_class=WorkerAwareRoute)
 
@@ -71,6 +79,7 @@ async def get_run(
         documents=await Artifact.list_for_run(session, run.id),
         texts=texts,
         steps=steps,
+        can_continue=await run.has_changed_file(),
     )
 
 
@@ -219,31 +228,92 @@ async def retry_run(
         raise RunNotFound(run_id)
     if run.state != RunState.FAILED.value:
         raise RunNotFailed(run_id)
-    has_its_files = Run.has_its_files(await Catalog.current(session))
-    if not await session.scalar(select(has_its_files).where(Run.id == run_id)):
-        raise FilesRemoved(run_id)
+    try:
+        workflow = await run.load_workflow()
+    except DefinitionError as error:
+        raise FilesRemoved(run_id) from error
+    about = await _check_replaceable(session, run, workflow)
+    message = f"**{await run.get_label()}** started again{about}."
+    return RetryRunResponse(run=await run.retry(), message=message)
 
-    label = await run.get_label()
-    message = f"**{label}** started again."
+
+@router.post(
+    "/{run}/continue",
+    operation_id="continue_run",
+    tags=["agent"],
+    dependencies=[Depends(require_run_access)],
+    openapi_extra={"x-destructive": False},
+    response_model=ContinueRunResponse,
+    response_model_by_alias=True,
+    responses=agent_error_responses(
+        RunNotFound("run-123"),
+        RunNotStopped("run-123"),
+        RunHasCurrentFile("run-123"),
+        RunIsCalled("run-123"),
+        CannotContinue(
+            "run-123",
+            "the run finished the step 'draft' where the current file has the step 'write'",
+        ),
+        ConversationDeleted(),
+        SubjectBusy("run-456"),
+        SubjectDeleted(),
+        RunNotLatest("run-123", "run-456"),
+    ),
+)
+@served_by_worker
+async def continue_run(
+    session: SessionDep,
+    run_id: Annotated[
+        str,
+        Path(alias="run", description="The run that failed or waits, from list_open_subjects."),
+    ],
+) -> ContinueRunResponse:
+    """Go on with a run of a Workflow file on the current version of the file, after someone
+    changed it. The run failed, or it waits for a person. The steps that it finished stay, and
+    the step where it stopped starts again. Use retry_run to run a failed run again on the
+    version that it started on."""
+    run = await session.get(Run, run_id)
+    if not run:
+        raise RunNotFound(run_id)
+    if run.state not in (RunState.FAILED.value, RunState.PARKED.value):
+        raise RunNotStopped(run_id)
+    catalog = await Catalog.current(session)
+    current = catalog.workflows.get(run.kind)
+    if not current or not current.manifest:
+        raise CannotContinue(run_id, "the current release has no file of its workflow")
+    if run.is_parked:
+        if not await run.has_changed_file():
+            raise RunHasCurrentFile(run_id)
+        if run.input and run.input.get(CALLED_INPUT_KEY):
+            raise RunIsCalled(run_id)
+    about = await _check_replaceable(session, run, get_workflow(run.kind))
+    message = f"**{await run.get_label()}** continues on the current file{about}."
+    try:
+        return ContinueRunResponse(run=await run.continue_on_current_file(), message=message)
+    except ContinueRefusedError as error:
+        raise CannotContinue(run_id, str(error)) from error
+
+
+async def _check_replaceable(session: AsyncSession, run: Run, workflow: type[Workflow]) -> str:
+    """Refuse a new run in place of ``run`` when its subject or its chat is gone, or when its
+    subject has a later run. Return what the run is about, for a sentence that says so."""
+    about = ""
     subject = await run.get_subject()
     if subject:
-        row = await get_workflow(run.kind).subject.get_or_none(id=subject["id"])
+        row = await workflow.subject.get_or_none(id=subject["id"])
         if not row:
             raise SubjectDeleted()
         latest = await Run.get_latest_for_subject(
             session, subject["app"], subject["type"], subject["id"], kind=run.kind
         )
-        if latest.is_active:
-            raise SubjectBusy(latest.id)
         if latest.id != run.id:
-            raise RunNotLatest(run_id, latest.id)
-        message = f"**{label}** started again for {row.key}."
-
+            raise SubjectBusy(latest.id) if latest.is_active else RunNotLatest(run.id, latest.id)
+        about = f" for {row.key}"
     if run.conversation_id:
         conversation = await Conversation.get_locked(session, run.conversation_id)
         if not conversation.is_active:
             raise ConversationDeleted()
-    return RetryRunResponse(run=await run.retry(), message=message)
+    return about
 
 
 @router.get(

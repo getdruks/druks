@@ -93,8 +93,58 @@ class FilesRemoved(AgentApiError):
 
     def __init__(self, run_id: str) -> None:
         super().__init__(
-            f"Run {run_id} is too old to start again: Druks removed the release that holds its "
-            "files. Start the workflow again."
+            f"Run {run_id} cannot start again on its own version of the file: Druks does not "
+            "have that version, or cannot run it any more. Continue the run on the current file, "
+            "or start the workflow again."
+        )
+
+
+class CannotContinue(AgentApiError):
+    status_code = 409
+    code = "CANNOT_CONTINUE"
+
+    def __init__(self, run_id: str, reason: str) -> None:
+        super().__init__(
+            f"Run {run_id} cannot continue on the current file: {reason}. Start the workflow again."
+        )
+
+
+class RunHasCurrentFile(AgentApiError):
+    status_code = 409
+    code = "RUN_HAS_CURRENT_FILE"
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(f"Run {run_id} has the current file already. Answer its question.")
+
+
+class RunNotStopped(AgentApiError):
+    status_code = 409
+    code = "RUN_NOT_STOPPED"
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(
+            f"Run {run_id} neither failed nor waits for a person. Only such a run can continue "
+            "on the current file."
+        )
+
+
+class RunIsCalled(AgentApiError):
+    status_code = 409
+    code = "RUN_IS_CALLED"
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(
+            f"Another run waits for the result of run {run_id}. Continue that run instead."
+        )
+
+
+class WorkflowUnavailable(AgentApiError):
+    status_code = 503
+    code = "APP_UNAVAILABLE"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Druks cannot run this Workflow file. The log of Druks says why. Ask an operator."
         )
 
 

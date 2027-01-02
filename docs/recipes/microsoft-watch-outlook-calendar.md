@@ -5,7 +5,7 @@ title: "Microsoft · Watch Outlook Calendar"
 **The built-in `outlook-calendar-new-events` watcher uses the [Microsoft Graph beta API](https://learn.microsoft.com/en-us/graph/api/event-delta?view=graph-rest-beta). Microsoft does not support beta APIs in production.**
 
 1. As an admin, [connect Outlook Calendar](/services/microsoft).
-2. In the [workflow editor](/build/editor), choose **Outlook Calendar → A new event is added**. Add a step, such as preparing a customer meeting brief. [Save and load the workflow](/operate/install-files).
+2. In the [workflow editor](/build/editor), choose **Outlook Calendar → A new event is added**. Add a step, such as preparing a customer meeting brief. Save the workflow.
 3. As the calendar owner, sign in under **Settings → Connections → Outlook Calendar** and allow the workflow.
 4. After the [initial sync](#check-the-initial-sync), create a meeting on your default calendar to test the workflow.
 

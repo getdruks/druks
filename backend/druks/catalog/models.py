@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Text,
     delete,
+    func,
     literal,
     select,
     update,
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
 
 # How long a refused release shows why Druks refused it.
 REFUSED_DAYS = 30
+# Where Postgres tells each process of Druks that there is a new release.
+RELEASE_CHANNEL = "druks_release"
 
 
 class ReleaseCode(Base):
@@ -59,7 +62,7 @@ class ManifestText(Base):
 
 class Release(Uuid7Pk, Base):
     """One state of what the installation declares: its manifest files and its code. Only
-    ``state`` and ``activated_at`` change after the insert."""
+    ``state`` changes after the insert."""
 
     __tablename__ = "releases"
 
@@ -79,8 +82,6 @@ class Release(Uuid7Pk, Base):
     )
     made_with: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(default=Base.utc_now)
-    # When a worker last started with the release. None when none did yet.
-    activated_at: Mapped[datetime | None] = mapped_column(default=None)
 
     @classmethod
     async def install(
@@ -301,8 +302,9 @@ class Installation(Base):
     @classmethod
     async def move(cls, session: AsyncSession, release_id: str, *, parent: str | None) -> bool:
         """Make ``release_id`` the current release, when ``parent`` still is. False when
-        another release came first."""
-        moved = await session.execute(
+        another release came first. Each process hears of the move when this transaction
+        commits."""
+        generation = await session.scalar(
             update(cls)
             .where(cls.current_release.is_not_distinct_from(parent))
             .values(
@@ -311,8 +313,11 @@ class Installation(Base):
                 generation=cls.generation + 1,
                 changed_at=Base.utc_now(),
             )
+            .returning(cls.generation)
         )
-        return bool(moved.rowcount)
+        if generation:
+            await session.execute(select(func.pg_notify(RELEASE_CHANNEL, str(generation))))
+        return bool(generation)
 
 
 class CatalogRecord(Base):
@@ -338,6 +343,14 @@ class CatalogRecord(Base):
         """Keep ``rows``, as ``writer.dump`` gives them, as the catalog of the release."""
         added = {"release_id": release_id, "stamp": stamp}
         await session.execute(insert(cls), [row | added for row in rows])
+
+    @classmethod
+    async def list_file_kinds(cls, session: AsyncSession) -> list[str]:
+        """The kind of each workflow of a manifest file in the releases that Druks keeps. A run
+        of one can go on, also after the file went away."""
+        is_of_file = cls.record["is_manifest"].as_boolean()
+        kinds = select(cls.name).where(cls.kind == "workflow", is_of_file).distinct()
+        return list(await session.scalars(kinds))
 
     @classmethod
     async def copy(cls, session: AsyncSession, source_id: str, release_id: str) -> None:

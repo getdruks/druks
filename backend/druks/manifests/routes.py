@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
@@ -11,6 +12,7 @@ from druks.api.dependencies import SessionDep
 from druks.api.forwarding import WorkerAwareRoute, served_by_worker
 from druks.catalog import Catalog
 from druks.catalog.files import FileSet
+from druks.durable import Run
 from druks.settings import get_settings
 
 from . import events, schemas, workflow_map, workflow_pages
@@ -89,30 +91,44 @@ async def read_workflow_file(
 @router.post("/files", status_code=201)
 @served_by_worker
 async def create_workflow_file(
-    text: str = Body(..., embed=True), account: Account = Depends(current_admin_account)
-) -> dict[str, str]:
+    session: SessionDep,
+    text: str = Body(..., embed=True),
+    account: Account = Depends(current_admin_account),
+) -> schemas.SavedFile:
+    before = await Catalog.current(session)
     file = await ManifestFile.create(text, account)
-    return {"file": file.file_name}
+    return await _describe_save(session, file.file_name, before)
 
 
 @router.put("/files/{file_name}")
 @served_by_worker
 async def update_workflow_file(
+    session: SessionDep,
     file_name: str,
     text: str = Body(...),
     changed_at: datetime = Body(..., alias="changedAt"),
     account: Account = Depends(current_admin_account),
-) -> dict[str, str]:
+) -> schemas.SavedFile:
+    before = await Catalog.current(session)
     await ManifestFile.update(file_name, text, changed_at, account)
-    return {"file": file_name}
+    return await _describe_save(session, file_name, before)
 
 
-@router.delete("/files/{file_name}", status_code=204)
+@router.delete("/files/{file_name}")
 @served_by_worker
 async def delete_workflow_file(
-    file_name: str, account: Account = Depends(current_admin_account)
-) -> None:
+    session: SessionDep, file_name: str, account: Account = Depends(current_admin_account)
+) -> schemas.SavedFile:
+    before = await Catalog.current(session)
     await ManifestFile.remove(file_name, account)
+    return await _describe_save(session, file_name, before)
+
+
+async def _describe_save(
+    session: AsyncSession, file_name: str, before: Catalog
+) -> schemas.SavedFile:
+    earlier_runs = await Run.count_on_earlier_files(session, before, await Catalog.current(session))
+    return schemas.SavedFile(file=file_name, earlier_runs=earlier_runs)
 
 
 @router.get("/watchers/{name}", dependencies=[Depends(current_admin_account)])

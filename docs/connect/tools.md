@@ -9,7 +9,7 @@ A [personal access token](/connect/tokens) gives an assistant the operator tools
 | Find active work | `list_open_subjects` |
 | Review a question | `get_gate`, `answer_gate` |
 | Inspect a run | `get_agent_call`, `list_run_secrets` |
-| Control a run | `cancel_run`, `retry_run` |
+| Control a run | `cancel_run`, `retry_run`, [`continue_run`](/fix/runs#continue-on-the-current-file) |
 | Check usage | `get_usage` |
 | Manage [schedules](/use/schedules) | `list_schedules`, `create_schedule`, `change_schedule`, `stop_schedule` |
 

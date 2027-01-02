@@ -11,7 +11,7 @@ import { Fields } from '../druksui/Fields'
 import { listInputs } from '../druksui/fieldValues'
 import { useAction, useFieldState } from '../druksui/Form'
 import { Page } from '../components/Page'
-import { StepList } from '../components/WorkflowParts'
+import { EarlierRuns, StepList } from '../components/WorkflowParts'
 import { connectionIdentity, toggleApp } from '../lib/connections'
 import { connectPath, editPath, eventWords, isFailed, LOOKS, NOT_VALID, STATE_NOTES, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 import { Blocks } from '../druksui/Blocks'
@@ -106,6 +106,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
         <div>
           <h1>{label}</h1>
           <p>{(!isRefused && STATE_NOTES[workflow.state]) || manifest.description}</p>
+          <EarlierRuns />
           <p className="wf-detail-meta">Last 7 days: {workflow.weekRuns} {workflow.weekRuns === 1 ? 'run' : 'runs'} · {money(workflow.weekCost)} · {workflow.weekPeople} {workflow.weekPeople === 1 ? 'person' : 'people'}</p>
         </div>
         {isAdmin && workflow.file && (
@@ -230,7 +231,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
           <div className="agents-dialog-body">
             <ul className="wf-delete">
               <li>Its file is deleted: <code>{workflow.file}</code></li>
-              {isLoaded && <li>{STATE_NOTES.removed}</li>}
+              {isLoaded && <li>Druks does not start it any more. A run that goes on finishes.</li>}
               <li>Its past runs are kept.</li>
             </ul>
           </div>

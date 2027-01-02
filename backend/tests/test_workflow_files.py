@@ -25,6 +25,7 @@ from druks.catalog import Catalog
 from druks.catalog.models import Release
 from druks.core.tasks import apply_schedules
 from druks.durable import Run, engine
+from druks.durable.constants import TICK_WORKFLOW
 from druks.durable.dbos_state import operation_outputs, workflow_status
 from druks.durable.models import StepResult
 from druks.manifests import spec
@@ -34,7 +35,7 @@ from druks.manifests.routes import router
 from druks.manifests.steps import get_input_lines
 from druks.manifests.workflow_map import get_workflow_map
 from druks.manifests.workflow_pages import list_texts
-from druks.registry import app_registry, event_registry, service_registry
+from druks.registry import app_registry, event_registry, get_event, service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
@@ -404,7 +405,7 @@ async def test_the_editor_offers_an_enabled_service_event_before_the_first_file_
     loader.load_installed_apps()
     await install_manifests(manifests)
 
-    assert event in event_registry
+    assert get_event(event)
     async with read_page_as(admin) as client:
         events = (await client.get("/api/workflows/events")).json()
         parts = (await client.get("/api/workflows/map")).json()
@@ -553,7 +554,6 @@ async def test_only_admins_pause_and_resume_a_watcher_and_see_who_paused_it(
             "onDemand: true", "onEvent: {mailgun.bounced: {}}"
         )
     )
-    monkeypatch.setattr(engine, "_workflow_schedules", [])
     monkeypatch.setattr(engine, "_task_schedules", [])
     loader.load_installed_apps()
     kind = "mailgun-watch-bounces"
@@ -571,7 +571,8 @@ async def test_only_admins_pause_and_resume_a_watcher_and_see_who_paused_it(
     )
     schedule = {
         "schedule_name": kind,
-        "workflow_name": f"{kind}.scheduled",
+        "workflow_name": TICK_WORKFLOW,
+        "context": {"kind": kind},
         "schedule": "0 0 1 1 *",
         "cron_timezone": get_settings().timezone,
     }
@@ -765,13 +766,16 @@ async def test_a_copy_that_calls_the_client_saves_as_a_new_file_and_leaves_the_f
         refused = await client.post("/api/workflows/files", json={"text": taken}, headers=ADMIN)
         beside = await client.post("/api/workflows/files", json={"text": renamed}, headers=ADMIN)
 
-    assert (saved.status_code, saved.json()) == (201, {"file": "gmail-new-emails.yaml"})
+    assert (saved.status_code, saved.json()) == (
+        201,
+        {"file": "gmail-new-emails.yaml", "earlierRuns": 0},
+    )
     assert (refused.status_code, refused.json()["detail"]) == (
         422,
         "emits.name: The Watcher file 'gmail-new-emails' emits the event "
         "'gmail.email_received' too. Give the event of this watcher another name.",
     )
-    assert (beside.status_code, beside.json()) == (201, {"file": "acme-billing-mail.yaml"})
+    assert (beside.status_code, beside.json()["file"]) == (201, "acme-billing-mail.yaml")
     assert await read_installed() == {
         "gmail-new-emails.yaml": copy,
         "acme-billing-mail.yaml": renamed,
@@ -1408,7 +1412,10 @@ async def test_a_save_of_a_new_workflow_makes_the_file_of_its_name(manifests, dr
         created = await client.post("/api/workflows/files", json={"text": SCAN}, headers=ADMIN)
 
     assert checked.json()["problems"] == []
-    assert (created.status_code, created.json()) == (201, {"file": "osv-scan-deps.yaml"})
+    assert (created.status_code, created.json()) == (
+        201,
+        {"file": "osv-scan-deps.yaml", "earlierRuns": 0},
+    )
     assert await read_installed() == {"osv-scan-deps.yaml": SCAN}
     # Druks writes no file.
     assert not list(manifests.iterdir())
@@ -1525,7 +1532,7 @@ async def test_a_save_of_an_edit_replaces_the_file_and_keeps_its_name(
         refused = await save_file(client, "scan.yaml", renamed)
         missing = await save_file(client, "other.yaml", edited)
 
-    assert (saved.status_code, saved.json()) == (200, {"file": "scan.yaml"})
+    assert (saved.status_code, saved.json()) == (200, {"file": "scan.yaml", "earlierRuns": 0})
     assert refused.status_code == 422
     assert refused.json()["detail"].startswith(
         "name: The file scan.yaml holds the workflow 'osv-scan-deps'"
@@ -1554,7 +1561,7 @@ async def test_a_remove_takes_the_file_unless_another_file_names_it(manifests, d
     assert refused.json()["detail"] == (
         "nightly-sweep-repos.yaml names this workflow. Remove the name from that file first."
     )
-    assert removed.status_code == 204
+    assert (removed.status_code, removed.json()["earlierRuns"]) == (200, 0)
     assert list(await read_installed()) == ["say-hello-once.yaml"]
 
 

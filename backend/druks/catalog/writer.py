@@ -21,7 +21,7 @@ from druks.apps.exceptions import SettingsDeclarationError
 from druks.durable.datastructures import Subject
 from druks.durable.engine import list_tasks
 from druks.manifests import spec
-from druks.mcp.server import list_tool_routes
+from druks.mcp.server import get_tools, list_tool_routes
 from druks.models import StoredSubject, snake_name
 from druks.services.base import Connection
 from druks.services.base import ScopedService as ServiceDeclaration
@@ -31,7 +31,6 @@ from druks.workflows import Workflow
 from . import records
 from .enums import MadeWith
 from .exceptions import ReleaseMovedError, SubjectOwnerError
-from .files import FileSet
 from .models import CatalogRecord, Installation, Release
 from .reader import get_stamp
 
@@ -147,7 +146,7 @@ def describe_workflows() -> Iterator[records.Record]:
             subject_app=subject.subject_app if subject else None,
             subject_type=subject.subject_type if subject else None,
             subject_label=workflow.get_subject_label(),
-            is_manifest=bool(workflow.manifest),
+            is_manifest=workflow.is_of_file,
             is_watcher=bool(workflow.watcher),
             every=workflow.every,
             has_dispatch=bool(workflow.dispatch),
@@ -270,7 +269,7 @@ def get_event_service(event: type[WebhookEvent]) -> str | None:
 
 def describe_events() -> Iterator[records.EventRecord]:
     places = Counter()
-    for name, event in registry.event_registry.items():
+    for name, event in registry.iter_events().items():
         if issubclass(event, WebhookEvent):
             source, service = "webhook", get_event_service(event)
             # A delivery can leave a field empty, and Druks gives no empty value to a start.
@@ -322,9 +321,10 @@ def describe_listeners() -> Iterator[tuple[str, records.Listener]]:
 
 def describe_tools(api: FastAPI) -> Iterator[records.ToolRecord]:
     """The record of each tool of ``api``. Two tools of one name are refused."""
-    commands = {tool: command for command, tool in api.state.chat_commands.items()}
+    tools = get_tools(api)
+    commands = {tool: command for command, tool in tools.commands.items()}
     for name, (_, app) in list_tool_routes(api).items():
-        parameters = api.state.tool_parameters[name]
+        parameters = tools.by_name[name].parameters
         if "$defs" in parameters:
             # FastMCP collects them in a set, so each process has them in another order.
             parameters = {**parameters, "$defs": dict(sorted(parameters["$defs"].items()))}
@@ -367,6 +367,8 @@ def describe(api: FastAPI) -> list[records.Record]:
         (event, listener): records.SubscriptionRecord(event=event, listener=listener)
         for event, listener in describe_listeners()
     }
+    for error in registry.get_definitions().failures.values():
+        raise error
     return [
         *describe_apps(),
         *describe_workflows(),
@@ -401,7 +403,8 @@ async def install(session: AsyncSession, api: FastAPI) -> Release:
     another druks.toml described gets the records of this one beside its own. Raise
     ``ReleaseMovedError`` when someone installed a release after this process read its files."""
     rows = dump(describe(api))
-    loaded = FileSet.loaded
+    definitions = registry.get_definitions()
+    loaded = definitions.files
     current = await Installation.lock(session)
     release = current and await session.get(Release, current)
     if release and release.files_digest == loaded.digest:
@@ -415,11 +418,14 @@ async def install(session: AsyncSession, api: FastAPI) -> Release:
         known = {(kind, name): json.dumps(record) for kind, name, record in stored}
         if not known:
             await CatalogRecord.write(session, current, get_stamp(), rows)
-            return release
-        if known == {(row["kind"], row["name"]): json.dumps(row["record"]) for row in rows}:
+        if not known or known == {
+            (row["kind"], row["name"]): json.dumps(row["record"]) for row in rows
+        }:
+            definitions.release_id = current
             return release
     elif loaded.release_id and loaded.release_id != current:
         raise ReleaseMovedError(loaded.release_id)
     release = await Release.install(session, loaded, parent=current, made_with=MadeWith.BOOT)
     await CatalogRecord.write(session, release.id, get_stamp(), rows)
+    definitions.release_id = release.id
     return release

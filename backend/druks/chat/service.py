@@ -1113,8 +1113,15 @@ async def send_turn(
         },
         *session_servers,
     ]
-    # The bridge reopens a live session when its instructions, MCP servers or skills change.
-    setup_values = [prompt, server.url, session_servers]
+    # The bridge reopens a live session when its instructions, MCP servers, skills or tools
+    # change. The agent reads the tools of Druks once, when its session opens.
+    allowed_tools = await get_agent_tools(session, conversation)
+    tools = [
+        (tool.name, tool.parameters)
+        for tool in (await Catalog.current(session)).tools.values()
+        if allowed_tools is Toolkit.ALL or tool.name in allowed_tools
+    ]
+    setup_values = [prompt, server.url, session_servers, tools]
     if conversation.agent:
         setup_values.append(skills)
     setup = hashlib.sha256(to_json(setup_values)).hexdigest()

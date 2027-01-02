@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from functools import partial, wraps
+from functools import cache, partial, wraps
 from types import UnionType
 from typing import (
     TYPE_CHECKING,
@@ -41,7 +41,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid_utils import uuid7
 
-from druks import ui
+from druks import registry, ui
 from druks.accounts.context import (
     current_account_id,
     current_conversation_id,
@@ -93,6 +93,7 @@ from druks.durable.constants import (
     STEP_CHANGED_WORKFLOW,
     SUBJECT_RUN_QUEUE,
     TASK_QUEUE,
+    TICK_WORKFLOW,
 )
 from druks.durable.datastructures import Subject
 from druks.durable.dbos_state import workflow_status
@@ -101,7 +102,6 @@ from druks.durable.engine import (
     autocommit_session,
     bound_session,
     enqueue_in_transaction,
-    register_schedule,
     register_task_schedule,
     step_session,
 )
@@ -241,6 +241,7 @@ if TYPE_CHECKING:
 
     from druks.browser.sessions import BrowserSession
     from druks.harnesses.base import Harness
+    from druks.manifests.definitions import Definitions
     from druks.manifests.spec import Watcher, WorkflowPart
     from druks.sandbox.datastructures import AgentResult
     from druks.sandbox.host import Host
@@ -302,6 +303,9 @@ _CONVERSATION_INPUT_KEY = "__conversation_id__"
 _SCHEDULE_INPUT_KEY = "__schedule_id__"
 _UNATTENDED_INPUT_KEY = "__unattended__"
 _RELEASE_INPUT_KEY = "__release__"
+# How often a run from before Druks kept the files looks for its file, while Druks refuses the
+# folder that holds it.
+_FOLDER_WAIT_SECONDS = 30
 # The name of the sandbox that a ``uses`` step gives the run that it starts. Without it,
 # the agents of that run cannot find the box of the run that called it.
 _SHARED_SANDBOX_INPUT_KEY = "__shared_sandbox__"
@@ -824,7 +828,8 @@ async def _create_failure_notification(
             conversation = await session.get(Conversation, run.conversation_id)
             if conversation.has_reader:
                 return
-        if subject and get_workflow(run.kind)._tells_a_failure_once:
+        workflow = await Catalog.for_run(session, run)
+        if subject and workflow and workflow.is_watcher:
             newest = await Run.list_for_subject(
                 session, subject["app"], subject["type"], str(subject["id"]), run.kind, limit=2
             )
@@ -1264,8 +1269,9 @@ async def _record_failure(
 
 @engine.workflow(name=STEP_CHANGED_WORKFLOW)
 async def record_step_change(run_id: str) -> None:
-    """Record the failure of a run whose replay met a step that the code of its workflow
-    no longer has at that place. ``Run.record_step_change`` queues it by name."""
+    """Record the failure of a run that DBOS cannot go on with: its replay met a step that the
+    code of its workflow no longer has at that place, or Druks cannot run the version of the
+    file that it started on. ``Run.record_step_change`` queues it by name."""
     step_change = await engine.run_step(
         StepOptions(name="run.step_changed", **_IO_RETRIES), _read_step_change, run_id
     )
@@ -1274,19 +1280,27 @@ async def record_step_change(run_id: str) -> None:
         subject=step_change["subject"],
         conversation_id=step_change["conversation_id"],
         failure=step_change["failure"],
-        code="",
-        kind=FailureKind.STEP_CHANGED,
+        code=step_change["code"],
+        kind=FailureKind(step_change["kind"]),
     )
 
 
 async def _read_step_change(run_id: str) -> dict:
     async with step_session() as session:
         run = await session.get(Run, run_id)
-        _, _, expected, recorded = (await run.get_step_change()).inputs
-        return {
-            "subject": await run.get_subject(),
-            "conversation_id": run.conversation_id,
-            "failure": STEP_CHANGED_FAILURE.format(recorded=recorded, expected=expected),
+        facts = {"subject": await run.get_subject(), "conversation_id": run.conversation_id}
+        if step_change := await run.get_step_change():
+            _, _, expected, recorded = step_change.inputs
+            return facts | {
+                "failure": STEP_CHANGED_FAILURE.format(recorded=recorded, expected=expected),
+                "code": "",
+                "kind": FailureKind.STEP_CHANGED.value,
+            }
+        error = await run.get_error()
+        return facts | {
+            "failure": str(error),
+            "code": error.code,
+            "kind": FailureKind.FATAL.value,
         }
 
 
@@ -1494,16 +1508,13 @@ class Workflow:
     # behind it. A start with no input joins a run that waits and has not begun. The loader
     # sets it for a workflow of a file with a record.
     _runs_wait_in_line: ClassVar[bool] = False
-    # True tells the account of a failed run only when the run before it on the same
-    # subject did not fail too. The loader sets it for a watcher, whose cron would
-    # otherwise tell each failed tick of a service that is down.
-    _tells_a_failure_once: ClassVar[bool] = False
+    # True for the workflow of a manifest file, which the ``Definitions`` of a release hold.
+    is_of_file: ClassVar[bool] = False
     # Every run of the workflow has something to tell, so a run for a room has its
     # conversation before its body. A task can end with nothing to say.
     _always_reports: ClassVar[bool] = True
-    # The fingerprint of the declaration of a workflow of a file, which start() stamps on
-    # each run. At start-up, Druks cancels a live run whose fingerprint is no longer that
-    # of the loaded file, before DBOS can replay it. The loader sets it.
+    # The fingerprint of the declaration of a workflow of a file. Two releases with the same
+    # one run the workflow the same way. The loader sets it.
     _fingerprint: ClassVar[str] = ""
     # How many runs can be above a run on the chain of runs that started it. A start
     # refuses a run above the limit. 0 sets no limit. The loader sets it for a workflow of
@@ -1517,9 +1528,11 @@ class Workflow:
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
-        if "app" in cls.__dict__:
-            registry = workflow_registry
-        else:
+        # The ``Definitions`` of a release hold the classes of its files, and another release can
+        # have another class of the same kind. So only a class of Python registers.
+        cls.is_of_file = not cls.__dict__.keys().isdisjoint({"manifest", "watcher"})
+        holder = workflow_registry
+        if "app" not in cls.__dict__:
             try:
                 app = find_declaring_app(cls.__module__)
             except LookupError:
@@ -1536,7 +1549,7 @@ class Workflow:
                     "declares it supplies the namespace. Remove the namespace from the kind."
                 )
             cls.kind = f"{cls.app}.{local_kind}"
-            registry = app.workflows
+            holder = app.workflows
         if "sandbox" in cls.__dict__ and not cls.__dict__["sandbox"]:
             raise WorkflowError(
                 f"{cls.__name__}.sandbox is None. Every agent runs in a sandbox, and the "
@@ -1612,8 +1625,11 @@ class Workflow:
         if "dispatch" in vars(cls):
             cls.dispatch = _bind_dispatch(vars(cls)["dispatch"])
         _wrap_steps(cls)
-        _register_entry(cls)
-        registry.register(cls)
+        if cls.is_of_file:
+            cls._entry = staticmethod(get_file_entry(cls.kind))
+        else:
+            _register_entry(cls)
+            holder.register(cls)
 
     def __init__(self) -> None:
         self._workflow_id: str = ""
@@ -2687,9 +2703,6 @@ class Workflow:
                     "provider": delivery.provider,
                     "key": delivery.key,
                 }
-            if cls._fingerprint:
-                # A retry is a DBOS fork, so it keeps the fingerprint of the file it started on.
-                options.setdefault("attributes", {})["fingerprint"] = cls._fingerprint
             if engine.get_workflow_id():
                 # In a workflow body, DBOS records the start as a child of the workflow. A
                 # replay then finds the run. It does not start the run again.
@@ -2917,20 +2930,24 @@ async def _run_instance(
             await instance._rig.revoke()
 
 
-async def _dispatch_instance(cls: type[Workflow], _context: dict):
-    # The cron tick runs no workflow of its own kind. It makes no Run row. It only
-    # calls dispatch(), which starts the real run with a subject. It runs at body level,
-    # not in a step. DBOS allows the child-start inside start() only from a workflow body.
-    return await cls.dispatch()
-
-
-async def _run_scheduled_instance(cls: type[Workflow], _context: dict):
+async def _run_scheduled_instance(
+    cls: type[Workflow], definitions: registry.Definitions | None = None
+):
+    """Do what a tick of ``cls`` does. ``definitions`` are those of the release of a workflow of
+    a file."""
+    if cls.dispatch:
+        # The cron tick runs no workflow of its own kind. It makes no Run row. It only
+        # calls dispatch(), which starts the real run with a subject. It runs at body level,
+        # not in a step. DBOS allows the child-start inside start() only from a workflow body.
+        with registry.pin(definitions) if definitions else nullcontext():
+            return await cls.dispatch()
     # The cron tick of a workflow with no dispatch() is the run itself, as the default
     # account.
     async with step_session() as session:
         account, _ = await cls._get_run_account(session, account_id=None)
+        release_id = definitions.release_id if definitions else None
         # A replay keeps the release that the first attempt put in the row of the run.
-        release_id = await session.scalar(
+        release_id = release_id or await session.scalar(
             select(Run.release_id).where(Run.id == engine.get_workflow_id())
         )
         release_id = release_id or (await Catalog.current(session)).release_id
@@ -2962,8 +2979,89 @@ def _register_entry(cls: type[Workflow]) -> None:
     cls._entry = staticmethod(_entry)  # type: ignore[assignment]
 
     if cls.every:
-        fire = _dispatch_instance if cls.dispatch else _run_scheduled_instance
-        register_schedule(cls, partial(fire, cls))
+        # DBOS requires the scheduled time and context in this signature.
+        @engine.workflow(name=f"{cls.kind}.scheduled")
+        async def _tick(_scheduled_at: datetime, context: dict | None = None) -> None:
+            await _run_scheduled_instance(cls)
+
+
+@cache
+def get_file_entry(kind: str) -> Callable:
+    """The DBOS workflow of each run of ``kind``, the workflow of a manifest file, in every
+    release. It runs the version of the file that the run started on."""
+
+    @engine.workflow(name=kind)
+    async def _entry(subject: dict | None, input_: dict):
+        # The row of a called run can come after its first attempt.
+        definitions = await _get_definitions(kind, input_.get(_RELEASE_INPUT_KEY))
+        cls = definitions.get_workflow(kind)
+        # A run from before subjects named their app.
+        if subject and "app" not in subject:
+            subject = {"app": cls.subject.subject_app, **subject}
+        input_ = {**input_, _RELEASE_INPUT_KEY: definitions.release_id}
+        return await _run_instance(cls, subject=subject, input_=input_)
+
+    return _entry
+
+
+async def _get_definitions(kind: str, given: str | None = None) -> "Definitions":
+    """The definitions that the run of ``kind`` of this body started on. ``given`` is the
+    release that its input names, and the row of the run comes before it: a run that someone
+    continued on the current file has the input of the run before it. No DBOS step is here, so
+    that a run from before this replays."""
+    # The definitions make classes of this module.
+    from druks.manifests.definitions import Definitions  # noqa: PLC0415
+
+    run_id = engine.get_workflow_id()
+    while True:
+        async with step_session() as session:
+            release_id = (
+                await session.scalar(select(Run.release_id).where(Run.id == run_id))
+                or given
+                or await Run.adopt_release(session, run_id, kind)
+            )
+            if release_id:
+                return await Definitions.of(session, release_id)
+        await asyncio.sleep(_FOLDER_WAIT_SECONDS)
+
+
+@engine.workflow(name=TICK_WORKFLOW)
+async def run_tick(_scheduled_at: datetime, context: dict) -> None:
+    """One firing of the schedule of a workflow of a file: ``context`` names its ``kind``. It
+    runs in the release that is current when it starts, also after a restart. A workflow that
+    the release does not have, or whose file gives no schedule any more, runs nothing."""
+    from druks.manifests.definitions import Definitions  # noqa: PLC0415
+
+    async def read_release() -> str:
+        async with step_session() as session:
+            return (await Catalog.current(session)).release_id
+
+    release_id = await engine.run_step(
+        StepOptions(name=f"{TICK_WORKFLOW}.release", **_IO_RETRIES), read_release
+    )
+    async with step_session() as session:
+        # A tick that is a run itself can go on from another run: a retry has the release of
+        # that run, and a run that someone continued has the current one.
+        own_release = select(Run.release_id).where(Run.id == engine.get_workflow_id())
+        release_id = await session.scalar(own_release) or release_id
+        definitions = await Definitions.of(session, release_id)
+    with registry.pin(definitions):
+        workflow = get_workflow(context["kind"])
+    if workflow and workflow.every:
+        await _run_scheduled_instance(workflow, definitions)
+
+
+@cache
+def get_file_tick(kind: str) -> Callable:
+    """The DBOS workflow of a tick that fired before ``manifest.tick`` ran the schedules of
+    ``kind``, the workflow of a file. A restart or a retry goes on with such a tick."""
+
+    @engine.workflow(name=f"{kind}.scheduled")
+    async def _tick(_scheduled_at: datetime, context: dict | None = None) -> None:
+        definitions = await _get_definitions(kind)
+        await _run_scheduled_instance(definitions.get_workflow(kind), definitions)
+
+    return _tick
 
 
 @dataclass(frozen=True)
@@ -3043,12 +3141,15 @@ class Instruction:
             return
         self.register(owner.instructions, f"{owner.name}.{attribute}", app=owner.name)
 
-    def register(self, registry: Registry, id: str, *, app: str | None = None) -> None:
-        """File the instruction in ``registry`` under ``id``. ``app`` is the name of the
-        App that holds it, and it is None for an instruction of a Workflow file or of
-        a Step file."""
+    def identify(self, id: str, *, app: str | None = None) -> None:
+        """Give the instruction its id. ``app`` is the name of the App that holds it, and it is
+        None for an instruction of a Workflow file or of a Step file."""
         object.__setattr__(self, "id", id)
         object.__setattr__(self, "app", app)
+
+    def register(self, registry: Registry, id: str, *, app: str) -> None:
+        """File the instruction in ``registry`` under ``id``."""
+        self.identify(id, app=app)
         registry.register(self)
 
     @classmethod
@@ -3079,7 +3180,9 @@ class Instruction:
                 f"instruction {self.id!r} reads its config only inside a workflow. "
                 "Call it from a workflow."
             )
-        return await get_config(db_session(), agent_name=self.id, account_id=workflow.account_id)
+        return await get_config(
+            db_session(), agent_name=self.id, account_id=workflow.account_id, instruction=self
+        )
 
     async def get_prompt_template(self, context: dict) -> "Template":
         """The template of the prompt, for ``context``, what ``get_prompt_context`` of the
@@ -3348,7 +3451,9 @@ class Instruction:
             # A saved agent reads its credential without the run's account.
             await check_billing(session, account_id, config.model, config.billing)
             return config
-        return await get_config(session, agent_name=self.id, account_id=account_id)
+        return await get_config(
+            session, agent_name=self.id, account_id=account_id, instruction=self
+        )
 
     @classmethod
     async def wake_runs_waiting_for_provider(cls, session: AsyncSession) -> None:

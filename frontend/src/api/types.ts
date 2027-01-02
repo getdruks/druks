@@ -405,6 +405,15 @@ export interface RunDetail {
   texts: Record<string, string>
   // The steps of the run, in the order of the file. Only a run of a manifest file has them.
   steps: RunStep[]
+  // The run stopped, and its file changed since it started.
+  canContinue: boolean
+}
+
+// What a change of a manifest file did. ``earlierRuns`` counts the live runs that go on with
+// the version of their file that they started on.
+export interface SavedFile {
+  file: string
+  earlierRuns: number
 }
 
 // A run that a step started, or a start that Druks refused, which has a reason and no

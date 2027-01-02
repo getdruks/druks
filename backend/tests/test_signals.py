@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
-from druks import signals
+from druks import registry
 from druks.apps.exceptions import SignalNotJson, SignalValueRefused, SubscriberDeclarationError
 from druks.db import db_session
 from druks.durable import deliveries, engine
@@ -51,7 +51,7 @@ async def test_a_value_that_is_not_json_is_refused_where_it_is_published(monkeyp
 async def test_a_value_that_does_not_fit_its_event_is_refused_where_it_is_published(monkeypatch):
     events = EventRegistry()
     monkeypatch.setattr("druks.webhooks.base.event_registry", events)
-    monkeypatch.setattr(signals, "event_registry", events)
+    monkeypatch.setattr(registry, "event_registry", events)
 
     class Timed(WebhookEvent):
         name = "test.timed"

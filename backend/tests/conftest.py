@@ -11,9 +11,8 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import jwt as pyjwt
 import pytest
-from blinker import default_namespace, signal
 from cryptography.hazmat.primitives.asymmetric import rsa
-from druks import tracing, workflows
+from druks import registry, tracing, workflows
 from druks.accounts import jwt as assertion
 from druks.accounts.context import current_start_confirmed
 from druks.accounts.enums import Role
@@ -30,13 +29,15 @@ from druks.chat.service import publish
 from druks.database import create_engine_from_url, session_scope
 from druks.db import db_session
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
-from druks.durable.engine import _QUEUES, _workflow_schedules
+from druks.durable.engine import _QUEUES
 from druks.durable.enums import AgentCallStatus
 from druks.harnesses.providers import AnthropicProvider
-from druks.manifests import build, check, steps
+from druks.manifests import build, check, definitions
 from druks.manifests.candidate import Candidate
+from druks.manifests.definitions import Definitions
 from druks.manifests.exceptions import ManifestError
 from druks.manifests.files import ManifestFile
+from druks.manifests.pointer import pointer
 from druks.mcp.catalog import mcp_server_registry
 from druks.models import Base
 from druks.registry import (
@@ -62,7 +63,6 @@ from druks.testing import (
     seed_call,
     seed_run,
 )
-from druks.webhooks import WebhookEvent
 from druks.workflows import Workflow, current_workflow
 from druks_field_notes.models import Note
 from druks_field_notes.workflows import Summarize
@@ -284,17 +284,12 @@ def tmp_data_dir(tmp_path):
 def registered_apps():
     # A test that calls load_installed_apps() leaves the registries as found.
     saved = {
-        registry: dict(registry._items)
-        for registry in (
-            app_registry,
-            workflow_registry,
-            instruction_registry,
-        )
+        held: dict(held._items) for held in (app_registry, workflow_registry, instruction_registry)
     }
     yield
-    for registry, items in saved.items():
-        registry._items.clear()
-        registry._items.update(items)
+    for held, items in saved.items():
+        held._items.clear()
+        held._items.update(items)
 
 
 @pytest.fixture(autouse=True)
@@ -404,12 +399,22 @@ def declared_apps():
     restore()
 
 
-def list_events_with_manifest_receiver() -> set[str]:
-    return {
-        name
-        for name, event in default_namespace.items()
-        if steps.start_on_event in event.receivers_for(name)
-    }
+@pytest.fixture(autouse=True)
+def release_as_found():
+    """Put back the release that the process runs. A class of a file holds the services and the
+    apps of its test, so no other test gets it."""
+    found, generation = registry.get_definitions(), pointer.generation
+    release_id = found.release_id
+    kept = [(held, dict(held)) for held in (definitions._classes, definitions._releases)]
+    yield
+    # An install names its release on the definitions that the process loaded.
+    found.release_id = release_id
+    registry.set_definitions(found)
+    pointer.__init__()
+    pointer.generation = generation
+    for held, items in kept:
+        held.clear()
+        held.update(items)
 
 
 def read_manifests(folder: Path) -> FileSet:
@@ -483,12 +488,10 @@ def checks_candidates_here(monkeypatch):
         own = {path: right[path] for path in yaml_files & right.keys()}
         if own.keys() != yaml_files:
             return build.Build(files=given.files, kept=kept)
-        return build.Build(
-            files=given.replace_service_files(list_service_files(own)).files,
-            kept=kept,
-            stamp=get_stamp(),
-            rows=writer.dump(writer.describe(app)),
-        )
+        files = given.replace_service_files(list_service_files(own))
+        with registry.pin(Definitions.read(files)):
+            rows = writer.dump(writer.describe(app))
+        return build.Build(files=files.files, kept=kept, stamp=get_stamp(), rows=rows)
 
     monkeypatch.setattr(Candidate, "_build", check_here)
 
@@ -500,23 +503,10 @@ def manifests(tmp_path, tmp_data_dir, registered_apps, monkeypatch):
     folder = tmp_path / "manifests"
     folder.mkdir()
     monkeypatch.setattr(FileSet, "read_start", lambda: read_manifests(folder))
-    monkeypatch.setattr(FileSet, "loaded", FileSet.loaded)
     restore_apps = snapshot_apps()
     tables = set(Base.metadata.tables)
-    events = set(event_registry)
-    received = list_events_with_manifest_receiver()
-    schedules = list(_workflow_schedules)
     yield folder
     restore_apps()
-    # A later test that launches DBOS runs each schedule of the process.
-    _workflow_schedules[:] = schedules
-    # Druks runs the watcher of a service in each later test while its event has a receiver.
-    for name in list_events_with_manifest_receiver() - received:
-        signal(name).disconnect(steps.start_on_event)
-    # Python keeps the module of a webhook, so only the event of a Watcher file goes.
-    for name in set(event_registry) - events:
-        if not issubclass(event_registry[name], WebhookEvent):
-            del event_registry[name]
     for name in set(Base.metadata.tables) - tables:
         Base.metadata.remove(Base.metadata.tables[name])
     for name in [name for name in sys.modules if name.startswith("druks_manifest_")]:

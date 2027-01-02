@@ -43,21 +43,21 @@ RUNS_WHAT_IT_FINDS = {
     "database.py": "the models of each app",
     "doctor.py": "the checks of each app",
     "durable/datastructures.py": "a subject finds its own app",
+    "durable/models.py": "a run finds the workflow that it runs",
     "durable/reads.py": "an app draws the question of its run",
     "manifests/actions.py": "the runtime of the files",
     "manifests/check.py": "the check of a file before Druks loads it",
     "manifests/datastructures.py": "a card watches a resource of its service",
+    "manifests/definitions.py": "the workflows that the files of a release declare",
     "manifests/loader.py": "the loader of the files",
     "manifests/pages.py": "the pages of an App file",
     "manifests/spec.py": "the check and the loader ask whether a record holds a sign-in",
     "manifests/steps.py": "the runtime of the files",
     "manifests/tables.py": "the tables of the App files",
     "manifests/watchers.py": "the runtime of the files",
-    "mcp/gateway/services.py": "the subject of a run finds its row",
     "mcp/models.py": "a service makes the header of its login",
     "mcp/server.py": "the tools are made from the routes of the apps",
     "models.py": "a model finds its own app",
-    "notifications/services.py": "the file runtime compares the values of an approval",
     "prompts/resolver.py": "the templates of each app",
     "sandbox/templates.py": "the sandbox of each workflow",
     "secrets/models.py": "a service names the facts of its sign-in",
@@ -96,7 +96,13 @@ def list_registry_readers() -> set[str]:
     return {
         name
         for name, value in vars(registry).items()
-        if (inspect.isfunction(value) and name.startswith(("get_", "iter_")))
+        # ``get_definitions`` and ``get_pinned`` say which release the process or the caller
+        # works on.
+        if (
+            inspect.isfunction(value)
+            and name.startswith(("get_", "iter_"))
+            and name not in ("get_definitions", "get_pinned")
+        )
         # The events are a dict. A channel belongs to the installation and no app brings one.
         or (name.endswith("_registry") and name != "channel_registry")
     }
@@ -287,6 +293,7 @@ NOT_IN_THE_CATALOG = {
         "get_cost",
         "get_duration",
         "get_prompt_context",
+        "is_of_file",
         "journal_class",
         "open_conversation",
         "override_setting",
@@ -314,6 +321,7 @@ NOT_IN_THE_CATALOG = {
         "get",
         "get_config",
         "get_prompt_template",
+        "identify",
         "include_mcp",
         "include_plugins",
         "prompt",

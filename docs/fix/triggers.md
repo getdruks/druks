@@ -32,7 +32,7 @@ Find the [sign-in](/build/yaml/access) or [actor](/build/yaml/as-user) in the er
 Ask an admin to open [Studio → Watchers](/use/watchers). Built-in watchers appear only when used.
 
 - **Paused** — open the row and select **Resume**.
-- **Nothing takes its event** — check **Studio → Map**. [Subscribe](/build/yaml/watcher) with record `saves`, workflow `onEvent` or a Python subscriber. [Load the file](/operate/install-files).
+- **Nothing takes its event** — check **Studio → Map**. [Subscribe](/build/yaml/watcher) with record `saves`, workflow `onEvent` or a Python subscriber, then [install the file](/operate/install-files).
 - [Personal sign-in](/build/yaml/sign-in-events) — allow a subscribing workflow or app on the service card. A Python subscriber alone cannot start polling. Reconnect revoked accounts.
 
 ## Check the first poll

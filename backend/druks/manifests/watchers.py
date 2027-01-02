@@ -12,7 +12,6 @@ import functools
 import logging
 from collections.abc import Callable
 
-from blinker import signal as event_signal
 from dbos import error as dbos_error
 from pydantic import ConfigDict, JsonValue, ValidationError, create_model
 from sqlalchemy import update
@@ -35,12 +34,6 @@ from .exceptions import WatcherNotConnectedError
 from .models import WatcherPosition
 
 logger = logging.getLogger(__name__)
-
-
-def is_taken(name: str) -> bool:
-    """Whether something takes the event ``name``: the ``saves`` of a record, the
-    ``onEvent`` of a workflow, or a Python subscriber."""
-    return any(event_signal(name).receivers_for(name))
 
 
 def declare_body(manifest: spec.Watcher, service: type[Service]) -> dict[str, Callable]:

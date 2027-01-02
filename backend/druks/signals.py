@@ -5,16 +5,20 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from blinker import signal
+from blinker import Signal, signal
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.apps.exceptions import SignalNotJson, SignalValueRefused, SubscriberDeclarationError
-from druks.registry import event_registry, is_sealed
+from druks.registry import get_event, is_sealed
 
 __all__ = ["subscribe"]
 
 Subscriber = Callable[..., Awaitable[None]]
+
+# It gets every signal, after the subscribers of the signal. The workflows of the files listen
+# here, because each release names other events.
+every_signal = Signal("Every signal.")
 
 # True while each start follows an event: a subscriber runs, or a request starts the workflows
 # that listen to the row that it added or changed. Workflow.start reads this, so that such a
@@ -155,7 +159,7 @@ async def publish(session: AsyncSession, name: str, /, **kwargs: Any) -> None:
 def _get_field_types(name: str) -> dict[str, TypeAdapter]:
     """The type of each field of the event, by its class. Another signal has no class, and
     ``web``, which holds no class, publishes only such signals: those of Druks itself."""
-    event = None if is_sealed() else event_registry.get(name)
+    event = None if is_sealed() else get_event(name)
     fields = event.model_fields if event else {}
     return {field: TypeAdapter(info.annotation) for field, info in fields.items()}
 
@@ -181,3 +185,4 @@ async def send(name: str, published: dict) -> None:
     values = _read_fields(name, _get_field_types(name), published)
     with following_event():
         await signal(name).send_async(name, **values)
+        await every_signal.send_async(name, **values)

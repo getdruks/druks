@@ -10,6 +10,8 @@ A `parked` run needs an answer. If the app names an approver, only that person c
 
 For a provider quota wait, [check the next attempt](/use/limits).
 
+A waiting run keeps the version of the file that it started on. To ask again from a corrected file, [continue on the current file](/fix/runs#continue-on-the-current-file).
+
 ## No notification arrived
 
 Check the conversation that started the run or the [notification destination](/use/notifications). A failed notification leaves the question open.

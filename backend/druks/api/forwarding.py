@@ -10,6 +10,7 @@ from starlette.requests import ClientDisconnect
 from starlette.types import Receive, Scope, Send
 
 from druks.catalog.reader import get_build
+from druks.manifests.pointer import HEADER, pointer
 from druks.settings import get_settings
 from druks.worker import WorkerStatus
 
@@ -35,7 +36,9 @@ _HOP_BY_HOP = frozenset(
         b"upgrade",
     }
 )
-_ORIGIN = frozenset({b"x-forwarded-for", b"x-forwarded-proto"})
+_RELEASE = HEADER.lower().encode()
+# What web says to the worker in place of its client.
+_OWN = frozenset({b"x-forwarded-for", b"x-forwarded-proto", _RELEASE})
 
 
 class Forwarder:
@@ -64,6 +67,8 @@ class Forwarder:
         async def exchange() -> None:
             response = await self._open(request, read_body)
             is_body_over.set()
+            # The worker can have a release that someone just installed.
+            await pointer.catch_up(response.headers.get(HEADER))
             await self._relay(response, send)
 
         async def watch() -> None:
@@ -123,13 +128,13 @@ class Forwarder:
         headers = [
             (name, value)
             for name, value in _keep_end_to_end(request.scope["headers"])
-            if name not in _ORIGIN
+            if name not in _OWN
         ]
-        # The worker believes these two, so they say what web found and never what the client
-        # wrote.
+        # The worker believes these, so they say what web found and never what the client wrote.
         if request.client:
             headers.append((b"x-forwarded-for", request.client.host.encode()))
         headers.append((b"x-forwarded-proto", request.scope["scheme"].encode()))
+        headers.append((_RELEASE, str(pointer.generation).encode()))
         has_body = {"content-length", "transfer-encoding"} & set(request.headers)
         return httpx.Request(
             request.method,

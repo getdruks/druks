@@ -27,7 +27,7 @@ In a package app, the region refreshes in place and removes the answered questio
 
 The card shows which workflow stopped, when and why. Missing reasons appear as “Druks did not record a reason.” or “Someone cancelled this workflow.”
 
-Only failures offer a retry. The viewer needs access to the work and workflow. If a conversation started it, that conversation must still be active.
+Only failures offer a retry. The viewer needs access to the work and workflow. If a conversation started it, that conversation must still be active. For a workflow of an App file, Druks must also [keep the version of the file](/fix/runs#start-a-failed-run-again) that the run started on.
 
 **Interrupted work can repeat.** [Replay reuses completed checkpoints](/build/recovery). Select the workflow label followed by **again**. The card disappears and the page shows **Working**.
 

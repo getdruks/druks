@@ -2,13 +2,12 @@ from enum import StrEnum
 
 
 class FileState(StrEnum):
-    """How a Workflow or Watcher file differs from what the worker loaded when it
-    started."""
+    """How a Workflow or Watcher file differs from what Druks runs. A file differs only while
+    the release waits for a start of Druks, because one of its App files changed."""
 
     LOADED = "loaded"
-    # The worker loaded nothing of this name.
+    # Druks runs nothing of this name.
     NEW = "new"
-    # The fingerprints differ, so the next start cancels the live runs.
     CHANGED = "changed"
     # The release no longer has the file.
     REMOVED = "removed"

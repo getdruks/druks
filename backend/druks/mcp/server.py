@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import httpx2
 from fastapi import FastAPI
+from fastapi.openapi.utils import get_openapi
 from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 from fastmcp import FastMCP
 from fastmcp.exceptions import FastMCPError, NotFoundError, ToolError
@@ -19,6 +20,7 @@ from fastmcp.server.auth import AccessToken, MultiAuth, TokenVerifier
 from fastmcp.server.dependencies import get_access_token, get_http_request
 from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.server.middleware import AuthMiddleware, CallNext, Middleware, MiddlewareContext
+from fastmcp.server.providers import Provider
 from fastmcp.server.providers.openapi import MCPType, OpenAPIProvider, OpenAPITool, RouteMap
 from fastmcp.tools import ToolResult
 from fastmcp.utilities.authorization import AuthCheck, AuthContext
@@ -66,7 +68,7 @@ from druks.mcp.exceptions import (
 )
 from druks.mcp.inbound import check_arguments, get_druks_account_token
 from druks.models import snake_name
-from druks.registry import iter_apps, iter_bots
+from druks.registry import get_definitions, is_sealed, iter_apps, iter_bots
 from druks.settings import get_settings
 
 # The key and the chat that a tool runs with, in place of those of the caller.
@@ -90,7 +92,8 @@ answer_gate must echo that parkedAt unchanged. It names the exact question that
 the answer is for. A repeat answer reports already_answered. get_agent_call
 returns bounded transcript and stderr tails, never full payloads. cancel_run
 records its reason as the run's failure. retry_run reruns a failed run from
-where it stopped. list_run_secrets returns the secrets that the sandboxes of a
+where it stopped. continue_run does so on the current version of its manifest
+file. list_run_secrets returns the secrets that the sandboxes of a
 run got from Druks, never a value. It also returns the reason when a sandbox
 got none.
 get_usage is the caller's quota and today's spend.
@@ -329,7 +332,7 @@ async def get_chat_command(
         return
     if tool.app and not await account.can_use_app(catalog.apps[tool.app]):
         return
-    if await is_available(app.state.tool_preconditions[tool.name]):
+    if await is_available(get_tools(app).preconditions[tool.name]):
         return tool.name, tool.parameters
 
 
@@ -469,28 +472,17 @@ def list_tool_routes(api: FastAPI) -> dict[str, tuple[RouteContext, str]]:
     return routes
 
 
-def set_agent_tools(api: FastAPI, app_names: set[str]) -> None:
-    """Keep the tool name of each route by its endpoint, for the gate of a token that is
-    limited to some tools. ``app_names`` are the apps that have routes here."""
-    api.state.app_names = app_names
-    api.state.agent_tools = {
-        route.endpoint: name for name, (route, _) in list_tool_routes(api).items()
-    }
-
-
 def _get_route_address(route: RouteContext) -> str:
     return f"{'/'.join(sorted(route.methods or ()))} {route.path}"
 
 
 def _install_app_namespacing(api: FastAPI) -> None:
-    # The tool name comes from the operation id of the spec. The namespace goes on
-    # the document that api.openapi() builds, not on the cached route contexts of
-    # FastAPI, which a later build discards. The wrap of the app's own generator
-    # gives the provider here and every later /openapi.json one namespaced
-    # document. Each fresh build derives the ids again, also after the reset of
-    # openapi_schema below. generate() returns the cached schema when it is warm.
-    # namespaced() then has no guard of its own. The derivation is idempotent. A warm
-    # cache keeps the prefixed ids as they are.
+    # The namespace goes on the document that api.openapi() builds, not on the cached
+    # route contexts of FastAPI, which a later build discards. FastAPI builds the document
+    # again when the starts of the Workflow files changed, and each fresh build derives the
+    # ids again. generate() returns the cached schema when it is warm. namespaced() then has
+    # no guard of its own. The derivation is idempotent. A warm cache keeps the prefixed ids
+    # as they are.
     generate = api.openapi
 
     def namespaced() -> dict:
@@ -528,7 +520,9 @@ def _list_chat_commands(api: FastAPI, app_names: set[str]) -> dict[str, str]:
     return commands
 
 
-def _list_tool_preconditions(api: FastAPI, app_names: set[str]) -> dict[str, list[Callable]]:
+def _list_tool_preconditions(
+    routes: list[RouteContext], app_names: set[str]
+) -> dict[str, list[Callable]]:
     # A coroutine dependency that takes no parameters can only check configuration
     # and raise. It is a precondition, not a request resource. The list of tools
     # shows the tool that it guards only while it holds.
@@ -539,8 +533,8 @@ def _list_tool_preconditions(api: FastAPI, app_names: set[str]) -> dict[str, lis
             if inspect.iscoroutinefunction(depends.dependency)
             and not inspect.signature(depends.dependency).parameters
         ]
-        for route in iter_route_contexts(api.routes)
-        if isinstance(route.original_route, APIRoute) and _TOOL_TAGS & set(route.tags)
+        for route in routes
+        if _TOOL_TAGS & set(route.tags)
     }
 
 
@@ -561,13 +555,13 @@ def _visible_while(preconditions: list[Callable], app_name: str) -> AuthCheck:
 
 
 def _prepare_tool(
-    parameters: dict[str, dict],
+    tools: dict[str, OpenAPITool],
     tool_preconditions: dict[str, list[Callable]],
     app_names: set[str],
     route: HTTPRoute,
     tool: OpenAPITool,
 ) -> None:
-    parameters[tool.name] = tool.parameters
+    tools[tool.name] = tool
     is_read = route.method == "GET"
     tool.annotations = ToolAnnotations(
         read_only_hint=is_read,
@@ -583,6 +577,100 @@ def _prepare_tool(
     preconditions = tool_preconditions[route.operation_id]
     if preconditions or app_name:
         tool.auth = _visible_while(preconditions, app_name)
+
+
+def _derive_tools(api: FastAPI, routes: list[RouteContext]) -> dict[str, OpenAPITool]:
+    """The tool of each of ``routes`` that an agent, a Bot or the box of a browser calls, by
+    name."""
+    app_names = api.state.app_names
+    document = get_openapi(title=api.title, version=api.version, routes=routes)
+    _namespace_app_operations(document, app_names)
+    tools = {}
+    preconditions = _list_tool_preconditions(routes, app_names)
+    OpenAPIProvider(
+        openapi_spec=document,
+        client=api.state.mcp_client,
+        route_maps=[
+            *(RouteMap(tags={tag}, mcp_type=MCPType.TOOL) for tag in sorted(_TOOL_TAGS)),
+            RouteMap(mcp_type=MCPType.EXCLUDE),
+        ],
+        mcp_component_fn=partial(_prepare_tool, tools, preconditions, app_names),
+    )
+    return tools
+
+
+class Tools:
+    """What Druks knows of the tools of one release: those of the routes that it mounted at
+    its start, and the start of each Workflow file of the release."""
+
+    def __init__(self, api: FastAPI, *, earlier: "Tools | None" = None) -> None:
+        # Manifest actions import Workflow, which loads Chat and this server.
+        from druks.manifests.actions import (  # noqa: PLC0415
+            get_start_operation,
+            list_workflow_files,
+        )
+
+        app_names = api.state.app_names
+        self.definitions = get_definitions()
+        operations = {get_start_operation(file) for _, file in list_workflow_files()}
+        routes = [
+            route
+            for route in iter_route_contexts(api.routes)
+            if isinstance(route.original_route, APIRoute)
+        ]
+        starts = [route for route in routes if route.operation_id in operations]
+        self.of_mounted = earlier and earlier.of_mounted
+        if not self.of_mounted:
+            mounted = [route for route in routes if route not in starts]
+            self.of_mounted = _derive_tools(api, mounted)
+        # Releases with the same file have the same route of it, and so the same endpoint.
+        made = earlier.of_starts if earlier else {}
+        self.of_starts = {
+            route.endpoint: made.get(route.endpoint) or _derive_tools(api, [route])
+            for route in starts
+        }
+        self.by_name = {**self.of_mounted}
+        for tools in self.of_starts.values():
+            self.by_name |= tools
+        # The tool of each endpoint, for a key that is limited to some tools.
+        self.names = {route.endpoint: name for name, (route, _) in list_tool_routes(api).items()}
+        # The tool of each name that a person types after ``!`` in a chat.
+        self.commands = _list_chat_commands(api, app_names)
+        self.preconditions = _list_tool_preconditions(routes, app_names)
+
+
+def get_tools(api: FastAPI) -> Tools:
+    """The tools of the release that the caller works on."""
+    if api.state.tools.definitions is not get_definitions():
+        api.state.tools = Tools(api, earlier=api.state.tools)
+    return api.state.tools
+
+
+def set_agent_tools(api: FastAPI, app_names: set[str]) -> None:
+    """Keep in ``web`` the tool of each of its own routes, for ``get_tool_names``. ``app_names``
+    are the apps that have routes here."""
+    api.state.app_names = app_names
+    api.state.agent_tools = {
+        route.endpoint: name for name, (route, _) in list_tool_routes(api).items()
+    }
+
+
+def get_tool_names(api: FastAPI) -> dict[Callable, str]:
+    """The tool of each endpoint, for the gate of a token that is limited to some tools.
+    ``web`` forwards each route that a release brings."""
+    return api.state.agent_tools if is_sealed() else get_tools(api).names
+
+
+class ReleaseTools(Provider):
+    """The tools of the current release. FastMCP asks for them at each list and at each call,
+    so a start of Druks makes the server once for every release."""
+
+    def __init__(self, api: FastAPI) -> None:
+        super().__init__()
+        self._api = api
+
+    async def _list_tools(self) -> list[OpenAPITool]:
+        return [*get_tools(self._api).by_name.values()]
 
 
 async def _is_visible(context: AuthContext) -> bool:
@@ -664,34 +752,17 @@ async def get_run(run_id: str) -> dict:
 
 def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
     _validate_agent_tools(api)
-    app_names = {app.name for app in iter_apps()}
-    set_agent_tools(api, app_names)
+    api.state.app_names = {app.name for app in iter_apps()}
     _install_app_namespacing(api)
-    api.state.chat_commands = _list_chat_commands(api, app_names)
-    api.state.tool_preconditions = _list_tool_preconditions(api, app_names)
     # Druks builds the client here and not through from_fastapi, which owns the transport.
     # raise_app_exceptions=False makes an app crash reach the tool as the app's
     # sanitized 500. The tool needs no mask. The error codes reach the agent.
-    client = httpx2.AsyncClient(
+    api.state.mcp_client = httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=api, raise_app_exceptions=False),
         base_url="http://druks",
         auth=CallerPat(),
     )
-    api.state.tool_parameters = {}
-    provider = OpenAPIProvider(
-        openapi_spec=api.openapi(),
-        client=client,
-        route_maps=[
-            RouteMap(tags={"agent"}, mcp_type=MCPType.TOOL),
-            RouteMap(tags={"bot"}, mcp_type=MCPType.TOOL),
-            RouteMap(tags={"browser"}, mcp_type=MCPType.TOOL),
-            RouteMap(tags={"rig"}, mcp_type=MCPType.TOOL),
-            RouteMap(mcp_type=MCPType.EXCLUDE),
-        ],
-        mcp_component_fn=partial(
-            _prepare_tool, api.state.tool_parameters, api.state.tool_preconditions, app_names
-        ),
-    )
+    api.state.tools = Tools(api)
     proxy = SignInProxy() if get_settings().manager.authorization_endpoint.strip() else None
     if proxy:
         auth = MultiAuth(server=proxy, verifiers={"pat": PatTokenVerifier()})
@@ -700,7 +771,7 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
     server = FastMCP(
         name="druks",
         website_url="https://docs.druks.ai/connect-your-agent",
-        providers=[provider],
+        providers=[ReleaseTools(api)],
         instructions=_INSTRUCTIONS,
         auth=auth,
         lifespan=proxy.lifespan if proxy else None,
@@ -720,8 +791,6 @@ def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
         ),
         meta={"anthropic/alwaysLoad": True},
     )
-    # The derivation filled the cache of app.openapi() during the assembly. Drop it.
-    api.openapi_schema = None
     mcp_app = server.http_app(path="/mcp", stateless_http=True, json_response=False)
     if proxy:
         routes = []

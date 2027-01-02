@@ -4,7 +4,7 @@ import os
 import secrets
 import tempfile
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 from unittest import mock
@@ -59,6 +59,7 @@ from druks.api.dependencies import SessionDep
 from druks.apps.loader import import_app_models, load_installed_apps
 from druks.catalog import Catalog
 from druks.catalog.enums import MadeWith
+from druks.catalog.exceptions import CatalogMissingError
 from druks.catalog.files import FileSet
 from druks.catalog.models import CatalogRecord, Release, ReleaseCode
 from druks.catalog.reader import get_stamp
@@ -76,6 +77,7 @@ from druks.durable.engine import (
     step_session,
 )
 from druks.exceptions import SessionNotBoundError
+from druks.manifests.definitions import _releases as kept_definitions
 from druks.models import Base, StoredSubject
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
@@ -313,6 +315,8 @@ def init_db(engine: Engine) -> None:
 # The last release that the harness added to each database: what the process had loaded,
 # the records of it, and the id of the release.
 _releases: dict[URL, tuple[list, dict, str]] = {}
+# Each release that the harness added.
+_added: set[str] = set()
 _read_current_catalog = Catalog.current.__func__
 
 
@@ -327,11 +331,11 @@ def _list_loaded(api: FastAPI) -> list:
     held = [
         *(value for holder in holders for value in vars(holder).values()),
         *registry.iter_instructions(),
-        *registry.event_registry.values(),
+        *registry.iter_events().values(),
     ]
     receivers = sum(len(signal.receivers) for signal in default_namespace.values())
     return [
-        (get_stamp(), FileSet.loaded.digest),
+        (get_stamp(), registry.get_definitions().files.digest),
         id(api),
         receivers,
         list_tasks(),
@@ -344,7 +348,8 @@ async def _read_loaded_catalog(cls: type[Catalog], session: AsyncSession) -> Cat
     test declares an app, a workflow or a setting at any time, and a server only before its
     start, where it installs them. The harness adds a release that no pointer names, because
     a test can hold the row of the pointer. It commits the release in a session of its own, so
-    the rollback of the test keeps it, and a later test finds it or adds another."""
+    the rollback of the test keeps it, and a later test finds it or adds another. A release that
+    the process itself installed, or moved to, has a catalog and stays as it is."""
     # Druks loads its settings again when it assembles its API.
     settings = get_settings()
     from druks.api.server import app
@@ -354,16 +359,20 @@ async def _read_loaded_catalog(cls: type[Catalog], session: AsyncSession) -> Cat
     # ast-grep-ignore: rule-3 -- A test can put one answer in the place of the API.
     if not isinstance(app, FastAPI):
         return await _read_current_catalog(cls, session)
+    definitions = registry.get_definitions()
+    if definitions.release_id and (registry.get_pinned() or definitions.release_id not in _added):
+        with suppress(CatalogMissingError):
+            return await _read_current_catalog(cls, session)
     url = session.get_bind().engine.url
     loaded = _list_loaded(app)
     was_loaded, installed, release_id = _releases.get(url, (None, None, None))
-    transaction, catalog = session.info.get("catalog", (None, None))
     # A description takes up to 0.1 s, in which nothing else runs. A run of a durable test
     # opens many sessions, so it goes by what is loaded alone. ``druks_db``, which has one
     # connection, looks again in each transaction.
+    transaction = session.sync_session.get_transaction()
     is_known = loaded == was_loaded and (
         session.get_bind() is session.get_bind().engine
-        or (catalog and transaction is session.sync_session.get_transaction())
+        or (transaction and transaction is session.info.get("described"))
     )
     if not is_known:
         rows = writer.dump(writer.describe(app))
@@ -371,21 +380,22 @@ async def _read_loaded_catalog(cls: type[Catalog], session: AsyncSession) -> Cat
         if installed != records or was_loaded[0] != loaded[0]:
             engine = create_async_engine(url, poolclass=NullPool)
             async with AsyncSession(engine) as own_session:
-                release = Release(
-                    files_digest=FileSet.loaded.digest,
-                    made_with=MadeWith.BOOT,
-                )
+                release = Release(files_digest=definitions.files.digest, made_with=MadeWith.BOOT)
                 own_session.add(release)
                 await own_session.flush()
                 release_id = release.id
                 await CatalogRecord.write(own_session, release_id, get_stamp(), rows)
                 await own_session.commit()
             await engine.dispose()
+            _added.add(release_id)
         # The pages of an App file, which the description lists, set an attribute of its class.
         _releases[url] = _list_loaded(app), records, release_id
-    if catalog and catalog.release_id != release_id:
-        del session.info["catalog"]
-    return await _read_current_catalog(cls, session)
+    # A run of this release finds its files here. The release in the database holds none.
+    definitions.release_id = release_id
+    kept_definitions[release_id] = definitions
+    catalog = await _read_current_catalog(cls, session)
+    session.info["described"] = session.sync_session.get_transaction()
+    return catalog
 
 
 Catalog.current = classmethod(_read_loaded_catalog)

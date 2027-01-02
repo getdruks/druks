@@ -37,6 +37,7 @@ from druks.api.exceptions import AgentApiError, InvalidToolArguments
 from druks.api.server import _agent_api_error_handler, mcp_app
 from druks.apps import App, loader
 from druks.browser.constants import BROWSER_TOOLS
+from druks.catalog import writer
 from druks.chat import service as chat
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.whatsapp.constants import WAHA_AUDIENCE
@@ -54,12 +55,14 @@ from druks.contrib.software_factory.workflows import Build
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.models import Artifact, Run
 from druks.harnesses.providers import OpenAiProvider
+from druks.manifests.files import ManifestFile
+from druks.manifests.pointer import pointer
 from druks.manifests.tables import change_file_tables
 from druks.mcp import server
 from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import InvalidAgentToolError
 from druks.mcp.inbound import check_arguments
-from druks.mcp.server import create_mcp_app
+from druks.mcp.server import create_mcp_app, get_tools
 from druks.notifications.models import Notification
 from druks.redis import get_client
 from druks.registry import get_workflow
@@ -122,6 +125,7 @@ _BROWSER_TOOL_NAMES = [
 _TOOL_NAMES = [
     "cancel_run",
     "retry_run",
+    "continue_run",
     "list_run_secrets",
     "list_schedules",
     "create_schedule",
@@ -256,8 +260,8 @@ async def test_tools_list_pins_platform_and_app_tools(app, pat_token, mode):
         tools = {tool.name: tool for tool in await client.list_tools()}
 
     assert list(tools)[:6] == _BROWSER_TOOL_NAMES
-    assert list(tools)[6:18] == _TOOL_NAMES
-    assert list(tools)[18:] == [
+    assert list(tools)[6:19] == _TOOL_NAMES
+    assert list(tools)[19:] == [
         "chat_list_conversations",
         "chat_read_thread",
         "chat_read_file",
@@ -1320,10 +1324,7 @@ async def test_a_chat_asks_before_its_agent_ends_a_ticket_that_another_one_waits
     dispatched.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    "file",
-    [
-        """
+GREET_FILE = """
 apiVersion: druks/v1
 kind: Workflow
 name: greet-moved-tickets
@@ -1332,7 +1333,13 @@ runs:
     ticket.transitioned: {when: "{{ event.status == 'In Review' }}"}
 steps:
   - {name: greet, run: "true"}
-""",
+"""
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        GREET_FILE,
         """
 apiVersion: druks/v1
 kind: App
@@ -1376,6 +1383,32 @@ async def test_a_chat_asks_before_its_agent_publishes_an_event_that_starts_a_fil
     assert refused.status_code == 409
     assert refused.json()["code"] == "START_CONFIRMATION_REQUIRED"
     assert await druks_db.scalar(read_status) == "in_progress"
+
+
+async def test_a_chat_asks_for_a_file_that_someone_saved_while_druks_ran(
+    app, account, druks_db, manifests, tmp_path
+):
+    await writer.install(druks_db, app)
+    await druks_db.commit()
+    await pointer.follow()
+    await SoftwareFactory.override_setting("tracker", "druks")
+    project = await Project.create(name="Acme")
+    repo = await ProjectRepo.create(project_id=project.id, full_name="acme/api")
+    ticket = await Ticket.create(project_repo=repo, title="First")
+    path = f"/api/apps/software_factory/tickets/{ticket.identifier}/status"
+    _, headers = await _start_turn(druks_db, account)
+
+    async with asgi_client(app) as client:
+        for status in ("in_review", "in_progress"):
+            moved = await client.post(path, headers=headers, json={"status": status})
+            assert moved.is_success, moved.text
+        (tmp_path / "greets.yaml").write_text(GREET_FILE)
+        await ManifestFile.install([tmp_path / "greets.yaml"], is_whole=False)
+        await pointer.follow()
+        refused = await client.post(path, headers=headers, json={"status": "in_review"})
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "START_CONFIRMATION_REQUIRED"
 
 
 async def test_the_chat_keeps_the_whole_start_and_rolls_back_its_work(
@@ -2022,7 +2055,7 @@ async def test_each_account_sees_the_start_tool_of_an_on_demand_workflow_file(ma
     assert [path for path in api.openapi()["paths"] if path.startswith("/api/workflows/")] == [
         "/api/workflows/osv-scan-dependencies/start",
     ]
-    assert "osv-sort-findings" not in api.state.chat_commands
+    assert "osv-sort-findings" not in get_tools(api).commands
 
 
 async def test_a_workflow_file_waits_for_the_person_unless_they_name_it(

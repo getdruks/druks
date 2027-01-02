@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -235,7 +236,7 @@ async def note_was_kept(*, note: str) -> None:
     record("heard", note=note)
     await Listen.start(subject=None, note=note)
 """
-# The worker loads the files when it starts, and web loads none.
+# The files of the first release.
 FILES = {
     "ask-a-person": """
 inputs:
@@ -433,6 +434,60 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
             )
             return counts
 
+        def run(*command: str) -> str:
+            """Run a program beside the two processes, and return what it prints."""
+            done = subprocess.run(command, env=env, cwd=folder, capture_output=True, text=True)
+            assert done.returncode == 0, done.stderr
+            return done.stdout
+
+        def save(text: str) -> dict:
+            """Save a Workflow file, as the editor does."""
+            [name] = [line[6:] for line in text.splitlines() if line.startswith("name: ")]
+            opened = client.get(f"/api/workflows/files/{name}.yaml")
+            if opened.status_code == 404:
+                saved = client.post("/api/workflows/files", json={"text": text})
+            else:
+                changed_at = opened.raise_for_status().json()["changedAt"]
+                saved = client.put(
+                    f"/api/workflows/files/{name}.yaml",
+                    json={"text": text, "changedAt": changed_at},
+                )
+            assert saved.is_success, saved.text
+            return saved.json()
+
+        def remove(name: str) -> None:
+            client.delete(f"/api/workflows/files/{name}.yaml").raise_for_status()
+
+        def start_file(name: str, **inputs: str) -> str:
+            started = client.post(f"/api/workflows/{name}/start", json=inputs)
+            assert started.status_code == 202, started.text
+            return started.json()["id"]
+
+        def approve(run_id: str) -> None:
+            answered = client.post(f"/api/runs/{run_id}/resume", json={"control": "continue"})
+            assert answered.status_code == 204, answered.text
+
+        def read_result(run_id: str) -> dict:
+            [[result]] = select("SELECT result FROM durable_runs WHERE id = %s", run_id)
+            return result
+
+        def read_schedules() -> dict[str, str]:
+            return dict(select("SELECT schedule_name, schedule FROM dbos.workflow_schedules"))
+
+        def wait_for_calls(run_id: str, kind: str, count: int) -> list[str]:
+            """The runs of ``kind`` that the run started, once there are ``count``."""
+
+            def list_calls() -> list[str] | None:
+                rows = select(
+                    "SELECT child_workflow_id FROM dbos.operation_outputs "
+                    "WHERE workflow_uuid = %s AND function_name = %s ORDER BY function_id",
+                    run_id,
+                    kind,
+                )
+                return [row[0] for row in rows] if len(rows) == count else None
+
+            return wait_for(list_calls)
+
         wait_for(is_up, seconds=60)
         # ``druks init-db`` made the first release, which each read needs, and web made no other.
         assert count_releases() == (1, 1)
@@ -452,6 +507,14 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
             start_worker=start_worker,
             restart_both_at_once=restart_both_at_once,
             count_releases=count_releases,
+            run=run,
+            save=save,
+            remove=remove,
+            start_file=start_file,
+            approve=approve,
+            read_result=read_result,
+            read_schedules=read_schedules,
+            wait_for_calls=wait_for_calls,
         )
         try:
             yield running
@@ -688,71 +751,296 @@ def test_the_worker_runs_the_schedule_that_web_changes(installation):
     assert [row["enabled"] for row in rows if row["kind"] == kind] == [False]
 
 
-def test_web_keeps_a_schedule_that_only_the_worker_declares(installation):
-    client = installation.client
-    saved = client.post("/api/workflows/files", json={"text": TIDY_FILE})
-    assert saved.status_code == 201, saved.text
-    installation.stop_worker()
-    installation.start_worker()
-
-    def read_schedules() -> dict[str, str]:
-        return dict(
-            installation.select("SELECT schedule_name, schedule FROM dbos.workflow_schedules")
-        )
-
-    wait_for(lambda: "tidy-each-year" in read_schedules(), seconds=60)
-    changes = {"two_process.tick": {"schedule": "0 0 2 1 *"}}
-    response = client.patch("/api/settings/apps", json={"workflowSettings": changes})
-
-    assert response.status_code == 200, response.text
-    wait_for(lambda: read_schedules()["two_process.tick"] == "0 0 2 1 *")
-    assert read_schedules()["tidy-each-year"] == "15 4 1 3 *"
-
-
-def test_web_shows_a_workflow_that_only_the_worker_loaded(installation):
+def test_web_changes_the_schedule_of_a_file_that_someone_just_saved(installation):
     client, name = installation.client, "sweep-the-yard"
-    text = TIDY_FILE.replace("tidy-each-year", name)
     generation, releases = installation.count_releases()
-
-    def read_state() -> str:
-        rows = client.get("/api/workflows").raise_for_status().json()["workflows"]
-        [state] = [row["state"] for row in rows if row["manifest"]["name"] == name]
-        return state
-
-    saved = client.post("/api/workflows/files", json={"text": text})
-    assert saved.status_code == 201, saved.text
-    assert read_state() == "new"
-    installation.stop_worker()
-    installation.start_worker()
-    wait_for(lambda: read_state() == "loaded", seconds=60)
-    # The save made the release, and the start of the worker made no other.
-    assert installation.count_releases() == (generation + 1, releases + 1)
+    installation.save(TIDY_FILE.replace("tidy-each-year", name))
+    wait_for(lambda: installation.read_schedules().get(name) == "15 4 1 3 *")
 
     for path in (f"/api/workflows/{name}", "/api/workflows"):
-        shown = client.get(path)
-        assert shown.status_code == 200, (path, shown.text)
-        assert name in shown.text
-    # The worker has the class that checks the value.
-    changes = {"workflowSettings": {name: {"schedule": "0 0 2 1 *"}}}
-    saved = client.patch("/api/settings/apps", json=changes)
-    assert saved.status_code == 200, saved.text
+        assert name in client.get(path).raise_for_status().text
+    for kind in (name, "two_process.tick"):
+        changes = {"workflowSettings": {kind: {"schedule": "0 0 2 1 *"}}}
+        client.patch("/api/settings/apps", json=changes).raise_for_status()
+        wait_for(lambda kind=kind: installation.read_schedules()[kind] == "0 0 2 1 *")
+    assert installation.count_releases() == (generation + 1, releases + 1)
 
 
 def test_web_and_a_worker_that_start_at_once_make_one_release(installation):
     client, name = installation.client, "count-the-stars"
-    text = TIDY_FILE.replace("tidy-each-year", name)
     generation, releases = installation.count_releases()
-    saved = client.post("/api/workflows/files", json={"text": text})
-    assert saved.status_code == 201, saved.text
+    installation.save(TIDY_FILE.replace("tidy-each-year", name))
 
     installation.restart_both_at_once()
 
     # The worker applies its schedules after it installed what it loaded.
-    wait_for(
-        lambda: installation.select(
-            "SELECT 1 FROM dbos.workflow_schedules WHERE schedule_name = %s", name
-        ),
-        seconds=60,
+    installation.wait_for_state(
+        client.post("/api/apps/two_process/prepare/after-the-start").raise_for_status().json(),
+        "failed",
     )
+    assert name in installation.read_schedules()
     assert installation.count_releases() == (generation + 1, releases + 1)
     assert client.get(f"/api/workflows/{name}").status_code == 200
+
+
+def note_file(name: str, note: str, runs: str = "onDemand: true") -> str:
+    """A Workflow file whose run gives ``note``."""
+    return f"""apiVersion: druks/v1
+kind: Workflow
+name: {name}
+runs: {{{runs}}}
+outputs:
+  - {{name: note}}
+steps:
+  - name: write
+    outputs:
+      - {{name: note, type: text, value: "{note}"}}
+"""
+
+
+def confirm_file(name: str, note: str) -> str:
+    """A Workflow file whose run asks a person and then gives ``note``."""
+    return f"""apiVersion: druks/v1
+kind: Workflow
+name: {name}
+runs: {{onDemand: true}}
+inputs:
+  - {{name: topic, type: text}}
+outputs:
+  - {{name: note}}
+steps:
+  - {{name: confirm, ask: [topic]}}
+  - name: write
+    outputs:
+      - {{name: note, type: text, value: "{note}"}}
+"""
+
+
+def test_each_start_after_a_save_runs_the_saved_file_with_no_restart(installation):
+    client, name = installation.client, "say-what-is-new"
+    processes = installation.web, installation.worker
+
+    # The saves and the starts follow one another with no wait.
+    started = []
+    for note in ("first", "second", "third"):
+        saved = installation.save(note_file(name, note))
+        assert saved == {"file": f"{name}.yaml", "earlierRuns": 0}
+        assert client.get(f"/api/workflows/{name}").json()["state"] == "loaded"
+        started.append(installation.start_file(name))
+
+    notes = []
+    for run_id in started:
+        installation.wait_for_state(run_id, "finished")
+        notes.append(installation.read_result(run_id))
+    assert notes == [{"note": "first"}, {"note": "second"}, {"note": "third"}]
+    assert (installation.web, installation.worker) == processes
+    installation.remove(name)
+    assert client.post(f"/api/workflows/{name}/start", json={}).status_code == 404
+
+
+@pytest.mark.parametrize("has_restart", [False, True])
+def test_a_run_that_waits_across_a_save_finishes_on_the_file_that_it_started_on(
+    installation, has_restart
+):
+    client, name = installation.client, f"confirm-the-news-{str(has_restart).lower()}"
+    caller = f"call-the-news-{str(has_restart).lower()}"
+    installation.save(confirm_file(name, "the first file"))
+    # The second call starts after the save, and takes the file of its caller too.
+    installation.save(
+        f"""apiVersion: druks/v1
+kind: Workflow
+name: {caller}
+runs: {{onDemand: true}}
+inputs:
+  - {{name: topic, type: text}}
+steps:
+  - {{name: first, uses: {name}}}
+  - {{name: second, uses: {name}}}
+"""
+    )
+    direct = installation.start_file(name, topic="Rain")
+    calling = installation.start_file(caller, topic="Snow")
+    [called] = installation.wait_for_calls(calling, name, 1)
+    for run_id in (direct, called):
+        installation.wait_for_state(run_id, "parked")
+
+    saved = installation.save(confirm_file(name, "the second file"))
+
+    # The file of the caller did not change.
+    assert saved["earlierRuns"] == 2
+    if has_restart:
+        installation.stop_worker()
+        installation.start_worker()
+    newer = installation.start_file(name, topic="Sun")
+    installation.wait_for_state(newer, "parked")
+    for run_id in (direct, called, newer):
+        installation.approve(run_id)
+    second = installation.wait_for_calls(calling, name, 2)[1]
+    installation.wait_for_state(second, "parked")
+    installation.approve(second)
+
+    for run_id, note in (
+        (direct, "the first file"),
+        (called, "the first file"),
+        (second, "the first file"),
+        (newer, "the second file"),
+    ):
+        installation.wait_for_state(run_id, "finished")
+        assert installation.read_result(run_id) == {"note": note}
+    installation.wait_for_state(calling, "finished")
+    assert client.get(f"/api/runs/{direct}").json()["canContinue"] is False
+
+
+def test_a_person_continues_a_waiting_run_on_the_saved_file(installation):
+    client, name = installation.client, "confirm-the-plan"
+    installation.save(confirm_file(name, "the first file"))
+    waiting = installation.start_file(name, topic="Rain")
+    installation.wait_for_state(waiting, "parked")
+    assert client.get(f"/api/runs/{waiting}").json()["canContinue"] is False
+    installation.save(confirm_file(name, "the second file"))
+    assert client.get(f"/api/runs/{waiting}").json()["canContinue"] is True
+
+    answer = client.post(f"/api/runs/{waiting}/continue").raise_for_status().json()
+
+    installation.wait_for_state(waiting, "cancelled")
+    installation.wait_for_state(answer["run"], "parked")
+    installation.approve(answer["run"])
+    installation.wait_for_state(answer["run"], "finished")
+    assert installation.read_result(answer["run"]) == {"note": "the second file"}
+
+
+# An install whose transaction ends with a rollback, after it sent its notification.
+ROLLED_BACK = """
+import asyncio
+import sys
+
+from druks.catalog.enums import MadeWith
+from druks.catalog.files import FileSet, SourceFile
+from druks.catalog.models import Release
+from druks.database import session_scope
+from druks.manifests.commands import open_database
+from druks.settings import configure_settings, load_settings
+
+
+async def main():
+    name, text = sys.argv[1:]
+    configure_settings(load_settings())
+    async with open_database():
+        async with session_scope() as session:
+            parent = await FileSet.current(session)
+            files = parent.put([SourceFile("Workflow", name, f"{name}.yaml", text)])
+            await Release.install(
+                session, files, parent=parent.release_id, made_with=MadeWith.CLI
+            )
+            await session.rollback()
+
+
+asyncio.run(main())
+"""
+
+
+def test_an_install_that_rolls_back_moves_no_process(installation):
+    client, name = installation.client, "never-installed"
+    before = installation.count_releases()
+    generation = client.get("/health").headers["X-Druks-Release"]
+    assert int(generation) == before[0]
+
+    installation.run(
+        sys.executable, "-c", ROLLED_BACK, name, TIDY_FILE.replace("tidy-each-year", name)
+    )
+
+    time.sleep(1)
+    assert installation.count_releases() == before
+    assert client.get("/health").headers["X-Druks-Release"] == generation
+    assert client.get(f"/api/workflows/{name}").status_code == 404
+    assert name not in installation.read_schedules()
+
+
+def test_a_process_that_missed_the_notification_finds_the_release(installation):
+    client, name = installation.client, "found-after-a-loss"
+    (installation.folder / f"{name}.yaml").write_text(TIDY_FILE.replace("tidy-each-year", name))
+    processes = installation.web, installation.worker
+    for pid in processes:
+        os.kill(pid, signal.SIGSTOP)
+    try:
+        # Nothing listens while the command installs the file.
+        ended = installation.select(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND query LIKE 'LISTEN druks_release%%'"
+        )
+        assert len(ended) == 2
+        installation.run(DRUKS, "apps", "install", str(installation.folder / f"{name}.yaml"))
+    finally:
+        for pid in processes:
+            os.kill(pid, signal.SIGCONT)
+
+    wait_for(lambda: client.get(f"/api/workflows/{name}").is_success)
+    wait_for(lambda: name in installation.read_schedules())
+    assert client.get("/health").headers["X-Druks-Release"] == str(installation.count_releases()[0])
+
+
+def test_each_tick_runs_the_current_file_once_and_none_runs_a_removed_one(installation):
+    client, name = installation.client, "note-each-second"
+
+    def set_schedule(**changes) -> None:
+        response = client.patch("/api/settings/apps", json={"workflowSettings": {name: changes}})
+        assert response.status_code == 200, response.text
+
+    def list_notes() -> list[str]:
+        rows = installation.select(
+            "SELECT result FROM durable_runs WHERE kind = %s AND result IS NOT NULL ORDER BY id",
+            name,
+        )
+        return [row[0]["note"] for row in rows]
+
+    installation.save(note_file(name, "first", 'onSchedule: "15 4 1 3 *"'))
+    # DBOS reads a sixth field as seconds.
+    set_schedule(schedule="* * * * * *")
+    wait_for(lambda: len(list_notes()) >= 2)
+    installation.save(note_file(name, "second", 'onSchedule: "15 4 1 3 *"'))
+    wait_for(lambda: list_notes().count("second") >= 2)
+    # The cadence of the admin stays after a save, and no tick went back to the first file.
+    assert installation.read_schedules()[name] == "* * * * * *"
+    notes = list_notes()
+    assert notes == sorted(notes)
+
+    installation.remove(name)
+    wait_for(lambda: name not in installation.read_schedules())
+    # DBOS can fire once more before it sees that the schedule is gone. Such a tick runs nothing.
+    time.sleep(1)
+    ended = len(list_notes())
+    time.sleep(2.5)
+    assert len(list_notes()) == ended
+
+
+def test_an_event_starts_a_file_that_someone_just_saved(installation):
+    client, name = installation.client, "hear-a-note"
+
+    def post_note(note: str) -> None:
+        client.post(
+            "/_external/two_process/notes/", json={"note": note}, headers={"x-delivery": note}
+        ).raise_for_status()
+
+    def list_notes() -> list[str]:
+        rows = installation.select(
+            "SELECT result FROM durable_runs WHERE kind = %s AND result IS NOT NULL ORDER BY id",
+            name,
+        )
+        return [row[0]["note"] for row in rows]
+
+    runs = "onEvent: {two_process.note_kept: {}}"
+    installation.save(note_file(name, "first", runs))
+    post_note("starts-the-first")
+    wait_for(lambda: list_notes() == ["first"])
+    installation.save(note_file(name, "second", runs))
+    post_note("starts-the-second")
+    wait_for(lambda: list_notes() == ["first", "second"])
+    installation.remove(name)
+    post_note("starts-nothing")
+    wait_for(
+        lambda: [
+            each for each in installation.list_done("heard") if each["note"] == "starts-nothing"
+        ]
+    )
+
+    assert list_notes() == ["first", "second"]

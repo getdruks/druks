@@ -37,6 +37,18 @@ class WorkerOnlyError(DruksError):
         super().__init__(f"Only the worker {action}. This process is not the worker. {instead}")
 
 
+class ContinueRefusedError(DruksError):
+    """The current file of a workflow does not have what a run of it did, so no run can go on
+    with that work. The text says what is missing."""
+
+
+class DefinitionError(FatalError):
+    """Druks cannot run a run on the version of its file that it started on: Druks does not keep
+    that version any more, or this build of Druks cannot read it. The message says what to do."""
+
+    code = "file_version_gone"
+
+
 class AgentCallNotFound(DruksError):
     def __init__(self, agent_call_id: str) -> None:
         super().__init__(f"No agent call {agent_call_id}.")

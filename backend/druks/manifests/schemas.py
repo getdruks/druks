@@ -282,6 +282,14 @@ class WorkflowEventChoice(Schema):
     watcher: WorkflowWatcher | None
 
 
+class SavedFile(Schema):
+    """What a change of a file did. ``earlier_runs`` counts the live runs that go on with the
+    version of their file that they started on."""
+
+    file: str
+    earlier_runs: int
+
+
 class WatcherTarget(Schema):
     """A Workflow file or an app. The label names the workflow or record in an App file."""
 

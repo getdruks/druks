@@ -7,6 +7,7 @@ import json
 import sys
 from collections import abc
 from datetime import UTC, datetime
+from functools import lru_cache
 from types import ModuleType
 from typing import Annotated
 
@@ -32,6 +33,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.routing import BaseRoute
+from starlette.types import Receive, Scope, Send
 
 from druks import models, registry
 from druks.accounts.context import current_account_id
@@ -39,6 +42,7 @@ from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
+from druks.api.exceptions import WorkflowUnavailable
 from druks.apps import App
 from druks.chat.bots.dependencies import get_bot_user
 from druks.chat.dependencies import current_conversation
@@ -153,13 +157,51 @@ def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
     return router
 
 
-def get_workflow_routes() -> APIRouter:
-    """The start of each Workflow file that runs ``onDemand``. A Workflow file has
-    no record, so only an operator can start it here."""
+class StartRouter(APIRouter):
+    """The start of each Workflow file that runs ``onDemand``. A Workflow file has no record,
+    so only an operator can start it here.
+
+    One router serves every release: a request finds the files of the release that is current
+    when it comes, and keeps that release to its end. So the run that it starts is of the file
+    that checked its inputs."""
+
+    def __init__(self) -> None:
+        super().__init__(prefix="/api")
+        self._definitions = None
+
+    def _get_routes_version(self, seen: set[int] | None = None) -> int:
+        # FastAPI reads the version of an included router before it reads its routes, and
+        # makes its own copies of them again when the version changed.
+        definitions = registry.get_definitions()
+        if definitions is not self._definitions:
+            self.routes[:] = [get_start_route(started) for started, _ in list_workflow_files()]
+            for name in definitions.failures:
+                self.add_api_route(
+                    f"/workflows/{name}/start",
+                    refuse_start,
+                    methods=["POST"],
+                    include_in_schema=False,
+                )
+            self._definitions = definitions
+            self._mark_routes_changed()
+        return super()._get_routes_version(seen)
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with registry.pin(registry.get_definitions()):
+            await super().handle(scope, receive, send)
+
+
+@lru_cache(maxsize=1024)
+def get_start_route(started: type[Workflow]) -> BaseRoute:
+    """The start of the workflow of a Workflow file. Releases with the same file share it."""
     router = APIRouter(prefix="/api")
-    for started, manifest in list_workflow_files():
-        declare_start(router, started, manifest, {})
-    return router
+    declare_start(router, started, started.manifest, {})
+    return router.routes[0]
+
+
+async def refuse_start() -> None:
+    """The start of a Workflow file that this build of Druks cannot make."""
+    raise WorkflowUnavailable
 
 
 def list_workflow_files() -> list[tuple[type[Workflow], spec.Workflow]]:

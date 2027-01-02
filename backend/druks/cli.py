@@ -155,8 +155,9 @@ def main() -> None:
         help=(
             "Check manifest files and install them. A file replaces the installed file with "
             "its file name, and the one with its kind and name. Each other installed file "
-            "stays. When Druks refuses a file, it installs none. Restart Druks to run the "
-            "files."
+            "stays. When Druks refuses a file, it installs none. A running Druks uses the "
+            "files at once, but after a change of an App file run `druks init-db` and "
+            "restart it."
         ),
     )
     install_parser.add_argument(

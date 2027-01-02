@@ -33,6 +33,11 @@ class RetryRunResponse(Schema):
     message: str
 
 
+class ContinueRunResponse(Schema):
+    run: str
+    message: str
+
+
 class RunDetailResponse(Schema):
     # The run's work item; None for a run about no work item. Its ``app`` is None when
     # no app defines the work item.
@@ -44,6 +49,9 @@ class RunDetailResponse(Schema):
     texts: dict[str, str]
     # The steps of the run, in the order of the file. Only a run of a manifest file has them.
     steps: list[RunStep]
+    # The run stopped, and its file changed since it started. Druks can still refuse to
+    # continue it, when the file does not have the steps that it finished.
+    can_continue: bool
 
 
 class IssuedSandboxSecretResponse(Schema):

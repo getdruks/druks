@@ -43,18 +43,14 @@ CREDIT_WAIT_PHASE = "waiting_for_credit"
 REPLACED_FAILURE = "A newer run replaced this run."
 # The failure a run records when Druks cancels it, still parked after its ask expired.
 STALE_PARKED_FAILURE = "No worker continued this workflow after its question expired."
-# The failure a run records when Druks cancels it at start-up, because the file of its
-# workflow changed or went away while the run went on.
+# The failure of a run that started before Druks kept the files of each release, when the file
+# of its workflow changed or went away since.
 FILE_CHANGED_FAILURE = (
     "The file of the workflow changed while it worked, so it cannot go on. "
-    "Start the workflow again."
+    "Start the workflow again, or continue on the current file."
 )
-# The failure of a run that Druks cancels with the run that called it, when the file of
-# a calling workflow changed. The file of this run did not change.
-CALLER_FILE_CHANGED_FAILURE = (
-    "The file of a workflow that called this workflow changed while it worked, so Druks "
-    "cancelled this workflow too. Start the calling workflow again."
-)
+# The failure a run records when someone continues it on the current file.
+CONTINUED_FAILURE = "A new run continues this one on the current file."
 # The failure of a run whose replay met a step that the code of its workflow no longer
 # has at that place: the code changed while the run went on.
 STEP_CHANGED_FAILURE = (
@@ -64,6 +60,11 @@ STEP_CHANGED_FAILURE = (
 # The workflow that records that failure. The run cannot: a step of its own can meet the
 # same mismatch.
 STEP_CHANGED_WORKFLOW = "run.record_step_change"
+# The workflow of each tick of the schedule of a workflow of a file. The schedule names the
+# workflow, so a new file needs no new registration at DBOS.
+TICK_WORKFLOW = "manifest.tick"
+# Held while the worker brings the schedules to the release.
+SCHEDULES_LOCK = "schedules"
 # The most characters of a task in the line that shows its run. A task is free text of any
 # length, and that line is short.
 TASK_LENGTH = 100

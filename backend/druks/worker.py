@@ -10,6 +10,7 @@ from redis.exceptions import RedisError
 
 from druks.catalog.reader import get_build
 from druks.redis import get_client
+from druks.registry import get_definitions
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,8 @@ class WorkerStatus(BaseModel):
     url: str
     # A worker of another build can answer with other routes, so web refuses it.
     build: str
+    # The release that the worker runs. web follows no release that the worker cannot run.
+    release_id: str | None = None
 
     @classmethod
     async def read(cls) -> Self | None:
@@ -38,6 +41,7 @@ class WorkerStatus(BaseModel):
     async def keep(self) -> None:
         """Write the status, and write it again before it ends, until a cancel."""
         while True:
+            self.release_id = get_definitions().release_id
             try:
                 await get_client().set(_KEY, self.model_dump_json(), ex=_TTL_SECONDS)
             except RedisError:

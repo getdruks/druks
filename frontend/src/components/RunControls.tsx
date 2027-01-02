@@ -92,6 +92,39 @@ export function RetryRun({
   )
 }
 
+/** Goes on with a run that stopped, on the current version of its file. */
+export function ContinueRun({
+  runId,
+  onContinued,
+}: {
+  runId: string
+  onContinued: (runId: string) => void
+}) {
+  const [isPending, setIsPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function goOn() {
+    setIsPending(true)
+    setError(null)
+    try {
+      onContinued((await api.continueRun(runId)).run)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'could not continue')
+    } finally {
+      setIsPending(false)
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className="ins-run-link druks-button druks-button--quiet druks-button--compact" disabled={isPending} onClick={goOn}>
+        {isPending ? 'continuing…' : 'continue on the current file'}
+      </button>
+      {error && <span className="review-error" role="alert">{error}</span>}
+    </>
+  )
+}
+
 export function InAppReview({
   runId,
   ask,

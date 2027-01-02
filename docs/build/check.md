@@ -12,7 +12,7 @@ docker compose run --rm --no-deps -v "$PWD/$file:/tmp/$file:ro" web \
 
 With a local Druks CLI, run `druks check manifest refunds.yaml`. The check needs no database. Success prints `ok` for each file. Fix the file and key in each error.
 
-- **[Agent files](/build/agent-file)** — Set `file=release-notes.md` above. Give each Markdown file by path. The check validates the format and rejects duplicate slugs. Druks looks up skills, services, parents and guest apps at startup.
+- **[Agent files](/build/agent-file)** — Set `file=release-notes.md` above. Give each Markdown file by path. The check validates the format and rejects duplicate slugs. Druks looks up skills, services, parents and guest apps when it loads the file.
 - **YAML files** — Use UTF-8 and camelCase keys. Druks checks for duplicate or unknown keys and validates [names](/build/yaml/names), references and scripts.
 
 Give related files in one command. To check them with the installed files, [export those](/operate/install-files#read-remove-or-restore-files) and name the folder with `--installation`. It adds only YAML files. A supplied file replaces one with the same name for this check only. Druks reads `DRUKS_CONFIG` or the local `druks.toml` and also checks watchers from enabled services.
