@@ -260,7 +260,7 @@ class Schedule(Base, Uuid7Pk, SoftDelete):
             Run.conversation_id,
         ).where(
             Run.schedule_id.in_(schedule_ids),
-            Run.kind.in_(await account.list_workflow_names()),
+            Run.is_run_of(await account.list_usable_workflows()),
             Run.is_visible_to(account),
         )
         # A skip has no run with access rules. Only the owner sees the refusal.

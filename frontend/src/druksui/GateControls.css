@@ -23,7 +23,7 @@
 .dui-workflow-failure > * + * { margin-top: 12px; }
 .dui-workflow-failure > p { margin-top: 8px; }
 .dui-workflow-failure .dui-links:empty { display: none; }
-.dui-workflow-failure pre { overflow-wrap: anywhere; white-space: pre-wrap; font-size: var(--druks-typography-meta-size); }
+.dui-workflow-failure .dui-failure-reason { max-height: 12lh; overflow: auto; overflow-wrap: anywhere; white-space: pre-line; }
 .dui-busy { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 12px; }
 .dui-busy > div { flex: 1 1 300px; }
 .dui-busy p { color: var(--druks-color-text-primary); font-weight: 400; margin: 6px 0 0; }

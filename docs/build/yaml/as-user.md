@@ -52,7 +52,7 @@ Under **Settings → Connections**, the named user must allow this app on one si
 | The account lost access or the sign-in was revoked during the run | The step fails. [Check access](/fix/triggers). |
 | The sign-in lacks the required permission | The step fails. Connect again with the required permission. |
 
-Only the named user can answer the request. **Continue** checks the sign-ins again. **Stop** finishes the run and adds a stopped entry to the feed. Druks rechecks access before the step starts.
+Only the named user can answer the request. **I have allowed it** checks the sign-ins again. **Stop the work** finishes the run and adds a stopped entry to the feed. Druks rechecks access before the step starts.
 
 A [repository step](/build/yaml/repository#github-access) with `actor: owner` and `access: [github.read]` reads GitHub as that owner.
 

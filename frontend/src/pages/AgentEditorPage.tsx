@@ -950,7 +950,7 @@ function ServicesDialog({ services, chosen, name, onChange, onClose }: {
     finish()
   }
   return (
-    <dialog ref={dialog} className="dui-dialog" aria-labelledby="services-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
+    <dialog ref={dialog} className="dui-dialog agents-pick-dialog" aria-labelledby="services-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
       <header className="dui-dialog-head">
         <div><h2 className="dui-dialog-title" id="services-title">Add services</h2><p>{name} reaches only the services that you choose.</p></div>
         <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={cancel}><X size={16} aria-hidden="true" /></Button>
@@ -971,7 +971,7 @@ function ServicesDialog({ services, chosen, name, onChange, onClose }: {
       </div>
       <footer className="dui-form-submit">
         <span>{chosen.length} chosen</span>
-        <div><Button onClick={cancel}>Cancel</Button><Button variant="primary" onClick={finish}>Done</Button></div>
+        <Button onClick={cancel}>Cancel</Button><Button variant="primary" onClick={finish}>Done</Button>
       </footer>
     </dialog>
   )
@@ -1017,7 +1017,7 @@ function SkillsDialog({ collections, chosen, name, onChange, onClose }: {
     finish()
   }
   return (
-    <dialog ref={dialog} className="dui-dialog" aria-labelledby="skills-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
+    <dialog ref={dialog} className="dui-dialog agents-pick-dialog" aria-labelledby="skills-title" onCancel={(event) => { event.preventDefault(); cancel() }}>
       <header className="dui-dialog-head">
         <div><h2 className="dui-dialog-title" id="skills-title">Add skills</h2><p>{name} loads a skill only when a task needs it.</p></div>
         <Button variant="quiet" size="compact" iconOnly aria-label="Close" title="Close" onClick={cancel}><X size={16} aria-hidden="true" /></Button>
@@ -1051,7 +1051,7 @@ function SkillsDialog({ collections, chosen, name, onChange, onClose }: {
       </div>
       <footer className="dui-form-submit">
         <span>{chosen.length} chosen</span>
-        <div><Button onClick={cancel}>Cancel</Button><Button variant="primary" onClick={finish}>Done</Button></div>
+        <Button onClick={cancel}>Cancel</Button><Button variant="primary" onClick={finish}>Done</Button>
       </footer>
     </dialog>
   )

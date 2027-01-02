@@ -5,9 +5,8 @@ import re
 import sys
 from calendar import monthrange
 from collections import Counter, defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from types import ModuleType
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -38,6 +37,8 @@ from druks import models, registry, ui
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps import App
+from druks.core.utils.numbers import format_number
+from druks.core.utils.time import format_day, format_time
 from druks.db import db_session
 from druks.durable.enums import ACTIVE_STATES, STOPPED_STATES, RunState
 from druks.durable.models import AgentCall, Run
@@ -46,6 +47,7 @@ from druks.events.models import Event
 from druks.exceptions import ObjectNotFound
 from druks.files.constants import INLINE_CONTENT_TYPES
 from druks.files.models import FileRecord
+from druks.prompts.resolver import render_text
 from druks.settings import get_settings
 from druks.ui import constants as ui_constants
 from druks.ui.blocks import get_status_word
@@ -53,19 +55,16 @@ from druks.ui.page import PageFunction, PageRoute
 
 from . import actions, constants, python_types, schemas, spec, workflow_pages
 from .datastructures import BodyEntry
-from .models import get_rendered_text, get_time_text
 
 
 async def get_overview_page(app: type[App]) -> ui.Page:
     """Activity and the first useful action for this reader of an App file."""
     manifest = app.manifest
     module = sys.modules[f"{app.package}.manifest"]
-    session = db_session()
-    account = await Account.get_current(session)
+    account = await Account.get_current(db_session())
     records = {record.name: record for record in manifest.records}
-    workflows = manifest.overview_workflows
     services = registry.service_registry.list_sign_in_services()
-    form_starts = list_form_starts(workflows, records)
+    form_starts = list_form_starts(manifest.overview_workflows, records)
     forms = {}
     starts = await list_start_actions(module, form_starts, records, services, forms)
     disabled = {}
@@ -73,124 +72,143 @@ async def get_overview_page(app: type[App]) -> ui.Page:
     add = None
     views = {view.name: view.table.rows for view in manifest.views}
     for path in manifest.navigation_names:
-        name = views.get(path, path)
-        if add := await get_add_control(app, getattr(module, name), forms):
+        if add := await get_add_control(app, getattr(module, views.get(path, path)), forms):
             break
-    questions, failures, recent, busy = await get_overview_rows(app, account)
-    main = []
-    side = []
-    about = ui.Section(title="About this app", blocks=[ui.Text(app.description or "")])
-    description = app.description or ""
-    if len(description) > 200:
-        description = ""
-        side.append(about)
-    if questions:
-        questions[0].primary = len(questions) == 1
-        main.append(
-            ui.Section(title="Needs you", count=len(questions), blocks=[ui.List(questions)])
-        )
-    elif not failures or not manifest.has_overview:
-        main.append(ui.Section(title="Needs you", blocks=[ui.Text("Nothing needs you.")]))
-    coming = []
-    if not manifest.has_overview:
-        if not manifest.workflows:
-            main = []
-        main.extend(await list_workflows(app, account, bool(questions)))
-    else:
-        if failures:
-            stopped = any(item.state.label == ui_constants.STOPPED for item in failures)
-            main.append(
-                ui.Section(
-                    title="Failed or stopped" if stopped else "Failed",
-                    count=len(failures),
-                    blocks=[ui.List(failures)],
-                )
-            )
-        if recent:
-            main.append(recent)
-        coming = await list_calendar_sections(app, account)
-        main.extend(coming)
-        if not coming and not recent:
-            main.extend(await latest_sections(app, account))
-    primary = None
-    if len(questions) != 1:
-        primary = add
-        if not questions:
-            primary = next(
-                (
-                    start
-                    for start in starts
-                    if start.operation not in busy and start.operation not in disabled
-                ),
-                add,
-            )
-    empty = (
-        manifest.has_overview and len(main) == 1 and not (questions or failures or recent or coming)
-    )
-    if empty:
-        kinds = [workflow.kind for workflow in app.workflows.all()]
-        empty = not await session.scalar(
-            select(Run.id).where(Run.kind.in_(kinds), Run.is_visible_to(account)).limit(1)
-        )
-        for record in manifest.records:
-            if not empty:
-                break
-            model = getattr(module, record.name)
-            empty = not await session.scalar(select(model.get_visible_rows(account).c.id).limit(1))
-    metrics = await get_app_metrics(app, account, empty=empty)
-    if empty:
-        text = "Questions for you, failures and recent work show here."
-        first = add or primary
-        if add:
-            text += f" Add the first {records[name].get_singular()} to start."
-            add = None
-        elif first:
-            text += f" Start “{first.label}” to begin."
-            starts.remove(first)
-        if first:
-            first.tone = "primary"
-        primary = None
-        main = [
-            ui.EmptyState("Nothing here yet", description=text, controls=[first] if first else [])
-        ]
-        if metrics:
-            main.append(metrics)
-        if app.description:
-            description = ""
-            main.append(about)
-        side = []
-    elif metrics:
-        metrics.title = "At a glance"
-        side.insert(0, metrics)
-    for workflow in workflows:
+    footer = []
+    for workflow in manifest.overview_workflows:
         if holds_rows_in_a_row(actions.list_start_entries(workflow, records), records):
-            label = workflow.get_label()
-            main.extend(
-                [
-                    ui.Text(f"“{label}” is started from Chat: a form cannot hold its inputs."),
-                    ui.Link("Open Chat", url="/chat"),
-                ]
-            )
-    main[:0] = notices
-    main.extend(links)
-    if notices and not (primary or add or empty or len(questions) == 1) and notices[0].controls:
+            text = f"“{workflow.get_label()}” is started from Chat: a form cannot hold its inputs."
+            footer.extend([ui.Text(text), ui.Link("Open Chat", url="/chat")])
+    footer.extend(links)
+    options = {
+        "overview": True,
+        "forms": forms,
+        "disabled_starts": disabled,
+        "is_refreshed_with_dock": True,
+    }
+    offered = [start for start in starts if start.operation not in disabled]
+
+    if not await has_content(app, account):
+        first = add or next(iter(offered), None)
+        return schemas.ListPage(
+            app.title,
+            controls=header_controls([start for start in starts if start is not first]),
+            blocks=[*notices, *get_first_blocks(app, first), *footer],
+            **options,
+        )
+
+    attention = await list_runs_needing_attention(app, account)
+    # Needs you and Failed show these runs, so the list of recent runs leaves them out.
+    shown = {run.id for run in attention}
+    limit = constants.RECENT_RUNS + len(shown)
+    latest = await Run.list_recent(db_session(), app.workflows.all(), account, limit)
+    recent = [run for run in latest if run.id not in shown][: constants.RECENT_RUNS]
+    titles = await get_run_titles(app, [*attention, *recent], account)
+    questions = [run for run in attention if run.state == RunState.PARKED]
+    failures = [run for run in attention if run.state != RunState.PARKED]
+    blocks = [*notices]
+    if questions or not failures:
+        blocks.append(get_questions_section(questions, titles))
+    if failures:
+        blocks.append(await get_failures_section(failures, titles, account))
+    if recent:
+        blocks.append(await get_recent_section(app, recent, titles))
+    coming = await list_calendar_sections(app, account)
+    blocks.extend(coming)
+    if not coming and not recent:
+        blocks.extend(await latest_sections(app, account))
+    blocks.extend(footer)
+
+    primary = None
+    if not questions:
+        going = [*attention, *(run for run in recent if run.state in ACTIVE_STATES)]
+        busy = {actions.get_start_operation(app.workflows.get(run.kind).manifest) for run in going}
+        primary = next((start for start in offered if start.operation not in busy), add)
+    elif len(questions) > 1:
+        primary = add
+    if notices and notices[0].controls and not (primary or add or len(questions) == 1):
         notices[0].controls[0].tone = "primary"
-    blocks = (
-        [ui.Columns([ui.Stack(main, gap="large"), ui.Stack(side, gap="large")], layout="sidebar")]
-        if side
-        else main
-    )
     return schemas.ListPage(
         app.title,
-        description=description,
-        overview=True,
-        forms=forms,
-        disabled_starts=disabled,
+        description=get_short_description(app),
         question_count=len(questions),
         controls=header_controls(starts, add=add, primary=primary),
-        blocks=blocks,
+        blocks=await add_side_blocks(app, account, blocks),
+        **options,
+    )
+
+
+async def get_workflows_page(app: type[App]) -> ui.Page:
+    """The home of an app with no list and no workflow that a person starts there."""
+    account = await Account.get_current(db_session())
+    attention = await list_runs_needing_attention(app, account)
+    questions = [run for run in attention if run.state == RunState.PARKED]
+    blocks = []
+    if app.manifest.workflows:
+        titles = await get_run_titles(app, questions, account)
+        blocks.append(get_questions_section(questions, titles))
+    blocks.extend(await list_workflows(app, account, bool(questions)))
+    return schemas.ListPage(
+        app.title,
+        description=get_short_description(app),
+        overview=True,
+        question_count=len(questions),
+        blocks=await add_side_blocks(app, account, blocks),
         is_refreshed_with_dock=True,
     )
+
+
+async def has_content(app: type[App], account: Account | None) -> bool:
+    """Whether ``account`` sees a run or a row of ``app``."""
+    session = db_session()
+    if await Run.list_recent(session, app.workflows.all(), account, 1):
+        return True
+    module = sys.modules[f"{app.package}.manifest"]
+    for record in app.manifest.records:
+        rows = getattr(module, record.name).get_visible_rows(account)
+        if await session.scalar(select(rows.c.id).limit(1)):
+            return True
+    return False
+
+
+def get_first_blocks(app: type[App], first: ui.Action | ui.Link | None) -> list[ui.Block]:
+    """What Overview shows before ``app`` has a run or a row. ``first`` is the action that
+    gives it one."""
+    text = "Questions for you, failures and recent work show here."
+    controls = []
+    if first:
+        text += f" Start with “{first.label}”."
+        first.tone = "primary"
+        controls.append(first)
+    blocks = [ui.EmptyState("Nothing here yet", description=text, controls=controls)]
+    if app.description:
+        blocks.append(ui.Section(title="About this app", blocks=[ui.Text(app.description)]))
+    return blocks
+
+
+def get_short_description(app: type[App]) -> str:
+    """The description of ``app`` when it fits under the title. ``add_side_blocks`` shows
+    a longer one."""
+    if len(app.description) <= constants.HEADER_LENGTH:
+        return app.description
+    return ""
+
+
+async def add_side_blocks(
+    app: type[App], account: Account | None, blocks: list[ui.Block]
+) -> list[ui.Block]:
+    """``blocks`` beside the numbers of ``app`` and a description that is too long for the
+    header, when it has one of them."""
+    side = []
+    if metrics := await get_app_metrics(app, account):
+        metrics.title = "At a glance"
+        side.append(metrics)
+    if app.description and not get_short_description(app):
+        side.append(ui.Section(title="About this app", blocks=[ui.Text(app.description)]))
+    if not side:
+        return blocks
+    columns = [ui.Stack(blocks, gap="large"), ui.Stack(side, gap="large")]
+    return [ui.Columns(columns, layout="sidebar")]
 
 
 async def list_workflows(app, account, waiting: bool) -> list[ui.Block]:
@@ -203,7 +221,7 @@ async def list_workflows(app, account, waiting: bool) -> list[ui.Block]:
         declaration = workflow.manifest
         triggers = declaration.runs
         asks |= any(step.ask for step in declaration.steps)
-        last = await Run.list_recent(session, [workflow.kind], account, 1)
+        last = await Run.list_recent(session, [workflow], account, 1)
         item = schemas.WorkItem(workflow.get_label(), meta="Not run yet")
         if last:
             run = last[0]
@@ -226,11 +244,11 @@ async def list_workflows(app, account, waiting: bool) -> list[ui.Block]:
         ]
         if triggers.on_record_add:
             record = workflow.records[declaration.record]
-            reasons.append(f"When a {record.get_singular()} is added")
+            reasons.append(f"When a {record.get_label()} is added")
         for change in triggers.on_record_change:
             name, _, field = change.partition(".")
             record = workflow.records[name]
-            label = record.fields_by_name[field].get_label(name) if field else record.get_label()
+            label = record.fields_by_name[field].get_label() if field else record.get_label()
             reasons.append(f"When {label} changes")
         for name in triggers.on_workflow_finished:
             named = next((w for w in app.manifest.workflows if w.name == name), None)
@@ -295,22 +313,19 @@ async def get_metrics(
     metrics = []
     for entry in holder.metrics:
         field = fields[entry.field]
-        description = (
-            await get_description(
-                entry.description,
-                holder,
-                context["record"],
-                await Account.get_current(db_session()),
+        if "record" in context:
+            account = await Account.get_current(db_session())
+            description = await get_description(
+                entry.description, holder, context["record"], account
             )
-            if "record" in context
-            else await get_rendered_text(entry.description, **context)
-        )
+        else:
+            description = await render_text(entry.description, **context)
         cell = cells[field.name]
         if not cell.to_text():
             cell = ui.TextValue("None yet")
         metrics.append(
             ui.Metric(
-                entry.label or field.get_label(holder.name),
+                entry.label or field.get_label(),
                 cell,
                 description=description,
             )
@@ -325,7 +340,7 @@ def get_runs_needing_attention(
 ) -> Subquery:
     """The rows of ``app`` that need the caller or have stopped. A question for someone
     else still takes precedence over a failure on the same row."""
-    status_runs = Run.get_status_runs([workflow.kind for workflow in app.workflows.all()], account)
+    status_runs = Run.get_status_runs(app.workflows.all(), account)
     return (
         select(status_runs)
         .where(
@@ -441,171 +456,182 @@ def run_word(run: Run, approved: bool | None = None) -> ui.StatusValue:
     return ui.StatusValue(word, tone=tone)
 
 
-async def get_overview_rows(app, account):
-    """Use the same visible subjects as the dock. A run without a row page opens on
-    its own page, including a question started without a subject."""
-    session = db_session()
-    zone = ZoneInfo(Account.get_local_timezone(account))
-    kinds = [workflow.kind for workflow in app.workflows.all()]
-    attention = await list_rows_needing_attention(app, account)
-    subjects = {run_id: row for row, _, _, run_id, *_ in attention}
+async def list_runs_needing_attention(app: type[App], account: Account | None) -> list[Run]:
+    """The questions for ``account`` and the failures. A run on a row is there only when
+    they can open the row, and a failure on no row only until a later run replaces it."""
+    workflows = app.workflows.all()
     subject_types = [model.subject_type for model in get_records_by_model(app)]
-    open_work = (
+    on_rows = [run_id for _, _, _, run_id, *_ in await list_rows_needing_attention(app, account)]
+    questions = (
         Run.get_open_subjects(
-            workflows=kinds, states=(RunState.PARKED,), include_subjectless=True, account=account
+            workflows=workflows,
+            states=(RunState.PARKED,),
+            include_subjectless=True,
+            account=account,
         )
         .order_by(None)
         .subquery()
     )
-    waiting = select(open_work.c.run_id).where(
-        open_work.c.needs_answer, ~has_row_page(open_work, app, subject_types)
+    asked_on_no_row = select(questions.c.run_id).where(
+        questions.c.needs_answer, ~has_row_page(questions, app, subject_types)
+    )
+    failed_on_no_row = and_(
+        Run.subject_id.is_(None),
+        Run.is_run_of(workflows),
+        Run.is_visible_to(account),
+        Run.state.in_([RunState.FAILED, RunState.ORPHANED]),
+        ~Run.has_newer_start(),
     )
     statement = (
         select(Run)
-        .options(undefer(Run.subject_id), selectinload(Run.agent_calls))
-        .where(
-            Run.id.in_(subjects.keys())
-            | Run.id.in_(waiting)
-            | (
-                Run.subject_id.is_(None)
-                & Run.kind.in_(kinds)
-                & Run.is_visible_to(account)
-                & Run.state.in_([RunState.FAILED, RunState.ORPHANED])
-            )
+        .options(
+            undefer(Run.subject_app),
+            undefer(Run.subject_type),
+            undefer(Run.subject_id),
+            selectinload(Run.agent_calls),
         )
+        .where(or_(Run.id.in_(on_rows), Run.id.in_(asked_on_no_row), failed_on_no_row))
     )
-    runs = list(await session.scalars(statement))
-    retryable = await Run.list_retryable_ids(session, runs, account)
-    busy = {actions.get_start_operation(app.workflows.get(run.kind).manifest) for run in runs}
-    recent = None
-    if app.manifest.has_overview:
-        included = [
-            workflow.kind
-            for workflow in app.workflows.all()
-            if not workflow.manifest.runs.on_record_add
-        ]
-        # A workflow can run both on add and on demand. Only the latter
-        # records a person on the start event.
-        recent_kind = Run.kind.in_(included)
-        if len(included) < len(kinds):
-            manual = select(Event.payload["run"].astext).where(
-                Event.app == app.name,
-                Event.type.in_(("workflow.scheduled", "workflow.retried")),
-                Event.payload["person"].astext.is_not(None),
-            )
-            recent_kind |= Run.kind.in_(kinds) & Run.id.in_(manual)
-        visible_subjects = [
-            (Run.subject_app == app.name)
-            & (Run.subject_type == model.subject_type)
-            & Run.subject_id.in_(select(cast(model.get_visible_rows(account).c.id, Text)))
-            for model in get_records_by_model(app)
-        ]
-        query = (
-            select(Run, func.count().over())
-            .options(
-                undefer(Run.subject_app),
-                undefer(Run.subject_id),
-                undefer(Run.subject_type),
-                selectinload(Run.agent_calls),
-            )
-            .where(
-                recent_kind,
-                or_(
-                    Run.subject_id.is_(None),
-                    Run.subject_app != app.name,
-                    ~Run.subject_type.in_(subject_types),
-                    *visible_subjects,
-                ),
-                Run.is_visible_to(account),
-                Run.id.not_in([run.id for run in runs]),
-            )
-            .order_by(Run.created_at.desc(), Run.id.desc())
-            .limit(constants.RECENT_RUNS)
-        )
-        results = (await session.execute(query)).all()
-        latest = [run for run, _ in results]
-        identities = [
-            (run.subject_app, run.subject_type, run.subject_id) for run in latest if run.subject_id
-        ]
-        visible = await get_rows_by_identity(app, identities, account)
-        for run in latest:
-            if row := visible.get((run.subject_app, run.subject_type, run.subject_id)):
-                subjects[run.id] = row
-            if run.state in (RunState.RUNNING, RunState.SCHEDULED, RunState.PARKED):
-                busy.add(actions.get_start_operation(app.workflows.get(run.kind).manifest))
-    else:
-        latest = []
-    grouped = defaultdict(list)
-    for row in subjects.values():
-        grouped[type(row)].append(row)
-    cells = {
-        model: await get_list_title_cells(app, model, rows, account)
-        for model, rows in grouped.items()
-    }
-    lines = await run_lines(app, [run for run in runs + latest if not run.subject_id], zone)
+    return list(await db_session().scalars(statement))
 
-    def item(run):
-        row = subjects.get(run.id)
-        title = cells[type(row)][row.id] if row else None
-        return schemas.WorkItem(
-            title.text if title else run.subject_key or run.label,
-            link=title.link if title else ui.Link(url=f"/runs/{run.id}"),
-            image=title.image if title else None,
-            meta=f"“{run.label}”" if row or run.subject_key else lines.get(run.id, ""),
-            asked_at=run.created_at,
-            state=run_word(run),
-            detail=(run.failure_message or "").partition("\n\n")[0],
-        )
 
-    questions = []
-    failures = []
-    parked = [run for run in runs if run.state == RunState.PARKED]
-    for run in sorted(parked, key=lambda run: (run.input_requested_at, run.id)):
-        row = subjects.get(run.id)
-        question = question_item(
-            run, row, cells[type(row)][row.id].image if row else None, zone, short=len(parked) <= 3
-        )
-        question.meta = question.meta or lines.get(run.id, "")
-        questions.append(question)
+async def get_row_titles(
+    rows: Sequence[models.StoredSubject], account: Account | None
+) -> dict[models.StoredSubject, schemas.RowTitle]:
+    """The title of each of ``rows``, with its page and its picture. The rows can be of
+    more than one record."""
+    zone = ZoneInfo(Account.get_local_timezone(account))
+    rows_by_model = defaultdict(list)
+    for row in rows:
+        rows_by_model[type(row)].append(row)
+    titles = {}
+    for model, listed in rows_by_model.items():
+        pictures = await model.get_pictures(db_session(), listed)
+        for row in listed:
+            image = pictures.get(row.id)
+            if not is_picture(image):
+                image = None
+            titles[row] = schemas.RowTitle(
+                row.get_title(zone), link=ui.Link(subject=row), image=image
+            )
+    return titles
+
+
+async def get_run_titles(
+    app: type[App], runs: Sequence[Run], account: Account | None
+) -> dict[str, schemas.RowTitle]:
+    """What names each of ``runs`` on a line, by the id of the run: its row when
+    ``account`` can open it, or else the run. The description names the workflow. A run
+    on no subject has that name as its title, so its description gives its inputs."""
+    identities = {run.id: (run.subject_app, run.subject_type, run.subject_id) for run in runs}
+    rows = await get_rows_by_identity(app, list(identities.values()), account)
+    row_titles = await get_row_titles(list(rows.values()), account)
+    inputs = await get_run_inputs(app, [run for run in runs if not run.subject_id], account)
+    titles = {}
+    for run in runs:
+        if row := rows.get(identities[run.id]):
+            title = row_titles[row]
+            titles[run.id] = schemas.RowTitle(
+                title.text, link=title.link, image=title.image, description=run.label
+            )
+        elif run.subject_id:
+            titles[run.id] = schemas.RowTitle(
+                run.subject_key, link=ui.Link(url=f"/runs/{run.id}"), description=run.label
+            )
+        else:
+            titles[run.id] = schemas.RowTitle(
+                run.label, link=ui.Link(url=f"/runs/{run.id}"), description=inputs.get(run.id, "")
+            )
+    return titles
+
+
+def get_questions_section(runs: Sequence[Run], titles: dict[str, schemas.RowTitle]) -> ui.Section:
+    """The questions that ``runs`` wait on, longest wait first."""
+    if not runs:
+        return ui.Section(title="Needs you", blocks=[ui.Text("Nothing needs you.")])
+    items = [
+        question_item(run, titles[run.id], is_short=len(runs) <= constants.SHORT_QUESTIONS)
+        for run in sorted(runs, key=lambda run: (run.input_requested_at, run.id))
+    ]
+    items[0].primary = len(items) == 1
+    return ui.Section(title="Needs you", count=len(items), blocks=[ui.List(items)])
+
+
+async def get_failures_section(
+    runs: Sequence[Run], titles: dict[str, schemas.RowTitle], account: Account | None
+) -> ui.Section:
+    """The work of ``runs`` that failed or stopped, newest first."""
+    retryable = await Run.list_retryable_ids(db_session(), runs, account)
+    items = []
     for run in sorted(runs, key=lambda run: run.updated_at, reverse=True):
-        if run.state in STOPPED_STATES:
-            failure = item(run)
-            failure.asked_at = run.updated_at
-            failure.button = "Open"
-            failure.retry = run.id if run.id in retryable else ""
-            failures.append(failure)
-    if latest:
-        approvals = await Run.approval_answers(session, latest)
-        items = []
-        outputs = {}
-        for kind in {run.kind for run in latest}:
-            declaration = app.workflows.get(kind).manifest
-            outputs.update(
-                await workflow_pages.list_results(
-                    declaration,
-                    [run for run in latest if run.kind == kind],
-                    app.manifest.instructions,
-                )
-            )
-        for run in latest:
-            entry = item(run)
-            entry.state = run_word(run, approvals.get(run.id))
-            if not entry.detail and run.id in outputs:
-                entry.detail = re.split(r"(?<=[.!?])\s+", outputs[run.id], maxsplit=1)[0]
-            items.append(entry)
-        total = results[0][1]
-        recent = ui.Section(
-            name="recent",
-            title="Recent activity",
-            count=total if total > len(items) else None,
-            controls=[ui.Link("Open Activity", url="/events")] if total > len(items) else [],
-            blocks=[ui.List(items)],
+        title = titles[run.id]
+        item = schemas.WorkItem(
+            title.text,
+            link=title.link,
+            image=title.image,
+            meta=title.description,
+            asked_at=run.updated_at,
+            state=run_word(run),
+            detail=get_failure_line(run.failure_message),
+            button="Open",
         )
-    return questions, failures, recent, busy
+        if run.id in retryable:
+            item.retry = run.id
+        items.append(item)
+    heading = "Failed"
+    if any(run.state != RunState.FAILED for run in runs):
+        heading = "Failed or stopped"
+    return ui.Section(title=heading, count=len(items), blocks=[ui.List(items)])
 
 
-async def run_lines(app, runs, zone):
-    """Only plain inputs can name a run. In particular a sign-in contains a vault id."""
+async def get_recent_section(
+    app: type[App], runs: Sequence[Run], titles: dict[str, schemas.RowTitle]
+) -> ui.Section:
+    """What ``runs`` did, each with its failure or the start of what it gave."""
+    approvals = await Run.approval_answers(db_session(), runs)
+    runs_by_kind = defaultdict(list)
+    for run in runs:
+        runs_by_kind[run.kind].append(run)
+    outputs = {}
+    for kind, runs_of_kind in runs_by_kind.items():
+        outputs |= await workflow_pages.list_results(
+            app.workflows.get(kind).manifest, runs_of_kind, app.manifest.instructions
+        )
+    items = []
+    for run in runs:
+        title = titles[run.id]
+        # The first sentence of an output is enough on a line.
+        output = re.split(r"(?<=[.!?])\s+", outputs.get(run.id, ""), maxsplit=1)[0]
+        items.append(
+            schemas.WorkItem(
+                title.text,
+                link=title.link,
+                image=title.image,
+                meta=title.description,
+                asked_at=run.created_at,
+                state=run_word(run, approvals.get(run.id)),
+                detail=get_failure_line(run.failure_message) or output,
+            )
+        )
+    return ui.Section(
+        name="recent",
+        title="Recent activity",
+        controls=[ui.Link("Open Activity", url="/events")],
+        blocks=[ui.List(items)],
+    )
+
+
+def get_failure_line(failure: str | None) -> str:
+    """The first paragraph of ``failure``, which is enough on a line."""
+    return (failure or "").partition("\n\n")[0]
+
+
+async def get_run_inputs(
+    app: type[App], runs: Sequence[Run], account: Account | None
+) -> dict[str, str]:
+    """Two inputs of each of ``runs``, by the id of the run. Only plain inputs can name a
+    run. In particular a sign-in contains a vault id."""
+    zone = ZoneInfo(Account.get_local_timezone(account))
     fields = {
         run.id: [
             entry
@@ -657,7 +683,7 @@ async def latest_sections(app, account):
         link = get_list_link(app, model.record)
         sections.append(
             ui.Section(
-                title=f"Latest {model.record.get_plural()}",
+                title=f"Latest {model.record.get_label_plural()}",
                 controls=[ui.Link("Show all", page=link.page)],
                 blocks=[ui.List(items)],
             )
@@ -700,7 +726,7 @@ async def list_calendar_sections(app: type[App], account: Account | None) -> lis
         total = entries[0][3]
         for row, moment, listed, _ in entries:
             cell = cells[row.id]
-            label = f"{field.get_label(record.name)} {get_time_text(moment, now.tzinfo)}"
+            label = f"{field.get_label()} {format_time(moment, now.tzinfo)}"
             items.append(
                 schemas.WorkItem(
                     cell.text,
@@ -723,7 +749,7 @@ async def list_calendar_sections(app: type[App], account: Account | None) -> lis
         sections.append(
             ui.Section(
                 name=f"next_{models.snake_name(record.name)}",
-                title=f"{record.get_list_label()} coming up",
+                title=f"{record.get_label_plural()} coming up",
                 controls=[ui.Link("Open calendar", page=link.page, arguments={"view": "calendar"})],
                 count=total if total > len(items) else None,
                 blocks=[ui.List(items)],
@@ -803,10 +829,11 @@ async def get_add_control(
     app, model, forms, *, owner=None, owner_link: str = ""
 ) -> ui.Link | ui.Action | None:
     record = model.record
-    if not owner:
-        pages = get_pages_by_path(app.page_routes.all())
-        if page := pages.get(f"/{models.snake_name(record.name)}/add"):
-            return ui.Link(page.label, page=page.name, icon="plus")
+    name = models.snake_name(record.name)
+    page = get_pages_by_path(app.page_routes.all()).get(f"/{name}/add")
+    is_from_package = page and page.name != f"add:{name}"
+    if is_from_package and not owner:
+        return ui.Link(page.label, page=page.name, icon="plus")
     if record.name not in app.manifest.subjects or record.saves:
         return
     entries = [
@@ -816,14 +843,17 @@ async def get_add_control(
     ]
     if holds_rows_in_a_row(entries, model.records):
         return
+    account = await Account.get_current(db_session())
+    options = add_options(app, record, entries, account)
+    if options.page and not owner:
+        return ui.Link(page.label, page=page.name, icon="plus")
     module = sys.modules[f"{app.package}.manifest"]
     services = registry.service_registry.list_sign_in_services()
     fields = [await get_form_field(module, entry, model.records, services) for entry in entries]
     operation = actions.get_record_operation("add", record)
-    account = await Account.get_current(db_session())
-    forms[operation] = add_options(app, record, entries, account)
+    forms[operation] = options
     if owner:
-        forms[operation].owner = owner.get_title(ZoneInfo(Account.get_local_timezone(account)))
+        options.owner = owner.get_title(ZoneInfo(Account.get_local_timezone(account)))
     return ui.Action(
         label=record.action_label("Add"),
         icon="plus",
@@ -889,7 +919,7 @@ async def get_list_page(
         blocks.append(section)
     blocks.extend(links)
     return schemas.ListPage(
-        view.get_label() if view else record.get_list_label(),
+        view.get_label() if view else record.get_label_plural(),
         description=description,
         controls=controls,
         filters=filters,
@@ -938,7 +968,7 @@ async def get_list_section(
         select(func.count()).select_from(model.get_visible_rows(account, owner))
     )
     page["list_total"] = count
-    page["list_plural"] = record.get_plural()
+    page["list_plural"] = record.get_label_plural()
     blocks = []
     if count and not owner and not view.table and follows:
         work = get_runs_needing_attention(app, [model.subject_type], account)
@@ -952,18 +982,15 @@ async def get_list_section(
         if waiting:
             page["question_count"] = len(waiting)
             requests = await get_requests([run for _, run in waiting])
-            pictures = await model.get_pictures(db_session(), [row for row, _ in waiting])
-            zone = ZoneInfo(Account.get_local_timezone(account))
+            titles = await get_row_titles([row for row, _ in waiting], account)
+            is_short = len(waiting) <= constants.SHORT_QUESTIONS
             questions = [
-                question_item(
-                    requests[run], row, pictures.get(row.id), zone, short=len(waiting) <= 3
-                )
-                for row, run in waiting
+                question_item(requests[run], titles[row], is_short=is_short) for row, run in waiting
             ]
             blocks.append(ui.List(questions))
     if not count:
         if inline:
-            blocks.append(ui.Text(f"No {record.get_plural()} yet."))
+            blocks.append(ui.Text(f"No {record.get_label_plural()} yet."))
         else:
             blocks.append(get_empty_state(app, model, view, add, owner))
     elif view.calendar:
@@ -1014,19 +1041,19 @@ def get_empty_state(app, model, view, add, owner) -> ui.EmptyState:
             None,
         )
     if add:
-        description = f"Add the first {record.get_singular()} to see it {place}."
+        description = f"Add the first {record.get_label()} to see it {place}."
         controls.append(add)
     elif creator:
         description = (
-            f"{record.get_list_label()} appear {place} when “{creator.get_label()}” is done."
+            f"{record.get_label_plural()} appear {place} when “{creator.get_label()}” is done."
         )
     elif parent and not owner:
         description = (
-            f"{record.get_list_label()} are added from the page of their {parent.get_singular()}."
+            f"{record.get_label_plural()} are added from the page of their {parent.get_label()}."
         )
         if parent.name in app.manifest.navigation_record_names:
             controls.append(
-                ui.Link(f"Go to {parent.get_plural()}", page=get_list_link(app, parent).page)
+                ui.Link(f"Go to {parent.get_label_plural()}", page=get_list_link(app, parent).page)
             )
     else:
         description = "You cannot add one on this page."
@@ -1034,10 +1061,10 @@ def get_empty_state(app, model, view, add, owner) -> ui.EmptyState:
         for other in record.views:
             if timed := other.calendar or other.timeline:
                 field = record.fields_by_name[timed.time.partition(".")[0]]
-                label = field.get_label(record.name)
+                label = field.get_label()
                 description += f" Once “{label}” is set, it also shows on the {other.kind}."
     return ui.EmptyState(
-        f"No {record.get_plural()} yet", description=description, controls=controls
+        f"No {record.get_label_plural()} yet", description=description, controls=controls
     )
 
 
@@ -1085,21 +1112,10 @@ def input_options(declaration, records, app, account) -> schemas.InputOptions:
         if declaration.many:
             result.row_label = linked.get_label()
         else:
-            result.empty = f"No {linked.get_plural()} yet."
-            if (
-                kind in app.manifest.subjects
-                and not linked.saves
-                and kind in app.manifest.navigation_record_names
-            ):
-                page = get_pages_by_path(app.page_routes.all()).get(
-                    f"/{models.snake_name(linked.name)}/add"
-                )
-                result.add = ui.Link(
-                    linked.action_label("Add"),
-                    page=page.name if page else get_list_link(app, linked).page,
-                    arguments={} if page else {"edit": actions.get_record_operation("add", linked)},
-                    icon="plus",
-                )
+            result.empty = f"No {linked.get_label_plural()} yet."
+            page = get_pages_by_path(app.page_routes.all()).get(f"/{models.snake_name(kind)}/add")
+            if page and kind in app.manifest.navigation_record_names:
+                result.add = ui.Link(linked.action_label("Add"), page=page.name, icon="plus")
     elif service := registry.service_registry.list_sign_in_services().get(kind):
         result.type = "account"
         result.service = service.title
@@ -1148,8 +1164,8 @@ def add_options(app, record, entries, account) -> schemas.FormOptions:
     ]
     return schemas.FormOptions(
         kind="add",
-        title=f"Add {record.get_singular()}",
-        singular=record.get_singular(),
+        title=f"Add {record.get_label()}",
+        singular=record.get_label(),
         description=record.description or "",
         after=f"Adding it also starts {' and '.join(labels)}." if labels else "",
         inputs=form_options(entries, records, app, account),
@@ -1168,7 +1184,7 @@ async def get_add_page(app, record, records, entries) -> ui.Page:
     )
     account = await Account.get_current(db_session())
     return schemas.AddPage(
-        f"Add {record.get_singular()}",
+        f"Add {record.get_label()}",
         description=record.description or "",
         parents=[link],
         blocks=[ui.Form(layout="inplace", fields=fields, action=action)],
@@ -1239,7 +1255,7 @@ async def get_form_field(
         agents = await Agent.list_public(db_session())
         if declaration.choices:
             agents = [agent for agent in agents if agent.slug in declaration.choices]
-        options = [ui.Option(spec.without_group(agent.name), value=agent.slug) for agent in agents]
+        options = [ui.Option(agent.name, value=agent.slug) for agent in agents]
         options.sort(key=lambda option: option.label.casefold())
         if declaration.many:
             return ui.MultiSelectField(**shared, options=options, value=default or [])
@@ -1477,9 +1493,9 @@ async def get_table(
     first, *names = columns
     titles = {
         "key": record.get_label(),
-        "status": record.status_field.get_label(record.name) if record.status_field else "Status",
+        "status": record.status_field.get_label() if record.status_field else "Status",
     }
-    titles.update({name: field.get_label(record.name) for name, field in fields.items()})
+    titles.update({name: field.get_label() for name, field in fields.items()})
     descriptions = {}
     paths = {}
     for entry in record.columns:
@@ -1487,8 +1503,8 @@ async def get_table(
         if dot:
             listed = model.records[fields[name].type]
             paths[entry.field] = listed.fields_by_name[last]
-            label = paths[entry.field].get_label(listed.name)
-            titles[entry.field] = f"{listed.get_label()} {spec.in_sentence(label)}"
+            label = paths[entry.field].get_label()
+            titles[entry.field] = f"{listed.get_label()} {label}"
         if entry.label:
             key = (
                 "status"
@@ -1515,28 +1531,6 @@ async def get_table(
         for name, field in paths.items()
         if field.type in granted
     }
-    decimals = {
-        name
-        for name in descriptions
-        if name in fields
-        and fields[name].type == "number"
-        and not fields[name].many
-        and any(
-            value.get(name) and not float(value[name]).is_integer() for value in values.values()
-        )
-    }
-    fractions = {
-        name
-        for name in names
-        if name in fields
-        and fields[name].type == "number"
-        and fields[name].many
-        and any(
-            number and not float(number).is_integer()
-            for row in rows
-            for number in row.read_value(name) or []
-        )
-    }
     waiting = {
         key: status for key, status in statuses.items() if status.gate and not status.waiting_for
     }
@@ -1544,12 +1538,10 @@ async def get_table(
     short = {}
     if waiting and not owner:
         page["question_count"] = len(waiting)
-        if len(waiting) <= 3:
+        if len(waiting) <= constants.SHORT_QUESTIONS:
             for row in rows:
                 if row.id in waiting and can_answer_here(run := requests[waiting[row.id].run]):
-                    short[row.id] = question_item(
-                        run, row, title_cells[row.id].image, zone, short=True
-                    )
+                    short[row.id] = question_item(run, title_cells[row.id], is_short=True)
     heads = Counter(
         (status.kind, status.is_approval) for key, status in waiting.items() if key not in short
     )
@@ -1584,7 +1576,7 @@ async def get_table(
         title = title_cells[row.id]
         if record.naming_field and first != record.naming_field.name:
             title.text = (
-                get_time_text(row.read_value(first), zone) if row.read_value(first) else "Not set"
+                format_time(row.read_value(first), zone) if row.read_value(first) else "Not set"
             )
         status = statuses.get(row.id)
         title.related = related.get(row.id, [])
@@ -1605,12 +1597,12 @@ async def get_table(
         if group_value and group_field.type == "time":
             day = group_value.astimezone(zone).date()
             group = get_day_group(day, today)
-        cells = get_cells(row, names, lookups, values[row.id], zone, day, decimals=fractions)
+        cells = get_cells(row, names, lookups, values[row.id], zone, day)
         if owner:
             if title.work and title.work.state in STOPPED_STATES:
                 title.work = title.work.model_copy(update={"failure": None})
         elif table.group == "status":
-            group = words[row.id] or f"Other {record.get_plural()}"
+            group = words[row.id] or f"Other {record.get_label_plural()}"
             if words[row.id]:
                 tone = constants.RECENT_STATES[status.state][1] if status.state else "neutral"
                 title.group_state = ui.StatusValue(group, tone=tone)
@@ -1630,9 +1622,9 @@ async def get_table(
                 title.group_note = f"{status.label} · {record.get_count(n)} {verb} for your answer"
             else:
                 n = len(rows) - sum(heads.values())
-                group = f"{n} other {record.get_singular() if n == 1 else record.get_plural()}"
+                group = f"{n} other {record.get_label() if n == 1 else record.get_label_plural()}"
         if group_field and not group:
-            group = f"No {spec.in_sentence(group_field.get_label(record.name))}"
+            group = f"No {group_field.get_label()}"
         if group:
             groups[str(group)] += 1
         for name, field in paths.items():
@@ -1655,7 +1647,7 @@ async def get_table(
             if description:
                 cell = cells[name]
                 cells[name] = ui.TextValue(
-                    get_cell_text(cell, zone, decimals=name in decimals),
+                    get_cell_text(cell, zone),
                     description=description,
                     link=cell.link if cell.value == "text" else None,
                 )
@@ -1727,7 +1719,7 @@ async def get_timeline(app, model, timeline, account, owner, page) -> ui.Timelin
         list(await session.scalars(undated.limit(constants.MISSING_VALUES_ROWS))),
         left_out,
         zone,
-        fields[timeline.time].get_label(record.name),
+        fields[timeline.time].get_label(),
         undated=True,
     )
     newest = statement.where(moment.is_not(None)).order_by(moment.desc(), visible.c.id.desc())
@@ -1749,16 +1741,6 @@ async def get_timeline(app, model, timeline, account, owner, page) -> ui.Timelin
     lookups = await get_lookups(model, names, rows, account)
     related = await get_listed_row_facts(app, model, rows, account)
     statuses = await get_statuses_for_rows(app, model, rows, account)
-    decimals = {
-        name
-        for name in names
-        if name in fields
-        and fields[name].type == "number"
-        and not fields[name].many
-        and any(
-            value.get(name) and not float(value[name]).is_integer() for value in values.values()
-        )
-    }
     paths = {}
     accounts = {}
     services = registry.service_registry.list_granted_account_services()
@@ -1791,9 +1773,9 @@ async def get_timeline(app, model, timeline, account, owner, page) -> ui.Timelin
                 )
             else:
                 field = fields[name]
-                value = get_cell_text(cells[name], zone, decimals=name in decimals)
+                value = get_cell_text(cells[name], zone)
             if value:
-                meta.append(f"{labels.get(name) or field.get_label(record.name)} {value}")
+                meta.append(f"{labels.get(name) or field.get_label()} {value}")
         if work and work.state in STOPPED_STATES and work.failure:
             meta.append(work.failure)
         items.append(
@@ -1819,7 +1801,7 @@ def missing_values(page, record, rows, total: int, zone, label: str = "", *, und
     subject = f"“{label}” is not set" if label else "No value is set"
     message = f"{subject} on {record.get_count(total)}:"
     if undated and total == page["list_total"]:
-        message = f"{subject} on any {record.get_singular()} yet."
+        message = f"{subject} on any {record.get_label()} yet."
     page.setdefault("missing_values", []).append(
         schemas.MissingValues(
             message=message,
@@ -1837,8 +1819,7 @@ async def get_chart(app, model, chart: spec.Chart, account, owner, page) -> ui.C
     record = model.record
     fields = record.fields_by_name
     category = fields[chart.categories]
-    label = category.get_label(record.name)
-    noun = spec.in_sentence(label)
+    label = category.get_label()
     zone = ZoneInfo(Account.get_local_timezone(account))
     table = next((view.table for view in record.views if view.table), spec.Table())
     work = get_runs_needing_attention(app, [models.snake_name(record.name)], account)
@@ -1958,21 +1939,15 @@ async def get_chart(app, model, chart: spec.Chart, account, owner, page) -> ui.C
                 categories.append(day)
     else:
         lookup = lookups.get(category.name, {})
-        decimals = category.type == "number" and any(
-            key and not float(key).is_integer() for key in keys
-        )
         for key in keys:
             # ast-grep-ignore: rule-2 -- Zero is a category.
             if key is None:
-                name = f"No {noun}"
+                name = f"No {label}"
                 if category.type in model.records:
                     links.append(None)
-            elif category.type == "number" and round(key, 2) != key:
-                # A rounded category can give two different points the same name.
-                name = format(Decimal(str(key)), ",f").replace("-", "−")
             elif category.type in model.records:
                 linked = lookup.get(key)
-                name = linked.get_title(zone) if linked else f"No {noun}"
+                name = linked.get_title(zone) if linked else f"No {label}"
                 links.append(get_title_link(linked) if linked else None)
             elif category.type == "user":
                 name = lookup.get(key, "Account removed").partition("@")[0]
@@ -1981,7 +1956,7 @@ async def get_chart(app, model, chart: spec.Chart, account, owner, page) -> ui.C
             elif category.name in lookups:
                 name = get_account_names(lookup, category, key)
             else:
-                name = get_cell_text(get_value_cell(category, key, zone), zone, decimals=decimals)
+                name = get_cell_text(get_value_cell(category, key, zone), zone)
             categories.append(name)
 
     series = [
@@ -1990,8 +1965,8 @@ async def get_chart(app, model, chart: spec.Chart, account, owner, page) -> ui.C
         )
         for name, number in zip(chart.series, numbers, strict=True)
     ]
-    over = "over time" if timed else f"by {noun}"
-    names = [series[0].label, *(spec.in_sentence(one.label) for one in series[1:])]
+    over = "over time" if timed else f"by {label}"
+    names = [one.label for one in series]
     heading = ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1]
     notes = []
     if (timed or code) and len(categories) > 1:
@@ -2006,7 +1981,7 @@ async def get_chart(app, model, chart: spec.Chart, account, owner, page) -> ui.C
         notes.append(
             f"{kept} of {record.get_count(total)}"
             if total == included
-            else f"{kept} of {total:,} categories"
+            else f"{kept} of {format_number(total)} categories"
         )
     empty = ""
     # ast-grep-ignore: rule-2 -- A series of zeroes still has numbers.
@@ -2016,9 +1991,9 @@ async def get_chart(app, model, chart: spec.Chart, account, owner, page) -> ui.C
         empty = f"{subject} on {which} {record.get_count(all_rows)}."
     page["chart_options"] = schemas.ChartOptions(
         axis="time" if timed else "ordered" if ordered else "name",
-        label=f"{record.get_list_label()} {over}",
+        label=f"{record.get_label_plural()} {over}",
         range=" · ".join(notes),
-        noun="date" if timed else noun,
+        noun="date" if timed else label,
         empty=empty,
         links=links,
     )
@@ -2052,9 +2027,7 @@ async def get_calendar(app, model, calendar, month, account, owner, page) -> ui.
     source = record.fields_by_name[field]
     if dot:
         source = model.records[source.type].fields_by_name[last_name]
-    missing_values(
-        page, record, [row for row, _, _ in named], left_out, zone, source.get_label(record.name)
-    )
+    missing_values(page, record, [row for row, _, _ in named], left_out, zone, source.get_label())
     options = schemas.CalendarOptions()
     if not any(first <= when.astimezone(zone).date() <= last for _, when, _ in entries):
         dates = events.order_by(None).subquery()
@@ -2071,7 +2044,7 @@ async def get_calendar(app, model, calendar, month, account, owner, page) -> ui.
             default=None,
         )
     if status_field := record.status_field:
-        options.label = status_field.get_label(record.name)
+        options.label = status_field.get_label()
         # A colour tells two choices apart. It says nothing about what a choice means.
         for index, choice in enumerate(status_field.choices):
             options.choices[spec.choice_label(choice)] = [1, 3, 5, 7][index % 4]
@@ -2151,8 +2124,7 @@ def get_status_words(model, rows: list, statuses: dict[int, SubjectStatus]) -> d
 def get_day_group(day: date, today: date) -> str:
     """The local day above a group of rows on a list or on Overview."""
     prefixes = {-1: "Yesterday · ", 0: "Today · ", 1: "Tomorrow · "}
-    written = day.strftime("%a %-d %b" if day.year == today.year else "%a %-d %b %Y")
-    return prefixes.get((day - today).days, "") + written
+    return prefixes.get((day - today).days, "") + format_day(day, today)
 
 
 def get_account_names(accounts: dict[str, str], field: spec.Entry, value) -> str:
@@ -2162,20 +2134,12 @@ def get_account_names(accounts: dict[str, str], field: spec.Entry, value) -> str
     return ", ".join(accounts.get(each) or "Account removed" for each in ids if each)
 
 
-def get_cell_text(cell: ui.Value, zone: ZoneInfo, *, decimals: bool = False) -> str:
+def get_cell_text(cell: ui.Value, zone: ZoneInfo) -> str:
     """The words of ``cell``, for a place that shows a text: a value of a path through a
     list, and a value with a small line under it. A text with a link is its words
     alone."""
-
-    def format_number(number: float) -> str:
-        places = 0
-        if decimals or not number.is_integer():
-            # Two places keep a column even. A value with more places keeps them all.
-            places = max(2, -Decimal(repr(float(number))).as_tuple().exponent)
-        return f"{number:,.{places}f}".replace("-", "−")
-
     return cell.to_text(
-        format_number=format_number, format_time=lambda when: get_time_text(when, zone)
+        format_number=format_number, format_time=lambda when: format_time(when, zone)
     )
 
 
@@ -2215,10 +2179,7 @@ async def get_lookups(
             lookups[name] = await FileRecord.list_deleted_ids(session, file_ids)
             continue
         if field.type == "agent":
-            lookups[name] = {
-                agent.slug: spec.without_group(agent.name)
-                for agent in await Agent.list_public(session)
-            }
+            lookups[name] = {agent.slug: agent.name for agent in await Agent.list_public(session)}
             continue
         if field.type == "user":
             users = [row.read_value(name) for row in rows]
@@ -2385,10 +2346,6 @@ async def get_description(
     template: str, record: spec.Record, values: dict, account: Account | None
 ) -> str:
     """Format direct substitutions. Expressions and filters still read stored values."""
-    if not template or any(
-        values.get(name) in (None, "", []) for name in template_fields(template)
-    ):
-        return ""
     zone = ZoneInfo(Account.get_local_timezone(account))
     shown = {}
 
@@ -2401,7 +2358,7 @@ async def get_description(
         return "{{ shown." + name + " }}"
 
     template = re.sub(r"{{\s*record\.(\w+)\s*}}", substitute, template)
-    return await get_rendered_text(template, record=values, shown=shown)
+    return await render_text(template, record=values, shown=shown)
 
 
 async def get_title_line(row, values, account) -> str:
@@ -2456,12 +2413,9 @@ def get_cells(
     values: dict,
     zone: ZoneInfo,
     day: date | None = None,
-    *,
-    decimals: Collection[str] = (),
 ) -> dict:
     """The cells of ``row`` for ``names``, by name. ``lookups`` is what ``get_lookups``
-    gives for them, and ``values`` holds the number of each counted field. ``decimals``
-    names each list of numbers that has a fraction in a row of the page. A title or key
+    gives for them, and ``values`` holds the number of each counted field. A title or key
     opens the page of its row when it has one. This also applies to the title or key of
     a linked row. ``get_value_cell`` writes a time in the reader’s timezone.
     A path through a list has no cell here: the table writes it."""
@@ -2515,9 +2469,7 @@ def get_cells(
             text = get_account_names(lookups[name], field, row.read_value(name))
             cells[name] = ui.TextValue(text if lookups[name] else "Not connected")
         else:
-            cells[name] = get_value_cell(
-                field, row.read_value(name), zone, day, decimals=name in decimals
-            )
+            cells[name] = get_value_cell(field, row.read_value(name), zone, day)
     return cells
 
 
@@ -2547,12 +2499,8 @@ def get_value_cell(
     value,
     zone: ZoneInfo,
     day: date | None = None,
-    *,
-    decimals: bool = False,
 ) -> ui.Value:
-    """A single field, or the words of each value of a list in the same order. With
-    ``decimals`` each number of a list has two places, as when one of them has a
-    fraction."""
+    """A single field, or the words of each value of a list in the same order."""
     # ast-grep-ignore: rule-2 -- A stored zero and False both have words of their own.
     if value is None or value == "":
         if field.type == "approval":
@@ -2560,12 +2508,8 @@ def get_value_cell(
         return ui.TextValue("")
     if field.many:
         single = field.model_copy(update={"many": False})
-        decimals = decimals or (
-            field.type == "number" and any(n and not float(n).is_integer() for n in value)
-        )
         texts = [
-            get_cell_text(get_value_cell(single, each, zone, day), zone, decimals=decimals)
-            or "Not set"
+            get_cell_text(get_value_cell(single, each, zone, day), zone) or "Not set"
             for each in value
         ]
         layout = (
@@ -2580,7 +2524,7 @@ def get_value_cell(
         return ui.TextValue(spec.choice_label(value))
     match field.type:
         case "approval":
-            approved_at = get_time_text(datetime.fromisoformat(value["at"]), zone, day, inline=True)
+            approved_at = format_time(datetime.fromisoformat(value["at"]), zone, day, inline=True)
             return ui.TextValue(f"{value['by'].partition('@')[0]}, {approved_at}")
         case "guest":
             return ui.TextValue(
@@ -2589,15 +2533,11 @@ def get_value_cell(
         case "boolean":
             return ui.TextValue("Yes" if value else "No")
         case "number":
-            if re.search(r"(?:^|_)(year|number|no|id|code|zip|postcode)$", field.name):
-                return ui.TextValue(
-                    format(value, ".0f" if float(value).is_integer() else ".2f").replace("-", "−")
-                )
             return ui.NumberValue(value)
         case "time":
             time = ui.TimeValue(value)
             if day:
-                return ui.TextValue(get_time_text(time.when, zone, day))
+                return ui.TextValue(format_time(time.when, zone, day))
             return time
         case "text" | None if get_web_address(value):
             return ui.TextValue(value, link=ui.Link(url=value))
@@ -2613,8 +2553,8 @@ def discover(app: type[App]) -> list[ModuleType]:
 
     Declare Overview when the column has several entries or a person can start a
     workflow without a row. The home page of each other app is the one list or view of
-    its column. Declare each app view and each record list. Give an add form its own
-    page if it needs more than a dialog. Put the lists and views in column order. A list
+    its column. Declare each app view and each record list. Each add form has a
+    page, and a list opens a short form in a dialog. Put the lists and views in column order. A list
     and the home page or tab that shows it take the same view and month parameters. Keep
     each page that the package declares at the same path and the navigation that
     the package gives the app."""
@@ -2637,6 +2577,9 @@ def discover(app: type[App]) -> list[ModuleType]:
 
     async def read_overview() -> ui.Page:
         return await get_overview_page(app)
+
+    async def read_workflows() -> ui.Page:
+        return await get_workflows_page(app)
 
     def make_view_page(view: spec.AppView) -> PageFunction:
         async def read_view() -> ui.Page:
@@ -2671,12 +2614,11 @@ def discover(app: type[App]) -> list[ModuleType]:
             return await get_add_page(app, record, records, entries)
 
         listing = declare_page(
-            f"/{name}", f"list:{name}", record.get_list_label(), make_list_page(record)
+            f"/{name}", f"list:{name}", record.get_label_plural(), make_list_page(record)
         )
         if record.name in manifest.subjects and not record.saves:
             entries = actions.list_add_entries(record, manifest, records)
-            page = needs_page(entries, records) or bool(list_form_previews(record, entries))
-            if entries and page and not holds_rows_in_a_row(entries, records):
+            if not holds_rows_in_a_row(entries, records):
                 declare_page(f"/{name}/add", f"add:{name}", record.action_label("Add"), read_add)
         return listing
 
@@ -2734,7 +2676,7 @@ def discover(app: type[App]) -> list[ModuleType]:
         else:
             app._get_home_page = staticmethod(make_view_page(views[name]))
     else:
-        app._get_home_page = staticmethod(read_overview)
+        app._get_home_page = staticmethod(read_workflows)
     pages = {name: declare_list(records[name]) for name in manifest.navigation_record_names}
     for name, view in views.items():
         pages[name] = declare_page(
@@ -2824,9 +2766,11 @@ def get_missing_row_page(app: type[App], record: spec.Record) -> ui.Page:
     if record.name in app.manifest.navigation_record_names:
         link = get_list_link(app, record)
         parents.append(link)
-        controls.append(ui.Link(f"Go to {record.get_plural()}", page=link.page, tone="primary"))
+        controls.append(
+            ui.Link(f"Go to {record.get_label_plural()}", page=link.page, tone="primary")
+        )
     return ui.Page(
-        f"This {record.get_singular()} is not here",
+        f"This {record.get_label()} is not here",
         parents=parents,
         blocks=[
             ui.EmptyState(
@@ -2891,7 +2835,7 @@ def question_fields(step, workflow, records, givers, shown: dict) -> list[dict]:
         if not entry:
             continue
         form = spec.get_asked_form(entry, records)
-        field = {"name": name, "label": entry.get_label(workflow.record or ""), "form": form}
+        field = {"name": name, "label": entry.get_label(), "form": form}
         if record and record.naming_field and name == record.naming_field.name:
             field["title"] = True
         if record and name in record.fields_by_name and record.fields_by_name[name].preview:
@@ -2906,15 +2850,13 @@ def question_fields(step, workflow, records, givers, shown: dict) -> list[dict]:
         elif form == "file" and name in shown:
             field["file"] = ui.FileSummary.model_validate(shown[name]).model_dump(by_alias=True)
         elif form == "rows" and entry.type in records:
-            field["plural"] = records[entry.type].get_list_label()
+            field["plural"] = records[entry.type].get_label_plural()
         fields.append(field)
     return fields
 
 
 def joined_labels(labels: list[str]) -> str:
-    words = [
-        f"“{label}”" if len(label.split()) >= 3 else spec.in_sentence(label) for label in labels
-    ]
+    words = [f"“{label}”" if len(label.split()) >= 3 else label for label in labels]
     if len(words) > 3:
         words = [*words[:2], f"{len(words) - 2} more"]
     return ", ".join(words[:-1]) + (" and " if len(words) > 1 else "") + words[-1]
@@ -2937,14 +2879,14 @@ def question_heading(workflow, step, fields, prompts, record, texts) -> str:
     if prompts and all(text.endswith("?") for text in prompts):
         return f"Answer {len(prompts)} questions"
     name = step.get_label()
-    if len(name.split()) >= 3 and not name.startswith("Ask ") and name != workflow.get_label():
+    if len(name.split()) >= 3 and name != workflow.get_label():
         return name
     labels = joined_labels(
         [field["label"] for field in fields]
         or [spec.make_label(key.split(".")[-1]) for key in step.ask]
     )
     if step.approves:
-        return f"Approve this {record.get_singular()}?" if record else f"Approve the {labels}?"
+        return f"Approve this {record.get_label()}?" if record else f"Approve the {labels}?"
     if prompts:
         lists = [field["label"] for field in fields if field["form"] == "questions"]
         if lists:
@@ -3014,7 +2956,7 @@ def describe_question(run: Run, ask: dict) -> dict:
         heading = question_heading(workflow, step, fields, prompts, record, texts)
         ask = ask | {"label": heading, "fields": fields}
     return ask | {
-        "singular": record.get_singular() if record else "",
+        "singular": record.get_label() if record else "",
         "description": workflow.description,
         "after": after_question(run.workflow, step),
     }
@@ -3029,7 +2971,7 @@ def after_question(loaded, step) -> str:
     if next_step.ask:
         return "You are then asked again."
     if next_step.uses and next_step.for_each:
-        item = spec.in_sentence(spec.make_label(next(iter(next_step.for_each))))
+        item = spec.make_label(next(iter(next_step.for_each)))
         return f"“{spec.make_label(next_step.uses)}” then starts for each {item}."
     outputs = next_step.outputs
     if next_step.instruction:
@@ -3091,10 +3033,12 @@ def can_answer_here(run: Run) -> bool:
     )
 
 
-def question_item(run: Run, row, image, zone: ZoneInfo, *, short: bool) -> schemas.WorkItem:
+def question_item(run: Run, title: schemas.RowTitle, *, is_short: bool) -> schemas.WorkItem:
+    """The line of a run that waits for an answer. ``title`` names its row or the run.
+    With ``is_short``, the line takes the answer when the question is small enough."""
     ask = run.input_request or {}
     word = get_status_word(run.input_gate, run.state, is_approval=bool(ask.get("approves")))
-    title = row.get_title(zone) if row else run.subject_key or run.label
+    image = title.image
     if not image and (preview := ask.get("preview")):
         pictures = (
             ui.FileSummary.model_validate(preview["values"][name])
@@ -3103,72 +3047,73 @@ def question_item(run: Run, row, image, zone: ZoneInfo, *, short: bool) -> schem
             if (name := account["fields"].get(part))
         )
         image = next((picture for picture in pictures if is_picture(picture)), None)
-    link = ui.Link(subject=row) if row else ui.Link(url=f"/runs/{run.id}")
-    return schemas.WorkItem(
-        title,
-        link=link,
+    item = schemas.WorkItem(
+        title.text,
+        link=title.link,
         image=image,
-        meta=run.label if row or run.subject_key else "",
+        meta=title.description,
         state=ui.StatusValue(word, tone="warning"),
         detail=question_words(run),
-        button="Answer" if ask.get("questions") else "Review",
-        question=run.id if short and can_answer_here(run) else "",
+        button="Review",
         asked_at=run.input_requested_at,
     )
+    if run.subject_key:
+        item.meta = run.label
+    if ask.get("questions"):
+        item.button = "Answer"
+    if is_short and can_answer_here(run):
+        item.question = run.id
+    return item
 
 
 async def get_related_work(app, rows, account) -> list[schemas.WorkItem]:
+    """The questions for ``account`` on ``rows``, then the questions for someone else,
+    then the work that stopped."""
     identities = [(row.subject_app, row.subject_type, str(row.id)) for row in rows]
     statuses = await app.get_statuses_for_subjects(db_session(), identities, account)
-    groups = defaultdict(list)
+    asked = []
+    waiting = []
+    stopped = []
     for row, identity in zip(rows, identities, strict=True):
         status = statuses[identity]
-        if status.gate or status.state in STOPPED_STATES:
-            groups[0 if status.gate and not status.waiting_for else 1 if status.gate else 2].append(
-                (row, status)
+        if status.gate and status.waiting_for:
+            waiting.append((row, status))
+        elif status.gate:
+            asked.append((row, status))
+        elif status.state in STOPPED_STATES:
+            stopped.append((row, status))
+    runs = await get_requests([status.run for _, status in [*asked, *waiting]])
+    titles = await get_row_titles([row for row, _ in [*asked, *waiting, *stopped]], account)
+    is_short = len(asked) <= constants.SHORT_QUESTIONS
+    items = [
+        question_item(runs[status.run], titles[row], is_short=is_short) for row, status in asked
+    ]
+    for row, status in waiting:
+        title = titles[row]
+        items.append(
+            schemas.WorkItem(
+                title.text,
+                link=title.link,
+                image=title.image,
+                meta=status.label,
+                state=ui.StatusValue(row_status_word(row, status), tone="warning"),
+                detail=question_words(runs[status.run]),
             )
-    asks = await get_requests(
-        [status.run for group in groups.values() for _, status in group if status.gate]
-    )
-    items = []
-    zone = ZoneInfo(Account.get_local_timezone(account))
-    pictured = defaultdict(list)
-    for group in groups.values():
-        for row, _ in group:
-            if row.record.image_field:
-                pictured[type(row)].append(row)
-    pictures = {
-        model: await model.get_pictures(db_session(), rows) for model, rows in pictured.items()
-    }
-    for group in sorted(groups):
-        for row, status in groups[group]:
-            file = pictures.get(type(row), {}).get(row.id)
-            image = file if is_picture(file) else None
-            if group == 0:
-                items.append(
-                    question_item(asks[status.run], row, image, zone, short=len(groups[0]) <= 3)
-                )
-            else:
-                detail = (
-                    question_words(asks[status.run])
-                    if status.gate
-                    else (status.failure or "").partition("\n\n")[0]
-                )
-                items.append(
-                    schemas.WorkItem(
-                        row.get_title(zone),
-                        link=ui.Link(subject=row),
-                        image=image,
-                        meta=status.label,
-                        state=ui.StatusValue(
-                            row_status_word(row, status),
-                            tone="warning" if status.gate else "danger",
-                        ),
-                        detail=detail,
-                        button="" if status.gate else "Open",
-                        retry=status.run if status.can_retry else "",
-                    )
-                )
+        )
+    for row, status in stopped:
+        title = titles[row]
+        item = schemas.WorkItem(
+            title.text,
+            link=title.link,
+            image=title.image,
+            meta=status.label,
+            state=ui.StatusValue(row_status_word(row, status), tone="danger"),
+            detail=get_failure_line(status.failure),
+            button="Open",
+        )
+        if status.can_retry:
+            item.retry = status.run
+        items.append(item)
     return items
 
 
@@ -3286,10 +3231,10 @@ async def get_remove_action(app: type[App], row, head: dict, account) -> ui.Acti
         counts = " and ".join(listed.get_count(count) for listed, count in lists)
         verb = "is" if sum(count for _, count in lists) == 1 else "are"
         warnings.append(f"Its {counts} {verb} removed too.")
-    kinds = [workflow.kind for workflow in app.workflows.all() if workflow.subject is type(row)]
-    if kinds:
+    workflows = [workflow for workflow in app.workflows.all() if workflow.subject is type(row)]
+    if workflows:
         runs = Run.get_open_subjects(
-            workflows=kinds, states=ACTIVE_STATES, account=account
+            workflows=workflows, states=ACTIVE_STATES, account=account
         ).subquery()
         active = await db_session().scalars(
             select(runs.c.kind)
@@ -3427,7 +3372,7 @@ async def get_record_page(
     if head["description"]:
         shown.update(name for name in description_names if values.get(name) not in (None, "", []))
     if record.url:
-        text = await get_rendered_text(record.url, record=values)
+        text = await render_text(record.url, record=values)
         if address := get_web_address(text):
             label = f"Open on {address.host.removeprefix('www.')}"
             if match := re.fullmatch(r"\s*{{\s*record\.(\w+)\s*}}\s*", record.url):
@@ -3475,7 +3420,7 @@ async def get_record_page(
                 listed = row.get_model(field.type)
                 if listed.has_page() and hidden == {listed.subject_type}:
                     n = len(pending) - 3
-                    noun = listed.record.get_singular() if n == 1 else listed.record.get_plural()
+                    noun = listed.record.get_label() if n == 1 else listed.record.get_label_plural()
                     label = f"{n} more {noun}"
                     if not has_tabs or field == list_field:
                         head["related_more"] = ui.Link(label, url=f"#list_{field.name}")
@@ -3512,28 +3457,18 @@ async def get_record_page(
         ):
             disabled[operation] = ""
         elif workflow.needs:
-            missing = await actions.list_empty_needs(
+            empty = await actions.list_empty_needs(
                 session, module, workflow, records, None, row, guest=None
             )
-            for path in missing:
-                first = path.partition(".")[0]
-                if first not in fields or any(first == entry.name for entry in inputs):
-                    continue
-                owner = record
-                for part in path.split("."):
-                    field = owner.fields_by_name[part]
-                    label = spec.in_sentence(field.get_label(owner.name))
-                    needed = f"the {label} of the {owner.get_singular()}"
-                    owner = records.get(field.type)
-                if inputs:
-                    form = forms[operation]
-                    form.need = f"“{workflow.get_label()}” needs {needed}."
-                    form.edit = await actions.needed_edit(
-                        session, module, records, row, {}, {}, path
-                    )
-                else:
-                    disabled[operation] = f"Needs {needed}."
-                break
+            # The form of the start can give the value of an input.
+            given = {entry.name for entry in inputs}
+            missing = [need for need in empty if need.path.partition(".")[0] not in given]
+            if missing and inputs:
+                form = forms[operation]
+                form.need = f"“{workflow.get_label()}” needs {missing[0].get_label()}."
+                form.edit = await actions.get_edit_link(session, module, missing[0])
+            elif missing:
+                disabled[operation] = f"Needs {missing[0].get_label()}."
     head["disabled_starts"] = disabled
     for workflow in starts:
         if holds_rows_in_a_row(actions.list_start_entries(workflow, records), records):
@@ -3665,7 +3600,7 @@ async def get_record_page(
         or record.title_field
         and not row.read_value(record.title_field.name)
     ):
-        head["edit_title"] = record.get_singular()
+        head["edit_title"] = record.get_label()
     drawn = set()
     for field in record.fields:
         if field.is_hidden or not field.preview or field.name in shown:
@@ -3709,7 +3644,7 @@ async def get_record_page(
     previous_picture = None
     for field in record.fields:
         name = field.name
-        label = field.get_label(record.name)
+        label = field.get_label()
         if field in lists:
             tab = f"{row.subject_type}.{name}"
             count = head["tab_counts"][tab]
@@ -3742,7 +3677,7 @@ async def get_record_page(
             if cell.text == "Not yet" and (event := approvals.get(name)):
                 answer = event.payload["result"]
                 who = (answer.get("answered_by") or "A person").partition("@")[0]
-                when = get_time_text(event.created_at, zone, inline=True)
+                when = format_time(event.created_at, zone, inline=True)
                 decision = (
                     "rejected it"
                     if answer.get("action") == "stop"
@@ -3855,7 +3790,9 @@ async def get_record_page(
         head["edit_aside"] = aside
         edit_boxes = boxes.copy()
         if work and work.gate and not work.waiting_for:
-            item = question_item(run, row, image, zone, short=question_count <= 3)
+            title = schemas.RowTitle(row.get_title(zone), link=ui.Link(subject=row), image=image)
+            is_short = question_count <= constants.SHORT_QUESTIONS
+            item = question_item(run, title, is_short=is_short)
             edit_boxes[0] = ui.List([item])
         head["edit_boxes"] = edit_boxes
         primary = question_count != 1
@@ -3871,14 +3808,13 @@ async def get_record_page(
         )
     start_box = False
     if not has_values and not any(head["tab_counts"].values()) and not boxes and not add:
-        singular = record.get_singular()
+        singular = record.get_label()
         if edit and len(editable_missing) >= 3:
             start_box = True
             edit.tone = "primary"
             boxes.append(
                 ui.Callout(
-                    f"Start with the {spec.in_sentence(editable_missing[0])}, "
-                    "then add what else you know.",
+                    f"Start with the {editable_missing[0]}, then add what else you know.",
                     title=f"This {singular} is not filled in yet",
                     controls=[edit],
                 )
@@ -3920,9 +3856,7 @@ async def get_record_page(
     if line_count or work and work.state == RunState.FINISHED:
         controls = []
         if line_count > 10:
-            controls.append(
-                ui.Link(f"Show all {line_count}", page=head["activity_tab"], arguments=arguments)
-            )
+            controls.append(ui.Link("Show all", page=head["activity_tab"], arguments=arguments))
         lines = [ui.SubjectActivity(row)] if line_count else []
         history = [ui.Section(name="history", title="Activity", controls=controls, blocks=lines)]
         if work and work.state == RunState.FINISHED:

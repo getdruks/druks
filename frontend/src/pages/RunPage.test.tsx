@@ -57,7 +57,7 @@ it('opens a run about a work item on the work item page with the run selected', 
 it('shows a run about no work item with why it failed', async () => {
   getRun.mockResolvedValue(failed)
   mount()
-  expect(await screen.findByText('The disk is full.')).toBeTruthy()
+  expect(await screen.findByText('the disk is full')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
   expect(screen.getByRole('heading', { name: 'It did not finish' })).toBeTruthy()
 })
@@ -144,7 +144,7 @@ it('names the failed step in the alert and shows the reason only there', async (
   const steps = await screen.findByRole('region', { name: 'Progress' })
   expect(steps.textContent).toContain('Stopped here')
   expect(screen.getByText('Stopped at “Send digest”')).toBeTruthy()
-  expect(screen.getAllByText('The disk is full.')).toHaveLength(1)
+  expect(screen.getAllByText('the disk is full')).toHaveLength(1)
 })
 
 it('links each run that a step started and says why a start did not happen', async () => {
@@ -175,7 +175,7 @@ it('reads the run again from Try again after a failed read', async () => {
   getRun.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(failed)
   mount()
   fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
-  expect(await screen.findByText('The disk is full.')).toBeTruthy()
+  expect(await screen.findByText('the disk is full')).toBeTruthy()
   expect(getRun.mock.calls).toEqual([['run-1'], ['run-1']])
 })
 
@@ -185,11 +185,10 @@ it('says so when the run does not exist', async () => {
   expect((await screen.findByRole('alert')).textContent).toContain('This work is not here')
 })
 
-it('keeps script output in technical details and links a retry already underway', async () => {
-  getRun.mockResolvedValue({ ...failed, retried: 'second', run: { ...failed.run, failure: "The step 'go' exited with the code 1. No paper." } })
+it('shows the reason as the workflow wrote it and links a retry already underway', async () => {
+  getRun.mockResolvedValue({ ...failed, retried: 'second', run: { ...failed.run, failure: 'No model number was given.' } })
   mount()
-  expect(await screen.findByText('A script stopped with an error.')).toBeTruthy()
-  expect(screen.getByText(/No paper/).closest('details')?.open).toBe(false)
+  expect(await screen.findByText('No model number was given.')).toBeTruthy()
   expect(screen.getByText('Open the new one').getAttribute('href')).toBe('/runs/second')
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
 })
@@ -232,21 +231,6 @@ it('starts another run in one click when the workflow still has no inputs', asyn
   fireEvent.click(start)
   await waitFor(() => expect(location.history.at(-1)).toBe('/runs/run-2'))
   expect(api.callOperation).toHaveBeenCalledWith('POST', '/api/workflows/digest/start', {})
-})
-
-it('counts and names the items that did not finish', async () => {
-  const teams = ['design', 'print', 'delivery']
-  const failure = teams.slice(0, 2).map(team =>
-    "team '" + team + "': The step 'review' of the workflow 'digest' did not finish, because the workflow 'check' failed: no access").join('\n')
-  getRun.mockResolvedValue({ ...failed, run: { ...failed.run, failure },
-    steps: [{ ...step, name: 'review', state: 'failed', runs: teams.map((item, index) => ({
-      item, run: 'child-' + index, state: index < 2 ? 'failed' : 'finished', reason: null,
-    })) }],
-  })
-  mount()
-  expect(await screen.findByText('2 of 3 did not finish.')).toBeTruthy()
-  expect(screen.getByText('design: no access')).toBeTruthy()
-  expect(screen.getByText('print: no access')).toBeTruthy()
 })
 
 it('offers to reconnect only for the run that lost its sign-in', async () => {

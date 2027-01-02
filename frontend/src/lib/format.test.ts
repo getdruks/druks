@@ -34,8 +34,7 @@ it('writes durations in whole units and omits times below one second', () => {
     .toEqual(['', '1 second', '25 seconds', '1 min', '1 h 2 min', '1 day', '2 days'])
 })
 
-it('writes a fraction with two places and keeps the places beyond them', () => {
-  expect([12, 1.5, 1234567.891, -18, 0.1 + 0.2].map((value) => pageNumber(value)))
-    .toEqual(['12', '1.50', '1,234,567.891', '−18', '0.30'])
-  expect(pageNumber(12, true)).toBe('12.00')
+it('writes the digits that a number has, with separators from ten thousand', () => {
+  expect([12, 1.5, 2026, 1234567.891, -18, 0.1 + 0.2].map(pageNumber))
+    .toEqual(['12', '1.5', '2026', '1,234,567.891', '−18', '0.3'])
 })

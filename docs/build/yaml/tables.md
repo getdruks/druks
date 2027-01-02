@@ -26,4 +26,4 @@ Empty values and hidden links come last. Grouping by `status` requires a workflo
 
 `sort` applies inside each group or across an ungrouped list. Use each field once. Choose a single text, number, boolean or time, including [calculated numbers](/build/yaml/metrics). Omit Markdown. A minus sign reverses the order. The next field breaks ties.
 
-An ungrouped list puts questions that open on a row first, then failed or stopped work, then parents with children that need attention. The sort applies within those sets. Without `sort`, the first time field orders rows from earliest to latest, with empty times last. Ties use the longest wait and then the newest change.
+An ungrouped list puts questions that open on a row first, then failed or stopped work, then parents with children that need attention. The sort applies within those sets. Ties use the longest wait. Without `sort`, the latest change comes first. Rows without a page keep the order in which they were added.

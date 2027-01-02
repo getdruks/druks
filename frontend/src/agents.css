@@ -82,6 +82,8 @@
 .agents-dialog-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; border-top: 1px solid var(--druks-color-border-default); }
 .agents-dialog-foot > span { color: var(--druks-color-text-tertiary); font-size: 13px; }
 .agents-dialog-foot > div { display: flex; gap: 8px; }
+.agents-pick-dialog .dui-dialog-body { display: grid; gap: 12px; }
+.agents-pick-dialog .dui-form-submit > span { margin-right: auto; }
 .agents-pick-group { display: grid; gap: 2px; }
 .agents-pick-group h3 { display: flex; justify-content: space-between; margin: 8px 0 4px; color: var(--druks-color-text-tertiary); font-size: 13px; font-weight: 500; }
 .agents-pick { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: start; gap: 2px 12px; padding: 9px 8px; border-radius: var(--druks-radius-control); cursor: pointer; }

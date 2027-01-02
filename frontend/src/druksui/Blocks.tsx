@@ -263,7 +263,7 @@ function BlockContent({ block }: { block: Block }) {
             {block.title || block.controls.length ? (
               <div className="dui-section-head">
                 {block.title && <h2 className="dui-section-title">{block.title}
-                  {block.count != null && <> <small>{snapshot?.overview && (block.name === 'recent' || block.name.startsWith('next_')) ? '5 of ' : ''}{block.count}</small></>}
+                  {block.count != null && <> <small>{snapshot?.overview && block.name.startsWith('next_') ? '5 of ' : ''}{block.count}</small></>}
                 </h2>}
                 <Controls controls={block.controls} isInSectionHead />
               </div>

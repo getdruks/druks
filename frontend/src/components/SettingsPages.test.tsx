@@ -1330,7 +1330,7 @@ describe('App file settings', () => {
 
   it('shows what starts each workflow and counts the workflows', async () => {
     stubFetch()
-    const workflow = { record: 'Note', steps: {}, uses: [], live: 0 }
+    const workflow = { record: 'Note', timezone: 'UTC', steps: {}, uses: [], live: 0 }
     vi.spyOn(api, 'readWorkflowMap').mockResolvedValue({
       'App:field_notes': {
         ...fieldNotes, records: { Note: ['title', 'archive_at'] },
@@ -1347,11 +1347,11 @@ describe('App file settings', () => {
     renderSettings('/apps/field_notes/settings/details')
     const workflows = within((await screen.findByRole('heading', { name: 'Workflows inside 6' })).closest('section')!)
     for (const [name, start] of [
-      ['Read note', 'When a note is added, or when a person starts it'],
-      ['Tag note', 'When a note is added, or when a note changes'],
+      ['Read note', 'On each new Note, or when a person starts it'],
+      ['Tag note', 'On each new Note, or on each change of Note'],
       ['Send note', 'Only when a person starts it'],
-      ['Archive', 'At the archive date of each note'],
-      ['Count notes', 'When a tag changes, or every day at 09:00 (UTC)'],
+      ['Archive', 'At the archive date of each Note'],
+      ['Count notes', 'On each change of Tag, or every day at 09:00 (UTC)'],
       ['Keep', 'Nothing starts it'],
     ] as const) {
       const row = workflows.getByText(name).closest('li')!

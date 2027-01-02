@@ -337,7 +337,7 @@ describe('InAppReview', () => {
     expect(screen.getByText('Reply')).toBeTruthy()
     expect(screen.getByText('Dear Sam')).toBeTruthy()
     expect(screen.queryByRole('textbox')).toBeNull()
-    const edit = screen.getByRole('button', { name: 'Edit reply' })
+    const edit = screen.getByRole('button', { name: 'Edit Reply' })
     expect(edit.className).toContain('druks-action-link')
     fireEvent.click(edit)
 
@@ -357,15 +357,15 @@ describe('InAppReview', () => {
 
     expect(preview.textContent).not.toContain('**')
     expect(screen.getByRole('article', { name: 'Preview of the Instagram post' }).textContent).toContain('Second')
-    expect(screen.getAllByText('Edit text')).toHaveLength(1)
-    expect(screen.getByText('Edit text for Instagram')).toBeTruthy()
+    expect(screen.getAllByText('Edit Text')).toHaveLength(1)
+    expect(screen.getByText('Edit Text for Instagram')).toBeTruthy()
   })
 
   it('draws the text that the person types, and sends that text', async () => {
     const send = vi.fn(async () => {})
     renderPost(send)
 
-    fireEvent.click(screen.getByText('Edit text'))
+    fireEvent.click(screen.getByText('Edit Text'))
     fireEvent.click(screen.getByText('Markdown'))
     fireEvent.change(screen.getByRole('textbox', { name: 'Text in Markdown' }), { target: { value: 'New words' } })
     expect(screen.getByRole('article', { name: 'Preview of the Facebook post' }).textContent).toContain('New words')
@@ -377,7 +377,7 @@ describe('InAppReview', () => {
 
   it('shows the accounts as the row holds them under a request for changes', () => {
     renderPost()
-    fireEvent.click(screen.getByText('Edit text'))
+    fireEvent.click(screen.getByText('Edit Text'))
     fireEvent.click(screen.getByText('Markdown'))
     fireEvent.change(screen.getByRole('textbox', { name: 'Text in Markdown' }), { target: { value: 'New words' } })
     expect(screen.getByRole('article', { name: 'Preview of the Facebook post' }).textContent).toContain('New words')
@@ -385,7 +385,7 @@ describe('InAppReview', () => {
     fireEvent.click(screen.getByText('Request changes'))
     expect(screen.getByRole('textbox', { name: 'What must change?' })).toBeTruthy()
     expect(screen.getByRole('article', { name: 'Preview of the Facebook post' }).textContent).toContain('First')
-    expect(screen.queryByText('Edit text')).toBeNull()
+    expect(screen.queryByText('Edit Text')).toBeNull()
   })
 
   it('lists accounts together and keeps a separate text editable', () => {
@@ -411,7 +411,7 @@ describe('InAppReview', () => {
   it('discards the edit on Undo changes and approves the original text', async () => {
     const send = vi.fn(async () => {})
     render(<InAppReview runId="memo" gate="ask" ask={APPROVAL} send={send} />)
-    fireEvent.click(screen.getByText('Edit reply'))
+    fireEvent.click(screen.getByText('Edit Reply'))
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Discard' } })
     fireEvent.click(screen.getByText('Undo changes'))
 
@@ -448,7 +448,7 @@ describe('InAppReview', () => {
 
   it('blocks only Approve while a text box is blank', () => {
     render(<InAppReview runId="memo" gate="ask" ask={APPROVAL} />)
-    fireEvent.click(screen.getByText('Edit reply'))
+    fireEvent.click(screen.getByText('Edit Reply'))
     const reply = screen.getByRole('textbox')
     fireEvent.change(reply, { target: { value: '  ' } })
 

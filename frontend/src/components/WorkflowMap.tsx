@@ -6,7 +6,7 @@ import { Link } from 'wouter'
 
 import type { WorkflowMap as Parts, WorkflowMapPart as Part, WorkflowValue } from '../api/types'
 import { EmptyPanel, PAGE_MARKS } from '../druksui/Blocks'
-import { timetable } from '../lib/cron'
+import { cronWords } from '../lib/cron'
 import { changeReaches, partPath, whenItStarts, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 import { AppGlyph } from './AppGlyph'
 import { SearchField } from './SearchField'
@@ -96,7 +96,7 @@ export function WorkflowMap({ parts }: { parts: Parts }) {
       case 'Watcher': {
         const event = part.event && events.data?.[part.event]
         const name = part.event && workflowLabel(part.event.replaceAll('.', ' '))
-        line = [part.schedule && timetable(part.schedule, part.timezone ?? 'UTC'),
+        line = [part.schedule && cronWords(part.schedule, part.timezone ?? 'UTC'),
           event ? event.service + ': ' + (event.label || name) : name].filter(Boolean).join(' · ')
         break
       }

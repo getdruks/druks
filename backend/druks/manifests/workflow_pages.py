@@ -87,10 +87,7 @@ async def list_rows(
     )
     # A later row of a kind replaces an earlier one, so each kind keeps its newest question.
     questions = dict(waiting.all())
-    agents = {
-        agent.slug: spec.without_group(agent.name)
-        for agent in await Agent.list_for_account(session, account)
-    }
+    agents = {agent.slug: agent.name for agent in await Agent.list_for_account(session, account)}
     rows = []
     for file in files:
         manifest = file.shown_manifest
@@ -478,7 +475,7 @@ async def get_run_context(
         inputs = await get_form_values(manifest, given, account)
     answers = {}
     if any(step.ask for step in manifest.steps):
-        history = Run.select_answers(account, [run.kind], before=None, limit=None)
+        history = Run.select_answers(account, [workflow], before=None, limit=None)
         for event in await session.execute(history.where(Run.id == run.id)):
             ask = event.ask
             step = pages.question_step(manifest, ask)

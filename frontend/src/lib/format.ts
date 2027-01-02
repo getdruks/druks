@@ -155,13 +155,12 @@ export function pageTime(iso: string, timeZone: string, inline = false): string 
   return clock === '00:00' ? label : `${label}, ${clock}`
 }
 
-/** Two decimal places keep a column of fractions even. A value with more places keeps
- * them all, because a rounded number is another number. */
-export function pageNumber(value: number, decimals = !Number.isInteger(value)): string {
-  // Fifteen digits hold every number that a person wrote, and none of the noise of a sum.
-  return Number(value.toPrecision(15)).toLocaleString('en-US', {
-    minimumFractionDigits: decimals ? 2 : 0, maximumFractionDigits: decimals ? 20 : 0,
-  }).replace('-', '−')
+/** A number with the digits that it has. Only a number of five digits or more has
+ * separators, so that a year reads 2026. */
+export function pageNumber(value: number): string {
+  // A sum of fractions has noise after its fifteenth digit, and minus zero is zero.
+  return (Number(value.toPrecision(15)) + 0).toLocaleString('en-US', { maximumFractionDigits: 20, useGrouping: 'min2' })
+    .replace('-', '−')
 }
 
 export function pageDuration(seconds: number): string {

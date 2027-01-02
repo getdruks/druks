@@ -78,7 +78,7 @@ def list_event_targets(files: list[ManifestFile]) -> dict[str, list[dict]]:
             for record in manifest.records:
                 if record.saves:
                     for name in record.saves.on_event:
-                        targets[name].append({**app, "label": record.get_list_label()})
+                        targets[name].append({**app, "label": record.get_label_plural()})
 
     events = [part.emits.name for part in manifests if part.kind == "Watcher"]
     for subscriber in registry.app_registry.all():
@@ -172,7 +172,7 @@ def list_file_parts(
             case "App":
                 workflows = {f"{manifest.name}.{one.name}": one for one in manifest.workflows}
                 records = {record.name: record for record in manifest.records}
-                part["title"] = spec.make_label(manifest.name, app=True)
+                part["title"] = manifest.name.replace("_", " ").title()
                 part["icon"] = manifest.icon
                 part["records"] = {
                     record.name: [field.name for field in record.fields]
@@ -206,13 +206,11 @@ def list_file_parts(
                         "timezone": get_settings().timezone,
                         "record": workflow.record,
                         "record_labels": {
-                            name: record.get_singular()
+                            name: record.get_label()
                             for name, record in records.items()
                             if name == workflow.record or name in changed
                         },
-                        "schedule_label": (
-                            spec.in_sentence(field.get_label(workflow.record)) if field else ""
-                        ),
+                        "schedule_label": field.get_label() if field else "",
                         "runs": workflow.runs.model_dump(by_alias=True, exclude_defaults=True),
                         "steps": {
                             step.name: files[step.uses]
@@ -295,7 +293,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
         parts[f"Agent:{agent.slug}"] = {
             "kind": "Agent",
             "name": agent.slug,
-            "title": spec.without_group(agent.name),
+            "title": agent.name,
             "description": agent.description or None,
             "agent_id": agent.id,
             "uses": set(),

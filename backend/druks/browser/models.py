@@ -661,7 +661,7 @@ class BrowserRecording(Base, Uuid7Pk):
             Conversation.in_current_scope(),
         )
         can_see_run = sqlalchemy.and_(
-            Run.kind.in_(await account.list_workflow_names()), Run.is_visible_to(account)
+            Run.is_run_of(await account.list_usable_workflows()), Run.is_visible_to(account)
         )
         has_no_source = sqlalchemy.and_(cls.conversation_id.is_(None), cls.agent_call_id.is_(None))
         can_delete = sqlalchemy.or_(

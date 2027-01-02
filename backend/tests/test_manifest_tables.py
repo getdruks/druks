@@ -198,11 +198,11 @@ async def test_calls_group_by_lead_title_then_sort_by_minutes(
         ("Apex", {"subjectApp": "call_groups", "subjectType": "lead", "subjectId": str(apex)}),
         ("Apex", {"subjectApp": "call_groups", "subjectType": "lead", "subjectId": str(other)}),
         (
-            "Lead without a company",
+            "Untitled Lead",
             {"subjectApp": "call_groups", "subjectType": "lead", "subjectId": str(zed)},
         ),
     ]
-    assert missing == "No lead"
+    assert missing == "No Lead"
 
 
 async def test_a_view_shows_only_visible_calls_and_lead_titles(
@@ -223,7 +223,7 @@ async def test_a_view_shows_only_visible_calls_and_lead_titles(
     assert metrics["metrics"][0]["value"]["number"] == 1
     [row] = section["blocks"][0]["rows"]
     assert row["cells"][0]["link"]["subject"]["subjectId"] == str(visible)
-    assert row["group"] == "No lead"
+    assert row["group"] == "No Lead"
 
 
 async def test_a_record_groups_by_link_without_app_views(manifests, declared_services, druks_db):
@@ -240,6 +240,7 @@ async def test_a_record_groups_by_link_without_app_views(manifests, declared_ser
     assert {page.route for page in app.pages()} == {
         "/",
         "/lead",
+        "/lead/add",
         "/lead/{row_id}",
         "/lead/{row_id}/contacts",
         "/contact",
@@ -251,7 +252,7 @@ async def test_a_record_groups_by_link_without_app_views(manifests, declared_ser
     [row] = page["blocks"][0]["blocks"][0]["rows"]
     assert row["group"]["link"]["subject"]["subjectType"] == "lead"
     assert len(row["cells"]) == 2
-    assert row["group"]["text"] == "Lead without a company"
+    assert row["group"]["text"] == "Untitled Lead"
 
 
 GROUPED_LEADS = LEADS_AND_REPLIES.replace(
@@ -352,7 +353,7 @@ async def test_leads_with_no_status_come_last(manifests, declared_services, druk
     async with asgi_client(mount_app_files()) as client:
         table = await get_lead_table(client, "empty_status")
 
-    assert [row["group"] for row in table["rows"]] == ["New", "Won", "Other leads"]
+    assert [row["group"] for row in table["rows"]] == ["New", "Won", "Other Leads"]
 
 
 async def test_finished_work_is_no_group_of_a_list_by_status(
@@ -367,7 +368,7 @@ async def test_finished_work_is_no_group_of_a_list_by_status(
     async with asgi_client(mount_app_files()) as client:
         table = await get_lead_table(client, "done_status")
 
-    assert [row["group"] for row in table["rows"]] == ["Won", "Other leads"]
+    assert [row["group"] for row in table["rows"]] == ["Won", "Other Leads"]
     assert "groupState" not in table["rows"][1]["cells"][0]
 
 
@@ -470,7 +471,7 @@ async def test_local_days_have_relative_headings_and_no_time_comes_last(
 
     if is_descending:
         headings.reverse()
-    assert [row["group"] for row in table["rows"]] == [*headings, "No follow up time"]
+    assert [row["group"] for row in table["rows"]] == [*headings, "No Follow up at"]
 
 
 async def test_sort_by_a_stored_field_keeps_question_priority(
@@ -543,8 +544,27 @@ async def test_a_path_orders_distinct_local_times_and_omits_the_group_day(
     async with call_as(ana) as client:
         table = await get_lead_table(client, app)
 
-    assert table["columns"][2]["label"] == "Contact call time"
+    assert table["columns"][2]["label"] == "Contact Call time"
     assert table["rows"][0]["cells"][2]["text"] == expected
+
+
+async def test_a_list_without_a_sort_starts_with_the_latest_change(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "lead_changes", LEADS_AND_CONTACTS)
+    now = datetime.now(UTC)
+    for company, days in [("Acme", 2), ("Beta", 1)]:
+        changed = now - timedelta(days=days)
+        await add_row(
+            druks_db,
+            records.Lead,
+            {"code": company, "company": company, "follow_up_at": changed, "updated_at": changed},
+        )
+
+    async with asgi_client(mount_app_files()) as client:
+        table = await get_lead_table(client, "lead_changes")
+
+    assert [row["cells"][0]["text"] for row in table["rows"]] == ["Beta", "Acme"]
 
 
 async def test_a_time_is_its_day_and_hour_in_a_list_and_in_details(
@@ -742,7 +762,7 @@ async def test_a_path_shows_a_web_address_as_its_words(manifests, declared_servi
     assert table["rows"][0]["cells"][2]["text"] == address
 
 
-async def test_the_line_of_a_key_without_a_title_shows_on_the_list_and_on_the_row(
+async def test_the_line_of_a_key_shows_on_the_list_and_on_the_row_unless_its_value_is_empty(
     manifests, declared_services, druks_db
 ):
     tracker = COUNTED_ITEMS.replace(
@@ -750,6 +770,7 @@ async def test_the_line_of_a_key_without_a_title_shows_on_the_list_and_on_the_ro
         'columns: [{field: name, description: "Team {{ record.team }}"}, items]',
     )
     records = await load_records(manifests, druks_db, "key_line", tracker)
+    await add_row(druks_db, records.Product, {"name": "No team"})
     product = await add_row(druks_db, records.Product, {"name": "Desk", "team": "Core"})
 
     async with asgi_client(mount_app_files()) as client:
@@ -757,7 +778,9 @@ async def test_the_line_of_a_key_without_a_title_shows_on_the_list_and_on_the_ro
         page = (await client.get(f"/api/key_line/pages/product/{product}")).json()
 
     [table] = listing["blocks"][0]["blocks"]
-    assert table["rows"][0]["cells"][0]["description"] == page["description"] == "Team Core"
+    lines = {row["cells"][0]["text"]: row["cells"][0]["description"] for row in table["rows"]}
+    assert lines == {"Desk": "Team Core", "No team": ""}
+    assert page["description"] == "Team Core"
 
 
 async def test_only_a_number_column_aligns_at_the_end(manifests, declared_services, druks_db):
@@ -1056,13 +1079,9 @@ def test_the_check_refuses_an_invalid_app_view(tmp_path, entry, change, reason):
     assert reason in str(refused.value)
 
 
-def test_labels_keep_authored_words_and_name_the_kind_of_a_field():
-    assert spec.make_label("s01_crmLeads-for_github", app=True) == "CRM Leads for GitHub"
-    assert spec.make_label("S11 export_pdf_url") == "Export PDF URL"
-    assert spec.Entry(name="is_hot", type="boolean").get_label() == "Hot"
-    assert spec.Entry(name="due_on", type="time").get_label() == "Due"
-    assert spec.Entry(name="visit_at", type="time").get_label("Visit") == "When"
-    assert spec.Entry(name="follow_up_at", type="time").get_label() == "Follow up time"
+def test_a_label_is_the_words_of_the_name_or_what_the_author_wrote():
+    assert spec.make_label("crm_url") == "Crm url"
+    assert spec.make_label("NotionPage") == "Notion page"
     assert spec.Entry(name="is_hot", type="boolean", label="is_HOT").get_label() == "is_HOT"
     assert spec.choice_label("in_progress") == "In progress"
     assert spec.choice_label("VIP") == "VIP"
@@ -1070,21 +1089,17 @@ def test_labels_keep_authored_words_and_name_the_kind_of_a_field():
 
 
 @pytest.mark.parametrize(
-    ("label", "singular", "plural"),
+    ("labels", "singular", "plural"),
     [
-        ("CRM lead", "CRM lead", "CRM leads"),
-        ("Person awaiting approval", "person awaiting approval", "people awaiting approval"),
-        ("Child of a man and woman", "child of a man and woman", "children of a man and women"),
-        ("Company", "company", "companies"),
-        ("Mailbox", "mailbox", "mailboxes"),
-        ("News", "news", "news"),
+        ({"label": "CRM lead"}, "CRM lead", "CRM leads"),
+        ({"label": "Firma", "label_plural": "Firmen"}, "Firma", "Firmen"),
     ],
 )
-def test_record_counts_in_sentences(label, singular, plural):
-    record = spec.Record(name="Job", label=label, fields=[])
+def test_a_count_has_the_words_of_the_author(labels, singular, plural):
+    record = spec.Record(name="Job", fields=[], **labels)
     assert record.get_count(0) == f"No {plural}"
     assert record.get_count(1) == f"1 {singular}"
-    assert record.get_count(1000) == f"1,000 {plural}"
+    assert record.get_count(10_000) == f"10,000 {plural}"
 
 
 async def test_choices_have_words_in_the_list_and_in_the_edit_without_changing_the_value(
@@ -1142,9 +1157,9 @@ records:
 
 @pytest.mark.parametrize(
     ("number", "words"),
-    [(12, "12"), (1.5, "1.50"), (1234567.891, "1,234,567.891"), (-0.125, "−0.125")],
+    [(2026, "2026"), (1.5, "1.5"), (1234567.891, "1,234,567.891"), (-0.125, "−0.125")],
 )
-def test_a_number_keeps_the_places_beyond_two(number, words):
+def test_a_number_shows_the_digits_that_it_has(number, words):
     assert pages.get_cell_text(ui.NumberValue(number), ZoneInfo("UTC")) == words
 
 
@@ -1177,10 +1192,7 @@ workflows:
 """
 
 
-async def test_the_lists_of_numbers_of_a_column_have_the_same_places(
-    manifests, declared_services, druks_db
-):
-    """One fraction in a row gives two places to the numbers of every row."""
+async def test_a_fraction_in_a_column_pads_no_other_number(manifests, declared_services, druks_db):
     app_file = SITES.replace(
         "      - {name: summary, type: markdown}\n",
         "      - {name: depths, type: number, many: true}\n",
@@ -1194,8 +1206,8 @@ async def test_the_lists_of_numbers_of_a_column_have_the_same_places(
 
     cells = [row["cells"][1] for row in page["blocks"][0]["blocks"][0]["rows"]]
     assert sorted(cell.get("entries") or [cell["text"]] for cell in cells) == [
-        ["4.00", "4.50"],
-        ["8.00"],
+        ["4", "4.5"],
+        ["8"],
     ]
 
 

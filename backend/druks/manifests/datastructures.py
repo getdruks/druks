@@ -11,6 +11,23 @@ from . import spec
 
 
 @dataclass(frozen=True)
+class EmptyNeed:
+    """An entry of the ``needs`` of a workflow that has no value: ``field``, of the row of
+    ``record`` with the id ``row_id``. An input that the start did not give has no row."""
+
+    path: str
+    field: spec.Entry
+    record: spec.Record | None = None
+    row_id: int | None = None
+
+    def get_label(self) -> str:
+        label = f"the {self.field.get_label()}"
+        if self.record:
+            label += f" of the {self.record.get_label()}"
+        return label
+
+
+@dataclass(frozen=True)
 class BodyEntry:
     """One value of the body of an add, an edit or a start. ``declaration`` is the part
     that types it: the field of the record that the value fills, or else the input. A

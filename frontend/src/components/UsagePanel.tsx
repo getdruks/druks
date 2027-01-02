@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { ChartNoAxesCombined, CircleAlert, RefreshCw } from 'lucide-react'
 import { Link } from 'wouter'
 
-import { Chart } from '../druksui/Chart'
 import { calendarDaysSince, clockTime, formatTokenCount, money, relTime, secondsUntil } from '../lib/format'
 import { harnessColors } from '../lib/harnessColors'
 import { useTimezone } from '../lib/preferences'
@@ -425,7 +424,7 @@ function TodaySection({ today, providers }: { today: UsageTodayResponse; provide
       <h2 className="us-section-title">Spend today</h2>
       <div className="us-today">
         <SpendTable today={today} providers={providers} harnessColor={harnessColor} />
-        <HoursTile today={today} providers={providers} />
+        <HoursTile today={today} harnessColor={harnessColor} />
       </div>
     </>
   )
@@ -497,24 +496,63 @@ function SpendTable({
   )
 }
 
-function HoursTile({ today, providers }: { today: UsageTodayResponse; providers: ProviderUsage[] }) {
-  // The server splits the hours in its own timezone, not in the person's.
-  const categories = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0') + ':00')
-  const series = today.providers.flatMap(provider => {
-    const name = providers.find(one => one.id === provider.id)?.label ?? provider.id
-    return [
-      { label: name + ' · Workflow runs', points: provider.hours },
-      { label: name + ' · Chat', points: provider.chatHours },
-    ]
-  }).filter(one => one.points.some(Boolean))
-  const total = categories.map((_, i) => series.reduce((sum, one) => sum + one.points[i]!, 0))
+function HoursTile({
+  today,
+  harnessColor,
+}: {
+  today: UsageTodayResponse
+  harnessColor: Record<string, string>
+}) {
+  const stacked = Array.from({ length: 24 }, (_, i) =>
+    today.providers.reduce((sum, h) => sum + (h.hours[i] ?? 0) + (h.chatHours[i] ?? 0), 0),
+  )
+  const max = Math.max(...stacked)
 
   return (
     <div className="us-card us-hours">
-      <h3>Spend per hour in USD <span className="us-note">{today.timezone}</span></h3>
-      {series.length ? <Chart block="chart" kind="bar" title="" categoryLabel="Hour" valueLabel="USD"
-        categories={categories} series={series.length > 1 ? [{ label: 'Total USD', points: total }, ...series] : series} />
-        : <p className="us-note">No finished runs or chat turns today.</p>}
+      <div className="us-hours-top">
+        {/* The server splits the hours in its own timezone, not in the person's. */}
+        <h3>Spend per hour <span className="us-note">{today.timezone}</span></h3>
+        <div className="us-hours-legend us-note">
+          <span><span className="us-hours-key" />Workflow runs</span>
+          <span><span className="us-hours-key is-chat" />Chat</span>
+        </div>
+      </div>
+      {max ? <>
+        <div className="us-hours-chart">
+          {stacked.map((v, i) => (
+            <div
+              key={i}
+              className="us-hour-bar"
+              style={{ height: `${v && Math.max((v / max) * 100, 6)}%` }}
+              title={`${String(i).padStart(2, '0')}:00 · ${money(v)}`}
+            >
+              {today.providers.flatMap((h) =>
+                [
+                  { key: `${h.id}-runs`, amount: h.hours[i] ?? 0, chat: false },
+                  { key: `${h.id}-chat`, amount: h.chatHours[i] ?? 0, chat: true },
+                ].map(
+                  (segment) =>
+                    segment.amount > 0 && (
+                      <div
+                        key={segment.key}
+                        className={`us-hour-seg ${segment.chat ? 'is-chat' : ''}`}
+                        style={{ height: `${(segment.amount / v) * 100}%`, backgroundColor: harnessColor[h.id] }}
+                      />
+                    ),
+                ),
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="us-hours-axis us-note">
+          <span>00:00</span>
+          <span>06:00</span>
+          <span>12:00</span>
+          <span>18:00</span>
+          <span>24:00</span>
+        </div>
+      </> : <p className="us-note">No finished runs or chat turns today.</p>}
     </div>
   )
 }

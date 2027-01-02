@@ -1,4 +1,4 @@
-import { CalendarDays, CircleAlert, File as FileIcon, Lock, Plug, X } from 'lucide-react'
+import { CircleAlert, File as FileIcon, Lock, Plug, X } from 'lucide-react'
 import { useContext, useId, useRef, useState, type ReactNode } from 'react'
 
 import type { Block, Cell, Fact, Field, FileSummary, FormOptions, InputOptions, Link, Option, RowsField } from '../api/types'
@@ -293,7 +293,7 @@ export function Connect({ input, primary }: { input: InputOptions; primary?: boo
 }
 
 export function FormFields(props: GridProps) {
-  const { fields, options, values, errors } = props
+  const { fields, options, values } = props
   const { snapshot, previews } = useContext(PagesContext)
   const { inputs, kind } = options
   const preview = (field: Field) => previews?.some(one => one.field === field.name)
@@ -344,14 +344,26 @@ export function FormFields(props: GridProps) {
     <FieldGrid {...props} fields={ordered} divider={grouped ? needed.length : undefined} />
     {['Text and lists', 'Files', 'Agents', 'Accounts'].map(name => {
       const items = folds.get(name)
-      return items && items.length > 1 && <details className="dui-form-fold" key={name}
-        open={items.some(field => !emptyValue(values[field.name]) || Object.keys(errors).some(key =>
-          key === field.name || key.startsWith(field.name + '.'))) || undefined}>
-        <summary><strong>{name}</strong><span className="dim">{items.map(field => field.label).join(', ')}</span></summary>
-        <FieldGrid {...props} fields={items} />
-      </details>
+      return items && items.length > 1 && <FieldFold {...props} key={name} title={name} fields={items} />
     })}
   </>
+}
+
+function FieldFold({ title, ...props }: GridProps & { title: string }) {
+  const { fields, values, errors } = props
+  const hasValue = fields.some(field => !emptyValue(values[field.name]))
+  const hasError = fields.some(field => Object.keys(errors).some(key => key === field.name || key.startsWith(field.name + '.')))
+  const [isOpen, setIsOpen] = useState(hasValue || hasError)
+  const [before, setBefore] = useState({ hasValue, hasError })
+  // A new value or a new error opens it. Only the person closes it.
+  if (before.hasValue !== hasValue || before.hasError !== hasError) {
+    setBefore({ hasValue, hasError })
+    if (hasValue || hasError) setIsOpen(true)
+  }
+  return <details className="dui-form-fold" open={isOpen} onToggle={event => setIsOpen(event.currentTarget.open)}>
+    <summary><strong>{title}</strong><span className="dim">{fields.map(field => field.label).join(', ')}</span></summary>
+    <FieldGrid {...props} />
+  </details>
 }
 
 function segments(field: Field, input: InputOptions) {
@@ -400,11 +412,9 @@ function FieldGrid({ fields, values, options, errors, onChange, resets, divider,
     const label = <>{field.label}{required && <span className="dui-field-required"> required</span>}</>
     let hint = field.helpText
     if (choices && field.field === 'number' || missing) hint = ''
-    if (field.field === 'text_area' && field.isList && !list && !/\bline\b/i.test(hint)) {
+    if (field.field === 'text_area' && field.isList && !list) {
       hint = [hint, 'One on each line.'].filter(Boolean).join(' ')
     }
-    const numbers = hint.match(/-?[\d,]+/g)
-    if (error && numbers?.every(n => error.includes(n))) hint = ''
     const help = hint && <p className="dui-field-help dim" id={id + '-help'}>{hint}</p>
     const describedBy = [hint && id + '-help', error && id + '-error'].filter(Boolean).join(' ') || undefined
     if (index === divider) rendered.push(<h3 key="optional-divider" className="dui-form-divider">Optional</h3>)
@@ -590,12 +600,8 @@ function Input({
     }
     case 'date_time':
       if (input) {
-        return <div className="dui-date">
-          <input {...shared} className="dui-input" type="text" placeholder="Choose a date and time"
-            title="Day month year, 24-hour time. For example, 7 Jan 2027, 09:00." value={String(value ?? '')}
-            onChange={event => onChange(field.name, event.target.value)} />
-          <CalendarDays size={18} aria-hidden />
-        </div>
+        return <input {...shared} className="dui-input" type="datetime-local" value={String(value ?? '')}
+          onChange={event => onChange(field.name, event.target.value)} />
       }
       return (
         <input
@@ -631,7 +637,7 @@ function Input({
       )
     case 'select': {
       if (input && field.options.length > 10 && !field.options.some(option => option.group))
-        return <SearchSelect field={field} id={id} value={String(value ?? '')} onChange={onChange} describedBy={describedBy} />
+        return <SearchSelect field={field} id={id} value={String(value ?? '')} onChange={onChange} describedBy={describedBy} isInvalid={isInvalid} />
       // Options that share a group, one after another, go in one <optgroup>.
       const groups: { group: string; options: Option[] }[] = []
       for (const option of field.options) {
@@ -852,13 +858,14 @@ function Input({
   }
 }
 
-function SearchSelect({ field, id, value, onChange, describedBy }: {
-  field: Extract<Field, { field: 'select' }>; id: string; value: string; describedBy?: string
+function SearchSelect({ field, id, value, onChange, describedBy, isInvalid }: {
+  field: Extract<Field, { field: 'select' }>; id: string; value: string; describedBy?: string; isInvalid: boolean
   onChange: (name: string, value: unknown) => void
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const button = useRef<HTMLButtonElement>(null)
+  const chosen = field.options.find(one => one.value === value)?.label || 'Choose one'
   const shown = field.options.filter(option => option.label.toLowerCase().includes(query.trim().toLowerCase()))
   function close() {
     setOpen(false)
@@ -867,7 +874,7 @@ function SearchSelect({ field, id, value, onChange, describedBy }: {
   }
   return <div className="dui-choices-search">
     <button className="druks-button" type="button" ref={button} id={id} aria-expanded={open} aria-describedby={describedBy}
-      onClick={() => open ? close() : setOpen(true)}>{field.options.find(one => one.value === value)?.label || 'Choose one'}</button>
+      aria-label={field.label + ': ' + chosen} aria-invalid={isInvalid} onClick={() => open ? close() : setOpen(true)}>{chosen}</button>
     {open && <>
       <input type="search" autoFocus aria-label={'Search ' + field.label} className="dui-input" value={query}
         onChange={event => setQuery(event.target.value)} onKeyDown={event => {
@@ -1102,31 +1109,35 @@ function ValueList({ field, type, items, error, describedBy, max, onChange }: {
 }) {
   const dates = type === 'time'
   const [editing, setEditing] = useState(-1)
+  const add = useRef<HTMLButtonElement>(null)
   return <div role="group" aria-label={field.label} aria-describedby={describedBy}>
     <div className={dates ? 'dui-dates' : 'dui-chips-input'}>
       {items.map((item, index) => {
         const input = dates || editing === index
         return <span key={index} className={input ? 'dui-item-input' : 'dui-chip'}>
-          {input ? <span className={dates ? 'dui-date' : undefined}>
-            <input className="dui-input" inputMode={type === 'number' ? 'decimal' : 'text'} autoFocus={index === editing}
-            title={dates ? 'Day month year, 24-hour time. For example, 7 Jan 2027, 09:00.' : undefined}
+          {input ? <input className="dui-input" type={dates ? 'datetime-local' : 'text'} autoFocus={index === editing}
+            inputMode={type === 'number' ? 'decimal' : undefined}
             value={item} aria-label={field.label + ' ' + (index + 1)} aria-invalid={Boolean(error)}
-            placeholder={dates ? 'Choose a date and time' : ''} onChange={event => {
+            onChange={event => {
               const next = [...items]
               next[index] = event.target.value
               onChange(next)
             }} onBlur={() => { if (!dates && item.trim()) setEditing(-1) }}
-            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } }} />
-            {dates && <CalendarDays size={18} aria-hidden />}
-          </span> :
+            onKeyDown={event => {
+              if (event.key !== 'Enter') return
+              event.preventDefault()
+              event.currentTarget.blur()
+              add.current?.focus()
+            }} /> :
             <button type="button" onClick={() => setEditing(index)}>{item}</button>}
           <button type="button" aria-label={'Remove ' + (item || field.label + ' ' + (index + 1))} onClick={() => {
             setEditing(-1)
             onChange(items.filter((_, at) => at !== index))
+            add.current?.focus()
           }}><X size={15} aria-hidden /></button>
         </span>
       })}
-      {(max == null || items.length < max) && <button type="button" className="druks-action-link" onClick={() => {
+      {(max == null || items.length < max) && <button type="button" ref={add} className="druks-action-link" onClick={() => {
         const entered = items.filter(item => item.trim())
         setEditing(entered.length)
         onChange([...entered, ''])

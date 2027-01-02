@@ -1,11 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, LoaderCircle, Plus, X } from 'lucide-react'
+import { ChevronDown, Plus, X } from 'lucide-react'
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation } from 'wouter'
 
-import { workflowLabel } from '../lib/workflows'
 import { ApiError, api } from '../api/client'
 import { type ActionMessage, ActionMessageContext, UnsavedContext } from '../lib/shell'
 import { useRawLocation } from '../lib/useRawLocation'
@@ -237,7 +236,7 @@ function ImmediateAction({
       aria-busy={run.pending}
       onClick={() => void run.call(action, values)}
     >
-      {action.icon === 'plus' && (run.pending ? <LoaderCircle aria-hidden className="dui-spin" /> : <Plus aria-hidden />)}
+      {action.icon === 'plus' && !run.pending && <Plus aria-hidden />}
       {action.label}
     </button>
   )
@@ -384,7 +383,7 @@ function useOpenForm() {
   return (action: Action, open: () => void) => {
     const form = snapshot?.forms?.[action.operation]
     if (!form) return open()
-    if (!form.page) return openDialog ? openDialog(action) : open()
+    if (!form.page) return openDialog ? openDialog(action, form) : open()
     const query = new URLSearchParams(search)
     query.set('edit', action.operation)
     navigate(path.slice(base.length) + '?' + query + window.location.hash)
@@ -561,6 +560,11 @@ export function GeneratedForm({ action, fields, options, onDismiss, cancelHref, 
           values={values} resets={state.resets} onChange={(name, value) => {
             // A different linked row can satisfy a need the server just refused.
             if (run.editLink) setRefusal(null)
+            // The errors name their rows by position, and a row that goes moves the others.
+            if (value === null || Array.isArray(value) && value.length < (values[name] as unknown[]).length) {
+              setErrors(withoutRows(localErrors, name))
+              run.setFieldErrors(withoutRows(run.fieldErrors, name))
+            }
             state.change(name, value)
           }} />
       </fieldset> : <Fields fields={fields} values={values} errors={errors} resets={state.resets} onChange={state.change} />}
@@ -568,8 +572,7 @@ export function GeneratedForm({ action, fields, options, onDismiss, cancelHref, 
     <footer className="dui-form-submit">
       {onDismiss && cancel}
       <button type="submit" className={actionButtonClass(tone)} disabled={run.blocked || missing} aria-busy={run.pending}>
-        {options && run.blocked ? <><LoaderCircle aria-hidden className="dui-spin" />
-          {start ? 'Starting…' : kind === 'edit' ? 'Saving…' : 'Adding…'}</> : send}
+        {options && run.blocked ? start ? 'Starting…' : kind === 'edit' ? 'Saving…' : 'Adding…' : send}
       </button>
       {!onDismiss && cancel}
       {kind === 'add' && options?.after && <p className="dim">{options.after}</p>}
@@ -748,7 +751,7 @@ export function useAction(fields: Field[] = [], {
     } catch (error) {
       // A validation error names its source. Errors for fields on this form
       // belong to those fields. The bar shows the rest.
-      const { fields: fieldProblems, rest } = problems(error, fields, manifest, app)
+      const { fields: fieldProblems, rest } = problems(error, fields, manifest)
       if (error instanceof ApiError && Array.isArray(error.detail)) {
         setOpenLink(error.detail[0]?.link)
         setEditLink(error.detail[0]?.edit)
@@ -880,6 +883,7 @@ export function useAction(fields: Field[] = [], {
     pending,
     blocked: pending || saved,
     fieldErrors,
+    setFieldErrors,
     openLink,
     editLink,
     call,
@@ -925,6 +929,10 @@ interface ValidationIssue {
   ctx?: { max_length?: number }
 }
 
+function withoutRows(errors: Record<string, string>, name: string) {
+  return Object.fromEntries(Object.entries(errors).filter(([key]) => !key.startsWith(name + '.')))
+}
+
 function correction(field: Field, issue: ValidationIssue, missing: boolean) {
   if (missing) {
     switch (field.field) {
@@ -957,30 +965,15 @@ function problems(
   error: unknown,
   shown: Field[],
   manifest = false,
-  app = '',
 ): { fields: Record<string, string>; rest: string } {
   const hasSecret = shown.some((one) => one.field === 'secret')
   // A failure that never reached the server carries no server words, so there
   // is nothing in it to take away.
   if (!(error instanceof ApiError)) return { fields: {}, rest: manifest ? 'Druks could not be reached. Try again.' : message(error) }
   if (!Array.isArray(error.detail)) {
-    const reason = typeof error.detail === 'string' ? error.detail : message(error)
-    if (manifest && !hasSecret) {
-      const field = shown.find(one => reason.startsWith("'" + one.name + "' "))
-      if (field && reason.includes('is not the slug of a public agent')) return { fields: { [field.name]: 'Choose a public agent.' }, rest: FIELD_MESSAGE }
-      if (field && (reason.includes('no user of Druks has it') || reason.includes('who cannot use the app'))) {
-        const label = workflowLabel(app)
-        return { fields: { [field.name]: 'This person cannot use ' + (label || 'Druks') + '. Choose another.' }, rest: FIELD_MESSAGE }
-      }
-      if (reason.includes('repository')) {
-        const repos = shown.filter(one => one.field === 'text' && one.placeholder === 'owner/name')
-        const repo = repos.length === 1 && repos[0]
-        if (repo) return { fields: { [repo.name]: error.status === 422 ?
-          'GitHub has no repository with this name that you can open.' : 'GitHub did not answer. Try again later.' }, rest: FIELD_MESSAGE }
-      }
-      if (typeof error.detail !== 'string') return { fields: {}, rest: 'Druks could not be reached. Try again.' }
-    }
-    return { fields: {}, rest: hasSecret ? SECRET_FORM_MESSAGE : reason }
+    if (hasSecret) return { fields: {}, rest: SECRET_FORM_MESSAGE }
+    if (typeof error.detail === 'string') return { fields: {}, rest: error.detail }
+    return { fields: {}, rest: manifest ? 'Druks could not be reached. Try again.' : message(error) }
   }
   const fields: Record<string, string> = {}
   const loose: string[] = []

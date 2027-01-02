@@ -144,11 +144,6 @@ class Account(Model, Uuid7Pk, ordering=("created_at", "id")):
             *workflow_registry.all(),
         ]
 
-    async def list_workflow_names(self) -> list[str]:
-        """The name of each workflow that this account can use, such as
-        ``software_factory.build``."""
-        return [workflow.kind for workflow in await self.list_usable_workflows()]
-
     @classmethod
     async def get_current(cls, session: AsyncSession) -> "Account | None":
         """The account of the request or workflow. A system call can have no account."""

@@ -50,7 +50,7 @@ async def test_a_list_chart_orders_each_point_by_category(manifests, declared_se
     assert (chart["block"], chart["kind"]) == ("chart", "line")
     assert chart["categoryLabel"] == "Hours since release"
     assert chart["categories"] == ["2", "12"]
-    assert page["chartOptions"]["range"] == "3 readings added up"
+    assert page["chartOptions"]["range"] == "3 Readings added up"
     assert chart["series"] == [
         {"label": "Total stars", "points": [10, 9]},
         {"label": "Forks", "points": [1, 3]},
@@ -70,7 +70,7 @@ async def test_a_chart_links_the_category_to_its_row(manifests, declared_service
         page = (await client.get("/api/by_product/pages/reading")).json()
 
     [chart] = page["blocks"][0]["blocks"]
-    assert chart["categories"] == ["Desk", "No product"]
+    assert chart["categories"] == ["Desk", "No Product"]
     link, absent = page["chartOptions"]["links"]
     assert link["subject"]["subjectId"] == str(product)
     assert not absent
@@ -130,7 +130,7 @@ async def test_a_list_chart_shows_the_last_100_readings(manifests, declared_serv
 
     [chart] = page["blocks"][0]["blocks"]
     assert chart["categories"] == [str(hour) for hour in range(1, 101)]
-    assert page["chartOptions"]["range"] == "Last 100 of 101 readings"
+    assert page["chartOptions"]["range"] == "Last 100 of 101 Readings"
 
 
 async def test_a_chart_of_names_keeps_its_first_100_categories(
@@ -157,9 +157,9 @@ async def test_a_chart_of_names_keeps_its_first_100_categories(
     [chart] = page["blocks"][0]["blocks"]
     assert chart["categories"] == [f"p{number}x" for number in range(100, 0, -1)]
     assert chart["series"][0]["points"][:2] == [200, 198]
-    assert page["chartOptions"]["range"] == "211 readings added up · First 100 of 101 categories"
+    assert page["chartOptions"]["range"] == "211 Readings added up · First 100 of 101 categories"
     [missing] = page["missingValues"]
-    assert missing["message"] == "“Total stars” is not set on 9 readings:"
+    assert missing["message"] == "“Total stars” is not set on 9 Readings:"
     assert len(missing["rows"]) == 8 and missing["total"] == 9
 
 
@@ -182,9 +182,9 @@ async def test_codes_with_one_start_run_by_their_number(manifests, declared_serv
 
     [chart] = page["blocks"][0]["blocks"]
     assert chart["categories"] == [f"W{number}" for number in range(3, 103)]
-    assert page["chartOptions"]["range"] == "W3 to W102 · Last 100 of 102 readings"
+    assert page["chartOptions"]["range"] == "W3 to W102 · Last 100 of 102 Readings"
     [missing] = page["missingValues"]
-    assert missing["message"] == "“Period” is not set on 1 reading:"
+    assert missing["message"] == "“Period” is not set on 1 Reading:"
 
 
 async def test_a_number_below_one_hundredth_is_not_named_zero(
@@ -195,7 +195,7 @@ async def test_a_number_below_one_hundredth_is_not_named_zero(
         await add_row(druks_db, tracker.Reading, {"code": code, "hour": hour, "stars": 1})
     async with asgi_client(mount_app_files()) as client:
         page = (await client.get("/api/tiny_hours/pages/reading")).json()
-    assert page["blocks"][0]["blocks"][0]["categories"] == ["0.00", "0.0000001"]
+    assert page["blocks"][0]["blocks"][0]["categories"] == ["0", "0.0000001"]
 
 
 async def test_a_missing_hour_keeps_the_row_link_outside_the_range(
@@ -246,8 +246,8 @@ async def test_a_time_category_shows_the_callers_day_and_time(
     }
     await add_row(druks_db, records.Reading, values)
 
-    with patch("druks.manifests.models.datetime") as clock:
-        clock.datetime.now.return_value = datetime(2027, 1, 1, tzinfo=UTC)
+    with patch("druks.core.utils.time.datetime") as clock:
+        clock.now.return_value = datetime(2027, 1, 1, tzinfo=UTC)
         async with call_as(ana) as client:
             page = (await client.get("/api/reading_times/pages/reading")).json()
 
@@ -302,7 +302,7 @@ async def test_a_tab_with_no_point_shows_the_empty_state_of_its_table(
         empty = (await client.get(path)).json()["blocks"][0]["blocks"][0]
         table = (await client.get(f"{path}?view=table")).json()["blocks"][0]["blocks"][0]
 
-    assert (empty["block"], empty["title"]) == ("empty_state", "No readings yet")
+    assert (empty["block"], empty["title"]) == ("empty_state", "No Readings yet")
     assert table["title"] == empty["title"]
 
 

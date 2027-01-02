@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, Check, Download, Hash, Info, List, Pencil, Trash2, Bot, CircleDashed, CircleHelp, CircleSlash, Clock, Play, Plug, Puzzle, Terminal, Workflow, Zap } from 'lucide-react'
 import { Link } from 'wouter'
 
-import type { RunState, WorkflowEvents, WorkflowManifest, WorkflowRun } from '../api/types'
+import { api } from '../api/client'
+import type { RunState, Service, WorkflowEvents, WorkflowManifest, WorkflowRun } from '../api/types'
 import { cronWords } from '../lib/cron'
 import { eventWords, EXAMPLES, isFailed, stepLabels, LOOKS, uncapitalize, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 
@@ -61,25 +62,29 @@ export function StartWhen({ manifest, schedule, isPaused, isAdmin }: { manifest:
   )
 }
 
-function stepDescription(step: WorkflowManifest['steps'][number], manifest: WorkflowManifest) {
+function stepDescription(step: WorkflowManifest['steps'][number], manifest: WorkflowManifest, services: Service[]) {
   const labels = stepLabels(step, manifest)
-  if (step.remove) return 'Removes the ' + uncapitalize(workflowLabel(step.remove)) + '.'
+  if (step.remove) return 'Removes the ' + workflowLabel(step.remove) + '.'
   if (step.fail) return 'Can stop here with a message.'
   if (step.uses) {
     const item = Object.keys(step.forEach ?? {})[0]
     const workflow = workflowLabel(step.uses)
-    return item ? `Starts “${workflow}” for each ${uncapitalize(workflowLabel(item))}.` : `Runs “${workflow}”.`
+    return item ? `Starts “${workflow}” for each ${workflowLabel(item)}.` : `Runs “${workflow}”.`
   }
   if (!labels) return 'Does its part.'
   if (step.ask) return `Asks you ${step.approves ? 'to approve' : 'about'} the ${labels}.`
   if (step.instruction) return `An agent writes the ${labels}.`
   if (step.run) return `A script works out the ${labels}.`
-  if (step.call) return `Gets the ${labels} from ${workflowLabel(step.call.split('.')[0]!)}.`
+  if (step.call) {
+    const [slug] = step.call.split('.')
+    return `Gets the ${labels} from ${services.find(one => one.slug === slug)?.title ?? slug}.`
+  }
   return `Fills in the ${labels}.`
 }
 
 /** Each step of the workflow: a script, an agent with its prompt, a question, a call of a service, a shared step, or another workflow. */
 export function StepList({ manifest, stepFiles, onPage }: { onPage?: boolean; manifest: WorkflowManifest; stepFiles: string[] }) {
+  const services = useQuery({ queryKey: ['services'], queryFn: api.services, enabled: Boolean(onPage) })
   const prompts = Object.fromEntries((manifest.instructions ?? []).map((one) => [one.name, one.prompt ?? '']))
   return (
     <ol className={onPage ? "wf-progress" : "wf-steps"}>
@@ -92,7 +97,7 @@ export function StepList({ manifest, stepFiles, onPage }: { onPage?: boolean; ma
             <span className="dim"><Mark size={18} aria-hidden /></span>
             <div>
               <div className="wf-step-title"><strong>{workflowLabel(step.name)}</strong>{step.ask && <span className="dim">Question</span>}</div>
-              <p>{stepDescription(step, manifest)}</p>
+              <p>{stepDescription(step, manifest, services.data ?? [])}</p>
               {technical && <details><summary>Technical details</summary><pre>{technical}</pre></details>}
             </div>
           </li>

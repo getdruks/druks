@@ -28,6 +28,7 @@ from sqlalchemy.orm import (
     mapped_column,
     relationship,
     selectinload,
+    undefer,
 )
 
 from druks.accounts.models import Account
@@ -341,7 +342,7 @@ class Run(Base):
         subject_id: str,
         kind: str | None = None,
         *,
-        workflows: Sequence[str] | None = None,
+        workflows: "Sequence[type[Workflow]] | None" = None,
         include_calls: bool = False,
         is_active: bool = False,
         limit: int | None = None,
@@ -363,7 +364,7 @@ class Run(Base):
             statement = statement.where(cls.kind == kind)
         # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
         if workflows is not None:
-            statement = statement.where(cls.kind.in_(workflows))
+            statement = statement.where(cls.is_run_of(workflows))
         if is_active:
             statement = statement.where(cls.state.in_([state.value for state in ACTIVE_STATES]))
         if include_calls:
@@ -429,7 +430,7 @@ class Run(Base):
         agent_id: str,
         *,
         account: Account,
-        workflows: Sequence[str],
+        workflows: "Sequence[type[Workflow]]",
         waiting: bool = False,
     ) -> list["Run"]:
         """The visible runs in this agent's chats, optionally only those that need an answer."""
@@ -442,7 +443,7 @@ class Run(Base):
             .where(
                 Conversation.agent_id == agent_id,
                 Conversation.is_active,
-                cls.kind.in_(workflows),
+                cls.is_run_of(workflows),
                 cls.is_visible_to(account),
             )
             .order_by(cls.created_at.desc(), cls.id.desc())
@@ -486,7 +487,7 @@ class Run(Base):
     def select_answers(
         cls,
         account: Account,
-        workflows: Sequence[str],
+        workflows: "Sequence[type[Workflow]]",
         *,
         before: tuple[datetime, str] | None,
         limit: int | None,
@@ -530,7 +531,7 @@ class Run(Base):
             )
             .outerjoin(Artifact, Artifact.id == request["artifact_id"].astext)
             .where(
-                cls.kind.in_(workflows),
+                cls.is_run_of(workflows),
                 question.type == WorkflowEvent.PARKED,
                 Event.type == WorkflowEvent.RUNNING,
                 Event.payload.has_key("result"),
@@ -541,6 +542,11 @@ class Run(Base):
         if before:
             statement = statement.where(tuple_(Event.created_at, answer_id) < before)
         return statement.order_by(Event.created_at.desc(), answer_id.desc()).limit(limit)
+
+    @classmethod
+    def is_run_of(cls, workflows: "Sequence[type[Workflow]]") -> sqlalchemy.ColumnElement:
+        """Whether the run is a run of one of ``workflows``."""
+        return cls.kind.in_([workflow.kind for workflow in workflows])
 
     @classmethod
     def is_owned_by(cls, account: Account) -> sqlalchemy.ColumnElement:
@@ -589,7 +595,7 @@ class Run(Base):
         session: AsyncSession,
         identities: list[tuple[str, str, str]],
         *,
-        workflows: Sequence[str],
+        workflows: "Sequence[type[Workflow]]",
         account: Account | None,
     ) -> dict[tuple[str, str, str], tuple["Run", bool]]:
         """Each status run and whether it needs this reader, keyed by
@@ -670,7 +676,7 @@ class Run(Base):
     @classmethod
     def get_status_runs(
         cls,
-        workflows: Sequence[str],
+        workflows: "Sequence[type[Workflow]]",
         account: Account | None,
         *,
         identities: Sequence[tuple[str, str, str]] | None = None,
@@ -722,11 +728,12 @@ class Run(Base):
 
     @classmethod
     async def list_latest_for_workflows(
-        cls, session: AsyncSession, workflows: Sequence[str], account: Account | None, limit: int
+        cls, session: AsyncSession, names: Sequence[str], account: Account | None, limit: int
     ) -> dict[str, list["Run"]]:
-        """The ``limit`` newest runs of each workflow of ``workflows`` that ``account``
-        may see, newest first, keyed by kind, in one statement. A workflow with no record
-        has no subject, so its newest run speaks for it."""
+        """The ``limit`` newest runs of each workflow of ``names`` that ``account`` may
+        see, newest first, keyed by kind, in one statement. A workflow with no record has
+        no subject, so its newest run speaks for it. A file that Druks refuses has runs
+        and no workflow class, so this read takes names."""
         ranked_runs = (
             select(
                 cls.id.label("run_id"),
@@ -734,7 +741,7 @@ class Run(Base):
                 .over(partition_by=cls.kind, order_by=(cls.created_at.desc(), cls.id.desc()))
                 .label("rank"),
             )
-            .where(cls.kind.in_(workflows), cls.is_visible_to(account))
+            .where(cls.kind.in_(names), cls.is_visible_to(account))
             .subquery()
         )
         statement = (
@@ -750,13 +757,23 @@ class Run(Base):
 
     @classmethod
     async def list_recent(
-        cls, session: AsyncSession, workflows: Sequence[str], account: Account | None, limit: int
+        cls,
+        session: AsyncSession,
+        workflows: "Sequence[type[Workflow]]",
+        account: Account | None,
+        limit: int,
     ) -> list["Run"]:
         """The ``limit`` newest runs of all ``workflows`` together that ``account`` may see,
-        newest first."""
+        newest first, each with its subject and its agent calls."""
         statement = (
             select(cls)
-            .where(cls.kind.in_(workflows), cls.is_visible_to(account))
+            .options(
+                undefer(cls.subject_app),
+                undefer(cls.subject_type),
+                undefer(cls.subject_id),
+                selectinload(cls.agent_calls),
+            )
+            .where(cls.is_run_of(workflows), cls.is_visible_to(account))
             .order_by(cls.created_at.desc(), cls.id.desc())
             .limit(limit)
         )
@@ -764,16 +781,16 @@ class Run(Base):
 
     @classmethod
     async def list_latest_started_by(
-        cls, session: AsyncSession, workflows: Sequence[str], account: Account
+        cls, session: AsyncSession, names: Sequence[str], account: Account
     ) -> dict[str, "Run"]:
-        """The newest run of each workflow of ``workflows`` that ``account`` started by
+        """The newest run of each workflow of ``names`` that ``account`` started by
         itself, keyed by kind. A schedule, an event with no ``actor`` and another workflow
         start a run for an account too. Run now does not record who pressed it."""
         runs = await session.scalars(
             select(cls)
             .join(workflow_status, workflow_status.c.workflow_uuid == cls.id)
             .where(
-                cls.kind.in_(workflows),
+                cls.kind.in_(names),
                 cls.account_id == account.id,
                 cls.is_visible_to(account),
                 cls.started_by.is_(None),
@@ -877,7 +894,7 @@ class Run(Base):
 
     @classmethod
     def open_subject_ids(
-        cls, subject_app: str, subject_type: str, *, workflows: Sequence[str]
+        cls, subject_app: str, subject_type: str, *, workflows: "Sequence[type[Workflow]]"
     ) -> Select:
         """The subjects of ``subject_type``, which ``subject_app`` defines, whose status run
         among ``workflows`` has not handed off, that run's most recent first — a subquery
@@ -899,7 +916,7 @@ class Run(Base):
     @classmethod
     def _get_ranked_runs(
         cls,
-        workflows: Sequence[str] | None,
+        workflows: "Sequence[type[Workflow]] | None",
         account: Account | None,
         *,
         include_subjectless: bool = False,
@@ -943,7 +960,7 @@ class Run(Base):
         )
         # ast-grep-ignore: rule-2 -- An empty list permits no workflow. None permits all.
         if workflows is not None:
-            ranked_runs = ranked_runs.where(cls.kind.in_(workflows))
+            ranked_runs = ranked_runs.where(cls.is_run_of(workflows))
         if not include_subjectless:
             ranked_runs = ranked_runs.where(cls.subject_id.is_not(None))
         return ranked_runs
@@ -952,7 +969,7 @@ class Run(Base):
     def get_open_subjects(
         cls,
         *,
-        workflows: Sequence[str] | None = None,
+        workflows: "Sequence[type[Workflow]] | None" = None,
         states: Sequence[RunState] = OPEN_STATES,
         include_subjectless: bool = False,
         account: Account | None,
@@ -1004,7 +1021,9 @@ class Run(Base):
         return sqlalchemy.or_(sqlalchemy.false(), *is_deleted).is_(sqlalchemy.true())
 
     @classmethod
-    def get_inbox_runs(cls, account: Account, workflows: Sequence[str]) -> sqlalchemy.Subquery:
+    def get_inbox_runs(
+        cls, account: Account, workflows: "Sequence[type[Workflow]]"
+    ) -> sqlalchemy.Subquery:
         """The runs of ``workflows`` that the Inbox of ``account`` counts and lists:
         each question for them, and the work and the failures that ``is_owned_by``
         gives them."""

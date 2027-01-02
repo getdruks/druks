@@ -383,7 +383,7 @@ async def list_agent_waiting_runs(
         session,
         agent.id,
         account=account,
-        workflows=await account.list_workflow_names(),
+        workflows=await account.list_usable_workflows(),
         waiting=True,
     )
     conversations = {

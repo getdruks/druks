@@ -27,7 +27,7 @@ async def read_overview(client, name):
     next, at a fixed time."""
     with (
         patch("druks.manifests.pages.datetime", wraps=datetime) as clock,
-        patch("druks.manifests.models.datetime", datetime=clock, UTC=UTC),
+        patch("druks.core.utils.time.datetime", clock),
     ):
         clock.now.side_effect = NOW.astimezone
         page = (await client.get(f"/api/{name}/pages")).json()

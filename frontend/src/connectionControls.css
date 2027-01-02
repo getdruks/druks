@@ -47,11 +47,12 @@
   max-height: calc(100dvh - min(150px, 14dvh) - 24px);
   overflow-wrap: anywhere;
 }
-.connection-dialog .agents-dialog-body { grid-template-columns: minmax(0, 1fr); gap: 18px; font-size: 14px; line-height: 1.5; }
+.connection-dialog .agents-dialog-body { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 12px 24px 20px; font-size: 14px; line-height: 1.5; }
 .connection-dialog .agents-dialog-body p { margin: 0; }
 .connection-dialog ul { display: grid; gap: 8px; margin: 0; padding-left: 18px; }
 .connection-dialog .druks-button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .connection-dialog .agents-dialog-foot { flex-wrap: wrap; }
+.connection-dialog .agents-dialog-foot > div { margin-left: -13px; }
 .connection-dialog .set-field { gap: 6px; min-width: 0; }
 .connection-dialog .set-field .set-field-label { color: inherit; font: 500 13.5px/1.5 var(--font-sans); }
 .connection-dialog .set-field .set-field-help { margin: 0; order: 1; }

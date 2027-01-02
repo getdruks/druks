@@ -24,7 +24,6 @@ from druks.manifests.workflow_pages import first_line, list_text_outputs
 from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import ToolCallRefused
 from druks.mcp.server import get_argument_text, list_argument_rows, run_tool
-from druks.models import snake_name
 from druks.notifications.outbox import notify_account
 from druks.registry import channel_registry, workflow_registry
 from druks.services.exceptions import ServiceNotConnectedError
@@ -214,7 +213,7 @@ def list_fields(parameters: dict) -> list[dict]:
             fields.append(
                 {
                     "name": name,
-                    "title": make_label(snake_name(name)),
+                    "title": make_label(name),
                     "type": types[0],
                     "required": name in parameters["required"],
                 }

@@ -202,7 +202,7 @@ function doneText(item: InboxDone, username: string, timezone: string) {
     const action = `${person} signed in again`
     return { source, title, heading, action, detail: action, badge: 'Signed in' }
   }
-  const object = (item.artifactTitle ?? item.subjectLabel ?? 'workflow').toLowerCase()
+  const object = item.artifactTitle ?? item.subjectLabel ?? 'workflow'
   const question = {
     source: item.app ? appLabel(item.app) : 'Workflow',
     title: item.title,
@@ -502,7 +502,7 @@ function WorkflowDetail({ item, apps, username, isClosed, onAnswer }: DetailProp
         </nav>
         <div>
           <Link className="druks-button druks-button--compact" href={destination}>
-            Open the {rowPath && item.subjectLabel ? item.subjectLabel.toLowerCase() : 'workflow'}
+            Open the {rowPath && item.subjectLabel ? item.subjectLabel : 'workflow'}
           </Link>
           {question?.conversationId && <Link className="druks-button druks-button--compact" href={`/chat/${question.conversationId}`}>Open the chat</Link>}
         </div>

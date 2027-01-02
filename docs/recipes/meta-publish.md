@@ -51,8 +51,8 @@ workflows:
         outputs: [{name: live_post}, {name: url}, {name: published_at}]
 ```
 
-1. [Install the app](/operate/install-files). Open **Social Posts** and select **Add post**. Enter a unique reference, choose a profile, write a caption and upload a file.
-2. Check the preview and select **Add post**. [Review the request](/use/approvals) and approve when you’re ready to publish.
+1. [Install the app](/operate/install-files). Open **Social Posts** and select **Add Post**. Enter a unique reference, choose a profile, write a caption and upload a file.
+2. Check the preview and select **Add Post**. [Review the request](/use/approvals) and approve when you’re ready to publish.
 3. Open the saved `url` to verify the post. Use `live_post` to match comments and [post metrics](/events/meta-results).
 
 ## Choose media

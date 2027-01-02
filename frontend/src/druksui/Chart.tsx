@@ -1,22 +1,19 @@
 import { useContext, useState, type CSSProperties } from 'react'
 
 import type { Block, ChartSeries } from '../api/types'
+import { pageNumber } from '../lib/format'
 import { MissingValues } from './DataBlocks'
 import { LinkControl } from './LinkControl'
 import { PagesContext } from './pages'
 import './Chart.css'
 
 type ChartBlock = Extract<Block, { block: 'chart' }>
-type Series = ChartSeries & { colour: number; decimals: boolean; values: string[] }
+type Series = ChartSeries & { colour: number; values: string[] }
 
-function number(given: number, decimals = false) {
-  // A sum of fractions carries noise after its fifteenth digit, and minus zero is zero.
-  const value = Number(given.toPrecision(15)) + 0
-  // Keep the significant digits even when the ordinary two places would say zero.
+function number(value: number) {
+  // A very large or very small number is easier to read as a power of ten.
   if (Math.abs(value) >= 1e18 || value && Math.abs(value) < 1e-10) return String(value).replace(/^-/, '−')
-  return value.toLocaleString('en-US', {
-    minimumFractionDigits: decimals ? 2 : 0, maximumFractionDigits: 20,
-  }).replace('-', '−')
+  return pageNumber(value)
 }
 
 function scale(points: number[], line: boolean) {
@@ -150,11 +147,10 @@ export function Chart({ kind, title, categories, series, categoryLabel, valueLab
   const [expanded, setExpanded] = useState(false)
   const n = categories.length
   if (!n || !series.length) return <><p className="dim">No values yet.</p><MissingValues /></>
-  const lines = series.map((one, index) => {
-    const decimals = one.points.some(value => value != null && !Number.isInteger(value))
-    return { ...one, colour: index % 7 + 1, decimals,
-      values: one.points.map(value => value == null ? 'Not set' : number(value, decimals)) }
-  })
+  const lines = series.map((one, index) => ({
+    ...one, colour: index % 7 + 1,
+    values: one.points.map(value => value == null ? 'Not set' : number(value)),
+  }))
   const points = lines.flatMap(one => one.points).filter(value => value != null)
   const single = n === 1 && points.length > 0
   const line = kind === 'line' || kind === 'area'
@@ -205,7 +201,7 @@ export function Chart({ kind, title, categories, series, categoryLabel, valueLab
       {single && <p className="dui-chart-summary">
         <span>Only one {options?.noun || 'category'} so far: {name(0)}. A chart needs two.</span>
       </p>}
-      {pie && !single && !ring && points.length > 0 && <p className="dui-chart-summary">Total: {number(total, lines[0]!.decimals)}</p>}
+      {pie && !single && !ring && points.length > 0 && <p className="dui-chart-summary">Total: {number(total)}</p>}
       {plot && !multiple && series.length > 1 && n > 12 && <ul className="dui-chart-legend">
         {lines.map(one => <li key={one.colour}>{key(one.colour, line)}{one.label}</li>)}
       </ul>}
@@ -217,7 +213,7 @@ export function Chart({ kind, title, categories, series, categoryLabel, valueLab
       </div> : <Plot {...{ kind, categories, axis, aligned }} series={lines} timed={options?.axis === 'time'} />)}
       <div className={ring ? 'dui-chart-pie' : undefined}>
         {ring && <div className="dui-chart-ring" style={stops as CSSProperties}>
-          <span><b>{number(total, lines[0]!.decimals)}</b>total</span>
+          <span><b>{number(total)}</b>total</span>
         </div>}
         <table className="dui-chart-data" style={{ '--dui-chart-rows': series.length + 1 } as CSSProperties} data-axis={aligned || undefined} data-bars={horizontal || undefined}
           data-compact={compact || undefined} data-single={single || undefined} data-many={multiple || undefined}>

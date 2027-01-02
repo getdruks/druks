@@ -125,10 +125,7 @@ describe('UsagePanel', () => {
       '4.20M',
       '$3.42',
     ])
-    const hoursTable = container.querySelector('.dui-chart-data')!
-    expect(hoursTable.textContent).toContain('Anthropic · Chat')
-    expect(Array.from(hoursTable.querySelectorAll('tbody tr:nth-child(11) td'), cell => cell.textContent))
-      .toEqual(['1.00', '0.00', '1'])
+    expect(container.querySelectorAll('.us-hour-seg.is-chat')).toHaveLength(1)
   })
 
   it('invites provider setup when no provider is connected', async () => {

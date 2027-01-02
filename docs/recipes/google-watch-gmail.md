@@ -10,7 +10,7 @@ Use [local Druks](/start/local) or your own server. New workflows [require a res
 2. In the [workflow editor](/build/editor), choose **Gmail → A new email arrives**. Add a **Question**. Under **Shown with the question**, select **Subject**. [Save and load](/operate/install-files).
 3. As the mailbox owner, sign in under **Settings → Connections → Gmail**. Allow the workflow. Reconnect if `gmail.read` (`gmail.readonly`) is missing.
 4. Have the admin [check the first poll](/fix/triggers#check-the-first-poll). Email the connected mailbox with the subject `Invoice test`. Check that Gmail received it.
-5. As the owner, find `Invoice test` in **Inbox → Needs you** and select **Continue**. Only you can open [this run](/build/yaml/sign-in-events).
+5. As the owner, find `Invoice test` in **Inbox → Needs you** and select **Confirm**. Only you can open [this run](/build/yaml/sign-in-events).
 
 The editor adds `account` (type `gmail`) and optional inputs for the `gmail.email_received` fields your steps use.
 
