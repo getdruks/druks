@@ -837,7 +837,7 @@ class SubjectActivity(PageBlock):
             answer = facts["result"]
             # The answer link of a notification names no account.
             person = answer["answered_by"] or "A person"
-            record = entry["subject_label"].lower()
+            record = entry["subject_label"]
             # A gate of an app has the fields of its own class, with or without an action.
             action = answer.get("action")
             # A review of a Python app approves with its own action.

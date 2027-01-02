@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Router } from 'wouter'
 
@@ -32,12 +32,12 @@ afterEach(() => {
 
 describe('WorkflowPage', () => {
   it('describes what each part gives and keeps code in technical details', async () => {
-    vi.spyOn(api, 'services').mockResolvedValue([])
+    vi.spyOn(api, 'services').mockResolvedValue([{ slug: 'github', title: 'GitHub', usedBy: [] }] as unknown as Service[])
     vi.spyOn(api, 'readWorkflow').mockResolvedValue({
       ...workflow,
       manifest: { name: 's01-plain-inputs', steps: [
         { name: 'done', outputs: [{ name: 'result' }] },
-        { name: 's02_githubContact', call: 'github.issue', outputs: [{ name: 'url' }] },
+        { name: 'find_contact', call: 'github.issue', outputs: [{ name: 'url', label: 'URL' }] },
         { name: 'look', ask: ['lead.stage', 'lead.note'], approves: 'signoff' },
         { name: 'count', run: 'wc -c', outputs: [{ name: 'byte_count' }] },
       ] },
@@ -45,15 +45,15 @@ describe('WorkflowPage', () => {
     render(<QueryClientProvider client={new QueryClient()}><Router>
       <WorkflowPage name="s01-plain-inputs" account={account} />
     </Router></QueryClientProvider>)
-    expect(await screen.findByText('Fills in the result.')).toBeTruthy()
-    expect(screen.getByText('GitHub contact')).toBeTruthy()
-    expect(screen.getByText('Gets the URL from GitHub.')).toBeTruthy()
-    expect(screen.getByText('Asks you to approve the stage and note.')).toBeTruthy()
-    expect(screen.getByText('A script works out the byte count.')).toBeTruthy()
+    expect(await screen.findByText('Fills in the Result.')).toBeTruthy()
+    expect(screen.getByText('Find contact')).toBeTruthy()
+    expect(await screen.findByText('Gets the URL from GitHub.')).toBeTruthy()
+    expect(screen.getByText('Asks you to approve the Stage and Note.')).toBeTruthy()
+    expect(screen.getByText('A script works out the Byte count.')).toBeTruthy()
     expect(screen.getByText('wc -c').closest('details')?.open).toBe(false)
   })
 
-  it('shows the start message and links to the new run', async () => {
+  it('shows the start message', async () => {
     const operation = 'start_daily_tip_note'
     vi.spyOn(api, 'readWorkflow').mockResolvedValue({
       ...workflow,
@@ -81,9 +81,7 @@ describe('WorkflowPage', () => {
     )
     fireEvent.click(await screen.findByRole('button', { name: 'Start now' }))
 
-    const link = await screen.findByRole('link', { name: 'Open' })
-    expect(link.getAttribute('href')).toBe('/runs/r11')
-    expect(screen.getByRole('status').textContent).toBe('Daily tip note started.')
+    expect((await screen.findByRole('status')).textContent).toBe('Daily tip note started.')
   })
 
   it('asks for inputs in a dialog and keeps the draft on a refusal', async () => {
@@ -113,9 +111,8 @@ describe('WorkflowPage', () => {
     expect(call).not.toHaveBeenCalled()
     fireEvent.change(form.getByLabelText(/Notes/), { target: { value: 'Keep it short' } })
     fireEvent.click(form.getByRole('button', { name: 'Daily tip note' }))
-    await screen.findByRole('link', { name: 'Open' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(call).toHaveBeenCalledWith('POST', '/api/workflows/daily-tip-note/start', { topic: 'Design', notes: 'Keep it short' })
-    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('fills in the last inputs and asks about the draft only after a change', async () => {
@@ -272,11 +269,11 @@ it('searches long option lists and sends each date and number separately', async
   fireEvent.click(form.getByRole('checkbox', { name: 'Person 3' }))
   expect(form.getByRole('button', { name: 'Remove Person 3' })).toBeTruthy()
   fireEvent.click(form.getByText('+ Add one'))
-  fireEvent.change(form.getByLabelText('Dates 1'), { target: { value: '7 Jan 2027, 09:00' } })
+  fireEvent.change(form.getByLabelText('Dates 1'), { target: { value: '2027-01-07T09:00' } })
   fireEvent.click(form.getByText('+ Add'))
   fireEvent.change(form.getByLabelText('Sizes 1'), { target: { value: '3' } })
   fireEvent.click(form.getByRole('button', { name: 'Daily tip note' }))
-  await screen.findByRole('link', { name: 'Open' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(call).toHaveBeenCalledWith('POST', '/api/workflows/daily-tip-note/start', {
     owner: '12', team: ['3'], dates: [expect.stringMatching(/^2027-01-07T/)], sizes: ['3'],
   })

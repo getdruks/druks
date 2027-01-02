@@ -65,7 +65,7 @@ class Facts:
 
 Use `Facts` for a list of labels and [formatted values](/build/ui/values). Use `Metrics` to highlight figures with optional descriptions.
 
-Pass empty fields’ labels in `missing` in display order. **Missing** lists up to six labels below the facts. With more, select the count to see the labels. Set `fill` to a link that opens the editor. It appears only with missing fields.
+Pass empty fields’ labels in `missing` in display order. **Not filled in** lists up to six labels below the facts. With more, select the count to see the labels. Set `fill` to a link that opens the editor. It appears only with missing fields.
 
 ## Table
 

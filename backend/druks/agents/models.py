@@ -1055,7 +1055,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             .select_from(Run)
             .outerjoin(Conversation, Conversation.id == Run.conversation_id)
             .where(
-                Run.kind.in_([workflow.kind for workflow in workflows]),
+                Run.is_run_of(workflows),
                 agent_id.in_([agent.id for agent in agents]),
                 # A chat with an agent counts the runs that it starts for that agent.
                 Conversation.agent_id.is_(None),
@@ -1076,7 +1076,6 @@ class Agent(Model, Uuid7Pk, SoftDelete):
         A run counts when it is of one of ``workflows``. A run that recorded an agent as its
         agent costs that agent."""
         agent_ids = [agent.id for agent in agents]
-        kinds = [workflow.kind for workflow in workflows]
         runs = (
             select(Conversation.agent_id, func.coalesce(func.sum(AgentCall.cost_usd), 0.0))
             .join(Run, Run.id == AgentCall.run_id)
@@ -1084,7 +1083,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.is_active,
-                Run.kind.in_(kinds),
+                Run.is_run_of(workflows),
                 Run.created_at >= since,
             )
             .group_by(Conversation.agent_id)
@@ -1132,7 +1131,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             .where(
                 Conversation.agent_id.in_(agent_ids),
                 Conversation.is_active,
-                Run.kind.in_([workflow.kind for workflow in workflows]),
+                Run.is_run_of(workflows),
                 Run.created_at >= since,
             )
         )

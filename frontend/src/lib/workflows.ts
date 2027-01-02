@@ -2,34 +2,22 @@ import { Circle, CircleCheck, CircleDot, CircleHelp, CircleMinus, CircleSlash, C
 
 import { appHome } from '../apps/registry'
 import { api } from '../api/client'
-import { timetable } from './cron'
+import { cronWords } from './cron'
 import type { AgentListEntry, FileState, MappedWorkflow, RunDetail, RunState, RunStep, WorkflowManifest, WorkflowEvents, WorkflowMap, WorkflowMapPart, WorkflowRun } from '../api/types'
 
 const capitalize = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 export const uncapitalize = (words: string) => words.charAt(0).toLowerCase() + words.slice(1)
 
-export function withoutGroup(name: string) {
-  return name.replace(/^s\d\d[-_ ]+(?=.)/iu, '')
-}
-
-const services = new Map(['GitHub', 'GitLab', 'LinkedIn', 'YouTube'].map((name) => [name.toLowerCase(), name]))
-
 export function workflowLabel(name: string): string {
-  const words = withoutGroup(name)
-    .replace(/GitHub|GitLab|LinkedIn|YouTube/gu, (word) => word[0] + word.slice(1).toLowerCase())
-    .replace(/([a-z])([A-Z])/gu, (_, first, next) => `${first} ${next.toLowerCase()}`)
-    .replaceAll(/[-_]/g, ' ')
-    .replace(/\b(api|url|id|crm|vat|pdf|ai|sms|faq|seo|csv|iban|cv|hr)\b/giu, (word) => word.toUpperCase())
-  return capitalize(words.split(' ').map((word) => services.get(word.toLowerCase()) ?? word).join(' '))
+  return capitalize(name.replaceAll(/[-_]/g, ' '))
 }
 
 export function stepLabels(step: WorkflowManifest['steps'][number], manifest: WorkflowManifest) {
   const instruction = manifest.instructions?.find(one => one.name === step.instruction)
   const outputs = [...step.outputs ?? [], ...instruction?.outputs ?? []]
   const sources = [...manifest.inputs ?? [], ...manifest.steps.flatMap(one => one.outputs ?? [])]
-  const names = step.ask?.map(name => sources.find(field => field.name === name)?.label || workflowLabel(name.split('.').at(-1)!))
+  const labels = step.ask?.map(name => sources.find(field => field.name === name)?.label || workflowLabel(name.split('.').at(-1)!))
     ?? outputs.map(field => field.label || workflowLabel(field.name))
-  const labels = names.map(name => name.split(' ').length >= 3 ? '“' + name + '”' : /^[A-Z][A-Z]/u.test(name) ? name : uncapitalize(name))
   return new Intl.ListFormat('en-GB').format(labels.length > 3 ? [...labels.slice(0, 2), (labels.length - 2) + ' more'] : labels)
 }
 
@@ -37,38 +25,6 @@ export function changeInputs(detail?: RunDetail, step?: string) {
   const condition = step && detail?.conditions?.[step]
   const names = new Set(condition?.match(/\bworkflow\.\w+/g))
   return Object.keys(detail?.inputs ?? {}).filter(name => names.has('workflow.' + name))
-}
-
-export function failureWords(failure?: string | null, reason?: string | null, total = 0) {
-  const text = failure?.trim()
-  if (reason === 'gate_timeout' || /question expired|gate timed out/i.test(text || ''))
-    return { lead: 'Nobody answered the question in time.' }
-  if (!text) return { lead: 'Druks did not record a reason.' }
-  const items = text.split('\n').map(line =>
-    /^\w+ '(.+?)': The step '[^']+' of the workflow '[^']+' .*?the workflow '[^']+'(?: failed)?: (.+)$/u.exec(line))
-  if (total && items.length <= total && items.every(item => item !== null)) {
-    const lines = items.map(item => item[1] + ': ' + item[2])
-    return { lead: lines.length + ' of ' + total + ' did not finish.', lines, technical: text }
-  }
-  const revoked = /OAuth refresh for '([a-z0-9_-]+)' failed: .*?(?:revoked|sign in again)/iu.exec(text)
-  if (revoked) return { lead: workflowLabel(revoked[1]!) + ' signed you out. Connect it again.', technical: text }
-  if (/exited with (?:the )?code|exit status \d+/i.test(text))
-    return { lead: 'A script stopped with an error.', technical: text }
-  if (/no model|model is not configured/i.test(text))
-    return { lead: 'No model is set up for the agent. An admin adds one in Settings → Providers.', technical: text }
-  if (/workflow (?:was |has )?changed|manifest (?:was |has )?changed|met a changed step/i.test(text))
-    return { lead: 'The workflow was changed while it was working.' }
-  const output = text.match(/cannot (?:make|work out|render) (?:the )?(?:output |value )?['“]([^'”]+)['”]/i)
-  if (output) return { lead: '“' + workflowLabel(output[1]!) + '” could not be worked out.', technical: text }
-  const words: string[] = []
-  const technical: string[] = []
-  for (const line of text.split('\n')) {
-    if (/Traceback |^\s*File "|\{\{|https?:\/\/\S{60}|\b[\w./:+-]{25,}|\w+Error:|^\s*at \w+\./.test(line)) technical.push(line)
-    else if (line.trim()) words.push(line.trim())
-  }
-  const readable = words.join(' ') || 'Something went wrong.'
-  const [lead, ...rest] = (readable[0]!.toUpperCase() + readable.slice(1) + (/[.!?]$/.test(readable) ? '' : '.')).split(/(?<=[.!?])\s+/)
-  return { lead, rest: rest.join(' '), technical: technical.join('\n') }
 }
 
 export function workflowAgent(value: string, agents: AgentListEntry[]) {
@@ -121,13 +77,13 @@ export function changeReaches(parts: WorkflowMap, key: string) {
 export function whenItStarts(workflow: MappedWorkflow, events?: WorkflowEvents, called = false) {
   const { runs, record, recordLabels, timezone, schedule, isPaused, scheduleLabel } = workflow
   const starts: string[] = []
-  const noun = (name: string) => recordLabels?.[name] || uncapitalize(workflowLabel(name))
-  if (runs.onRecordAdd && record) starts.push('When a ' + noun(record) + ' is added')
+  const labelOf = (name: string) => recordLabels?.[name] || workflowLabel(name)
+  if (runs.onRecordAdd && record) starts.push('On each new ' + labelOf(record))
   const changed = new Set(runs.onRecordChange?.map(change => change.split('.')[0]!))
-  for (const name of changed) starts.push('When a ' + noun(name) + ' changes')
+  for (const name of changed) starts.push('On each change of ' + labelOf(name))
   const time = schedule || runs.onSchedule
-  if (time?.includes(' ')) starts.push(timetable(time, timezone) + (isPaused ? ' · Paused' : ''))
-  else if (time && record) starts.push('At the ' + (scheduleLabel || uncapitalize(workflowLabel(time))) + ' of each ' + noun(record))
+  if (time?.includes(' ')) starts.push(cronWords(time, timezone) + (isPaused ? ' · Paused' : ''))
+  else if (time && record) starts.push('At the ' + (scheduleLabel || workflowLabel(time)) + ' of each ' + labelOf(record))
   if (runs.onEvent) starts.push(eventWords(Object.keys(runs.onEvent), events))
   for (const name of runs.onWorkflowFinished ?? []) starts.push('After “' + workflowLabel(name) + '”')
   if (runs.onDemand) starts.push(starts.length ? 'when a person starts it' : 'Only when a person starts it')

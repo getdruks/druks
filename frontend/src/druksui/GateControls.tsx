@@ -7,7 +7,7 @@ import { api, ApiError } from '../api/client'
 import type { SubjectStatus } from '../api/types'
 import { appLabel } from '../apps/registry'
 import { phaseLine } from '../lib/phase'
-import { failureWords, withoutGroup, workflowLabel } from '../lib/workflows'
+import { workflowLabel } from '../lib/workflows'
 import { Button } from '../components/Control'
 import { EmptyState } from '../components/EmptyState'
 import { InAppReview, StopDialog } from '../components/RunControls'
@@ -78,39 +78,36 @@ export function RetryWorkflow({ run, label, primary, onRetried }: { run: string;
   )
 }
 
-export function WorkflowFailure({ status, step, total, own, retried, onRetried, children, change, first, inputs }: {
+export function WorkflowFailure({ status, step, own, retried, onRetried, children, change, first, inputs }: {
   status: Pick<SubjectStatus, 'label' | 'state' | 'run' | 'canRetry' | 'finishedAt'> & Pick<Partial<SubjectStatus>, 'failure' | 'reason'>
-  step?: string; total?: number; own?: boolean; retried?: string | null; onRetried?: (id: string) => void; children?: ReactNode
+  step?: string; own?: boolean; retried?: string | null; onRetried?: (id: string) => void; children?: ReactNode
   change?: ReactNode; first?: 'change' | 'connect' | 'edit'; inputs?: ReactNode
 }) {
   const { timezone } = useFormatters()
   const { snapshot } = useContext(PagesContext)
   const { label, state, failure, finishedAt, canRetry } = status
   const stopped = state === 'cancelled' || state === 'orphaned'
-  const at = step || failure?.match(/^The step '([^']+)'/u)?.[1]
-  const { lead, rest, technical, lines } = failureWords(failure, status.reason, total)
+  let title = label + ' failed'
+  if (own || !label) title = 'It did not finish'
+  if (step) title = 'Stopped at “' + workflowLabel(step) + '”'
+  if (stopped) title = 'Stopped'
+  let reason = failure?.trim()
+  if (!reason && !stopped) reason = 'Druks did not record a reason.'
+  if (status.reason === 'gate_timeout') reason = 'Nobody answered the question in time.'
   const when = finishedAt && <time dateTime={finishedAt}>{pageTime(finishedAt, timezone, stopped)}</time>
-  const by = failure?.match(/^(?:cancelled|stopped) by (?!operator\b)(.+?)\.?$/i)?.[1]
   const again = canRetry && !retried && <RetryWorkflow run={status.run!} onRetried={onRetried}
     label={own ? first === 'change' && change ? 'Try again unchanged' : 'Try again' : label + ' again'}
     primary={!first && snapshot?.questionCount !== 1} />
   return (
     <section className="dui-workflow-failure" data-stopped={stopped || undefined}>
       <header>
-        {stopped ? <h2>Stopped {when}{by && ' by ' + by.split('@')[0]}</h2> : <>
-          <h2>{at ? 'Stopped at “' + workflowLabel(at) + '”' : own || !label ? 'It did not finish' : label + ' failed'}</h2>
-          {when}
-        </>}
+        <h2>{title}</h2>
+        {when}
       </header>
-      {(!stopped || (failure && !/^(?:cancelled|stopped) by /i.test(failure))) && <>
-        <p>{rest ? <strong>{lead}</strong> : lead}</p>
-        {rest && <p>{rest}</p>}
-        {lines && <ul>{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>}
-      </>}
+      {reason && <p className="dui-failure-reason">{reason}</p>}
       {inputs}
       {retried ? <p>It has been started again. <Link className="dui-link" href={'/runs/' + retried}>Open the new one</Link></p> :
         <div className="dui-links">{first && change}{again}{!first && change}{children}</div>}
-      {technical && <details><summary>Technical details</summary><pre>{technical}</pre></details>}
     </section>
   )
 }
@@ -311,7 +308,7 @@ export function GateControls({ run, expected, onAnswer, short, onWorkflow, pager
           </span>
           {pager}
           {question && question.position && (question.total ?? 0) > 1 && <nav aria-label="Questions">
-            <span>{question.position} of {question.total}<span className="review-wide"> waiting in {appLabel(withoutGroup(app))}</span></span>
+            <span>{question.position} of {question.total}<span className="review-wide"> waiting in {appLabel(app)}</span></span>
             <QuestionLink label="Previous" href={question.previous} />
             <QuestionLink label="Next" href={question.next} />
           </nav>}

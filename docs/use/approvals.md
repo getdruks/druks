@@ -18,6 +18,6 @@ If the question shows a post preview, check each account tab and any extra field
 
 **Answer sent** means Druks received your decision. If the record changed while the question was open, check the fields Druks lists. The approval does not cover the changed values. If someone else answers, your draft stays until you leave the card. Check the Inbox for the next question.
 
-Other questions can offer **Continue** and **Stop**. Druks releases sandboxes while waiting. The run fails at the deadline, normally 14 days.
+For other questions, select **Send answers**, or **Confirm** when there is nothing to fill in. **Stop without answering** or **Stop the work** ends the run. Druks releases sandboxes while waiting. The run fails at the deadline, normally 14 days.
 
 [Answer a phone request](/use/calls#answer-a-request-from-a-call) · [Add a YAML review](/build/yaml/approval) · [Choose an approver in Python](/build/python/gates#choose-the-approver)

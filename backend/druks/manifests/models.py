@@ -26,15 +26,14 @@ from sqlalchemy.orm import Mapped, aliased, mapped_column
 from sqlalchemy.types import TypeDecorator
 
 from druks.accounts.models import Account
-from druks.core.utils.time import ensure_utc
+from druks.core.utils.time import ensure_utc, format_time
 from druks.exceptions import ValidationError
 from druks.files import File
 from druks.files.models import FileRecord
 from druks.models import Base, StoredSubject
-from druks.prompts.resolver import get_template_from_text
 from druks.services import Connection
 
-from . import constants, spec
+from . import spec
 
 
 class WatcherPosition(Base):
@@ -101,43 +100,6 @@ class Times(Many):
         return [time and datetime.datetime.fromisoformat(time) for time in value]
 
 
-def get_time_text(
-    when: datetime.datetime,
-    zone: datetime.tzinfo,
-    day: datetime.date | None = None,
-    *,
-    inline: bool = False,
-) -> str:
-    """A date inside generated text, such as a title, a group or a list of times."""
-    local = when.astimezone(zone)
-    today = datetime.datetime.now(zone).date()
-    clock = local.strftime("%H:%M")
-    if day == local.date() and clock != "00:00":
-        return clock
-    relative = {-1: "Yesterday", 0: "Today", 1: "Tomorrow"}.get((local.date() - today).days)
-    if relative:
-        label = relative.lower() if inline else relative
-    else:
-        label = local.strftime("%a %-d %b" if local.year == today.year else "%a %-d %b %Y")
-    return label if clock == "00:00" else f"{label}, {clock}"
-
-
-async def get_rendered_text(template: str, **context: dict) -> str:
-    """The text that ``template`` gives from the fields in ``context``. A template that
-    fails gives an empty text."""
-    try:
-        parts = []
-        async for part in get_template_from_text(template).generate_async(**context):
-            # A missing slot would leave its surrounding words on their own.
-            if not part:
-                return ""
-            parts.append(part)
-        return "".join(parts).strip()
-    except constants.TEMPLATE_ERRORS:
-        # A number over no rows is empty, and a template that divides by it fails.
-        return ""
-
-
 class RecordRow:
     """What the table class of a record of an App file adds to its base: the record, the
     reads of its rows, and the SQL of a list, a calendar, a chart and a counted field."""
@@ -176,14 +138,14 @@ class RecordRow:
         record = self.record
         field = self.title_source()
         if not field:
-            return f"Untitled {record.get_singular()}"
+            return f"Untitled {record.get_label()}"
         value = self.read_value(field.name)
         if field.title and not (value and value.strip()):
-            return record.missing_title()
+            return f"Untitled {record.get_label()}"
         if field.key:
-            return get_time_text(value, zone) if field.type == "time" else self.key_text()
+            return format_time(value, zone) if field.type == "time" else self.key_text()
         if field.type == "time":
-            return f"{record.get_label()} of {get_time_text(value, zone, inline=True)}"
+            return f"{record.get_label()} of {format_time(value, zone, inline=True)}"
         return spec.choice_label(value) if field.choices else value
 
     @classmethod
@@ -358,15 +320,7 @@ class RecordRow:
         # ast-grep-ignore: rule-2 -- SQL expressions have no truth value.
         if related is not None:
             order.append(rows.c.id.in_(related).desc())
-        first_time = next(
-            (
-                field.name
-                for field in cls.record.stored_fields
-                if field.type == "time" and not field.many
-            ),
-            "",
-        )
-        for name in table.sort or ([first_time] if first_time else []):
+        for name in table.sort:
             field = fields[name.removeprefix("-")]
             value = cls.get_field_value(field, rows, account)
             if field.choices:
@@ -480,7 +434,7 @@ class RecordRow:
             return (await session.scalars(ids.where(cast(cls.id, Text) == name))).one()
         except (MultipleResultsFound, NoResultFound) as error:
             raise ValidationError(
-                f"'{name}' does not name exactly one {cls.record.get_label().lower()}. Check the "
+                f"'{name}' does not name exactly one {cls.record.get_label()}. Check the "
                 "name, or give the number at the end of the address of its page."
             ) from error
 

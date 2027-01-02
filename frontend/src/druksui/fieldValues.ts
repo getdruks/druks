@@ -73,19 +73,10 @@ export function disconnected(field: Field, input: InputOptions) {
   return Boolean(input.service && 'options' in field && !field.options.length)
 }
 
-export function writtenDate(value: string, timezone: string) {
-  return new Intl.DateTimeFormat('en-GB', {
-    day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: timezone,
-  }).format(new Date(value))
-}
+const SKIPPED_TIME = 'The clocks change, and this time does not exist. Choose another.'
 
-function readDate(value: string, timezone: string) {
-  const match = /^(\d{1,2})[ /.-]([a-z]+|\d{1,2})[ /.-](\d{4}),? +(\d{1,2}):(\d{2})$/i.exec(value.trim())
-  if (!match) return null
-  const [, day, month, year, hour, minute] = match
-  const number = Number(month) || 1 + ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(month!.slice(0, 3).toLowerCase())
-  const wall = year + '-' + String(number).padStart(2, '0') + '-' + day!.padStart(2, '0') + 'T' + hour!.padStart(2, '0') + ':' + minute
-  if (Number.isNaN(Date.parse(wall + 'Z'))) return null
+/** The UTC time of ``wall``, or null for a time that a clock change skips. */
+function readDate(wall: string, timezone: string) {
   const utc = zonedToUtc(wall, timezone)
   return zonedInput(utc, timezone) === wall ? utc : null
 }
@@ -103,10 +94,10 @@ export function formValues(fields: Field[], inputs: Record<string, InputOptions>
       const converted = rows.map(row => formValues(field.fields, input.columns ?? {}, zone, row))
       values[field.name] = field.isMany ? converted : converted[0] ?? null
     } else if (field.field === 'date_time') {
-      values[field.name] = value ? writtenDate(String(value), zone) : ''
+      values[field.name] = value ? zonedInput(String(value), zone) : ''
     } else if (field.field === 'text_area' && field.isList) {
       const lines = Array.isArray(value) ? value : String(value ?? '').split('\n').filter(Boolean)
-      values[field.name] = lines.map(item => input.type === 'time' ? writtenDate(String(item), zone) :
+      values[field.name] = lines.map(item => input.type === 'time' ? zonedInput(String(item), zone) :
         typeof item === 'boolean' ? item ? 'Yes' : 'No' : String(item))
     } else if (saved && field.field === 'multi_select') {
       values[field.name] = field.options.filter(option => Array.isArray(value) && value.includes(option.value)).map(one => one.value)
@@ -175,14 +166,14 @@ export function prepareFields(fields: Field[], values: Values, inputs: Record<st
     }
     if (field.field === 'date_time') {
       payload[name] = readDate(String(value), zone)
-      if (!payload[name]) errors[name] = 'Choose a date and time. For example, 7 Jan 2027, 09:00.'
+      if (!payload[name]) errors[name] = SKIPPED_TIME
     }
     if (field.field === 'text_area' && field.isList) {
       const items = (value as string[]).map(item => item.trim()).filter(Boolean)
       payload[name] = items.map(item => {
         if (input.type === 'time') {
           const time = readDate(item, zone)
-          if (!time) errors[name] = 'Choose a date and time.'
+          if (!time) errors[name] = SKIPPED_TIME
           return time
         }
         if (input.type === 'number') {

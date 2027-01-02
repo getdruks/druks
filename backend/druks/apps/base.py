@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from druks.models import StoredSubject
     from druks.ui import Page, Stack
     from druks.ui.page import PageRoute
+    from druks.workflows import Workflow
 
     # A check that the app owns returns a verdict on one of its own preconditions. It
     # uses the same ``CheckResult`` shape as a core check. It can be sync or async.
@@ -872,7 +873,10 @@ class App:
             )
 
         async def subject_response(
-            session: AsyncSession, subject_id: str, account: Account, workflows: list[str]
+            session: AsyncSession,
+            subject_id: str,
+            account: Account,
+            workflows: "list[type[Workflow]]",
         ) -> SubjectResponse | None:
             subject = await subject_class.get_or_none(id=subject_id)
             if subject and subject.is_visible_to(account):
@@ -917,7 +921,7 @@ class App:
             subject_id: str, engine: EngineDep, account: Account = Depends(current_account)
         ) -> StreamingResponse:
             # The generator polls after the request context ends. Read the caller's apps here.
-            workflows = await account.list_workflow_names()
+            workflows = await account.list_usable_workflows()
 
             async def snapshot() -> SubjectResponse | None:
                 async with session_scope(engine) as session:
@@ -932,7 +936,7 @@ class App:
             session: SessionDep, subject_id: str, account: Account = Depends(current_account)
         ) -> SubjectResponse:
             response = await subject_response(
-                session, subject_id, account, await account.list_workflow_names()
+                session, subject_id, account, await account.list_usable_workflows()
             )
             if not response:
                 raise HTTPException(

@@ -12,12 +12,12 @@ import { GeneratedForm, useAction } from '../druksui/Form'
 import { Page } from '../components/Page'
 import { StepList } from '../components/WorkflowParts'
 import { connectionIdentity, servicePath, toggleApp } from '../lib/connections'
-import { changeInputs, connectPath, editPath, eventWords, failureWords, stepLabels, isFailed, LOOKS, uncapitalize, workflowEventsQuery, workflowLabel } from '../lib/workflows'
+import { changeInputs, connectPath, editPath, eventWords, stepLabels, isFailed, LOOKS, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 import { Status } from '../druksui/RunBlocks'
 import { RunInputs, Unavailable } from './RunPage'
 import { Busy, GateControls, WorkflowFailure } from '../druksui/GateControls'
 import { PagesContext } from '../druksui/pages'
-import { timetable } from '../lib/cron'
+import { cronWords } from '../lib/cron'
 import { money, pageDuration, pageNumber, pageTime } from '../lib/format'
 import { useFormatters } from '../lib/preferences'
 import '../agents.css'
@@ -90,7 +90,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
   const isLoaded = workflow.state !== 'new'
   const isRefused = workflow.problems.length > 0
   const when = [
-    workflow.schedule && timetable(workflow.schedule, workflow.timezone),
+    workflow.schedule && cronWords(workflow.schedule, workflow.timezone),
     ...Object.keys(manifest.runs?.onEvent ?? {}).map((event) => eventWords([event], labels.data)),
     ...(manifest.runs?.onWorkflowFinished ?? []).map((other) => `After “${workflowLabel(other)}”`),
   ].filter((line): line is string => Boolean(line))
@@ -122,7 +122,8 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
   const working = latest && ['running', 'scheduled'].includes(latest.state)
   const box = question || ((failed || working) && latest ? latest.id : null)
   const run = useQuery({
-    queryKey: ['run', box],
+    // A read from before the end does not say whether the work can start again.
+    queryKey: ['run', box, latest?.state],
     queryFn: () => api.getRun(box!),
     enabled: Boolean(box && !question),
     refetchInterval: working ? 2000 : false,
@@ -140,13 +141,12 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
   const inputs = form ? listInputs(form.fields) : []
   const showStart = form && inputs.length > 0 && (starting || fromRun && !previous.isLoading)
   const startInputs = starting && failed ? info?.inputs : previous.data?.run.kind === manifest.name ? previous.data.inputs : undefined
-  const [started, setStarted] = useState<WorkflowStart | null>(null)
-  const start = useAction([], { onSuccess: result => setStarted(result as WorkflowStart) })
+  const start = useAction()
   const missing = inputs.filter(isMissing)
   const startPlain = Boolean(isRefused || missing.length || working || question || failed || shared.some(service => !service.connected))
   const step = info?.steps.find(one => one.state === 'failed')
   const related = changeInputs(info, step?.name).map(name => inputs.find(field => field.name === name)).filter(field => field !== undefined)
-  const change = related.length === 1 ? 'Change ' + uncapitalize(related[0]!.label) + ' and start again' : ''
+  const change = related.length === 1 ? 'Change ' + related[0]!.label + ' and start again' : ''
   const first = workflow.reconnect ? 'connect' : isAdmin && isRefused && workflow.file ? 'edit' : related.length ? 'change' : undefined
   const edit = isAdmin && workflow.file && <Link className={'druks-button' + (failed && isRefused ? ' druks-button--primary' : '')}
     href={editPath(workflow.file)}><Pencil size={16} aria-hidden />Edit file</Link>
@@ -192,10 +192,8 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
       </div>
     </header>
     {error && <p className="dui-field-error" role="alert">{error}</p>}
-    {started && started.id !== latest?.id && <Link className="dui-link" href={'/runs/' + started.id}>Open</Link>}
     {showStart &&
-      <StartForm workflow={workflow} form={form} saved={startInputs} close={closeStart}
-        onStarted={result => { setStarted(result); closeStart() }} />}
+      <StartForm workflow={workflow} form={form} saved={startInputs} close={closeStart} onStarted={closeStart} />}
     <div className="wf-layout">
       <div className="wf-main">
         {question && <GateControls key={question} run={question} onWorkflow onAnswer={() => void reload()}
@@ -204,7 +202,7 @@ function WorkflowBody({ workflow, account }: { workflow: WorkflowDetail; account
             <Button variant="quiet" iconOnly size="compact" aria-label="Previous" disabled={!position} onClick={() => setPicked(questions[position - 1]!)}><ChevronLeft aria-hidden /></Button>
             <Button variant="quiet" iconOnly size="compact" aria-label="Next" disabled={position + 1 === questions.length} onClick={() => setPicked(questions[position + 1]!)}><ChevronRight aria-hidden /></Button>
           </nav>} />}
-        {failed && <WorkflowFailure own step={step?.name ?? workflow.currentSteps[latest.id]} total={step?.runs.length} retried={info?.retried}
+        {failed && <WorkflowFailure own step={step?.name ?? workflow.currentSteps[latest.id]} retried={info?.retried}
           status={{ state: latest.state, run: latest.id, label, failure: latest.failure || step?.error, canRetry: Boolean(canRetry), finishedAt: latest.updatedAt }}
           inputs={info && <RunInputs detail={info} />} first={first} onRetried={() => void reload()}
           change={workflow.reconnect ? <a className="druks-button druks-button--primary" href={connectPath(workflow.reconnect.slug, manifest.name)}>Connect {workflow.reconnect.title}</a> :
@@ -348,7 +346,7 @@ function Missing({ workflow, field }: { workflow: WorkflowDetail; field: Field }
       </> : <span>{field.label} · Not connected </span>}
       <a className="druks-action-link" href={connectPath(service, workflow.manifest.name)}>Connect {title}</a>
     </> :
-      <>No {service === 'agent' ? 'agents' : uncapitalize(field.label)} yet.</>}
+      <>No {service === 'agent' ? 'agents' : field.label} yet.</>}
   </div>
 }
 
@@ -417,13 +415,13 @@ function RunLine({ run, workflow, named, inBox, showInput, username }: {
   const value = workflow.inputs[run.id]
   const first = workflow.manifest.inputs?.[0]
   const input = first?.type === 'time' && typeof value === 'string' ? pageTime(value, timezone) :
-    typeof value === 'number' ? pageNumber(value) : typeof value === 'boolean' ? value ? 'Yes' : 'No' :
+    typeof value === 'number' ? String(value) : typeof value === 'boolean' ? value ? 'Yes' : 'No' :
     typeof value === 'string' ? value : Array.isArray(value) ? value.join(', ') : ''
   const duration = ['finished', 'failed'].includes(run.state) && pageDuration((Date.parse(run.updatedAt) - Date.parse(run.createdAt)) / 1000)
   const cost = workflow.costs[run.id]
   const by = run.startedBy === 'schedule' ? 'the timetable' : run.startedBy ? 'a ' + run.startedBy :
     username === run.username ? 'you' : run.username.split('@')[0]
-  const summary = run.state === 'failed' ? failureWords(run.failure).lead :
+  const summary = run.state === 'failed' ? run.failure :
     run.state === 'parked' ? run.requestLabel : look === 'running' ? stepLine(workflow, run) : workflow.results[run.id]
   return <li>
     <span className={'wf-state wf-state--' + look}><Icon size={18} aria-hidden /></span>

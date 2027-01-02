@@ -69,7 +69,7 @@ describe('MapPage', () => {
   })
 
   it('says on the map what starts a workflow', async () => {
-    const workflow = { name: 'digest', runs: { onDemand: true, onSchedule: '0 9 * * *' }, record: null, uses: [], steps: {}, live: 0 }
+    const workflow = { name: 'digest', runs: { onDemand: true, onSchedule: '0 9 * * *' }, timezone: 'UTC', record: null, uses: [], steps: {}, live: 0 }
     renderMap({
       'Workflow:digest': {
         kind: 'Workflow', name: 'digest', title: 'Digest', file: 'digest.yaml', description: null,

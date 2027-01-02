@@ -236,9 +236,6 @@ form.dui-form-inplace .dui-form-shared { gap: var(--druks-spacing-step-5); }
 .dui-field-line .dui-field-label { margin: 0; }
 .dui-field-line > :last-child { margin-left: auto; }
 .dui-input.dui-unavailable { justify-content: space-between; color: var(--druks-color-text-tertiary); background: transparent; border-style: dashed; }
-.dui-date { display: block; position: relative; min-width: 0; }
-.dui-date input { padding-right: 36px; }
-.dui-date svg { position: absolute; top: 50%; right: 12px; transform: translateY(-50%); pointer-events: none; }
 .dui-chips-input, .dui-item-input, .dui-dates, .dui-chips-input .dui-chip { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .dui-dates { flex-direction: column; align-items: flex-start; }
 .dui-item-input, .dui-chips-input .dui-chip { max-width: 100%; flex-wrap: nowrap; }

@@ -1,5 +1,10 @@
+from typing import TYPE_CHECKING
+
 from druks.durable.exceptions import FatalError
 from druks.exceptions import DruksError
+
+if TYPE_CHECKING:
+    from .datastructures import EmptyNeed
 
 
 class ManifestError(DruksError):
@@ -23,7 +28,7 @@ class StartRefusedError(DruksError):
     """Druks did not start a workflow of a file. The message gives the reason. ``needs``
     holds the empty needs when they are the reason, and is empty otherwise."""
 
-    def __init__(self, reason: str, needs: list[str]) -> None:
+    def __init__(self, reason: str, needs: list["EmptyNeed"]) -> None:
         super().__init__(reason)
         self.needs = needs
 

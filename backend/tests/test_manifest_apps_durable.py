@@ -49,6 +49,7 @@ from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.channels.slack.delivery import get_blocks
 from druks.chat.enums import ConversationSource, MessageRole, MessageState
 from druks.chat.models import Conversation
+from druks.core.utils.time import format_time
 from druks.database import configure_session, get_session, session_scope
 from druks.durable import AgentCall, FatalError, Run, RunState, get_run_phase
 from druks.durable.constants import CALLER_FILE_CHANGED_FAILURE, FILE_CHANGED_FAILURE
@@ -71,7 +72,7 @@ from druks.harnesses.exceptions import HarnessSandboxError
 from druks.harnesses.providers import AnthropicProvider
 from druks.inbox import reads
 from druks.inbox.schemas import FinishedUpdate
-from druks.manifests import actions, constants, pages, steps
+from druks.manifests import actions, constants, pages, schemas, steps
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import StepCheckError
 from druks.manifests.models import WatcherPosition
@@ -4011,7 +4012,7 @@ async def test_activity_shows_the_approval_and_announcements_without_skips_or_wr
     lines = await list_activity(memo)
     assert [(line["text"], line["mark"]) for line in lines] == [
         ("Sent to the printer.", "app"),
-        ("op@example.com approved the memo.", "person"),
+        ("op@example.com approved the Memo.", "person"),
         ("Approve this memo?", "app"),
         ("Drafted Poster: First.", "app"),
     ]
@@ -4125,7 +4126,7 @@ async def test_a_failure_leaves_the_three_newest_lines_under_the_failure_card(ru
     [history] = blocks_of(page.json(), "subject_activity")
     assert [line["text"] for line in history["lines"]] == [
         failed.failure,
-        "op@example.com approved the memo.",
+        "op@example.com approved the Memo.",
         "Approve this memo?",
         "Drafted Flyer: First.",
     ]
@@ -4233,7 +4234,7 @@ async def test_reject_names_the_row_in_the_answer(runtime, box):
     await wait_for_the_end(runtime.engine, run.id)
 
     assert answer["message"] == "**Launch video** rejected."
-    assert (await list_activity(memo))[0]["text"] == "op@example.com rejected the memo."
+    assert (await list_activity(memo))[0]["text"] == "op@example.com rejected the Memo."
 
 
 async def test_an_approval_with_no_account_names_a_person_in_the_activity(runtime, box):
@@ -4245,7 +4246,7 @@ async def test_an_approval_with_no_account_names_a_person_in_the_activity(runtim
     await wait_for_the_end(runtime.engine, run.id)
 
     lines = await list_activity(memo)
-    assert "A person approved the memo." in [line["text"] for line in lines]
+    assert "A person approved the Memo." in [line["text"] for line in lines]
 
 
 async def test_request_changes_names_the_row_in_the_answer(runtime, box):
@@ -4501,7 +4502,7 @@ async def test_replay_reuses_the_request_and_the_second_draft(runtime, box):
     ]
     people = [line for line in await list_activity(memo) if line["mark"] == "person"]
     assert [(line["text"], line["note"]) for line in people] == [
-        ("op@example.com approved the memo.", ""),
+        ("op@example.com approved the Memo.", ""),
         ("op@example.com requested changes.", "Add a link."),
     ]
     [sent] = list_stdins(box, "send")
@@ -8527,7 +8528,8 @@ async def test_an_approval_gives_the_shell_the_account_of_the_row_to_draw(
     async with session_scope(runtime.engine) as session:
         await service_registry.get(service).disconnect(session)
         run = await session.get(Run, run_id)
-        item = pages.question_item(run, row, None, UTC, short=True)
+        title = schemas.RowTitle(row.get_title(UTC))
+        item = pages.question_item(run, title, is_short=True)
         assert item.image.url == cover.url
         assert item.button == "Review" and not item.question
         message = await get_rendered_ask(session, run)
@@ -8664,7 +8666,7 @@ async def test_a_start_cannot_use_an_approval_for_another_cover(runtime, box):
         )
 
     assert refused.status_code == 422
-    assert refused.json()["detail"] == "“Publish post” needs the approval of the placement."
+    assert refused.json()["detail"] == "“Publish post” needs the Approval of the Placement."
 
 
 async def test_another_cover_with_the_same_name_empties_the_approval_and_starts_its_listeners(
@@ -8686,7 +8688,7 @@ async def test_another_cover_with_the_same_name_empties_the_approval_and_starts_
     await wait_for_the_end(runtime.engine, started["run"])
     assert not list_stdins(box, "check_post")[-1]["record"]["approval"]
     assert refused.status_code == 422
-    assert refused.json()["detail"] == "“Publish post” needs the approval of the placement."
+    assert refused.json()["detail"] == "“Publish post” needs the Approval of the Placement."
 
 
 async def test_an_edit_while_the_run_waits_leaves_the_approval_empty(runtime, box):
@@ -8739,7 +8741,7 @@ async def test_the_cell_and_the_list_show_only_the_person_and_time_while_the_val
         assert row["fields"]["approval"] == approval
         approved_at = datetime.fromisoformat(approval["at"])
         name = approval["by"].partition("@")[0]
-        time = pages.get_time_text(approved_at, UTC, inline=True)
+        time = format_time(approved_at, UTC, inline=True)
         assert await cell() == ui.TextValue(f"{name}, {time}")
 
         await client.patch(f"{path}/{post.id}/edit", json={"body": "Changed"})

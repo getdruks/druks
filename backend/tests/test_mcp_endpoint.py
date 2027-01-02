@@ -1952,7 +1952,7 @@ async def test_a_command_starts_a_workflow_on_the_row_that_a_person_names(
     assert started.args[0]["subject"] == "plans"
     refusal = await druks_db.scalar(select(Message).where(Message.reply_to == command.id))
     assert refusal.body == (
-        "'acme/search' does not name exactly one vendor. Check the name, or give the number at "
+        "'acme/search' does not name exactly one Vendor. Check the name, or give the number at "
         "the end of the address of its page.\n\n"
         "`!vendor_names.research_vendor <vendor> <subject>`"
     )

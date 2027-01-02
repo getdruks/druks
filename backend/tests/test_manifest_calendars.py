@@ -272,7 +272,7 @@ async def test_an_empty_month_offers_the_later_of_two_equally_near_months(
 
     assert page["calendarOptions"]["nearest"] == "2027-01-01"
     [note] = page["missingValues"]
-    assert note["message"] == "“Follow up time” is not set on 1 lead:"
+    assert note["message"] == "“Follow up at” is not set on 1 Lead:"
     assert note["rows"][0]["text"] == "unknown"
 
 

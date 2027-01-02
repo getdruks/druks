@@ -148,7 +148,6 @@ def declare_app(
             "on_startup": classmethod(steps.set_held_timers),
         },
     )
-    app.title = spec.make_label(manifest.name, app=True)
     instructions = declare_instructions(
         manifest.instructions,
         workflows=manifest.workflows,

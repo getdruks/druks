@@ -988,7 +988,19 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 
 .us-hours { display: flex; flex-direction: column; }
 .us-hours > p { margin: auto; }
-.us-hours h3 { margin: 0; font-size: 14px; font-weight: 500; line-height: 20px; }
+.us-hours-top { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; }
+.us-hours-top h3 { margin: 0; font-size: 14px; font-weight: 500; line-height: 20px; }
+.us-hours-legend, .us-hours-legend > span { display: flex; align-items: center; gap: 8px; }
+.us-hours-legend { gap: 16px; }
+.us-hours-key { width: 12px; height: 12px; border-radius: 3px; background-color: var(--druks-color-text-tertiary); }
+.us-hours-chart { display: flex; flex: 1; align-items: flex-end; gap: 4px; min-height: 112px; margin-top: 20px; border-bottom: 1px solid var(--druks-color-border-default); }
+.us-hour-bar { display: flex; flex: 1; flex-direction: column-reverse; border-radius: 3px 3px 0 0; overflow: hidden; }
+.us-hour-seg + .us-hour-seg { border-bottom: 2px solid var(--druks-color-surface); }
+/* Chat is its provider's colour with stripes, so the chart tells both apart. */
+.us-hours-key.is-chat, .us-hour-seg.is-chat {
+  background-image: repeating-linear-gradient(135deg, transparent 0 3px, color-mix(in srgb, var(--druks-color-surface) 65%, transparent) 3px 6px);
+}
+.us-hours-axis { display: flex; justify-content: space-between; margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 920px) {
   .us-grid, .us-today { grid-template-columns: minmax(0, 1fr); }
@@ -1237,6 +1249,7 @@ textarea.set-textarea { background-image: none; height: auto; min-height: 96px; 
 .dui-page > :is(.page-shell-body, .page-shell-header) > :where(:not(dialog)) { margin-block: 0; }
 .dui-page > :is(.page-shell-body, .page-shell-header) > * + :where(:not(dialog)) { margin-top: var(--dui-gap); }
 .dui-page > .page-shell-body > .dui-section + .dui-section { margin-top: var(--dui-section-gap); }
+.page-shell-body > .druks-panel.druks-empty-state { margin-block-start: var(--druks-spacing-step-10); }
 .dui-page > :is(.page-shell-body, .page-shell-header) > :is(.dui-tabs, .dui-filters) + *,
 .dui-page > .page-shell-body > :is(.dui-callout, .dui-decision, .dui-workflow-failure) + :is(.dui-callout, .dui-decision, .dui-workflow-failure) {
   margin-top: var(--druks-spacing-step-4);

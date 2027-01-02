@@ -161,7 +161,7 @@ class Subject:
             Run.open_subject_ids(
                 cls.subject_app,
                 cls.subject_type,
-                workflows=[workflow.kind for workflow in workflows],
+                workflows=workflows,
             ).limit(limit)
         )
         return [cls(id=subject_id) for subject_id in open_ids]

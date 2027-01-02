@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { cronWords, timetable, readCron, scheduleCadence, writeCron } from './cron'
+import { cronWords, readCron, scheduleCadence, writeCron } from './cron'
 
 describe('schedule cadence', () => {
   it.each([
@@ -33,17 +33,4 @@ describe('the parts of a cron', () => {
     expect(writeCron({ time: '09:00', days: Array<boolean>(7).fill(true) })).toBe('0 9 * * *')
     expect(writeCron({ minutes: 5 })).toBe('*/5 * * * *')
   })
-})
-
-it.each([
-  ['30 8 * * 1-5', 'Weekdays at 08:30'],
-  ['0 18 * * 0,5', 'Every Friday and Sunday at 18:00'],
-  ['0 9 1 * *', 'Monthly on day 1 at 09:00'],
-  ['* * * * *', 'Every minute'],
-  ['0 * * * 1-5', 'Every hour, Monday to Friday'],
-  ['*/20 8-17 * * *', 'Every 20 minutes from 08:00 to 17:59'],
-  ['5 9 7 1 *', 'Every year on 7 January at 09:05'],
-  ['R * * * *', 'On a custom timetable'],
-])('writes %s without exposing cron syntax', (cron, words) => {
-  expect(timetable(cron, 'Europe/Paris')).toBe(`${words} (Europe/Paris)`)
 })

@@ -9,15 +9,16 @@ A workflow or an editable field gives each row a page at `/<app>/<record>/<id>`.
 ```yaml
 records:
   - name: Article
-    label: Post
+    label: Story
+    labelPlural: Stories
     fields:
       - {name: code, type: slug, key: true}
       - {name: name, title: true, editable: true}
 ```
 
-`label` supplies the singular name. Here the app labels the record **Post**. [Add a workflow](/build/yaml/changes#add) to enable **Add post**. Mark one text, slug or repository field as `title`. If the title field is empty, the row reads **Post without a name**. The key appears below it when there’s no description.
+`label` names one row and `labelPlural` names the list. Without `labelPlural`, Druks adds an “s” to the label. [Add a workflow](/build/yaml/changes#add) to enable **Add Story**. Mark one text, slug or repository field as `title`. If the title field is empty, the row reads **Untitled Story**. The key appears below it when there’s no description.
 
-Without a title field, Druks uses the key, then the first single-line text, then the first time, as in **Post of today, 15:26**. With none of these, the row reads **Untitled post**.
+Without a title field, Druks uses the key, then the first single-line text, then the first time, as in **Story of today, 15:26**. With none of these, the row also reads **Untitled Story**.
 
 With a title, use a separate text or slug key without choices. Druks derives it on creation. For example, **Pricing page** gives `pricing-page`. A duplicate, empty or overlong key blocks creation.
 
@@ -34,7 +35,7 @@ The field stays beside the title while work runs. A question for the reader adds
 | Area | Source |
 | --- | --- |
 | Sections | Markdown, text longer than 120 characters or four lines, pictures and MP4 previews |
-| Details | Facts, links and other files. **Missing** names empty fields. The header, question and [metrics](/build/yaml/metrics) already show their own values. |
+| Details | Facts, links and other files. **Not filled in** names empty fields. The header, question and [metrics](/build/yaml/metrics) already show their own values. |
 | Related lists | Each `many` record field shows a count and the child record’s [views](/build/yaml/views). Two or more lists or more than ten [Activity](/build/yaml/activity) entries put each list on its own tab. |
 | Activity | Latest completion and workflow updates |
 

@@ -1,7 +1,5 @@
 import { useContext, useEffect, useId, useState, type ReactNode } from 'react'
 
-import { LoaderCircle } from 'lucide-react'
-
 import { api } from '../api/client'
 import type { ArtifactContent, AskControl, Block, FileSummary, GateAnswer, InputRequest } from '../api/types'
 import { Blocks } from '../druksui/Blocks'
@@ -177,7 +175,7 @@ export function InAppReview({
               aria-label={label} aria-invalid={empty} value={draft} disabled={blocked}
               onChange={(event) => change(name, event.target.value)} />}
         <p className="dui-field-help dim">Your change counts when you approve. Up to {max_length.toLocaleString('en')} characters.</p>
-        {empty && <p className="dui-field-error" role="alert">Write the {label.toLowerCase()} before you approve.</p>}
+        {empty && <p className="dui-field-error" role="alert">Write the {label} before you approve.</p>}
       </>}
       <button type="button" className="druks-action-link" disabled={blocked} onClick={() => {
         if (draft === undefined) change(name, value)
@@ -186,7 +184,7 @@ export function InAppReview({
           next.delete(name)
           setDrafts(next)
         }
-      }}>{draft === undefined ? 'Edit ' + label.charAt(0).toLowerCase() + label.slice(1) : 'Undo changes'}</button>
+      }}>{draft === undefined ? 'Edit ' + label : 'Undo changes'}</button>
     </>
   }
 
@@ -277,14 +275,14 @@ export function InAppReview({
     const variant = end ? ' druks-button--danger' : primaryButton && primary ? ' druks-button--primary' : ''
     return <li key={id} data-end={end || undefined}>
       <button type="button" className={'druks-button' + variant} aria-describedby={formId + id}
-        disabled={blocked || needsGuidance || (id === 'continue' && hasEmptyDraft)}
+        aria-busy={sending === id} disabled={blocked || needsGuidance || (id === 'continue' && hasEmptyDraft)}
         title={needsGuidance ? 'add an answer or a note first' : undefined}
         onClick={() => {
           if (opens) setIsRequestingChanges(true)
           else if (isAsk && id === 'stop' && !ask.approves) setConfirm(true)
           else void choose(id)
         }}>
-        {sending === id ? <><LoaderCircle className="dui-spin" aria-hidden />Sending…</> : label}
+        {sending === id ? 'Sending…' : label}
       </button>
       <span id={formId + id}>{consequence}</span>
     </li>
@@ -409,7 +407,7 @@ function DecisionRows({ ask, blocks, drawn, children }: {
             <div className={fold ? 'review-wide' : undefined}>
               {text.length > 600 && !ask.approves ? <div className="review-fold">
                 <div className="review-excerpt">{block.block === 'markdown' ? <Markdown source={text.slice(0, 600) + '…'} /> : text.slice(0, 600) + '…'}</div>
-                <details><summary>Show all of the {label.toLowerCase()}</summary>{content}</details>
+                <details><summary>Show all of the {label}</summary>{content}</details>
               </div> : content}
             </div>
           </dd>

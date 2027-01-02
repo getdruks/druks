@@ -372,7 +372,7 @@ class StoredSubject(Model):
         open_ids = Run.open_subject_ids(
             cls.subject_app,
             cls.subject_type,
-            workflows=[workflow.kind for workflow in workflows],
+            workflows=workflows,
         ).subquery()
         stmt = (
             select(cls)

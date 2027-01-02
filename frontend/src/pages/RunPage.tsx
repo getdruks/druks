@@ -16,9 +16,9 @@ import { FactEntry } from '../druksui/DataBlocks'
 import { Busy, GateControls, WorkflowFailure } from '../druksui/GateControls'
 import { Status } from '../druksui/RunBlocks'
 import { useFormatters } from '../lib/preferences'
-import { money, pageDuration, pageNumber, pageTime, taskWords } from '../lib/format'
+import { money, pageDuration, pageTime, taskWords } from '../lib/format'
 import { finishedWord, isActiveRun } from '../lib/states'
-import { changeInputs, connectPath, editPath, LOOKS, STEP_LOOKS, uncapitalize, workflowLabel } from '../lib/workflows'
+import { changeInputs, connectPath, editPath, LOOKS, STEP_LOOKS, workflowLabel } from '../lib/workflows'
 import '../workflows.css'
 
 // A run opens on its work item's page when its app has one; any other run renders here.
@@ -114,7 +114,7 @@ function RunBody({ detail, username, isAdmin, refresh }: { detail: RunDetail; us
   const reconnect = state === 'failed' && !app && file?.runs[0]?.id === run.id && file.reconnect
   const edit = state === 'failed' && !app && isAdmin && file?.problems.length && file.file
   const first = reconnect ? 'connect' : edit ? 'edit' : change.length && detail.canStart ? 'change' : undefined
-  const button = change.length === 1 ? 'Change ' + uncapitalize(nameOf(detail, change[0]!)) + ' and start again' : ''
+  const button = change.length === 1 ? 'Change ' + nameOf(detail, change[0]!) + ' and start again' : ''
   const unmapped = run.agentCalls.filter(call => !steps.some(step => step.agentCalls.includes(call.id)))
   const after = state !== 'finished' && !question && !stopped
   const progress = <>
@@ -171,7 +171,7 @@ function RunBody({ detail, username, isAdmin, refresh }: { detail: RunDetail; us
         {question && <AppPagesProvider app={app}>
           <GateControls run={run.id} onAnswer={refresh} />
         </AppPagesProvider>}
-        {stopped && <WorkflowFailure own step={failed?.name} total={failed?.runs.length} retried={detail.retried} first={first}
+        {stopped && <WorkflowFailure own step={failed?.name} retried={detail.retried} first={first}
           status={{ state, label, run: run.id, canRetry: detail.canRetry ?? state === 'failed', failure: run.failure || failed?.error, finishedAt: updatedAt }}
           onRetried={id => navigate('/runs/' + id)} inputs={values}
           change={reconnect ? <a className="druks-button druks-button--primary" href={connectPath(reconnect.slug, run.kind)}>Connect {reconnect.title}</a> :
@@ -229,7 +229,7 @@ export function RunInputs({ detail }: { detail: RunDetail }) {
 
 function wordsOf(value: unknown, timezone: string): string {
   if (value == null || value === '') return 'Not set'
-  if (typeof value === 'number') return pageNumber(value)
+  if (typeof value === 'number') return String(value)
   if (typeof value === 'boolean') return value ? 'Yes' : 'No'
   if (typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d/u.test(value) && !Number.isNaN(Date.parse(value))) return pageTime(value, timezone)
   if (typeof value === 'string') return value
@@ -259,7 +259,7 @@ function Value({ label, value }: { label: string; value: unknown }) {
   </FactEntry>
   if (text.includes('\n') || text.length > 300) return <div className="dui-fact dui-fact-block">
     <dt className="mcp-sr-only">{label}</dt><dd><details>
-      <summary>Show the {uncapitalize(label)}</summary><Markdown source={text} />
+      <summary>Show {label}</summary><Markdown source={text} />
     </details></dd>
   </div>
   return <FactEntry label={label} text={text}>{text}</FactEntry>
@@ -314,11 +314,11 @@ function Step({ step, detail }: { step: RunStep; detail: RunDetail }) {
             {answer.username && ' by ' + answer.username.split('@')[0]}, {pageTime(answer.time, timezone, true)}</p>
         </div>)}
       {values.length > 0 && (lines > 6 ? <details>
-        <summary>Show {new Intl.ListFormat('en-GB').format(values.map(({ label }) => uncapitalize(label)))}</summary>{facts}
+        <summary>Show {new Intl.ListFormat('en-GB').format(values.map(({ label }) => label))}</summary>{facts}
       </details> : facts)}
       {!values.length && results.length > 0 && <p>Wrote the {results.map((name, i) =>
         <Fragment key={name}>{i > 0 && (i === results.length - 1 ? ' and ' : ', ')}
-          <a className="dui-link" href={'#result-' + name}>{uncapitalize(nameOf(detail, name))}</a></Fragment>)}.</p>}
+          <a className="dui-link" href={'#result-' + name}>{nameOf(detail, name)}</a></Fragment>)}.</p>}
       {!!children.length && <ul className="wf-children">{children.slice(0, 10)}</ul>}
       {children.length > 10 && <details><summary>Show all {children.length} items</summary><ul className="wf-children">{children.slice(10)}</ul></details>}
       {calls.map(call => <StepCall key={call.id} call={call} />)}

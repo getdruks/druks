@@ -3,8 +3,8 @@ title: "Run a workflow"
 ---
 
 1. Open **Studio → Workflows**. Select an on-demand workflow. Check its description and steps.
-2. Enter the inputs or select **Use my last inputs**. If an option has disappeared, choose another one. If the form asks for a sign-in, follow the link to connect it.
-3. Start the workflow. Select **Open** to see progress and results.
+2. Select **Start now**. If a form opens, enter the inputs or select **Use my last inputs**. If an option has disappeared, choose another one. If the form asks for a sign-in, follow the link to connect it.
+3. Start the workflow. While it works, select **See how far it is** to see its progress.
 
 Open a scheduled workflow to see its next three runs and its history. Check the [Inbox](/use/inbox) for questions and failures.
 

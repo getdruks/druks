@@ -383,7 +383,7 @@ describe('a row header', () => {
       getRun.mockResolvedValue(runDetail({ state: 'cancelled', failure: 'Wrong file.' }))
       fireEvent.click(dialog.getByRole('button', { name: 'Stop the work' }))
 
-      const card = within((await screen.findByRole('heading', { name: /^Stopped / })).closest('section')!)
+      const card = within((await screen.findByRole('heading', { name: 'Stopped' })).closest('section')!)
       expect(api.cancelRun).toHaveBeenCalledWith('selected', 'Wrong file.')
       expect(card.getByText('Wrong file.')).toBeTruthy()
       expect(card.queryByRole('button')).toBeNull()
@@ -423,7 +423,8 @@ describe('a row header', () => {
       vi.mocked(api.getGate).mockResolvedValue(question)
       renderPage(overview(waiting), '?run=selected')
 
-      const section = (await screen.findByRole('heading', { name: 'Stopped Sun 20 Dec 2026, 10:05' })).closest('section')!
+      const section = (await screen.findByRole('heading', { name: 'Stopped' })).closest('section')!
+      expect(within(section).getByText('Sun 20 Dec 2026, 10:05')).toBeTruthy()
       if (reason) expect(within(section).getByText(reason)).toBeTruthy()
       else expect(section.querySelector('p')).toBeNull()
       expect(within(section).queryByRole('button')).toBeNull()

@@ -25,7 +25,7 @@ A scheduled Chat task can read public pages. To sign in or click buttons, use an
 | Workflow timer | An admin, in the installation timezone |
 | Your Chat schedule or [reminder](/use/reminders) | You, in your account timezone |
 
-In **Studio → Schedules**, open the schedule. Change the time and select **Save**, or select **Pause** or **Resume**.
+In **Studio → Schedules**, open the schedule. Change the time and select **Save changes**, or select **Pause** or **Resume**.
 
 Recurring schedules skip missed starts after downtime. [One-time starts on records](/build/yaml/schedules) can catch up.
 

@@ -18,12 +18,12 @@ import type {
 import { Markdown } from '../components/Markdown'
 import { Button } from '../components/Control'
 import { RelTime } from '../components/RelTime'
-import { pageNumber, pageTime } from '../lib/format'
+import { initials, pageNumber, pageTime } from '../lib/format'
 import { phaseLine } from '../lib/phase'
 import { useFormatters } from '../lib/preferences'
 import { finishedWord, questionWord, workState } from '../lib/states'
 import { useRawLocation } from '../lib/useRawLocation'
-import { timetable } from '../lib/cron'
+import { cronWords } from '../lib/cron'
 import { Busy, GateControls, RetryWorkflow } from './GateControls'
 import { ActionButton, ActionMenu } from './Form'
 import { LinkControl } from './LinkControl'
@@ -32,7 +32,7 @@ import { Image, Status } from './RunBlocks'
 import './DataBlocks.css'
 
 /** One value: of a fact, a metric, a list item, or a table cell. */
-export function Datum({ value, decimals }: { value: Value; decimals?: boolean }) {
+export function Datum({ value }: { value: Value }) {
   const { manifest } = useContext(PagesContext)
   const hasTextForm = useContext(HasTextFormContext)
   const { absTime } = useFormatters()
@@ -50,7 +50,7 @@ export function Datum({ value, decimals }: { value: Value; decimals?: boolean })
     case 'number':
       return (
         <span className={`dui-number dui-number-${value.tone}`}>
-          {manifest ? pageNumber(value.number, decimals) : value.number.toLocaleString(undefined, { maximumFractionDigits: 20 })}
+          {manifest ? pageNumber(value.number) : value.number.toLocaleString(undefined, { maximumFractionDigits: 20 })}
           {value.unit && <span className="dui-unit dim"> {value.unit}</span>}
         </span>
       )
@@ -210,7 +210,7 @@ export function PlainText({ text }: { text: string }) {
   if (!text.trim()) return <span className="dim">Not set</span>
   if (text.includes(', ')) {
     const parts = text.split(', ')
-    if (parts.some((part) => email.test(part) || address.test(part) || /^\+?[\d(). -]{7,}$/u.test(part))) {
+    if (parts.some((part) => email.test(part) || address.test(part))) {
       return parts.map((part, index) => <Fragment key={index}>{index > 0 && ', '}<PlainText text={part} /></Fragment>)
     }
   }
@@ -221,8 +221,6 @@ export function PlainText({ text }: { text: string }) {
     }
   }
   if (email.test(text)) return <a className="dui-link" href={`mailto:${text}`}>{text}</a>
-  const digits = text.replace(/[(). -]/gu, '')
-  if (/^(?:\+\d+|\d{7,})$/u.test(digits)) return <a className="dui-link" href={`tel:${digits}`}>{text}</a>
   return <span>{text}</span>
 }
 
@@ -465,10 +463,6 @@ export function Table({
   const page = Math.min(askedPage, lastPage)
   const start = (page - 1) * TABLE_PAGE_SIZE
   const pageRows = rows.slice(start, start + TABLE_PAGE_SIZE)
-  const decimals = columns.map((_, index) => rows.some((row) => {
-    const cell = row.cells[index]
-    return !Array.isArray(cell) && cell?.value === 'number' && !Number.isInteger(cell.number)
-  }))
   const imageColumns = columns.map((_, index) => rows.some((row) => {
     const cell = row.cells[index]
     return !Array.isArray(cell) && cell?.value === 'text' && cell.image
@@ -618,7 +612,6 @@ export function Table({
                     typeof group === 'string' ? group : <Datum value={group} />}
                   {firstCell(groupRows[0])?.groupNote && <> {firstCell(groupRows[0])?.groupNote}</>}
                   {groupKey(rows[firstIndex - 1]) === groupKey(groupRows[0]) && ', continued'}
-                  {groupKey(rows[firstIndex + groupRows.length]) === groupKey(groupRows[0]) && ', continued on the next page'}
                 </th>
               </tr>
             )}
@@ -630,7 +623,6 @@ export function Table({
                 imageColumns={imageColumns}
                 longColumns={longColumns}
                 buttons={buttons}
-                decimals={decimals}
                 headIndex={headIndex}
                 actionIndex={actionIndex}
                 isSelectable={isSelectable}
@@ -678,7 +670,6 @@ function Row({
   imageColumns,
   longColumns,
   buttons,
-  decimals,
   headIndex,
   actionIndex,
   isSelectable,
@@ -693,7 +684,6 @@ function Row({
   imageColumns: boolean[]
   longColumns: boolean[]
   buttons: boolean
-  decimals: boolean[]
   headIndex: number
   actionIndex: number
   isSelectable: boolean
@@ -740,7 +730,7 @@ function Row({
               <LinkControl link={cell.link} label={cell.text} className="druks-button druks-button--compact" />
             </div>
           )
-        } else content = <Datum value={cell} decimals={decimals[place]} />
+        } else content = <Datum value={cell} />
         if (imageColumns[place] && !(isHead && firstCell(row)?.isTitle) && (Array.isArray(cell) || cell.value !== 'text' || !cell.image)) {
           content = (
             <span className="dui-illustrated">
@@ -789,10 +779,9 @@ function RowName({ cell }: { cell: TextValue }) {
   const tone = state === 'waiting' ? 'warning' : state === 'working' ? 'active' : failed ? 'danger' : 'stopped'
   const when = state === 'working' ? work?.triggeredAt : work?.finishedAt
   const line = state === 'working' ? phaseLine(work?.phase ?? null, work?.phaseEndsAt ?? null, timezone) : work?.failure || work?.reason
-  const initials = cell.text.split(/\s+/u).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
   return (
     <span className="dui-illustrated">
-      {cell.image ? <Thumbnail file={cell.image} /> : cell.thumbnail && <span className="dui-thumbnail" aria-hidden="true">{initials}</span>}
+      {cell.image ? <Thumbnail file={cell.image} /> : cell.thumbnail && <span className="dui-thumbnail" aria-hidden="true">{initials(cell.text)}</span>}
       <span className="dui-value">
         <TextDatum {...cell} image={null} />
         {work && (
@@ -847,7 +836,7 @@ function WorkLine({ item }: { item: TextValue }) {
       {item.image && <Thumbnail file={item.image} />}
       <div className="dui-work-copy">
         {title}
-        {item.schedule && <span className="dui-value-desc">{timetable(item.schedule, item.zone)}{item.nextAt && <> · Next <ExactTime when={item.nextAt} /></>}</span>}
+        {item.schedule && <span className="dui-value-desc">{cronWords(item.schedule, item.zone)}{item.nextAt && <> · Next <ExactTime when={item.nextAt} /></>}</span>}
         {item.description && <span className="dui-value-desc">{item.description}</span>}
         {(item.state || meta) && <div className="dui-work-meta">
           {item.state && <Status status={item.state} />} {meta}

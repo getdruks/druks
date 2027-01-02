@@ -18,6 +18,7 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from druks.apps.fetcher import fetch_file
 from druks.registry import iter_apps
 
+from .constants import TEMPLATE_ERRORS
 from .filters import add_regex_filters
 
 
@@ -147,6 +148,19 @@ def get_template_from_text(text: str, *, is_typed: bool = False) -> Template:
     return _environment(Undefined, is_typed=is_typed).from_string(
         text, globals={"duration": timedelta, "time": TemplateTime.fromisoformat}
     )
+
+
+async def render_text(template: str, **context: object) -> str:
+    """The text that ``template``, of a manifest file, gives with ``context``. It is empty
+    when the template fails, such as a division by a number that has no value yet, and when
+    one of its values is empty, which would leave the words around the value on their own."""
+    try:
+        parts = [part async for part in get_template_from_text(template).generate_async(**context)]
+    except TEMPLATE_ERRORS:
+        return ""
+    if not all(parts):
+        return ""
+    return "".join(parts).strip()
 
 
 async def render_prompt(

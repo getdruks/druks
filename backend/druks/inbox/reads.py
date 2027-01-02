@@ -26,6 +26,7 @@ from druks.registry import get_workflow, iter_apps, service_registry
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.skills.models import SkillCollection
+from druks.workflows import Workflow
 
 from . import schemas
 
@@ -37,8 +38,9 @@ _WAIT_REASONS = {
 
 
 async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas.WaitingCounts:
-    owners = {workflow.kind: workflow.app for workflow in await account.list_usable_workflows()}
-    current = Run.get_inbox_runs(account, list(owners))
+    workflows = await account.list_usable_workflows()
+    owners = {workflow.kind: workflow.app for workflow in workflows}
+    current = Run.get_inbox_runs(account, workflows)
     owner = case(owners, value=current.c.kind) if owners else null()
     waiting = (
         select(
@@ -91,7 +93,7 @@ async def get_waiting_counts(session: AsyncSession, account: Account) -> schemas
 async def list_workflow_questions(
     session: AsyncSession, account: Account
 ) -> list[schemas.InboxWorkflowQuestion]:
-    current = Run.get_inbox_runs(account, await account.list_workflow_names())
+    current = Run.get_inbox_runs(account, await account.list_usable_workflows())
     unread = Notification.get_unread_id(
         account,
         Notification.reason == "gate.parked",
@@ -134,6 +136,11 @@ async def list_workflow_questions(
     questions = []
     for run, subject in zip(runs, subjects, strict=True):
         workflow = get_workflow(run.kind)
+        question = "Review"
+        if run.Run.input_request.get("label"):
+            question = pages.question_words(run.Run)
+        elif run.artifact_title:
+            question = f"Review: {run.artifact_title}"
         questions.append(
             schemas.InboxWorkflowQuestion.model_validate(
                 {
@@ -144,13 +151,7 @@ async def list_workflow_questions(
                     "unread_notification": run.unread_notification,
                     "conversation_id": run.conversation_id,
                     "title": subject["title"] or workflow.get_label(),
-                    "question": (
-                        pages.question_words(run.Run)
-                        if run.Run.input_request.get("label")
-                        else f"Review: {run.artifact_title}"
-                        if run.artifact_title
-                        else "Review"
-                    ),
+                    "question": question,
                     "subject_label": (
                         workflow.get_subject_label() if subject["subject_id"] else None
                     ),
@@ -246,10 +247,10 @@ async def list_login_notices(session: AsyncSession, account: Account) -> list[sc
     return [schemas.InboxNotice.model_validate(row) for row in rows]
 
 
-def select_workflow_updates(account: Account, names: list[str]) -> Select:
+def select_workflow_updates(account: Account, workflows: list[type[Workflow]]) -> Select:
     """The failures that nothing has replaced, and the runs that wait for a quota or for
     credit on an API key."""
-    current = Run.get_inbox_runs(account, names)
+    current = Run.get_inbox_runs(account, workflows)
     waiting = and_(current.c.state == RunState.RUNNING, Run.phase.in_(_WAIT_REASONS))
     failed = and_(
         current.c.state.in_((RunState.FAILED, RunState.ORPHANED)),
@@ -288,7 +289,7 @@ def select_workflow_updates(account: Account, names: list[str]) -> Select:
 async def list_workflow_updates(
     session: AsyncSession, account: Account
 ) -> list[schemas.WorkflowUpdate]:
-    statement = select_workflow_updates(account, await account.list_workflow_names())
+    statement = select_workflow_updates(account, await account.list_usable_workflows())
     rows = (await session.execute(statement)).all()
     subjects = await pages.list_subject_fields(rows, account)
     retryable = await Run.list_retryable_ids(session, [row.Run for row in rows], account)
@@ -368,8 +369,8 @@ async def list_skill_updates(session: AsyncSession) -> list[schemas.SkillUpdate]
 async def list_answers(
     session: AsyncSession, account: Account, *, before: tuple[datetime, str] | None, limit: int
 ) -> list[schemas.InboxAnswer]:
-    names = await account.list_workflow_names()
-    statement = Run.select_answers(account, names, before=before, limit=limit)
+    workflows = await account.list_usable_workflows()
+    statement = Run.select_answers(account, workflows, before=before, limit=limit)
     rows = (await session.execute(statement)).all()
     subjects = await pages.list_subject_fields(rows, account)
     answers = []

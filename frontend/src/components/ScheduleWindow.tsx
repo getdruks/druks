@@ -5,7 +5,7 @@ import { Link } from 'wouter'
 
 import { api } from '../api/client'
 import type { RunState, ScheduleArguments, ScheduleCalls } from '../api/types'
-import { readCron, timetable, writeCron } from '../lib/cron'
+import { cronWords, readCron, writeCron } from '../lib/cron'
 import { clockTime, relTimeFromIso, zonedInput, zonedToUtc } from '../lib/format'
 import { useTimezone } from '../lib/preferences'
 import { dayWords, isFailedResult, refreshSchedules, reportPlace, splitCalls, type Entry } from '../lib/schedules'
@@ -219,7 +219,7 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
           </table>
           <Button size="compact" variant="quiet" disabled={busy} onClick={() => setCalls([...calls, { ...schedule.arguments }])}><Plus size={16} aria-hidden="true" />Add another</Button>
         </div>}
-        {!canEdit && entry.cron ? <p>{timetable(entry.cron, entry.timezone)}</p> :
+        {!canEdit && entry.cron ? <p>{cronWords(entry.cron, entry.timezone)}</p> :
         <fieldset className="wf-alarm-fields" disabled={!canEdit || busy} onChange={() => setIsEdited(true)}>
           <legend className="dui-field-label">When it starts</legend>
           {(isDays || isOnce) && (
@@ -242,7 +242,7 @@ export function ScheduleWindow({ entry: saved, agentId, onClose }: {
           )}
           {isMinutes && <label className="wf-alarm-time wf-alarm-every">Every <input className="dui-input" type="text" inputMode="numeric" value={minutes} onChange={(event) => setMinutes(event.target.value)} /> minutes</label>}
           {!parts && !isOnce && <>
-            <p>{timetable(entry.cron, entry.timezone)}</p>
+            <p>{cronWords(entry.cron, entry.timezone)}</p>
             <details><summary>Technical details</summary>
               <TextInput aria-label="Cron" value={cron} onChange={(event) => setCron(event.target.value)} />
             </details>

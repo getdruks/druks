@@ -58,7 +58,7 @@ from druks.workflows import Workflow
 
 from . import constants, python_types, schemas, spec, steps
 from .contracts import StoredFile
-from .datastructures import BodyEntry
+from .datastructures import BodyEntry, EmptyNeed
 from .exceptions import StartRefusedError
 
 
@@ -192,9 +192,7 @@ def list_add_entries(
     fields = record.fields_by_name
     entries = []
     if field := record.naming_field:
-        entries.append(
-            BodyEntry(field.name, field, field.get_label(record.name), field.help, True, None)
-        )
+        entries.append(BodyEntry(field.name, field, field.get_label(), field.help, True, None))
     for entry in inputs:
         declaration = fields.get(entry.name, entry)
         is_listed = any(each.name == entry.name for each in entries)
@@ -208,7 +206,7 @@ def list_add_entries(
             BodyEntry(
                 name=entry.name,
                 declaration=declaration,
-                label=entry.label or declaration.get_label(record.name),
+                label=entry.label or declaration.get_label(),
                 help=entry.help or declaration.help,
                 is_required=not all(other.optional for other in same_name),
                 default=default,
@@ -222,7 +220,7 @@ def list_edit_entries(record: spec.Record, records: dict[str, spec.Record]) -> l
     order of the file. Only a key is required. The rows that a ``many`` field lists are
     rows of their own, so the edit of the row that lists them does not write them."""
     return [
-        BodyEntry(field.name, field, field.get_label(record.name), field.help, field.key, None)
+        BodyEntry(field.name, field, field.get_label(), field.help, field.key, None)
         for field in record.fields
         if field.editable and not (field.many and field.type in records)
     ]
@@ -248,7 +246,7 @@ def list_start_entries(
             BodyEntry(
                 name=entry.name,
                 declaration=declaration,
-                label=entry.label or declaration.get_label(workflow.record or ""),
+                label=entry.label or declaration.get_label(),
                 help=entry.help or declaration.help,
                 is_required=not is_optional,
                 default=default,
@@ -328,10 +326,10 @@ async def duplicate(
 ) -> HTTPException:
     """Offer the existing row only when it is visible to the caller, in the same list."""
     record = model.record
-    name = "name" if field.title else spec.in_sentence(field.get_label(record.name))
+    name = "name" if field.title else field.get_label()
     issue = {
         "loc": ["body", field.name],
-        "msg": f"A {record.get_singular()} with this {name} exists. Give another {name}.",
+        "msg": f"A {record.get_label()} with this {name} exists. Give another {name}.",
     }
     if model.has_page():
         account = await Account.get_current(session)
@@ -436,7 +434,8 @@ def declare_add(
                     raise HTTPException(
                         status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)
                     ) from error
-                not_started.append({"workflow": workflow.name, "row": row_id, "needs": error.needs})
+                needs = [need.path for need in error.needs]
+                not_started.append({"workflow": workflow.name, "row": row_id, "needs": needs})
                 continue
             with following_event():
                 run_id = await listener.start(inputs, subject=added)
@@ -528,7 +527,7 @@ def declare_edit(
             # Only a row with the key of another row is for the person to correct.
             if error.orig.sqlstate != UniqueViolation.sqlstate:
                 raise
-            label = record.get_singular()
+            label = record.get_label()
             key = record.key_field.name
             if key in given:
                 owners = {
@@ -650,7 +649,7 @@ async def remove_rows(
         for workflow in app.workflows.all():
             if workflow.subject is getattr(module, removed_record.name):
                 for row in removed_rows:
-                    failure = f"The {record.get_singular()} was removed."
+                    failure = f"The {record.get_label()} was removed."
                     await workflow.cancel(row, failure=failure)
     result = await session.execute(delete(table).where(table.c.id.in_([row.id for row in rows])))
     return result.rowcount
@@ -819,33 +818,20 @@ async def read_keys(
     return {row_id: str(value) for row_id, value in found.all()}
 
 
-async def needed_edit(session: AsyncSession, module, records, row, declarations, given, path):
-    """The first editable empty field on a required path, including a link chosen in the form."""
-    account = await Account.get_current(session)
-    for index, name in enumerate(path.split(".")):
-        field = (row and row.record.fields_by_name.get(name)) or declarations[name]
-        linked = records.get(field.type)
-        if not linked or field.many:
-            break
-        model = getattr(module, field.type)
-        if not index and given.get(name):
-            linked_id = await get_linked_row_id(
-                session, module, linked, name, given[name], guest=None
-            )
-        elif row and name in row.record.fields_by_name:
-            linked_id = row.read_value(name)
-        else:
-            return
-        if not linked_id:
-            break
-        if not model.has_page():
-            return
-        row = await session.get(model, linked_id)
-        if not row or not row.is_visible_to(account):
-            return
-    if row and name in row.record.fields_by_name and field.editable:
+async def get_edit_link(
+    session: AsyncSession, module: ModuleType, need: EmptyNeed
+) -> ui.Link | None:
+    """The edit page of the row that lacks the value of ``need``, when the caller can give
+    the value there."""
+    if not need.record or not need.field.editable:
+        return
+    model = getattr(module, need.record.name)
+    if not model.has_page():
+        return
+    row = await session.get(model, need.row_id)
+    if row.is_visible_to(await Account.get_current(session)):
         return ui.Link(
-            row.record.action_label("Edit"),
+            need.record.action_label("Edit"),
             page=row.subject_type,
             arguments={"row_id": str(row.id), "edit": "1"},
             tone="primary",
@@ -894,34 +880,18 @@ def declare_start(
             inputs = await check_start(session, started, values.model_dump(), row, guest=guest)
         except StartRefusedError as error:
             reason = str(error)
+            edit = None
             if error.needs:
-                names = []
-                for path in error.needs:
-                    owner = record
-                    for part in path.split("."):
-                        field = (owner and owner.fields_by_name.get(part)) or declarations[part]
-                        name = spec.in_sentence(field.get_label(owner.name if owner else ""))
-                        if owner and part in owner.fields_by_name:
-                            name += f" of the {owner.get_singular()}"
-                        owner = records.get(field.type)
-                    names.append(f"the {name}")
-                reason = f"“{label}” needs {' and '.join(names)}."
+                reason = (
+                    f"“{label}” needs {' and '.join(need.get_label() for need in error.needs)}."
+                )
                 if entries and not guest:
-                    edit = await needed_edit(
-                        session,
-                        sys.modules[started.__module__],
-                        records,
-                        row,
-                        declarations,
-                        values.model_dump(),
-                        error.needs[0],
-                    )
-                    if edit:
-                        raise HTTPException(
-                            status.HTTP_422_UNPROCESSABLE_CONTENT,
-                            [{"msg": reason, "edit": edit.model_dump(mode="json", by_alias=True)}],
-                        ) from error
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason) from error
+                    module = sys.modules[started.__module__]
+                    edit = await get_edit_link(session, module, error.needs[0])
+            detail = reason
+            if edit:
+                detail = [{"msg": reason, "edit": edit.model_dump(mode="json", by_alias=True)}]
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail) from error
         # A start whose inputs are all empty gives no input, so it joins the run that waits.
         # A value of 0 or false is an input.
         # ast-grep-ignore: rule-2
@@ -1023,7 +993,7 @@ async def check_start(
     except HTTPException as error:
         raise StartRefusedError(error.detail, []) from error
     if needs:
-        raise StartRefusedError(f"empty needs {', '.join(needs)}", needs)
+        raise StartRefusedError(f"empty needs {', '.join(need.path for need in needs)}", needs)
     return inputs
 
 
@@ -1042,7 +1012,7 @@ async def list_empty_needs(
     row: models.StoredSubject | None,
     *,
     guest: str | None,
-) -> list[str]:
+) -> list[EmptyNeed]:
     """The ``needs`` of ``workflow`` that are empty for a start on ``row`` with the body
     ``values``, as ``is_empty_need`` says. Druks reads each need in the row that a link of
     the body names, or else in the body, or else in ``row``. A link of the body whose key
@@ -1050,7 +1020,9 @@ async def list_empty_needs(
     given = values.model_dump(exclude_none=True) if values else {}
     record = records[workflow.record] if workflow.record else None
     fields = record.fields if record else []
+    own_fields = {field.name: field for field in fields}
     declarations = {entry.name: spec.find_declaration(entry, fields) for entry in workflow.inputs}
+    named = own_fields | declarations
 
     async def get_input_links(entries: abc.Iterable[spec.Entry], inputs: dict) -> dict[str, int]:
         linked = {}
@@ -1067,17 +1039,18 @@ async def list_empty_needs(
                         await get_input_links(children, item)
         return linked
 
-    async def read_field(owner: spec.Record, row_id: int, path: list[str]):
+    async def read_need(need: str, owner: spec.Record, row_id: int, path: list[str]):
         # A link holds the id of a linked row, so the read goes on in that row. A listed
         # record is no column: its rows link back to the row that lists them.
+        place = None
         for name in path:
-            field = next(field for field in owner.fields if field.name == name)
+            field = owner.fields_by_name[name]
+            place = EmptyNeed(need, field, owner, row_id)
             if field.many and field.type in records:
                 listed = getattr(module, field.type).__table__
                 owner_link = listed.c[owner.link_column]
-                return (
-                    await session.scalars(select(listed.c.id).where(owner_link == row_id))
-                ).all()
+                row_ids = await session.scalars(select(listed.c.id).where(owner_link == row_id))
+                return row_ids.all(), place
             table = getattr(module, owner.name).__table__
             if field.type == "approval":
                 query = select_rows(owner, table).where(table.c.id == row_id)
@@ -1090,12 +1063,12 @@ async def list_empty_needs(
                             if covered.type == "file" and value:
                                 value = File(id=value)
                             current[covered.name] = value
-                return owner.get_approval(field, current)
+                return owner.get_approval(field, current), place
             value = await session.scalar(select(table.c[name]).where(table.c.id == row_id))
             if field.type not in records or not value:
-                return value
+                return value, place
             owner, row_id = records[field.type], value
-        return row_id
+        return row_id, place
 
     linked = await get_input_links(declarations.values(), given)
     empty = []
@@ -1103,15 +1076,15 @@ async def list_empty_needs(
         first, *rest = need.split(".")
         if first in constants.FACTS:
             continue
-        value = None
+        value = given.get(first)
+        place = EmptyNeed(need, named[first])
         if first in linked:
-            value = await read_field(records[declarations[first].type], linked[first], rest)
-        elif first in given:
-            value = given[first]
-        elif row and any(field.name == first for field in fields):
-            value = await read_field(record, row.id, [first, *rest])
+            linked_record = records[declarations[first].type]
+            value, place = await read_need(need, linked_record, linked[first], rest)
+        elif row and first not in given and first in own_fields:
+            value, place = await read_need(need, record, row.id, [first, *rest])
         if is_empty_need(value):
-            empty.append(need)
+            empty.append(place)
     return empty
 
 
@@ -1333,7 +1306,8 @@ async def list_listeners(
         if not empty:
             starts.append({"workflow": workflow_name, "row": row_id, "is_visible": is_visible})
         elif is_visible:
-            not_started.append({"workflow": workflow_name, "row": row_id, "needs": empty})
+            needs = [need.path for need in empty]
+            not_started.append({"workflow": workflow_name, "row": row_id, "needs": needs})
     return starts, not_started
 
 
@@ -1437,7 +1411,7 @@ async def get_row(
     if not row:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
-            f"Druks has no {record.get_singular()} with the id {row_id}. Give the id of a row.",
+            f"Druks has no {record.get_label()} with the id {row_id}. Give the id of a row.",
         )
     return row
 
@@ -1578,7 +1552,7 @@ async def get_linked_row_id(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"'{name}' gives the {kind} '{key}', and it names {found} of "
-            f"'{record.get_singular()}'. Give the {kind} of one row.",
+            f"'{record.get_label()}'. Give the {kind} of one row.",
         )
     return row_ids[0]
 

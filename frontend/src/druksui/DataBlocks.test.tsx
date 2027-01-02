@@ -540,25 +540,24 @@ describe('Table', () => {
     link: { block: 'link', label: '', page: 'note', arguments: { note_id: '9' }, url: '', subject: null },
   }
 
-  it('uses the whole number column and shows empty values on generated pages', () => {
+  it('pads no number of a column and shows empty values on generated pages', () => {
     const row = { cells: [TEXT, NUMBER], group: '', detail: '', key: '' }
     renderBlocks([{ ...peers, columns: [...peers.columns, { label: 'Time', align: 'end' }], rows: [
       row,
       { ...row, cells: [{ ...TEXT, text: '' }, { ...NUMBER, number: -1.234 }] },
     ] }], [], true)
-    expect(screen.getByText('1,234.00')).toBeTruthy()
+    expect(screen.getByText('1234')).toBeTruthy()
     expect(screen.getByText('−1.234')).toBeTruthy()
     expect(screen.getByText('Not set')).toBeTruthy()
   })
 
   it('links plain contact details and keeps the address behind a short label', () => {
-    const items = ['https://www.example.org/news', 'Ana, ana@example.org', '+1 (415) 555-1234'].map((text) => ({ ...TEXT, text }))
+    const items = ['https://www.example.org/news', 'Ana, ana@example.org'].map((text) => ({ ...TEXT, text }))
     items.push({ ...TEXT, text: 'Gallery', description: 'https://www.example.org/gallery' })
     renderBlocks([{ block: 'list', title: '', items }], [], true)
     expect(screen.getByText('example.org/gallery').getAttribute('href')).toBe('https://www.example.org/gallery')
     expect(screen.getByText('example.org/news').getAttribute('href')).toBe('https://www.example.org/news')
     expect(screen.getByText('ana@example.org').getAttribute('href')).toBe('mailto:ana@example.org')
-    expect(screen.getByText('+1 (415) 555-1234').getAttribute('href')).toBe('tel:+14155551234')
   })
 
   it('names the approval, its reader and the decision', () => {
@@ -1078,12 +1077,12 @@ describe('Chart kinds', () => {
     const { container } = renderBlocks([chart('line', [99, 100]), chart('area', [1e-8, 1e12])])
     expect(container.querySelector('polyline')?.getAttribute('points')).toBe('25,100 75,0')
     expect(screen.getByRole('cell', { name: '0.00000001' })).toBeTruthy()
-    expect(screen.getByRole('cell', { name: '1,000,000,000,000.00' })).toBeTruthy()
+    expect(screen.getByRole('cell', { name: '1,000,000,000,000' })).toBeTruthy()
   })
 
   it('writes a sum of fractions without the noise of its last digit', () => {
     renderBlocks([chart('bar', [0.0375 + 0.0125 + 0.1, -0], ['09:00', '10:00'])])
-    expect(screen.getAllByRole('cell').map(cell => cell.textContent)).toEqual(['0.15', '0.00'])
+    expect(screen.getAllByRole('cell').map(cell => cell.textContent)).toEqual(['0.15', '0'])
   })
 
   it('writes every step of a crowded axis as a power of ten', () => {
@@ -1092,10 +1091,10 @@ describe('Chart kinds', () => {
       .toEqual(['−5e+7', '0', '5e+7', '1e+8', '1.5e+8'])
   })
 
-  it('gives no slice the whole beside another slice, and the total the decimals of its values', () => {
+  it('gives no slice the whole beside another slice', () => {
     const { container } = renderBlocks([chart('pie', [99.6, 0.1, 0.3])])
-    expect(screen.getAllByRole('cell').map(cell => cell.textContent)).toEqual(['99.60', '>99%', '0.10', '<1%', '0.30', '<1%'])
-    expect(container.querySelector('.dui-chart-ring')?.textContent).toBe('100.00total')
+    expect(screen.getAllByRole('cell').map(cell => cell.textContent)).toEqual(['99.6', '>99%', '0.1', '<1%', '0.3', '<1%'])
+    expect(container.querySelector('.dui-chart-ring')?.textContent).toBe('100total')
   })
 
   it('aligns the grouped columns with their series rows and measures each against the same scale', () => {
@@ -1122,7 +1121,7 @@ describe('Chart kinds', () => {
   it('shows a ring with cumulative stops and exact shares including zero and below one percent', () => {
     const { container } = renderBlocks([chart('pie', [750, 249, 1, 0])])
     const ring = container.querySelector<HTMLElement>('.dui-chart-ring')!
-    expect(ring.textContent).toBe('1,000total')
+    expect(ring.textContent).toBe('1000total')
     expect(ring.style.getPropertyValue('--dui-share1')).toBe('75%')
     expect(ring.style.getPropertyValue('--dui-share2')).toBe('99.9%')
     expect(screen.getAllByRole('cell').map(cell => cell.textContent)).toEqual(['750', '75%', '249', '25%', '1', '<1%', '0', '0%'])

@@ -122,15 +122,6 @@ async def get_statuses_for_subjects(
     ``workflows``, keyed by it — one read of the status runs for subjects of any type.
     ``account`` is the caller. Their question comes first. A person who can see a
     failed run and use its workflow can retry it."""
-    return await _statuses(session, identities, [workflow.kind for workflow in workflows], account)
-
-
-async def _statuses(
-    session: AsyncSession,
-    identities: list[tuple[str, str, str]],
-    workflows: Sequence[str],
-    account: Account | None,
-) -> dict[tuple[str, str, str], SubjectStatus]:
     found = await Run.get_status_runs_for_subjects(
         session, identities, workflows=workflows, account=account
     )
@@ -158,12 +149,14 @@ async def get_subject_response(
     subject_id: str,
     *,
     summary: SubjectSummary,
-    workflows: Sequence[str],
+    workflows: "Sequence[type[Workflow]]",
     account: Account,
 ) -> SubjectResponse:
     identity = (subject_app, subject_type, subject_id)
     runs = await Run.list_for_subject(session, *identity, workflows=workflows, include_calls=True)
-    statuses = await _statuses(session, [identity], workflows, account)
+    statuses = await get_statuses_for_subjects(
+        session, [identity], workflows=workflows, account=account
+    )
     return SubjectResponse(
         summary=summary,
         status=statuses[identity],

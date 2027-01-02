@@ -13,7 +13,7 @@ import { Link as RouteLink, useLocation } from 'wouter'
 
 import { appHome, appLabel } from '../apps/registry'
 import { api, ApiError } from '../api/client'
-import type { Action, Block, Field, Follows, PageEntry, PageSnapshot, RunDetail } from '../api/types'
+import type { Action, Block, Field, Follows, FormOptions, PageEntry, PageSnapshot, RunDetail } from '../api/types'
 import { Button } from '../components/Control'
 import { Page } from '../components/Page'
 import { CancelRun } from '../components/RunControls'
@@ -23,7 +23,6 @@ import { useFormatters } from '../lib/preferences'
 import { type ActionMessage, ActionMessageContext, AppPathContext } from '../lib/shell'
 import { isActiveRun, workState } from '../lib/states'
 import { useRawLocation } from '../lib/useRawLocation'
-import { withoutGroup } from '../lib/workflows'
 import { RunResults } from '../pages/RunPage'
 import { AppSurface } from './AppSurface'
 import { Blocks, EmptyPanel } from './Blocks'
@@ -257,7 +256,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   const [extraActionsElement, setExtraActionsElement] = useState<HTMLDivElement | null>(null)
   const roster = useQuery({ queryKey: ['apps'], queryFn: api.listApps, staleTime: 60_000 })
   const installed = roster.data?.find((entry) => entry.name === app)
-  const label = appLabel(installed?.hasAppFile ? withoutGroup(app) : app)
+  const label = appLabel(app)
   const pages = installed?.pages ?? []
   const operations = installed?.operations ?? []
   const path = location.slice(`/${app}`.length)
@@ -273,7 +272,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   })
 
   // Keep the draft mounted when the first row arrives and the button moves to the header.
-  const [dialog, openDialog] = useState<Action | null>(null)
+  const [dialog, setDialog] = useState<{ location: string; action: Action; options: FormOptions } | null>(null)
   const isEditing = query.get('edit') === '1'
   const wasEditing = useRef(isEditing)
   const { refresh } = snapshot
@@ -340,7 +339,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
   if (snapshot.isError || !snapshot.data) {
     const list = root?.subjectType && pages.find((entry) => entry.name === `list:${root.subjectType}`)
-    const back = list && { href: list.path, label: `Go to ${list.label.toLowerCase()}` }
+    const back = list && { href: list.path, label: `Go to ${list.label}` }
     if (isNotFound(snapshot.error)) {
       const detail = snapshot.error.detail
       const title = typeof detail === 'string' && detail.startsWith('This ') ? detail : 'This page is not here'
@@ -353,7 +352,7 @@ export function AppPage({ app, page }: { app: string; page: string }) {
     return appError('This page did not load', 'Druks could not read it. Try again.', () => snapshot.retry(), 'failed', back || undefined)
   }
 
-  const operation = query.get('edit') || dialog?.operation
+  const operation = query.get('edit')
   const settings = operation ? snapshot.data.forms?.[operation] : undefined
   const selected = settings && contents([
     ...snapshot.data.controls.flatMap((item): Block[] => item.block === 'menu' ? item.controls : [item]),
@@ -361,6 +360,9 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   ]).find(block => block.block === 'action' && block.operation === operation)
   const action = selected?.block === 'action' && selected.fields.length ? selected : undefined
   const options = action && settings?.page ? settings : undefined
+  // A refresh can take the button away, and the form that it opened stays.
+  let openForm = dialog?.location === location ? dialog : null
+  if (action && settings && !options) openForm = { location, action, options: settings }
   const back = location + (filters ? '?' + filters : '') + window.location.hash
   const shown: PageSnapshot = options ? {
     ...snapshot.data, title: options.title!, description: options.description || '',
@@ -382,12 +384,12 @@ export function AppPage({ app, page }: { app: string; page: string }) {
   }
 
   const editing = isEditing && snapshot.data.editForm
-  const noticesInDialog = action && settings && !options ? action.fields.flatMap(field => {
-    const input = settings.inputs[field.name]
+  const noticesInDialog = openForm?.action.fields.flatMap(field => {
+    const input = openForm.options.inputs[field.name]
     return field.isRequired && input && disconnected(field, input) ? [input.service + ' is not connected'] : []
-  }) : []
+  })
   const blocks = options ? [] : editing ? [editing] : snapshot.data.blocks.filter(block =>
-    block.block !== 'callout' || !noticesInDialog.includes(block.title))
+    block.block !== 'callout' || !noticesInDialog?.includes(block.title))
   const pageFilters = editing || options ? [] : snapshot.data.filters
   const splitAt = blocks.findIndex((block) => !['callout', 'gate_controls', 'metrics', 'list'].includes(block.block) &&
     !(block.block === 'section' && block.name === 'short_questions'))
@@ -519,7 +521,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
       ))}
       <PagesContext.Provider
         value={{
-          app, pages, operations, openDialog, target, formActionsElement, extraActionsElement, editHref, cancelHref, question,
+          app, pages, operations, openDialog: (action, options) => setDialog({ location, action, options }),
+          target, formActionsElement, extraActionsElement, editHref, cancelHref, question,
           previews: snapshot.data.previews, icon: installed?.icon,
           isOnPage: true, manifest: installed?.hasAppFile, snapshot: snapshot.data, refresh,
           listPlural: snapshot.data.listPlural, inlineFilters: inlineView && filterBar,
@@ -536,8 +539,8 @@ export function AppPage({ app, page }: { app: string; page: string }) {
             header={isSplit ? heading : undefined}
           >
             {!isSplit && heading}
-            {action && settings && !options && <GeneratedForm action={action} fields={action.fields} options={settings}
-              onDismiss={() => { if (dialog) openDialog(null); else navigate(back, { replace: true }) }} />}
+            {openForm && <GeneratedForm action={openForm.action} fields={openForm.action.fields} options={openForm.options}
+              onDismiss={() => { if (dialog) setDialog(null); else navigate(back, { replace: true }) }} />}
             {target && !gateRuns(snapshot.data.blocks).includes(target.run) && (
               <p role="alert">This input request is unavailable. Return to the Inbox to open the current request.</p>
             )}

@@ -79,7 +79,8 @@ from druks.exceptions import PermissionDenied
 from druks.files import File
 from druks.files.exceptions import FileError
 from druks.files.models import FileRecord
-from druks.prompts.resolver import TemplateTime, get_template_from_text
+from druks.prompts.constants import TEMPLATE_ERRORS
+from druks.prompts.resolver import TemplateTime, get_template_from_text, render_text
 from druks.sandbox import repo as checkout
 from druks.sandbox.constants import EXEC_TIMEOUT_SECONDS
 from druks.sandbox.datastructures import SandboxSecret
@@ -1175,7 +1176,7 @@ def declare_step(
         template = get_template_from_text(workflow_step.announce)
         try:
             return await template.render_async(**given)
-        except constants.TEMPLATE_ERRORS as error:
+        except TEMPLATE_ERRORS as error:
             # The step did its work, so a sentence that Druks cannot fill stops nothing.
             logger.warning(
                 "The step '%s' of the workflow '%s' cannot fill 'announce': %s. Correct the "
@@ -1197,7 +1198,7 @@ def declare_step(
         given = await read(self, values)
         if given:
             if workflow_step.message:
-                given["message"] = await pages.get_rendered_text(workflow_step.message, **given)
+                given["message"] = await render_text(workflow_step.message, **given)
             # The names of an install can change while the run waits for its answer, so the
             # checkpoint keeps the names that the question shows.
             services = registry.service_registry.list_granted_account_services()
@@ -1213,7 +1214,7 @@ def declare_step(
         try:
             value = await template.render_async(**given)
             return pydantic.TypeAdapter(bool).validate_python(value)
-        except constants.TEMPLATE_ERRORS as error:
+        except TEMPLATE_ERRORS as error:
             raise FatalError(
                 f"The step '{workflow_step.name}' cannot read '{key}' as a boolean: {error}. "
                 "Write a template that gives true or false."
@@ -1365,7 +1366,7 @@ def declare_step(
                     value = [await fill_row(row, fields, given) for row in template]
                 else:
                     value = await fill_template(template, declaration, given)
-            except constants.TEMPLATE_ERRORS as error:
+            except TEMPLATE_ERRORS as error:
                 raise FatalError(
                     f"{failure} did not fill its output '{name}': {error}. Correct the "
                     "'value' of the output."
@@ -1517,7 +1518,7 @@ def declare_step(
             template = get_template_from_text(workflow_step.fail)
             try:
                 reason = await template.render_async(**given)
-            except constants.TEMPLATE_ERRORS as error:
+            except TEMPLATE_ERRORS as error:
                 raise FatalError(
                     f"{failure} cannot fill 'fail': {error}. Correct the template."
                 ) from error
@@ -1591,7 +1592,7 @@ def declare_step(
                 annotation = signature.parameters[name].annotation
                 try:
                     filled = await fill_argument(value, given, annotation=annotation)
-                except constants.TEMPLATE_ERRORS as error:
+                except TEMPLATE_ERRORS as error:
                     raise FatalError(
                         f"{failure} did not fill its 'with': {error}. Correct 'with'."
                     ) from error
@@ -1852,7 +1853,7 @@ def declare_step(
                         "does not run without it."
                     )
                 items = pydantic.TypeAdapter(list).validate_python(value, strict=True)
-            except constants.TEMPLATE_ERRORS as error:
+            except TEMPLATE_ERRORS as error:
                 reason = " ".join(str(error).splitlines())
                 raise FatalError(
                     f"The step '{workflow_step.name}' of the workflow '{self.kind}' cannot "
@@ -2844,7 +2845,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
                 value = await template.render_async(**given)
             elif key or item_name:
                 value = event.get(key.name if key else item_name)
-        except constants.TEMPLATE_ERRORS as error:
+        except TEMPLATE_ERRORS as error:
             reason = " ".join(str(error).splitlines())
             logger.info("The event %s did not start %s: %s", name, manifest.name, reason)
             continue
@@ -2885,7 +2886,7 @@ async def take_event(session: AsyncSession, name: str, published: dict) -> list[
         inputs = [entry for entry in manifest.inputs if entry.name not in held]
         try:
             values = await fill_event_values(inputs, run.inputs, given)
-        except constants.TEMPLATE_ERRORS as error:
+        except TEMPLATE_ERRORS as error:
             reason = " ".join(str(error).splitlines())
             for row in rows:
                 start = get_listed_start(listener, row, inputs={}, account_id=None)
@@ -2989,7 +2990,7 @@ async def save_row(
             owner_field = owner.key_field
             lookup_name = owner_field.name
             owner_value = given["event"].get(lookup_name)
-    except constants.TEMPLATE_ERRORS as error:
+    except TEMPLATE_ERRORS as error:
         reason = " ".join(str(error).splitlines())
         logger.info("The event %s saved no %s: %s", name, record.name, reason)
         return []
@@ -3132,7 +3133,8 @@ async def list_tick_starts(
                 session, module, workflow, records, schemas.ManifestInput(), row, guest=None
             )
             if needs:
-                not_started.append({"id": row.id, "key": name(row), "needs": needs})
+                paths = [need.path for need in needs]
+                not_started.append({"id": row.id, "key": name(row), "needs": paths})
             else:
                 account_id = row.owner_id or default_account.id
                 starts[row.id] = get_listed_start(cls, row, inputs={}, account_id=account_id) | {
@@ -3323,7 +3325,7 @@ async def write_fields(
         raise FatalError(f"{failure} wrote no field: {error.detail}") from error
     except IntegrityError as error:
         raise FatalError(
-            f"{failure} wrote no field, because the {record.get_singular()} refused the "
+            f"{failure} wrote no field, because the {record.get_label()} refused the "
             f"value: {error.orig}"
         ) from error
 
@@ -3493,7 +3495,7 @@ async def save_rows(
     except IntegrityError as error:
         raise FatalError(
             f"{failure} saved no row of '{field.name}', because the "
-            f"{listed.get_singular()} refused the row: {error.orig}"
+            f"{listed.get_label()} refused the row: {error.orig}"
         ) from error
     if any(counts.values()):
         changed.setdefault((owner.name, owner_id), {owner.name}).add(f"{owner.name}.{field.name}")

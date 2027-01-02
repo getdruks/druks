@@ -151,7 +151,7 @@ describe('Timeline', () => {
         <Blocks blocks={[{ block: 'timeline', title: '', items }]} />
       </PagesContext.Provider>
     </Router>)
-    expect(screen.getByText('Only 1 of 1,250 calls are listed.')).toBeTruthy()
+    expect(screen.getByText('Only 1 of 1250 calls are listed.')).toBeTruthy()
     expect(screen.getByText('+10')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '+10' })).toBeNull()
   })

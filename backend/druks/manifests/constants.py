@@ -1,7 +1,5 @@
 import re
 
-from jinja2 import TemplateError
-
 from druks.durable.enums import RunState
 from druks.ui import constants as ui_constants
 
@@ -45,8 +43,6 @@ LONGEST_NAME = 63
 # Druks gives nothing else.
 ROOTS = {"record", "workflow", "workspace", "now", "duration", "time"}
 EVENT_ROOTS = {"event", "now", "duration", "time"}
-# Jinja lets Python report an invalid operation on the values of an expression.
-TEMPLATE_ERRORS = (TemplateError, TypeError, ValueError, ArithmeticError, LookupError)
 # Druks drops an event with one of these values before it reads an entry: the work of a
 # person who cannot write to the repository, and a pull request from a fork. No entry
 # turns these off. An event without the field is not dropped by it.
@@ -92,8 +88,12 @@ LINE_LENGTH = 80
 # A value that is one web address, which can be the address of a Markdown link as it is.
 # Markdown takes an escape in a bare address as part of the address.
 WEB_ADDRESS = re.compile(r"https?://[^\s<>()\\]+")
-# How many runs the list "Recent" of Overview shows.
+# How many runs the list "Recent activity" of Overview shows.
 RECENT_RUNS = 5
+# A list with more questions than this opens each one on its own page.
+SHORT_QUESTIONS = 3
+# The longest description of an app that fits under the title of Overview.
+HEADER_LENGTH = 200
 # The word and the tone of a run in that list, by its state.
 RECENT_STATES = {
     RunState.SCHEDULED: (ui_constants.WORKING, "active"),

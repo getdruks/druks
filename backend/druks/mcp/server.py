@@ -63,7 +63,6 @@ from druks.mcp.exceptions import (
     ToolCallRefused,
 )
 from druks.mcp.inbound import check_arguments, get_druks_account_token
-from druks.models import snake_name
 from druks.registry import get_app, iter_apps, iter_bots
 from druks.settings import get_settings
 
@@ -322,8 +321,7 @@ def get_command_name(tool: str) -> str | None:
 def list_argument_rows(arguments: dict) -> list[str]:
     """The arguments of a tool as a list for a person, in Markdown."""
     return [
-        f"- {make_label(snake_name(name))}: {get_argument_text(value)}"
-        for name, value in arguments.items()
+        f"- {make_label(name)}: {get_argument_text(value)}" for name, value in arguments.items()
     ]
 
 

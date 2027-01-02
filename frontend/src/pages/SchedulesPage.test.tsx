@@ -230,7 +230,7 @@ describe('SchedulesPage', () => {
     vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [yearly], schedules: [], reminders: [] })
     mount()
     const dialog = within(await open('Daily Digest'))
-    expect(dialog.getByText('Every year on 1 March at 04:15 (Europe/Madrid)')).toBeTruthy()
+    expect(dialog.getByText('At 04:15, on day 1 of the month, only in March (Europe/Madrid)')).toBeTruthy()
     expect(dialog.getByLabelText('Cron').closest('details')!.open).toBe(false)
     expect(dialog.getByLabelText('Cron')).toHaveProperty('value', yearly.cron)
   })

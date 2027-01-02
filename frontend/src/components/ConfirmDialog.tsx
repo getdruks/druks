@@ -1,4 +1,4 @@
-import { LoaderCircle, Trash2, X } from 'lucide-react'
+import { Trash2, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -27,7 +27,7 @@ export function ConfirmDialog({ title, children, cancel, label, onConfirm, onClo
       {removing && <span className="dui-dialog-mark"><Trash2 size={20} aria-hidden /></span>}
       <h2 className="dui-dialog-title" data-long={title.length > 60 || undefined} id={id}>{title}</h2>
       <button type="button" className="druks-button druks-button--quiet druks-button--icon-only" aria-label="Close"
-        disabled={busy} onClick={onClose}><X aria-hidden /></button>
+        disabled={busy} onClick={() => ref.current!.close()}><X aria-hidden /></button>
     </div>
     {(children || error) && <div className="dui-dialog-body">
       {children}
@@ -35,17 +35,17 @@ export function ConfirmDialog({ title, children, cancel, label, onConfirm, onClo
     </div>}
     <div className="dui-form-submit">
       <button type="button" className={cancel === 'Keep editing' ? 'druks-button' : 'druks-button druks-button--quiet'}
-        disabled={busy} onClick={onClose}>{cancel}</button>
-      <button type="button" className={'druks-button druks-button--' + (danger ? 'danger' : 'primary')} disabled={busy} onClick={async () => {
+        disabled={busy} onClick={() => ref.current!.close()}>{cancel}</button>
+      <button type="button" className={'druks-button druks-button--' + (danger ? 'danger' : 'primary')} disabled={busy} aria-busy={busy} onClick={async () => {
         setBusy(true)
+        setError('')
         try {
           await onConfirm()
         } catch (caught) {
           setBusy(false)
           setError(caught instanceof Error ? caught.message : 'Druks could not be reached. Try again.')
         }
-      }}>{busy && <LoaderCircle aria-hidden className="dui-spin" />}
-        {busy && removing ? 'Removing…' : label}</button>
+      }}>{busy && removing ? 'Removing…' : label}</button>
     </div>
   </dialog>, document.body)
 }
