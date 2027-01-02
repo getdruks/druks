@@ -19,8 +19,13 @@ Druks answers phone calls on your Twilio numbers. Calls need two cards in
 
 On the **Voice** card, an OpenAI model can also name the transcription model,
 which writes the caller's words as text. Leave it empty to use
-`gpt-4o-mini-transcribe`. Druks checks only that the model's vendor is `openai`
-or `google`, the two that the calls server runs.
+`gpt-4o-mini-transcribe`. It can also name the languages that callers speak, as
+two-letter codes such as `pl, en`. Without them, the transcription model guesses
+a language for each line, and a short line can come out in another language or
+alphabet. **Only `gpt-transcribe` takes more than one language. With another
+transcription model, OpenAI refuses the call, and it ends at once.** Druks checks
+that the model's vendor is `openai` or `google`, the two that the calls server
+runs, and that each language is a two-letter code.
 
 ## Link a number
 

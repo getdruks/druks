@@ -1,4 +1,6 @@
-from pydantic import BaseModel, Field
+import re
+
+from pydantic import BaseModel, Field, field_validator
 
 from druks.services import Service, ServiceConnectError, auth
 
@@ -32,6 +34,28 @@ class Voice(Service):
                 "uses gpt-4o-mini-transcribe."
             ),
         )
+        languages: str = Field(
+            "",
+            title="Languages",
+            description=(
+                "Only an OpenAI model uses it. The languages that callers speak, as two-letter "
+                "codes, for example pl, en. The transcription model writes the caller's words "
+                "in one of them. Only gpt-transcribe takes more than one. Empty lets the "
+                "model guess."
+            ),
+        )
+
+        @field_validator("languages")
+        @classmethod
+        def _language_codes(cls, languages: str) -> str:
+            # OpenAI refuses a session with a code that it does not know, and the call ends.
+            codes = languages.replace(",", " ").split()
+            if not all(re.fullmatch(r"[a-z]{2}", code) for code in codes):
+                raise ValueError(
+                    "Write each language as its two-letter code, such as pl, with commas "
+                    "between the codes."
+                )
+            return ", ".join(codes)
 
     @classmethod
     async def verify(cls, settings: Settings) -> dict:

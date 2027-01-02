@@ -19,6 +19,7 @@ from druks.chat.bots import service as bot_service
 from druks.chat.channels.calls import webhooks
 from druks.chat.channels.calls.channel import CallsChannel
 from druks.chat.channels.calls.constants import CALL_PROMPT
+from druks.chat.channels.calls.services import Voice
 from druks.chat.constants import (
     CONVERSATION_HEADER,
     INTERNAL_MESSAGES_PROMPT,
@@ -578,6 +579,18 @@ async def test_the_voice_card_refuses_a_model_of_another_vendor(druks_db, druks_
     )
 
     assert answer.status_code == 422
+
+
+async def test_the_voice_card_saves_the_languages_as_codes(druks_db, druks_client):
+    bind_ambient_session(druks_db)
+    card = {"model": "openai/gpt-realtime-mini", "api_key": "sk-voice"}
+
+    refused = await druks_client.post("/api/services/voice", json={**card, "languages": "Polish"})
+    saved = await druks_client.post("/api/services/voice", json={**card, "languages": "pl,en"})
+
+    assert refused.status_code == 422
+    assert saved.status_code == 200
+    assert (await Voice.get()).identity["languages"] == "pl, en"
 
 
 async def test_a_call_to_a_linked_number_streams_to_the_calls_server(
