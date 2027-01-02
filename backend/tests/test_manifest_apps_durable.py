@@ -85,7 +85,13 @@ from druks.notifications.exceptions import AnswerNotAllowedError, InvalidChoiceE
 from druks.notifications.models import Notification
 from druks.notifications.services import get_rendered_ask, validate_in_app_answer
 from druks.redis import get_client
-from druks.registry import app_registry, get_workflow, service_registry
+from druks.registry import (
+    app_registry,
+    get_workflow,
+    instruction_registry,
+    service_registry,
+    workflow_registry,
+)
 from druks.sandbox.constants import SHARED_SANDBOX_ENDED_KEY, SHARED_SANDBOX_KEY
 from druks.sandbox.datastructures import McpServer
 from druks.sandbox.exceptions import HostGone, SandboxDownloadError
@@ -1817,6 +1823,8 @@ async def runtime(tmp_path_factory):
     original_settings = get_settings()
     apps = dict(app_registry._items)
     services = dict(service_registry._items)
+    workflows = dict(workflow_registry._items)
+    instructions = dict(instruction_registry._items)
     restore_apps = snapshot_apps()
     tables = set(Base.metadata.tables)
     admin = psycopg.connect(f"{PG_BASE}/postgres", autocommit=True)
@@ -2107,6 +2115,10 @@ async def runtime(tmp_path_factory):
         app_registry._items.update(apps)
         service_registry._items.clear()
         service_registry._items.update(services)
+        workflow_registry._items.clear()
+        workflow_registry._items.update(workflows)
+        instruction_registry._items.clear()
+        instruction_registry._items.update(instructions)
         restore_apps()
         for name in set(Base.metadata.tables) - tables:
             Base.metadata.remove(Base.metadata.tables[name])
