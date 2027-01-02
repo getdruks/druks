@@ -260,7 +260,10 @@ def test_the_spans_of_a_conversation_are_in_the_trace_of_its_call(monkeypatch, c
     assert spans["conversation"].parent.span_id == call.get_span_context().span_id
 
 
-def test_the_greeting_of_an_openai_call_has_the_time_to_its_first_sound(monkeypatch, collector):
+def run_openai_call(monkeypatch, *, answer, hang_up_after=None):
+    """Run a call on OpenAI's model until it ends. `answer` gets each event that the call
+    sends, and a function that sends an event back. The caller hangs up when
+    `hang_up_after` is set. Return the actions that the call posted to Druks."""
     pickup = {
         "prompt": "Help with tickets.",
         "facts": {},
@@ -272,6 +275,12 @@ def test_the_greeting_of_an_openai_call_has_the_time_to_its_first_sound(monkeypa
         },
         "limits": {"max_call_seconds": 60, "no_speech_seconds": 60},
     }
+    actions = []
+
+    def receive_event(request):
+        actions.append(json.loads(request.content)["action"])
+        return httpx.Response(200)
+
     mcp = AsyncMock()
     mcp.tools.return_value = ToolsSchema(standard_tools=[])
     monkeypatch.setattr(MCPClient, "__aenter__", AsyncMock(return_value=mcp))
@@ -282,8 +291,6 @@ def test_the_greeting_of_an_openai_call_has_the_time_to_its_first_sound(monkeypa
     )
 
     async def run_call():
-        greeted = asyncio.Event()
-
         async def answer_as_openai(stream):
             event_ids = itertools.count()
 
@@ -295,18 +302,8 @@ def test_the_greeting_of_an_openai_call_has_the_time_to_its_first_sound(monkeypa
                 sent = json.loads(message)["type"]
                 if sent == "session.update":
                     await send(type="session.updated", session={})
-                elif sent == "response.create":
-                    await asyncio.sleep(0.2)
-                    await send(
-                        type="response.output_audio.delta",
-                        response_id="a-reply",
-                        item_id="an-item",
-                        output_index=0,
-                        content_index=0,
-                        delta="AAAA",
-                    )
-                    await send(type="response.done", response={"id": "a-reply"})
-                    greeted.set()
+                else:
+                    await answer(sent, send)
 
         def get_model_at(url, **arguments):
             model, *caller_settings = get_model(**arguments)
@@ -316,8 +313,7 @@ def test_the_greeting_of_an_openai_call_has_the_time_to_its_first_sound(monkeypa
         async with (
             websockets.serve(answer_as_openai, "127.0.0.1", 0) as openai,
             httpx.AsyncClient(
-                base_url="http://druks.test",
-                transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+                base_url="http://druks.test", transport=httpx.MockTransport(receive_event)
             ) as druks,
         ):
             url = f"ws://127.0.0.1:{openai.sockets[0].getsockname()[1]}"
@@ -334,13 +330,53 @@ def test_the_greeting_of_an_openai_call_has_the_time_to_its_first_sound(monkeypa
             )
             await asyncio.sleep(0.2)
             await handlers["on_client_connected"](transport, None)
-            await asyncio.wait_for(greeted.wait(), timeout=5)
-            await asyncio.sleep(0.05)
-            await handlers["on_client_disconnected"](transport, None)
-            await asyncio.wait_for(running, timeout=5)
+            if hang_up_after:
+                await asyncio.wait_for(hang_up_after.wait(), timeout=5)
+                await asyncio.sleep(0.05)
+                await handlers["on_client_disconnected"](transport, None)
+            # wait_for would cancel a call that goes on, and the call would then end.
+            ended, _ = await asyncio.wait([running], timeout=5)
+            running.cancel()
+            assert ended, "The call did not end."
 
     asyncio.run(run_call())
+    return actions
+
+
+def test_the_greeting_of_an_openai_call_has_the_time_to_its_first_sound(monkeypatch, collector):
+    greeted = asyncio.Event()
+
+    async def greet(sent, send):
+        if sent == "response.create":
+            await asyncio.sleep(0.2)
+            await send(
+                type="response.output_audio.delta",
+                response_id="a-reply",
+                item_id="an-item",
+                output_index=0,
+                content_index=0,
+                delta="AAAA",
+            )
+            await send(type="response.done", response={"id": "a-reply"})
+            greeted.set()
+
+    run_openai_call(monkeypatch, answer=greet, hang_up_after=greeted)
 
     trace.get_tracer_provider().force_flush()
     (greeting,) = [span for span in collector.get_finished_spans() if span.name == "llm_response"]
     assert greeting.attributes["gen_ai.response.time_to_first_chunk"] > 0.1
+
+
+def test_a_call_ends_when_the_voice_model_reports_an_error(monkeypatch):
+    async def refuse(sent, send):
+        if sent == "response.create":
+            await send(
+                type="error",
+                error={
+                    "type": "insufficient_quota",
+                    "code": "credit_balance_exhausted",
+                    "message": "You have no credits remaining.",
+                },
+            )
+
+    assert run_openai_call(monkeypatch, answer=refuse) == ["ended"]
