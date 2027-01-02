@@ -19,6 +19,7 @@ from druks.api.exceptions import (
     SubjectDeleted,
     agent_error_responses,
 )
+from druks.api.forwarding import WorkerAwareRoute, served_by_worker
 from druks.api.schemas import (
     CancelRunResponse,
     IssuedSandboxSecretResponse,
@@ -30,7 +31,7 @@ from druks.catalog import Catalog
 from druks.chat.models import Conversation
 from druks.durable.enums import RunState
 from druks.durable.models import Artifact, Run
-from druks.durable.reads import get_run_response
+from druks.durable.reads import get_run_response, read_ask
 from druks.events.feed import FeedItem
 from druks.events.models import Event
 from druks.manifests.workflow_pages import list_steps, list_texts
@@ -40,7 +41,7 @@ from druks.registry import get_workflow
 from druks.sandbox.models import IssuedSandboxSecret
 from druks.teams.dependencies import require_run_access
 
-router = APIRouter(prefix="/api/runs", tags=["runs"])
+router = APIRouter(prefix="/api/runs", tags=["runs"], route_class=WorkerAwareRoute)
 
 
 @router.get(
@@ -65,11 +66,25 @@ async def get_run(
         steps = await list_steps(session, workflow, run, account)
     return RunDetailResponse(
         subject=await run.get_subject(),
+        # The question as the run stored it. ``/ask`` has it with the statuses of now.
         run=await get_run_response(run),
         documents=await Artifact.list_for_run(session, run.id),
         texts=texts,
         steps=steps,
     )
+
+
+@router.get("/{run}/ask", dependencies=[Depends(require_run_access)])
+@served_by_worker
+async def get_run_ask(
+    session: SessionDep, run_id: Annotated[str, Path(alias="run")]
+) -> dict | None:
+    """The question that the run waits on, with each status in it as the run's app reads it
+    now. None for a run that waits on no question."""
+    run = await session.get(Run, run_id)
+    if not run:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+    return await read_ask(session, run) if run.input_request else None
 
 
 @router.get(
@@ -95,6 +110,7 @@ async def list_run_events(
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[Depends(require_run_access)],
 )
+@served_by_worker
 async def resume_run(
     session: SessionDep, run_id: Annotated[str, Path(alias="run")], body: ResumeRequest
 ) -> None:
@@ -190,6 +206,7 @@ async def cancel_run(
         RunNotLatest("run-123", "run-456"),
     ),
 )
+@served_by_worker
 async def retry_run(
     session: SessionDep,
     run_id: Annotated[

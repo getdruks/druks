@@ -199,7 +199,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
     """Each part by its key. ``uses`` holds the keys of the parts that it uses. ``live``
     counts the live runs that ``account`` may see."""
     catalog = await Catalog.current(session)
-    files = await ManifestFile.check_all(session, catalog)
+    files = await ManifestFile.compare_all(session, catalog)
     counts = await session.execute(
         select(Run.kind, func.count())
         .where(Run.state.in_(ACTIVE_STATES), Run.is_visible_to(account, catalog))

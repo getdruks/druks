@@ -27,7 +27,7 @@ from druks.durable.constants import RUN_QUEUE
 from druks.durable.enums import WorkflowEvent
 from druks.durable.exceptions import AgentCallNotFound
 from druks.durable.models import AgentCall, Artifact, Run
-from druks.durable.reads import get_run_response, read_slice
+from druks.durable.reads import get_run_response, read_ask, read_slice
 from druks.mcp.gateway import exceptions, services
 from druks.testing import seed_call, seed_dbos_status, seed_run
 from druks.usage.models import UsageScrape
@@ -193,7 +193,7 @@ async def test_a_run_response_serves_a_block_context_with_where_its_work_stands(
     await druks_db.refresh(run)
     await druks_db.refresh(run, ["agent_calls"])
 
-    response = await get_run_response(run)
+    response = await get_run_response(run, ask=await read_ask(druks_db, run))
 
     (facts,) = response.input_request["context"]
     status = facts["facts"][0]["value"]["status"]

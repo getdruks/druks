@@ -150,3 +150,25 @@ class InvalidToolArguments(AgentApiError):
 
     def __init__(self, tool: str, reason: str) -> None:
         super().__init__(f"{tool}: {reason}. Call it with the arguments its input schema declares.")
+
+
+class WorkerUnavailableError(DruksError):
+    """``web`` has a request for the worker, and no live worker took it or finished it.
+    ``state`` is where the worker stands: ``starting``, ``stopping`` or ``stopped``."""
+
+    def __init__(self, state: str) -> None:
+        self.state = state
+        super().__init__(
+            f"The Druks worker is {state}. Try again in a moment. If this goes on, read the log "
+            "of the worker service."
+        )
+
+
+class VersionMismatchError(DruksError):
+    """The worker runs another build of Druks than ``web``, so the two can have other routes."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The worker service runs another version of Druks than the web service. Start both "
+            "from the same image."
+        )

@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.api.forwarding import WorkerAwareRoute, served_by_worker
 from druks.apps.exceptions import InvalidSettingsError
 from druks.catalog import Catalog
 from druks.chat.channels.slack.channel import SlackChannel
@@ -33,7 +34,7 @@ from .schemas import (
     UpdateSettingsRequest,
 )
 
-router = APIRouter(prefix="/api/settings", tags=["settings"])
+router = APIRouter(prefix="/api/settings", tags=["settings"], route_class=WorkerAwareRoute)
 
 _EXECUTION_DEFAULTS = (
     "default_harness",
@@ -151,6 +152,7 @@ async def get_app_settings(
 
 
 @router.get("/apps/choices", dependencies=[Depends(require_named_app_access)])
+@served_by_worker
 async def get_app_setting_choices(app: str) -> dict[str, list[dict[str, str]]]:
     """The live choices of an app's settings. The settings page asks for them when it
     opens the app."""
@@ -163,6 +165,7 @@ async def get_app_setting_choices(app: str) -> dict[str, list[dict[str, str]]]:
     response_model=AppsSettingsResponse,
     response_model_by_alias=True,
 )
+@served_by_worker
 async def update_app_settings(
     session: SessionDep,
     body: AppsSettingsUpdate,

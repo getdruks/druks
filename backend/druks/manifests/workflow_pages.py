@@ -39,7 +39,7 @@ async def list_files(session: AsyncSession, account: Account) -> list[ManifestFi
     with no file."""
     catalog = await Catalog.current(session)
     if account.is_admin:
-        files = await ManifestFile.check_all(session, catalog)
+        files = await ManifestFile.compare_all(session, catalog)
         return [file for file in files if file.kind == "Workflow" and file.shown_manifest]
     return [
         ManifestFile(
@@ -67,7 +67,7 @@ async def list_files_to_fix(session: AsyncSession, account: Account) -> list[Man
     """Each file that an admin has to look at: an installed file with a problem, the file of
     a watcher whose event nothing takes, and each file that Druks refused when it first read
     the manifests folder and that nobody installed since."""
-    files = await ManifestFile.check_all(session, await Catalog.current(session))
+    files = await ManifestFile.compare_all(session, await Catalog.current(session))
     idle = set()
     if any(file.kind == "Watcher" and file.file_name for file in files):
         parts = await workflow_map.get_workflow_map(session, account)
@@ -356,7 +356,7 @@ async def list_watchers(session: AsyncSession) -> list[schemas.WatcherRow]:
     Druks polls until its next start although it has no file now, so that an admin can pause
     it."""
     catalog = await Catalog.current(session)
-    files = await ManifestFile.check_all(session, catalog)
+    files = await ManifestFile.compare_all(session, catalog)
     targets = workflow_map.list_event_targets(files, catalog)
     loaded = [file.name for file in files if file.kind == "Watcher" and file.loaded]
     polls = await list_latest_polls(session, loaded)

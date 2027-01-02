@@ -88,7 +88,7 @@ from druks.mcp.constants import RIG_SERVER_NAME
 from druks.mcp.server import create_mcp_app
 from druks.models import StoredSubject
 from druks.notifications.models import Notification
-from druks.registry import Registry
+from druks.registry import EventRegistry, Registry
 from druks.sandbox import Sandbox
 from druks.sandbox.datastructures import AgentResult
 from druks.schedules.exceptions import ScheduleSkipped
@@ -3808,7 +3808,7 @@ async def test_a_request_that_rolls_back_sends_no_signal(runtime):
 async def test_an_event_that_a_command_publishes_with_no_session_enters_the_queue_at_once(
     runtime, monkeypatch
 ):
-    monkeypatch.setattr("druks.webhooks.base.event_registry", {})
+    monkeypatch.setattr("druks.webhooks.base.event_registry", EventRegistry())
 
     class Counted(WebhookEvent):
         name = "queue.no_session"

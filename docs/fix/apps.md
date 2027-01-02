@@ -6,7 +6,7 @@ If the app is missing, ask an admin to check [team access](/operate/teams). On C
 
 ## A Python app fails at startup
 
-On your server, check `docker compose logs web worker` for these errors.
+On your server, check `docker compose logs worker` for these errors.
 
 - The entry-point key does not equal `App.name`.
 - Duplicate installed distributions register the same name.
@@ -20,7 +20,7 @@ Check the [app package](/build/python/package) against the entry point.
 
 ## The tables of an App file do not match the file
 
-At startup, `web` and `worker` check the tables without changing them. If a table differs, the error names the file and the required change.
+At startup, `worker` checks the tables without changing them. If a table differs, the error names the file and the required change.
 
 ```text
 The tables of the App file 'peer_tracker' do not match the file. `druks init-db` would add the column 'notes' to the table 'peer_tracker_peer'. To start Druks without the app, set `enabled = false` under `[apps.peer_tracker]` in druks.toml.

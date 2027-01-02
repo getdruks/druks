@@ -169,9 +169,8 @@ from druks.prompts.resolver import get_template, get_template_from_text, render_
 from druks.redis import get_client
 from druks.registry import (
     Registry,
+    find_declaring_app,
     get_app,
-    get_app_by_module,
-    get_app_name,
     get_instruction,
     get_workflow,
     service_registry,
@@ -958,7 +957,7 @@ class _Task:
         self._function = function
         self.module = function.__module__
         try:
-            app = get_app_name(function.__module__)
+            app = find_declaring_app(function.__module__).name
         except LookupError:
             raise WorkflowError(
                 f"{function.__module__} declares task {function.__name__} outside every "
@@ -1522,7 +1521,7 @@ class Workflow:
             registry = workflow_registry
         else:
             try:
-                app = get_app_by_module(cls.__module__)
+                app = find_declaring_app(cls.__module__)
             except LookupError:
                 raise WorkflowError(
                     f"{cls.__module__} declares workflow {cls.__name__} outside every "

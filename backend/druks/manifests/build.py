@@ -119,6 +119,8 @@ def main() -> None:
     # An app can print while Python imports it. That text goes to the log, not to the answer.
     with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as answer:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        # It loads what the worker loads. web loads no app.
+        os.environ["DRUKS_ROLE"] = "worker"
         answer.write(BUILD.dump_json(build(*GIVEN.validate_json(sys.stdin.buffer.read()))))
 
 

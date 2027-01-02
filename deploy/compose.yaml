@@ -96,8 +96,10 @@ x-drukbox: &drukbox
 services:
   web:
     <<: *druks
-    # Serves HTTP and runs no workflow. A start goes into a queue in Postgres, and
-    # the worker takes it.
+    # Serves the dashboard and loads no installed app. It sends each request for an app, a
+    # webhook, a service or /mcp to the worker, which listens on a free port of the
+    # loopback and writes its address to Redis. A start goes into a queue in Postgres,
+    # and the worker takes it.
     #
     # Schema is applied out of band, not on boot: install.sh runs
     # ``docker compose run --rm web druks init-db`` on install and upgrade.
@@ -111,8 +113,9 @@ services:
         "${DRUKS_WEB_PORT:-8001}",
       ]
 
-  # Runs every workflow and every schedule. Run exactly one. A restart interrupts the
-  # workflows in flight, and they go on when it is back.
+  # Runs the installed apps, every workflow and every schedule. Run exactly one. A restart
+  # interrupts the workflows in flight, and they go on when it is back. Until then, web
+  # answers 503 to what only the worker can answer.
   worker:
     <<: *druks
     command: ["druks", "worker"]

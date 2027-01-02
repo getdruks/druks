@@ -34,6 +34,8 @@ with tempfile.NamedTemporaryFile(suffix=".toml", delete=False) as _settings_file
 os.environ.setdefault("DRUKS_CONFIG", str(_settings_path))
 os.environ.setdefault("DRUKS_SECRETS_KEY", base64.b64encode(secrets.token_bytes(32)).decode())
 os.environ.setdefault("DRUKS_LOG_LEVEL", "WARNING")
+# One process runs a test, so it loads the apps and answers every route itself.
+os.environ.setdefault("DRUKS_ROLE", "worker")
 
 import druks.agents.models  # noqa: F401
 import druks.browser.models  # noqa: F401

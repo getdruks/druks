@@ -469,6 +469,15 @@ def list_tool_routes(api: FastAPI) -> dict[str, tuple[RouteContext, str]]:
     return routes
 
 
+def set_agent_tools(api: FastAPI, app_names: set[str]) -> None:
+    """Keep the tool name of each route by its endpoint, for the gate of a token that is
+    limited to some tools. ``app_names`` are the apps that have routes here."""
+    api.state.app_names = app_names
+    api.state.agent_tools = {
+        route.endpoint: name for name, (route, _) in list_tool_routes(api).items()
+    }
+
+
 def _get_route_address(route: RouteContext) -> str:
     return f"{'/'.join(sorted(route.methods or ()))} {route.path}"
 
@@ -482,9 +491,6 @@ def _install_app_namespacing(api: FastAPI) -> None:
     # openapi_schema below. generate() returns the cached schema when it is warm.
     # namespaced() then has no guard of its own. The derivation is idempotent. A warm
     # cache keeps the prefixed ids as they are.
-    api.state.agent_tools = {
-        route.endpoint: name for name, (route, _) in list_tool_routes(api).items()
-    }
     generate = api.openapi
 
     def namespaced() -> dict:
@@ -658,7 +664,8 @@ async def get_run(run_id: str) -> dict:
 
 def create_mcp_app(api: FastAPI) -> StarletteWithLifespan:
     _validate_agent_tools(api)
-    api.state.app_names = app_names = {app.name for app in iter_apps()}
+    app_names = {app.name for app in iter_apps()}
+    set_agent_tools(api, app_names)
     _install_app_namespacing(api)
     api.state.chat_commands = _list_chat_commands(api, app_names)
     api.state.tool_preconditions = _list_tool_preconditions(api, app_names)

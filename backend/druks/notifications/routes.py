@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.api.forwarding import WorkerAwareRoute, served_by_worker
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Conversation
 from druks.notifications.exceptions import (
@@ -24,7 +25,9 @@ from druks.teams.dependencies import require_notification_access
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
 
 # Public ingress, token-authenticated — mounts beside the webhooks.
-external_router = APIRouter(prefix="/_external/notifications", tags=["notifications"])
+external_router = APIRouter(
+    prefix="/_external/notifications", tags=["notifications"], route_class=WorkerAwareRoute
+)
 
 
 @router.get("/channels", response_model=list[ChannelResponse])
@@ -66,6 +69,7 @@ async def mark_notification_read(notification: Notification = Depends(get_notifi
 
 
 @external_router.post("/{token}/respond", status_code=204)
+@served_by_worker
 async def respond(session: SessionDep, token: str, body: RespondRequest) -> None:
     try:
         await respond_to_notification(

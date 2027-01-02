@@ -522,7 +522,7 @@ class Service:
     async def get(cls) -> VaultSecret:
         """The service's vault row. ``ServiceDisabledError`` when druks.toml disables the
         service, ``ServiceNotConnectedError`` when nobody connected it."""
-        if cls.slug not in service_registry:
+        if not cls.is_enabled():
             raise ServiceDisabledError(cls.slug)
         if row := await VaultSecret.lookup(
             db_session(), cls.secret_kind, Audience.service(cls.slug)

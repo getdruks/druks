@@ -6,6 +6,7 @@ from druks import signals
 from druks.apps.exceptions import SignalNotJson, SignalValueRefused, SubscriberDeclarationError
 from druks.db import db_session
 from druks.durable import deliveries, engine
+from druks.registry import EventRegistry
 from druks.signals import publish, subscribe
 from druks.webhooks import WebhookEvent
 from druks_field_notes.models import Note
@@ -48,7 +49,7 @@ async def test_a_value_that_is_not_json_is_refused_where_it_is_published(monkeyp
 
 
 async def test_a_value_that_does_not_fit_its_event_is_refused_where_it_is_published(monkeypatch):
-    events = {}
+    events = EventRegistry()
     monkeypatch.setattr("druks.webhooks.base.event_registry", events)
     monkeypatch.setattr(signals, "event_registry", events)
 

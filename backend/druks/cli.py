@@ -185,8 +185,9 @@ def main() -> None:
     subparsers.add_parser(
         "worker",
         help=(
-            "Run the worker: the one process that runs the workflows and the schedules. "
-            "An installation without it serves its pages and runs no workflow."
+            "Run the worker: the one process that runs the workflows, the schedules and the "
+            "code of the installed apps. The web service forwards to it each request that "
+            "needs an app, and answers 503 while no worker runs."
         ),
     )
     args = parser.parse_args()
@@ -195,11 +196,10 @@ def main() -> None:
     if args.command == "worker":
         import os
 
-        import uvicorn
-
         os.environ["DRUKS_ROLE"] = "worker"
-        # Nothing calls the worker yet, so the kernel picks its port.
-        uvicorn.run("druks.api.server:app", host="127.0.0.1", port=0)
+        from .worker import WorkerServer
+
+        WorkerServer().run()
         return
 
     # Doctor must run before any shared setup that could itself crash

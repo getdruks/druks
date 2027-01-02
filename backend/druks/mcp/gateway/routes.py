@@ -7,13 +7,14 @@ from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.exceptions import RunNotFound, agent_error_responses
+from druks.api.forwarding import WorkerAwareRoute, served_by_worker
 from druks.mcp.gateway import exceptions as gate_errors
 from druks.mcp.gateway import schemas, services
 from druks.teams.dependencies import require_call_access, require_run_access
 
 # The docstrings here are the derived tool descriptions. operation_id is the tool name.
 # A rename of either one is a break, never a side effect of a refactor.
-router = APIRouter(prefix="/api", tags=["agent"])
+router = APIRouter(prefix="/api", tags=["agent"], route_class=WorkerAwareRoute)
 
 
 @router.get(
@@ -27,6 +28,7 @@ router = APIRouter(prefix="/api", tags=["agent"])
         gate_errors.GateNotOpen("run-123"),
     ),
 )
+@served_by_worker
 async def get_gate(
     session: SessionDep,
     run: Annotated[str, Path(description="The parked run, from list_open_subjects.")],
@@ -60,6 +62,7 @@ async def get_gate(
         gate_errors.GateNotAnswerable("run-123"),
     ),
 )
+@served_by_worker
 async def answer_gate(
     session: SessionDep,
     run: Annotated[str, Path(description="The parked run from get_gate.")],

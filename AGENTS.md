@@ -42,6 +42,11 @@ For app-surface changes, inspect the proof app at
   and runs every workflow and schedule. `web` and the `druks` commands are DBOS clients: a
   start enters a queue, and a read of what DBOS pickled raises `WorkerOnlyError`. So does
   `engine.apply_schedules`: `web` enqueues the task `core.apply_schedules`.
+- `web` loads no installed app, and each read of `druks.registry` raises there. Describe an
+  app, a workflow or a service from `Catalog`. A platform route that runs what an app or a
+  service defines gets `@served_by_worker` on a router with `route_class=WorkerAwareRoute`:
+  `web` forwards it before its dependencies run. `druks.api.server` lists the prefixes that
+  `web` forwards whole.
 - Import the public concern namespaces in `docs/build/python/imports.md`.
   Do not import Druks internals.
 - Keep backend app discovery in runtime packaging. Keep shared-dashboard app UI

@@ -2,7 +2,7 @@
 title: "Find a run in the logs"
 ---
 
-`worker` runs the workflows and the chat turns. `web` serves the dashboard and receives the webhooks. Open the run and copy its ID. In the Compose directory, search both logs for that ID.
+`worker` runs the workflows, the chat turns and the apps, and handles the webhooks and MCP calls. `web` serves the dashboard. Open the run and copy its ID. In the Compose directory, search both logs for that ID.
 
 ```bash
 cd ~/druks

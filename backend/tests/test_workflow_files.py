@@ -22,6 +22,7 @@ from druks.accounts.enums import Role
 from druks.accounts.models import Account
 from druks.apps import App, loader
 from druks.catalog import Catalog
+from druks.catalog.models import Release
 from druks.core.tasks import apply_schedules
 from druks.durable import Run, engine
 from druks.durable.dbos_state import operation_outputs, workflow_status
@@ -252,36 +253,30 @@ async def test_an_invalid_file_keeps_the_workflow_that_druks_runs(
     assert any(line.startswith(problem) for line in row["problems"])
 
 
-async def test_an_installed_file_has_a_problem_after_its_service_is_gone(
-    manifests, declared_services, druks_db
-):
-    class Acme(Service):
-        host = "api.acme.test"
-
-        class Authentication(auth.Authentication):
-            api_key = auth.ApiKey()
-
+async def test_an_installed_file_shows_the_problem_that_its_install_kept(manifests, druks_db):
     admin = await Account.get_or_create(druks_db, "admin@example.com")
     (manifests / "osv-scan-deps.yaml").write_text(SCAN)
     (manifests / "say-hello-once.yaml").write_text(
         HELLO.replace("Step", "Workflow").replace(
             "run: echo hello",
-            'runs: {onDemand: true}\nsteps: [{name: hello, secrets: [acme.api_key], run: "true"}]',
+            'runs: {onDemand: true}\nsteps: [{name: hello, run: "true"}]',
         )
     )
     loader.load_installed_apps()
     await install_manifests(manifests)
-    del service_registry._items[Acme.slug]
+    problem = "steps.0.secrets: Druks has no service 'acme'."
+    await druks_db.execute(update(Release).values(problems={"say-hello-once.yaml": [problem]}))
+    await druks_db.commit()
 
     async with read_page_as(admin) as client:
         rows = (await client.get("/api/workflows")).json()["workflows"]
         page = (await client.get("/api/workflows/say-hello-once")).json()
 
-    assert [(row["file"], row["state"], len(row["problems"])) for row in rows] == [
-        ("osv-scan-deps.yaml", "loaded", 0),
-        ("say-hello-once.yaml", "loaded", 1),
+    assert [(row["file"], row["state"], row["problems"]) for row in rows] == [
+        ("osv-scan-deps.yaml", "loaded", []),
+        ("say-hello-once.yaml", "loaded", [problem]),
     ]
-    assert "acme" in page["problems"][0]
+    assert page["problems"] == [problem]
 
 
 async def test_updates_show_each_problem_until_the_file_is_valid(manifests, tmp_path, druks_db):

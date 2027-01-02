@@ -5,7 +5,7 @@ from itertools import count
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from druks.registry import get_app_by_module
+from druks.registry import find_declaring_app
 
 from .exceptions import PageRouteError
 from .schemas import Page
@@ -195,7 +195,7 @@ def page(
 
 def _declare(page_route: PageRoute) -> PageRoute:
     try:
-        app = get_app_by_module(page_route.module)
+        app = find_declaring_app(page_route.module)
     except LookupError:
         raise PageRouteError(
             f"{page_route.module} declares page {page_route.name!r} outside every app "

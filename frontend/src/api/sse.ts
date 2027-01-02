@@ -1,6 +1,9 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { UnauthorizedError, identityApi } from './client'
+
+// As long as a browser waits before it connects again after a lost connection.
+const REOPEN_MS = 3_000
 
 type Handler = (data: unknown) => void
 
@@ -28,7 +31,8 @@ export interface UseSSEOptions {
  * `handlers`, `onError`, and `onOpen` may change on every render without restarting the
  * EventSource — the latest versions are read through a ref. This matters because
  * EventSource reconnects are expensive and re-trigger the backend's "first tick
- * emits full state" path, which would otherwise create a churn loop.
+ * emits full state" path, which would otherwise create a churn loop. A refused
+ * connection opens again after a moment.
  */
 export function useSSE(url: string, { handlers, onError, onOpen, enabled = true }: UseSSEOptions): void {
   const handlersRef = useRef(handlers)
@@ -48,6 +52,8 @@ export function useSSE(url: string, { handlers, onError, onOpen, enabled = true 
   // of its tabs, and each open stream holds one. A hidden tab closes its streams,
   // so tabs in the background cannot block the tab in front.
   const visible = useSyncExternalStore(subscribeToVisibility, () => document.visibilityState === 'visible')
+
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     if (!enabled || !visible || !url) return undefined
@@ -71,8 +77,14 @@ export function useSSE(url: string, { handlers, onError, onOpen, enabled = true 
       registered.push([eventType, listener])
     }
 
+    let reopening: number | undefined
     const errorListener: EventListener = (event) => {
       onErrorRef.current?.(event)
+      // The browser connects again after a lost connection, but never after an answer that
+      // is no stream, such as the 503 while the worker restarts.
+      if (source.readyState === EventSource.CLOSED) {
+        reopening = window.setTimeout(() => setAttempt((previous) => previous + 1), REOPEN_MS)
+      }
       // An SSE error may be a dead identity: recheck /api/auth/me and close
       // only when identity cannot be resolved (the recheck's 401 broadcasts
       // to the IdentityBootstrap). While the same account remains valid the
@@ -80,7 +92,10 @@ export function useSSE(url: string, { handlers, onError, onOpen, enabled = true 
       void identityApi.me().catch((error: unknown) => {
         // Only a dead identity ends the stream; a transient recheck failure
         // leaves EventSource's automatic reconnect running.
-        if (error instanceof UnauthorizedError) source.close()
+        if (error instanceof UnauthorizedError) {
+          source.close()
+          window.clearTimeout(reopening)
+        }
       })
     }
     source.addEventListener('error', errorListener)
@@ -94,8 +109,9 @@ export function useSSE(url: string, { handlers, onError, onOpen, enabled = true 
       source.removeEventListener('error', errorListener)
       source.removeEventListener('open', openListener)
       source.close()
+      window.clearTimeout(reopening)
     }
-  }, [url, enabled, visible])
+  }, [url, enabled, visible, attempt])
 }
 
 function subscribeToVisibility(onChange: () => void) {

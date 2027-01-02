@@ -1,10 +1,11 @@
 import importlib
 import pkgutil
+from collections import UserDict
 from collections.abc import Callable
 from types import ModuleType
 from typing import TYPE_CHECKING
 
-from druks.exceptions import AppsNotRegisteredError
+from druks.exceptions import AppsNotRegisteredError, RegistryUnavailableError
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -35,6 +36,27 @@ _ROLES = frozenset(
 )
 
 
+_is_sealed = False
+
+
+def seal() -> None:
+    """Refuse each read of what the installation brings, from now on in this process. ``web``
+    loads no installed app, so a read here would miss it with no error. ``web`` reads the
+    catalog, and forwards to the worker what needs a class. A module of the Druks image can
+    still declare an app, a workflow or a service, and use the class that it holds."""
+    global _is_sealed
+    _is_sealed = True
+
+
+def is_sealed() -> bool:
+    return _is_sealed
+
+
+def _check_open(name: str) -> None:
+    if _is_sealed:
+        raise RegistryUnavailableError(name)
+
+
 class Registry:
     """A named collection of self-registering capabilities, keyed by a string
     derived from each item. Re-registering the *same* item is idempotent (a
@@ -46,6 +68,9 @@ class Registry:
         self.name = name
         self._key = key
         self._items = {}
+
+    def _read(self) -> dict:
+        return self._items
 
     def register(self, item):
         key = self._key(item)
@@ -62,19 +87,45 @@ class Registry:
         self._items.clear()
 
     def get(self, key: str):
-        return self._items.get(key)
+        return self._read().get(key)
 
     def all(self) -> list:
-        return [self._items[key] for key in sorted(self._items)]
+        items = self._read()
+        return [items[key] for key in sorted(items)]
 
     def __contains__(self, key: str) -> bool:
-        return key in self._items
+        return key in self._read()
 
     def __len__(self) -> int:
-        return len(self._items)
+        return len(self._read())
 
 
-class ServiceRegistry(Registry):
+class InstalledRegistry(Registry):
+    """What the installed apps, the services and the files bring. ``seal`` closes it."""
+
+    def _read(self) -> dict:
+        _check_open(self.name)
+        return super()._read()
+
+
+class EventRegistry(UserDict):
+    """The class of each event, by the name of the event. ``seal`` closes it."""
+
+    def __init__(self) -> None:
+        self._registered = {}
+
+    @property
+    def data(self) -> dict:
+        _check_open("events")
+        return self._registered
+
+    def register(self, name: str, event: type["BaseModel"]) -> type["BaseModel"]:
+        """File ``event`` under ``name`` when no event has the name. Returns the one that
+        has it."""
+        return self._registered.setdefault(name, event)
+
+
+class ServiceRegistry(InstalledRegistry):
     """The services that druks.toml leaves in the installation. Druks reads the
     file when a service is looked up, not when its class is defined, so importing
     a service needs no configuration."""
@@ -117,15 +168,15 @@ class ServiceRegistry(Registry):
         return bool(self.get(key))
 
 
-def autodiscover(package: str) -> list[ModuleType]:
-    """Import every role-named leaf module under ``package`` so the capability
+def autodiscover(package: str, roles: frozenset[str] = _ROLES) -> list[ModuleType]:
+    """Import every leaf module under ``package`` that one of ``roles`` names so the capability
     each one defines self-registers. Returns the imported modules so the loader
     can read routers off the ``routes`` ones; everything else works purely
     through the import side effect."""
     root = importlib.import_module(package)
     modules: list[ModuleType] = []
     for info in pkgutil.walk_packages(root.__path__, prefix=f"{package}."):
-        if info.ispkg or info.name.split(".")[-1] not in _ROLES:
+        if info.ispkg or info.name.split(".")[-1] not in roles:
             continue
         modules.append(importlib.import_module(info.name))
     return modules
@@ -134,20 +185,22 @@ def autodiscover(package: str) -> list[ModuleType]:
 # What the installation holds under a name of its own. Each registers when Python
 # defines its class, and needs no app.
 service_registry = ServiceRegistry("services", key=lambda cls: cls.slug)
-webhook_registry = Registry("webhooks", key=lambda cls: f"{cls.__module__}.{cls.__qualname__}")
+webhook_registry = InstalledRegistry(
+    "webhooks", key=lambda cls: f"{cls.__module__}.{cls.__qualname__}"
+)
 # The ways people reach a Bot. A channel's name is the source of its conversations.
 channel_registry = Registry("channels", key=lambda cls: cls.name)
 # The workflow of each Workflow file, and its instructions. No app owns them, and
 # every account can use them.
-workflow_registry = Registry("workflows", key=lambda cls: cls.kind)
-instruction_registry = Registry("instructions", key=lambda instruction: instruction.id)
+workflow_registry = InstalledRegistry("workflows", key=lambda cls: cls.kind)
+instruction_registry = InstalledRegistry("instructions", key=lambda instruction: instruction.id)
 
 # The class of each event that a manifest file can listen to, by the name of the event.
 # A ``WebhookEvent`` adds its own class. The loader of a Watcher file adds a model of
 # the event of the file, whose fields take any value.
-event_registry: dict[str, type["BaseModel"]] = {}
+event_registry = EventRegistry()
 
-app_registry = Registry("apps", key=lambda app: app.name)
+app_registry = InstalledRegistry("apps", key=lambda app: app.name)
 
 
 def iter_apps() -> "list[type[App]]":
@@ -196,15 +249,24 @@ def register_app(app: "type[App]") -> None:
     _app_classes[app.name] = app
 
 
-def get_app_by_module(module: str) -> "type[App]":
-    """The app that owns ``module``'s nearest claimed ancestor package. Raises
-    ``LookupError`` when no app's package contains the module."""
+def find_declaring_app(module: str) -> "type[App]":
+    """The app whose package holds ``module``: its nearest claimed ancestor. Raises
+    ``LookupError`` when no app's package contains the module. What ``module`` declares asks
+    this for its own app, in ``web`` too. Code that runs what it finds asks
+    ``get_app_by_module``."""
     prefix = module
     while prefix:
         if prefix in _app_packages:
             return _app_packages[prefix]
         prefix = prefix.rpartition(".")[0]
     raise LookupError(module)
+
+
+def get_app_by_module(module: str) -> "type[App]":
+    """The app that owns ``module``. Raises ``LookupError`` when no app's package contains
+    the module."""
+    _check_open("apps")
+    return find_declaring_app(module)
 
 
 def get_app_name(module: str) -> str:
@@ -224,7 +286,7 @@ class _SubjectApp:
 
         # Each read looks the app up: a class can come before the App class of its package.
         try:
-            return get_app_name(subject_class.__module__)
+            return find_declaring_app(subject_class.__module__).name
         except LookupError:
             raise WorkflowError(
                 f"{subject_class.__module__} declares subject {subject_class.__name__} outside "
@@ -234,12 +296,14 @@ class _SubjectApp:
 
 
 def _find(registry: str, name: str):
+    _check_open(registry)
     # A durable name starts with the name of the app that declares it.
     if app := _app_classes.get(name.rpartition(".")[0]):
         return getattr(app, registry).get(name)
 
 
 def _list(registry: str) -> list:
+    _check_open(registry)
     # One order for the whole installation, whatever order the apps loaded in.
     items = {}
     for app in _app_classes.values():
@@ -268,12 +332,14 @@ def iter_instructions() -> "list[Instruction]":
 
 
 def get_bot(id: str) -> "Bot | None":
+    _check_open("bots")
     app = _app_classes.get(id.rpartition(".")[0])
     if app and app.bot and app.bot.id == id:
         return app.bot
 
 
 def iter_bots() -> "list[Bot]":
+    _check_open("bots")
     bots = {app.bot.id: app.bot for app in _app_classes.values() if app.bot}
     return [bots[id] for id in sorted(bots)]
 

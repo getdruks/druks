@@ -20,18 +20,23 @@ from druks.agents.routes import router as agents_router
 from druks.api.artifacts import router as artifacts_router
 from druks.api.dashboard import router as dashboard_router
 from druks.api.dependencies import commit_before_response
-from druks.api.exceptions import AgentApiError
+from druks.api.exceptions import (
+    AgentApiError,
+    VersionMismatchError,
+    WorkerUnavailableError,
+)
+from druks.api.forwarding import forward
 from druks.api.runs import router as runs_router
 from druks.api.subjects import router as subjects_router
 from druks.api.transcripts import router as transcripts_router
-from druks.apps.loader import load, load_installed_apps
+from druks.apps.loader import load, load_installed_apps, mount_platform_apps
 from druks.apps.routes import router as apps_router
 from druks.browser.exceptions import BrowserApiError
 from druks.browser.recording_routes import router as browser_recordings_router
 from druks.browser.routes import agent_browser_router
 from druks.browser.routes import router as browser_profiles_router
 from druks.catalog import writer
-from druks.catalog.exceptions import ReleaseMovedError
+from druks.catalog.exceptions import CatalogMissingError, NoReleaseError, ReleaseMovedError
 from druks.chat.channels.calls.exceptions import CallsLinkError
 from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError
 from druks.chat.dependencies import current_conversation
@@ -69,11 +74,12 @@ from druks.mcp.catalog import load_mcp_catalog
 from druks.mcp.gateway import exceptions as gate_errors
 from druks.mcp.gateway.routes import router as gateway_router
 from druks.mcp.routes import router as mcp_router
+from druks.mcp.server import create_mcp_app, set_agent_tools
 from druks.models import Base
 from druks.notifications.routes import external_router as notifications_external_router
 from druks.notifications.routes import router as notifications_router
 from druks.redis import close_client
-from druks.registry import iter_apps
+from druks.registry import iter_apps, seal
 from druks.sandbox.routes import agent_rig_router
 from druks.sandbox.routes import router as secrets_router
 from druks.schedules.routes import router as schedules_router
@@ -111,7 +117,16 @@ def configure_state(app: FastAPI, settings: Settings) -> None:
 
 async def start_worker(app: FastAPI) -> None:
     """Launch DBOS, so that this process runs the workflows and the schedules. Each write
-    that a start makes, but for the catalog, is here too, because there is one worker."""
+    that a start makes is here too, because there is one worker."""
+    # A page and a run must not read a table that does not match its App file. No start
+    # changes a table; only druks init-db does.
+    async with app.state.engine.connect() as connection:
+        await connection.run_sync(check_file_tables)
+    # Everything after this reads the catalog. web reads it too, and writes none: it does not
+    # load what a catalog describes.
+    async with session_scope(app.state.engine) as session:
+        release = await writer.install(session, app)
+        release.activated_at = Base.utc_now()
     # Before DBOS launches, because a recovered workflow reads a card, a provider key or an
     # agent at once.
     async with session_scope(app.state.engine) as session:
@@ -164,17 +179,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # the check for drift that happens while Druks runs.
             async with session_scope(app.state.engine) as session:
                 await resolve_single_operator(session)
-        # A page and a run must not read a table that does not match its App file. No start
-        # changes a table; only druks init-db does.
-        async with app.state.engine.connect() as connection:
-            await connection.run_sync(check_file_tables)
-        # Everything after this reads the catalog. web and the worker each install what they
-        # loaded, in any order: the second finds the same release.
-        async with session_scope(app.state.engine) as session:
-            release = await writer.install(session, app)
-            if settings.role == "worker":
-                # The worker runs the workflows, so what it loaded is what the pages show.
-                release.activated_at = Base.utc_now()
         if settings.role == "worker":
             await start_worker(app)
 
@@ -201,12 +205,17 @@ configure_settings(settings)
 setup_logging(settings)
 # This runs before DBOS launches. DBOS spans its workflows on the provider that this sets.
 init_tracing(settings)
-load_installed_apps()
+if settings.role == "worker":
+    load_installed_apps()
+else:
+    seal()
 
 app = FastAPI(
     title="Druks",
-    lifespan=combine_lifespans(lifespan, _mcp_lifespan),
+    lifespan=combine_lifespans(lifespan, _mcp_lifespan) if settings.role == "worker" else lifespan,
     dependencies=[Depends(commit_before_response, scope="function")],
+    # The document names the routes of the installed apps, so web forwards it and its pages.
+    openapi_url="/openapi.json" if settings.role == "worker" else None,
 )
 instrument_app(app)
 
@@ -285,6 +294,34 @@ async def _auth_configuration_handler(
 ) -> JSONResponse:
     logging.getLogger(__name__).error("auth configuration failure: %s", error)
     return JSONResponse(status_code=503, content={"error": "HTTP_503", "detail": str(error)})
+
+
+@app.exception_handler(WorkerUnavailableError)
+async def _worker_unavailable_handler(
+    request: Request, error: WorkerUnavailableError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"error": "WORKER_UNAVAILABLE", "state": error.state, "detail": str(error)},
+        headers={"Retry-After": "2"},
+    )
+
+
+@app.exception_handler(VersionMismatchError)
+async def _version_mismatch_handler(request: Request, error: VersionMismatchError) -> JSONResponse:
+    return JSONResponse(
+        status_code=503, content={"error": "VERSION_MISMATCH", "detail": str(error)}
+    )
+
+
+# The worker writes the catalog where it starts. Before the first start of a build, web has
+# nothing to describe an app from.
+@app.exception_handler(CatalogMissingError)
+@app.exception_handler(NoReleaseError)
+async def _catalog_missing_handler(
+    request: Request, error: CatalogMissingError | NoReleaseError
+) -> JSONResponse:
+    return await _worker_unavailable_handler(request, WorkerUnavailableError("starting"))
 
 
 # A route that resolves a service identity that is not connected raises this,
@@ -411,7 +448,6 @@ app.include_router(health_router)
 # order is the match order.
 app.include_router(files_external_router)
 app.include_router(notifications_external_router)
-app.include_router(webhooks_router)
 app.include_router(auth_router)
 app.include_router(teams_router)
 app.include_router(workflows_router)
@@ -419,15 +455,11 @@ app.include_router(agents_router)
 app.include_router(lessons_router)
 app.include_router(agents_media_router)
 app.include_router(providers_router)
-app.include_router(secrets_router)
 app.include_router(browser_profiles_router)
 app.include_router(browser_recordings_router)
 app.include_router(agent_browser_router, dependencies=_identity_gate)
-app.include_router(agent_rig_router, dependencies=_identity_gate)
 app.include_router(settings_router, dependencies=_identity_gate)
 app.include_router(apps_router, dependencies=_identity_gate)
-app.include_router(service_identities_router, dependencies=_identity_gate)
-app.include_router(oauth_router, dependencies=_identity_gate)
 app.include_router(mcp_router, dependencies=_identity_gate)
 app.include_router(notifications_router, dependencies=_identity_gate)
 app.include_router(events_router, dependencies=_identity_gate)
@@ -441,19 +473,49 @@ app.include_router(artifacts_router, dependencies=_identity_gate)
 app.include_router(transcripts_router, dependencies=_identity_gate)
 app.include_router(files_router, dependencies=_identity_gate)
 app.include_router(chat_sockets_router)
-load(app)
-
-# Tools derive from every route tagged "agent". The endpoint composes after load().
-# The tagged routes of an app then join tools/list too.
-from druks.mcp.server import create_mcp_app  # noqa: E402
-
-# A bare Route at exactly /mcp, because a Mount answers 307 to the no-slash path.
-# It authenticates its own tokens outside the identity gate.
-mcp_app = create_mcp_app(app)
-app.router.routes.extend(route for route in mcp_app.routes if route.path != "/mcp")
-app.router.routes.append(
-    Route("/mcp", mcp_app, methods=["POST", "DELETE"], include_in_schema=False)
-)
+if settings.role == "worker":
+    app.include_router(webhooks_router)
+    app.include_router(secrets_router)
+    app.include_router(agent_rig_router, dependencies=_identity_gate)
+    app.include_router(service_identities_router, dependencies=_identity_gate)
+    app.include_router(oauth_router, dependencies=_identity_gate)
+    load(app)
+    # Tools derive from every route tagged "agent". The endpoint composes after load().
+    # The tagged routes of an app then join tools/list too.
+    mcp_app = create_mcp_app(app)
+    # A bare Route at exactly /mcp, because a Mount answers 307 to the no-slash path.
+    # It authenticates its own tokens outside the identity gate.
+    app.router.routes.extend(route for route in mcp_app.routes if route.path != "/mcp")
+    app.router.routes.append(
+        Route("/mcp", mcp_app, methods=["POST", "DELETE"], include_in_schema=False)
+    )
+else:
+    set_agent_tools(app, mount_platform_apps(app))
+    # What web has no route for, because an installed app or the class of a service answers
+    # it. The worker also answers a path under these that nothing serves.
+    app.router.routes.extend(
+        Route(path, forward, include_in_schema=False)
+        for path in (
+            "/api/apps/{path:path}",
+            "/app/{path:path}",
+            "/api/workflows/{name}/start",
+            "/api/services",
+            "/api/services/{path:path}",
+            "/api/oauth/{path:path}",
+            "/api/secrets/{path:path}",
+            "/api/rig",
+            "/api/rig/{path:path}",
+            "/_external/{path:path}",
+            "/mcp",
+            "/mcp/{path:path}",
+            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-authorization-server/mcp",
+            "/openapi.json",
+            "/docs",
+            "/docs/oauth2-redirect",
+            "/redoc",
+        )
+    )
 
 
 # Unknown API paths must return JSON, never the SPA's index.html.

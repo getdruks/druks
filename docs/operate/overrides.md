@@ -25,7 +25,7 @@ RUN uv pip install --python /app/.venv/bin/python /tmp/*.whl
 
 ## Use the image
 
-Merge this block into `~/druks/compose.override.yaml`. The build uses the same Druks release as the installer. `web` serves the app and `worker` runs its workflows, so both need the image.
+Merge this block into `~/druks/compose.override.yaml`. The build uses the same Druks release as the installer. `worker` runs the app. The `druks` commands run in the image of `web`, so both need it.
 
 ```yaml
 services:

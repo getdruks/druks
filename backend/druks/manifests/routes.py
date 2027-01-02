@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, Query
 from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
+from druks.api.forwarding import WorkerAwareRoute, served_by_worker
 from druks.catalog import Catalog
 from druks.catalog.files import FileSet
 from druks.settings import get_settings
@@ -16,7 +17,7 @@ from . import events, schemas, workflow_map, workflow_pages
 from .exceptions import ManifestError
 from .files import ManifestFile
 
-router = APIRouter(prefix="/api/workflows", tags=["workflows"])
+router = APIRouter(prefix="/api/workflows", tags=["workflows"], route_class=WorkerAwareRoute)
 
 
 @router.get("")
@@ -46,6 +47,7 @@ async def list_watchers(session: SessionDep) -> list[schemas.WatcherRow]:
 
 
 @router.post("/files/check", dependencies=[Depends(current_admin_account)])
+@served_by_worker
 async def check_workflow_file(
     session: SessionDep, text: str = Body(...), file: str | None = Body(None)
 ) -> schemas.WorkflowCheck:
@@ -85,6 +87,7 @@ async def read_workflow_file(
 
 
 @router.post("/files", status_code=201)
+@served_by_worker
 async def create_workflow_file(
     text: str = Body(..., embed=True), account: Account = Depends(current_admin_account)
 ) -> dict[str, str]:
@@ -93,6 +96,7 @@ async def create_workflow_file(
 
 
 @router.put("/files/{file_name}")
+@served_by_worker
 async def update_workflow_file(
     file_name: str,
     text: str = Body(...),
@@ -104,6 +108,7 @@ async def update_workflow_file(
 
 
 @router.delete("/files/{file_name}", status_code=204)
+@served_by_worker
 async def delete_workflow_file(
     file_name: str, account: Account = Depends(current_admin_account)
 ) -> None:
@@ -129,6 +134,7 @@ async def read_workflow_runs(
 
 # The last route, because its path also matches ``/map``, ``/events`` and ``/watchers``.
 @router.get("/{name}")
+@served_by_worker
 async def read_workflow(
     name: str, session: SessionDep, account: Account = Depends(current_account)
 ) -> schemas.WorkflowDetail:

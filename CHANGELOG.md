@@ -38,6 +38,11 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - **A signal carries only JSON values.** `publish()` and `announce()` raise
   `SignalNotJson` for any other value, such as a `datetime`. An event class with
   a `datetime` field needs no change.
+- **`web` loads no installed app.** It sends each request for an app, a webhook, a
+  service or `/mcp` to `worker`, and answers 503 `WORKER_UNAVAILABLE` while no worker
+  runs. Both must run one build of Druks and share Redis and the network of the host.
+  `uvicorn druks.api.server:app` alone serves only the dashboard. Set `DRUKS_ROLE=worker`
+  for a program that loads the apps itself. `druks.testing` sets it for tests.
 - **The Compose Postgres allows 300 connections.** An external database needs
   room for the pools of both processes.
 - **A test that patches DBOS patches `druks.durable.engine`.** Druks calls

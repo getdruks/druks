@@ -4,7 +4,7 @@ them only when it starts, so they can differ from what the worker runs."""
 import asyncio
 import logging
 import re
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -202,18 +202,18 @@ class ManifestFile:
         return sorted(files, key=lambda file: not file.file_name)
 
     @classmethod
-    async def check_all(cls, session: AsyncSession, catalog: Catalog) -> list[Self]:
-        """The files of ``read_all``, checked together and compared with what the worker
-        runs. Then each workflow and each watcher that it runs until its next start although
-        the release no longer has the file.
-
-        The files passed when someone installed them. A later change of druks.toml can take
-        away what one of them names, and then the next start refuses it."""
+    async def compare_all(cls, session: AsyncSession, catalog: Catalog) -> list[Self]:
+        """The files of ``read_all``, compared with what the worker runs, each with the problems
+        that the release keeps of it. Then each workflow and each watcher that the worker runs
+        until its next start although the release no longer has the file."""
         files = await cls.read_all(session, catalog)
-        if all(file.manifest for file in files):
-            problems = await cls.check_names(files)
-            for file in files:
-                file.problems = problems[file.path]
+        problems = await session.scalar(
+            select(Release.problems).join(Installation, Installation.current_release == Release.id)
+        )
+        for file in files:
+            # A watcher that comes with a service has no file name.
+            if problems and file.file_name and file.manifest:
+                file.problems = problems.get(file.file_name, [])
         manifests = {file.name: file.manifest for file in files if file.manifest}
         for file in files:
             file.compare(manifests, catalog)
@@ -226,21 +226,6 @@ class ManifestFile:
                     cls(kind=loaded.kind, name=loaded.name, loaded=loaded, state=FileState.REMOVED)
                 )
         return files
-
-    @classmethod
-    async def check_names(cls, files: list[Self]) -> dict[Path, list[str]]:
-        """The problems that ``files`` have together: a name that is taken, or that points to
-        nothing."""
-        manifests = {file.path: file.manifest for file in files}
-        refusals = check.register_named_services(manifests)
-        if not refusals:
-            installation = check.Installation(manifests, lint=False)
-            refusals = await asyncio.to_thread(installation.list_refusals)
-        problems = defaultdict(list)
-        for refusal in refusals:
-            path, _, problem = refusal.partition(": ")
-            problems[Path(path)].append(problem)
-        return problems
 
     def compare(self, manifests: dict[str, spec.Manifest], catalog: Catalog) -> None:
         """Set ``state``, from what the worker runs and what the file declares now.

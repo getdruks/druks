@@ -93,6 +93,28 @@ class Listen(Workflow):
         record("listened", run=self.workflow_id, note=note)
 
 
+class Reorder(Workflow):
+    """Runs its two steps in the other order once the file ``reordered`` is there."""
+
+    subject = Topic
+
+    @step
+    async def plan(self) -> None:
+        record("planned", run=self.workflow_id)
+
+    @step
+    async def build(self) -> None:
+        record("built", run=self.workflow_id)
+
+    async def run_multistep(self) -> None:
+        steps = [self.plan, self.build]
+        if Path(os.environ["TWO_PROCESS_LOG"]).with_name("reordered").exists():
+            steps.reverse()
+        for each in steps:
+            await each()
+        await self.review()
+
+
 class Tick(Workflow):
     every = "0 0 1 1 *"
 
@@ -100,6 +122,7 @@ class Tick(Workflow):
         record("ticked", run=self.workflow_id)
 '''
 ROUTES = """
+import asyncio
 import os
 
 from fastapi import APIRouter
@@ -107,7 +130,7 @@ from fastapi import APIRouter
 from druks.durable import engine
 
 from two_process.app import is_launched, record
-from two_process.workflows import Decide, Prepare, Topic
+from two_process.workflows import Decide, Prepare, Reorder, Topic
 
 router = APIRouter()
 
@@ -135,9 +158,28 @@ async def decide(topic: str) -> str:
 @router.post("/prepare/{topic}")
 async def prepare(topic: str) -> str:
     return await Prepare.start(subject=Topic(id=topic))
+
+
+@router.post("/reorder/{topic}")
+async def reorder(topic: str) -> str:
+    return await Reorder.start(subject=Topic(id=topic))
+
+
+@router.post("/greet", tags=["agent"], operation_id="greet")
+async def greet(name: str) -> dict:
+    \"\"\"Greet a person by name.\"\"\"
+    return {"greeting": f"Hello, {name}", "pid": os.getpid()}
+
+
+@router.post("/hang")
+async def hang() -> None:
+    record("hanging")
+    await asyncio.sleep(60)
 """
 WEBHOOKS = """
 from druks.webhooks import Webhook, WebhookEvent
+
+from two_process.app import record
 
 
 class NoteKept(WebhookEvent):
@@ -160,6 +202,7 @@ class Notes(Webhook):
         return self.request.headers["x-delivery"]
 
     async def on_note(self) -> dict:
+        record("noted", body=(await self.request.body()).decode())
         await NoteKept(note=(await self.request.json())["note"]).publish()
         return {"accepted": True}
 """
@@ -193,7 +236,7 @@ async def note_was_kept(*, note: str) -> None:
     record("heard", note=note)
     await Listen.start(subject=None, note=note)
 """
-# web and the worker load a Workflow file when they start.
+# The worker loads the files when it starts, and web loads none.
 FILES = {
     "ask-a-person": """
 inputs:
@@ -218,6 +261,24 @@ steps:
       - {name: note, type: text, value: "{{ workflow.body }}, kept"}
 """,
 }
+APP_FILE = """apiVersion: druks/v1
+kind: App
+name: reading_list
+icon: book
+description: The books to read.
+records:
+  - name: Book
+    fields:
+      - {name: code, type: slug, key: true}
+      - {name: title, type: text}
+workflows:
+  - name: pick
+    runs: {onDemand: true}
+    inputs:
+      - {name: topic, type: text}
+    steps:
+      - {name: confirm, ask: [topic]}
+"""
 TIDY_FILE = """apiVersion: druks/v1
 kind: Workflow
 name: tidy-each-year
@@ -228,6 +289,9 @@ steps:
 PG_BASE = os.environ.get("DRUKS_TEST_PG", "postgresql://druks:druks@localhost:5432")
 DATABASE = worker_name("druks_worker_process_test")
 DRUKS = str(Path(sys.executable).with_name("druks"))
+# The edge names the person in this header. The first person is the admin.
+IDENTITY = "X-Person"
+ADMIN, MEMBER = {IDENTITY: "admin@example.com"}, {IDENTITY: "member@example.com"}
 
 
 def wait_for(read: Callable, *, seconds: float = 30):
@@ -248,6 +312,11 @@ def start(stack: ExitStack, folder: Path, env: dict, *command: str) -> subproces
     return process
 
 
+@pytest.fixture
+def druks_redis() -> None:
+    """Redis holds the address of the worker, so no test clears it."""
+
+
 @pytest.fixture(scope="module")
 def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
     folder = tmp_path_factory.mktemp("two_processes")
@@ -265,12 +334,13 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
     (metadata / "entry_points.txt").write_text(
         "[druks.apps]\ntwo_process = two_process.app:TwoProcess\n"
     )
-    (folder / "druks.toml").write_text('[identity]\nmode = "none"\n')
+    (folder / "druks.toml").write_text(f'[identity]\nmode = "header"\nheader = "{IDENTITY}"\n')
     manifests = folder / "data" / "manifests"
     manifests.mkdir(parents=True)
     for name, body in FILES.items():
         header = f"apiVersion: druks/v1\nkind: Workflow\nname: {name}"
         (manifests / f"{name}.yaml").write_text(f"{header}\nruns: {{onDemand: true}}{body}")
+    (manifests / "reading-list.yaml").write_text(APP_FILE)
     with psycopg.connect(f"{PG_BASE}/postgres", autocommit=True) as admin:
         admin.execute(f"DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)")
         admin.execute(f"CREATE DATABASE {DATABASE}")
@@ -297,7 +367,9 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
         uvicorn = str(Path(sys.executable).with_name("uvicorn"))
         serve = (uvicorn, "druks.api.server:app", "--port", str(port))
         web = start(stack, folder, env, *serve)
-        client = stack.enter_context(httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30))
+        client = stack.enter_context(
+            httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=ADMIN, timeout=30)
+        )
 
         def is_up() -> bool:
             assert web.poll() is None, (folder / "uvicorn.log").read_text()
@@ -305,6 +377,10 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
                 return client.get("/health").is_success
             except httpx.TransportError:
                 return False
+
+        def is_worker_live() -> bool:
+            assert worker.poll() is None, (folder / "druks.log").read_text()
+            return client.get("/api/apps/two_process/process").is_success
 
         def read(run_id: str) -> dict:
             response = client.get(f"/api/runs/{run_id}")
@@ -326,12 +402,18 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
             with psycopg.connect(f"{PG_BASE}/{DATABASE}") as connection:
                 return connection.execute(statement, values).fetchall()
 
-        def restart_worker() -> None:
-            nonlocal worker
-            worker.terminate()
+        def stop_worker(*, at_once: bool = False) -> None:
+            if at_once:
+                worker.kill()
+            else:
+                worker.terminate()
             worker.wait(timeout=20)
+
+        def start_worker() -> None:
+            nonlocal worker
             worker = start(stack, folder, env, DRUKS, "worker")
             running.worker = worker.pid
+            wait_for(is_worker_live, seconds=60)
 
         def restart_both_at_once() -> None:
             nonlocal web, worker
@@ -343,6 +425,7 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
             worker = start(stack, folder, env, DRUKS, "worker")
             running.web, running.worker = web.pid, worker.pid
             wait_for(is_up, seconds=60)
+            wait_for(is_worker_live, seconds=60)
 
         def count_releases() -> tuple[int, int]:
             """How often the installation moved to a release, and how many releases it has."""
@@ -354,23 +437,20 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
         wait_for(is_up, seconds=60)
         # ``druks init-db`` made the first release, which each read needs, and web made no other.
         assert count_releases() == (1, 1)
-        # No worker runs yet, so web puts this run in the queue and nothing takes it.
-        queued = client.post("/api/apps/two_process/decide/first").raise_for_status().json()
-        time.sleep(1)
-        state_without_worker = read(queued)["state"]
         worker = start(stack, folder, env, DRUKS, "worker")
+        wait_for(is_worker_live, seconds=60)
         running = SimpleNamespace(
             folder=folder,
             client=client,
-            queued=queued,
-            state_without_worker=state_without_worker,
             web=web.pid,
             worker=worker.pid,
             read=read,
             list_done=list_done,
             wait_for_state=wait_for_state,
             select=select,
-            restart_worker=restart_worker,
+            env=env,
+            stop_worker=stop_worker,
+            start_worker=start_worker,
             restart_both_at_once=restart_both_at_once,
             count_releases=count_releases,
         )
@@ -383,17 +463,13 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
 
 
 def test_web_and_the_worker_read_one_release(installation):
-    # The worker takes the run after it installed what it loaded.
-    installation.wait_for_state(installation.queued, "parked")
-
     assert installation.count_releases() == (1, 1)
 
 
-def test_web_queues_a_run_and_answers_it_and_the_worker_runs_it(installation):
-    client, run_id = installation.client, installation.queued
-    assert installation.state_without_worker == "scheduled"
-
-    parked = wait_for(lambda: (run := installation.read(run_id))["state"] == "parked" and run)
+def test_the_worker_starts_a_run_and_takes_its_answer(installation):
+    client = installation.client
+    run_id = client.post("/api/apps/two_process/decide/first").raise_for_status().json()
+    parked = installation.wait_for_state(run_id, "parked")
     assert parked["inputRequest"]["presentation"] == "in_app"
     answered = client.post(f"/api/runs/{run_id}/resume", json={"control": "approve"})
 
@@ -403,8 +479,8 @@ def test_web_queues_a_run_and_answers_it_and_the_worker_runs_it(installation):
         {"what": "decided", "pid": installation.worker, "run": run_id, "action": "approve"}
     ]
     assert client.get("/api/apps/two_process/process").json() == {
-        "pid": installation.web,
-        "is_launched": False,
+        "pid": installation.worker,
+        "is_launched": True,
     }
 
 
@@ -627,10 +703,10 @@ def test_the_worker_runs_the_schedule_that_web_changes(installation):
 
 def test_web_keeps_a_schedule_that_only_the_worker_declares(installation):
     client = installation.client
-    # web loads no file after its start, so it does not know the schedule of this one.
     saved = client.post("/api/workflows/files", json={"text": TIDY_FILE})
     assert saved.status_code == 201, saved.text
-    installation.restart_worker()
+    installation.stop_worker()
+    installation.start_worker()
 
     def read_schedules() -> dict[str, str]:
         return dict(
@@ -659,7 +735,8 @@ def test_web_shows_a_workflow_that_only_the_worker_loaded(installation):
     saved = client.post("/api/workflows/files", json={"text": text})
     assert saved.status_code == 201, saved.text
     assert read_state() == "new"
-    installation.restart_worker()
+    installation.stop_worker()
+    installation.start_worker()
     wait_for(lambda: read_state() == "loaded", seconds=60)
     # The save made the release, and the start of the worker made no other.
     assert installation.count_releases() == (generation + 1, releases + 1)
@@ -668,10 +745,10 @@ def test_web_shows_a_workflow_that_only_the_worker_loaded(installation):
         shown = client.get(path)
         assert shown.status_code == 200, (path, shown.text)
         assert name in shown.text
-    # web holds no class that could check the value.
+    # The worker has the class that checks the value.
     changes = {"workflowSettings": {name: {"schedule": "0 0 2 1 *"}}}
-    refused = client.patch("/api/settings/apps", json=changes)
-    assert refused.status_code == 422, refused.text
+    saved = client.patch("/api/settings/apps", json=changes)
+    assert saved.status_code == 200, saved.text
 
 
 def test_web_and_a_worker_that_start_at_once_make_one_release(installation):

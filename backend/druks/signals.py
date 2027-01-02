@@ -10,7 +10,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.apps.exceptions import SignalNotJson, SignalValueRefused, SubscriberDeclarationError
-from druks.registry import event_registry
+from druks.registry import event_registry, is_sealed
 
 __all__ = ["subscribe"]
 
@@ -153,8 +153,9 @@ async def publish(session: AsyncSession, name: str, /, **kwargs: Any) -> None:
 
 
 def _get_field_types(name: str) -> dict[str, TypeAdapter]:
-    """The type of each field of the event, by its class. Another signal has no class."""
-    event = event_registry.get(name)
+    """The type of each field of the event, by its class. Another signal has no class, and
+    ``web``, which holds no class, publishes only such signals: those of Druks itself."""
+    event = None if is_sealed() else event_registry.get(name)
     fields = event.model_fields if event else {}
     return {field: TypeAdapter(info.annotation) for field, info in fields.items()}
 

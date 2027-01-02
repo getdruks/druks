@@ -6,7 +6,7 @@ import ast
 import inspect
 import re
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import druks
@@ -15,13 +15,16 @@ from druks import registry
 from druks.apps import App
 from druks.browser import BrowserSession
 from druks.catalog import records
+from druks.chat.app import Chat
 from druks.chat.bots.base import Bot
+from druks.exceptions import RegistryUnavailableError
 from druks.manifests import spec
 from druks.registry import get_app
 from druks.services import Service
 from druks.ui.page import PageRoute
 from druks.webhooks import Webhook
 from druks.workflows import Instruction, Workflow
+from pydantic import BaseModel
 
 DRUKS = Path(druks.__file__).parent
 
@@ -64,7 +67,6 @@ RUNS_WHAT_IT_FINDS = {
     "signals.py": "an event checks and restores the values of its fields",
     "skills/install.py": "a service downloads a repository",
     "skills/subscribers.py": "a service gives its host",
-    "ui/page.py": "a page finds its own app",
     "user_settings/routes.py": "an app and a workflow check and save a setting",
     "webhooks/base.py": "the webhooks",
     "webhooks/router.py": "the webhooks",
@@ -133,6 +135,8 @@ def test_only_those_modules_read_what_an_app_holds():
     found = {module for module, path in list_modules() if HELD_BY_AN_APP.search(path.read_text())}
 
     allowed = {*RUNS_WHAT_IT_FINDS, "registry.py", "apps/base.py", "browser/sessions.py"}
+    # A page that an app declares goes into the app.
+    allowed.add("ui/page.py")
     assert found <= allowed
 
 
@@ -394,3 +398,53 @@ def test_a_record_of_a_file_holds_the_whole_file():
         # A dump of a part leaves out neither of these silently.
         assert not part.__private_attributes__, part
         assert not [name for name, field in part.model_fields.items() if field.exclude], part
+
+
+@pytest.fixture
+def sealed(monkeypatch) -> None:
+    monkeypatch.setattr(registry, "_is_sealed", False)
+    registry.seal()
+
+
+def read_all_ways(name: str) -> Iterator[Callable[[], object]]:
+    """Each way to read the function or the registry ``name`` of ``druks.registry``."""
+    reader = getattr(registry, name)
+    if inspect.isfunction(reader):
+        yield lambda: reader(*("field_notes" for _ in inspect.signature(reader).parameters))
+        return
+    yield lambda: reader.get("field_notes")
+    yield lambda: "field_notes" in reader
+    yield lambda: len(reader)
+    if isinstance(reader, registry.EventRegistry):
+        yield lambda: reader["field_notes"]
+        yield lambda: list(reader)
+    else:
+        yield reader.all
+    if isinstance(reader, registry.ServiceRegistry):
+        yield from (
+            reader.declared,
+            reader.list_sign_in_services,
+            reader.list_granted_account_services,
+        )
+
+
+@pytest.mark.parametrize("name", sorted(list_registry_readers()))
+def test_a_sealed_process_cannot_read_what_the_installation_brings(sealed, name):
+    for read in read_all_ways(name):
+        with pytest.raises(RegistryUnavailableError):
+            read()
+
+
+def test_a_sealed_process_still_declares_and_reads_the_channels(sealed, declared_services):
+    class Sealed(Service):
+        slug = "sealed_service"
+
+    class Noted(BaseModel):
+        pass
+
+    assert registry.event_registry.register("sealed.noted", Noted) is Noted
+    assert registry.event_registry.register("sealed.noted", BaseModel) is Noted
+    del registry.event_registry._registered["sealed.noted"]
+    assert registry.service_registry._items["sealed_service"] is Sealed
+    assert registry.find_declaring_app("druks.chat.routes") is Chat
+    assert registry.channel_registry.all()

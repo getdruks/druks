@@ -19,7 +19,7 @@ from .settings import field_kind
 if TYPE_CHECKING:
     from types import ModuleType
 
-    from fastapi import FastAPI
+    from fastapi import APIRouter, FastAPI
 
     from druks.manifests.spec import Manifest
 
@@ -228,6 +228,15 @@ def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
     """Mount one discovered app under ``/api/apps/<name>`` and ``/app/<name>``.
     The prefix and the identity gate are the loader's — no app hook can
     override them."""
+    for router in app.get_routers(modules):
+        _include_router(api, app, router)
+    dist = app.frontend_dist()
+    if dist:
+        # /app, not /api: unknown /api/* paths stay JSON 404s.
+        api.frontend(f"/app/{app.name}", directory=dist)
+
+
+def _include_router(api: "FastAPI", app: type[App], router: "APIRouter") -> None:
     # Local, matching get_routers: the loader stays importable headlessly.
     from fastapi import Depends
 
@@ -235,22 +244,41 @@ def mount(api: "FastAPI", app: type[App], modules: list["ModuleType"]) -> None:
     from druks.chat.dependencies import current_conversation
     from druks.teams.dependencies import require_app_access
 
-    prefix = f"/api/apps/{app.name}"
-    for router in app.get_routers(modules):
-        api.include_router(
-            router,
-            prefix=prefix,
-            tags=[app.name],
-            dependencies=[
-                Depends(current_account),
-                Depends(current_conversation),
-                Depends(require_app_access(app)),
-            ],
-        )
-    dist = app.frontend_dist()
-    if dist:
-        # /app, not /api: unknown /api/* paths stay JSON 404s.
-        api.frontend(f"/app/{app.name}", directory=dist)
+    api.include_router(
+        router,
+        prefix=f"/api/apps/{app.name}",
+        tags=[app.name],
+        dependencies=[
+            Depends(current_account),
+            Depends(current_conversation),
+            Depends(require_app_access(app)),
+        ],
+    )
+
+
+def mount_platform_apps(api: "FastAPI") -> set[str]:
+    """Mount in ``web`` the routes that the chat, the skills and the usage of Druks declare,
+    and return the names of these apps. The worker has the rest of each app: its pages, its
+    uploads and the reads of its subjects. It also has all of ``core``, whose routes run the
+    class of a service."""
+    from druks.chat.app import Chat
+
+    # The platform starts the tasks of core, and a task needs its app.
+    from druks.core.app import Core  # noqa: F401
+    from druks.skills.app import Skills
+    from druks.usage.app import Usage
+
+    names = set()
+    for app in (Chat, Skills, Usage):
+        if not get_settings().apps.get(app.name, {}).get("enabled", True):
+            continue
+        # A channel registers when Python imports its module, and a message that web saves
+        # goes out on one.
+        modules = registry.autodiscover(app.package, frozenset({"routes", "channel"}))
+        for router in app._declared_routers(modules):
+            _include_router(api, app, router)
+        names.add(app.name)
+    return names
 
 
 def load(api: "FastAPI") -> None:

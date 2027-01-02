@@ -14,7 +14,9 @@ import '../apps/software_factory/ui'
 
 class FeedSource extends EventTarget {
   static instances: FeedSource[] = []
+  static CLOSED = 2
   closed = false
+  readyState = 1
   url: string
   constructor(url: string) {
     super()

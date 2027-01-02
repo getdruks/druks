@@ -26,17 +26,22 @@ VERSION = version("druks")
 KEPT_CATALOGS = 16
 
 
+def get_build() -> str:
+    """The build of Druks that this process runs: that of the image, or the version of the
+    package."""
+    return environ.get("DRUKS_BUILD") or VERSION
+
+
 def get_stamp() -> str:
     """What the records of a release come from beside the release itself: the build of Druks,
     and the apps and the services that druks.toml turns off. Nothing else of the two tables
     is in the stamp, because no record holds it and a value there can be a secret."""
     settings = get_settings()
-    build = environ.get("DRUKS_BUILD") or VERSION
     turned_off = [
         sorted(name for name, entry in table.items() if not entry.get("enabled", True))
         for table in (settings.apps, settings.services)
     ]
-    return sha256(repr((build, turned_off)).encode()).hexdigest()
+    return sha256(repr((get_build(), turned_off)).encode()).hexdigest()
 
 
 @dataclass(frozen=True)

@@ -43,13 +43,12 @@ class WebhookEvent(BaseModel):
         # A class with no name of its own holds the fields of several events.
         if "name" not in cls.__dict__:
             return
-        if taken := event_registry.get(cls.name):
+        if (taken := event_registry.register(cls.name, cls)) is not cls:
             raise EventNameTakenError(
                 f"{cls.__module__}.{cls.__qualname__} is the event '{cls.name}', and "
                 f"{taken.__module__}.{taken.__qualname__} is that event too. Give one event "
                 "one class."
             )
-        event_registry[cls.name] = cls
 
     async def publish(self) -> None:
         """Send the fields of the event to each subscriber of ``name``, as

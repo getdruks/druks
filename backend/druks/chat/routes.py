@@ -21,6 +21,7 @@ from druks.accounts.dependencies import (
 from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.api.dependencies import SessionDep
+from druks.api.forwarding import WorkerAwareRoute, served_by_worker
 from druks.apps.exceptions import InvalidSettingsError
 from druks.apps.settings import field_kind, validate_setting_override
 from druks.catalog import Catalog
@@ -76,7 +77,7 @@ from .service import (
 )
 from .workflows import RunTask, wait_for_sign_in
 
-router = APIRouter()
+router = APIRouter(route_class=WorkerAwareRoute)
 
 
 @router.get(
@@ -524,6 +525,7 @@ async def show(
 
 
 @router.put("/onboarding/tools", operation_id="connect", tags=["agent"])
+@served_by_worker
 async def connect(
     services: Annotated[
         list[TaskService],
@@ -898,6 +900,7 @@ async def continue_onboarding(
 @router.put(
     "/onboarding/tools/{message_id}/settings", status_code=204, operation_id="save_task_setting"
 )
+@served_by_worker
 async def save_task_setting(
     message_id: str,
     session: SessionDep,
