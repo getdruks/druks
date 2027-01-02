@@ -12,7 +12,7 @@ from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import LLMRunFrame
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
@@ -54,9 +54,47 @@ OPENAI_INPUT_SAMPLE_RATE = 24000
 GEMINI_INPUT_SAMPLE_RATE = 16000
 
 
+class OpenAIVoiceModel(OpenAIRealtimeLLMService):
+    """OpenAI's voice model for a call. It counts the failed replies that the call can
+    outlive. Pipecat reports a failed reply as it reports an error that ends the session."""
+
+    has_spoken = False
+    has_failed_last = False
+    passing_failures = 0
+
+    async def _handle_evt_response_done(self, evt) -> None:
+        # OpenAI keeps the session after a failed reply and can answer the caller's next
+        # words. A failed greeting, or a second failed reply in a row, leaves the caller
+        # in silence. A reply that only calls a tool says nothing, so it changes neither.
+        if evt.response.status == "failed":
+            if self.has_spoken and not self.has_failed_last:
+                self.passing_failures += 1
+            self.has_failed_last = True
+        elif any(item.type != "function_call" for item in evt.response.output or []):
+            self.has_spoken = True
+            self.has_failed_last = False
+        await super()._handle_evt_response_done(evt)
+
+    def take_passing_failure(self) -> bool:
+        """Whether an error of this model is a failed reply that the call can outlive. Each
+        such reply answers for one error."""
+        if self.passing_failures:
+            self.passing_failures -= 1
+            return True
+        return False
+
+
+class GeminiVoiceModel(GeminiLiveLLMService):
+    """Google's voice model for a call. It reports an error only when it can say nothing
+    more."""
+
+    def take_passing_failure(self) -> bool:
+        return False
+
+
 def get_model(
     *, pickup: dict, tools: ToolsSchema
-) -> tuple[OpenAIRealtimeLLMService | GeminiLiveLLMService, LLMUserAggregatorParams, int]:
+) -> tuple[OpenAIVoiceModel | GeminiVoiceModel, LLMUserAggregatorParams, int]:
     """The realtime service of the Voice card's vendor, how it finds the caller's turns,
     and the audio rate it hears. The model reads the prompt, and then the facts."""
     voice = pickup["voice"]
@@ -75,7 +113,7 @@ def get_model(
             input=AudioInput(transcription=transcription, turn_detection=SemanticTurnDetection()),
             output=AudioOutput(voice=voice.get("voice_name")),
         )
-        settings = OpenAIRealtimeLLMService.Settings(
+        settings = OpenAIVoiceModel.Settings(
             model=model_id,
             system_instruction=instructions,
             session_properties=SessionProperties(audio=audio, tools=tools),
@@ -84,7 +122,7 @@ def get_model(
         # strategies, the call first loads a local turn model that it never uses, and
         # the load holds up the audio of every live call.
         return (
-            OpenAIRealtimeLLMService(api_key=voice["api_key"], settings=settings),
+            OpenAIVoiceModel(api_key=voice["api_key"], settings=settings),
             LLMUserAggregatorParams(
                 user_idle_timeout=no_speech_seconds,
                 user_mute_strategies=mute_strategies,
@@ -93,12 +131,12 @@ def get_model(
             OPENAI_INPUT_SAMPLE_RATE,
         )
     # The Voice card takes only an OpenAI or a Google model.
-    settings = GeminiLiveLLMService.Settings(model=model_id, system_instruction=instructions)
+    settings = GeminiVoiceModel.Settings(model=model_id, system_instruction=instructions)
     if voice.get("voice_name"):
         settings.voice = voice["voice_name"]
     # Gemini Live reports no turns of the caller, and the silence timer needs them.
     return (
-        GeminiLiveLLMService(api_key=voice["api_key"], settings=settings, tools=tools),
+        GeminiVoiceModel(api_key=voice["api_key"], settings=settings, tools=tools),
         LLMUserAggregatorParams(
             vad_analyzer=SileroVADAnalyzer(),
             user_idle_timeout=no_speech_seconds,
@@ -205,6 +243,8 @@ class Call:
                     # greeting, and trace a first reply that took no time.
                     send_initial_empty_metrics=False,
                 ),
+                # A phone line that takes no more audio ends the call.
+                processor_unusable_policy=ProcessorUnusablePolicy.END,
                 conversation_id=mcp["conversation"],
                 enable_tracing=True,
             )
@@ -217,9 +257,12 @@ class Call:
 
             @worker.event_handler("on_pipeline_error")
             async def end_on_model_error(worker, error) -> None:
-                # The voice model says nothing more after an error, whether it could not
-                # connect or the vendor refused a request. The caller would hear silence.
-                if error.processor is model_service:
+                # After an error the caller would hear silence, whether the model could not
+                # connect or the vendor refused a request. The policy of the worker ends
+                # the call of a model that is unusable.
+                is_of_usable_model = error.processor is model_service and model_service.is_usable
+                # The last question spends a failure that the model counted.
+                if is_of_usable_model and not model_service.take_passing_failure():
                     await worker.stop_when_done()
 
             @transport.event_handler("on_client_disconnected")
