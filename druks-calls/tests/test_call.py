@@ -333,11 +333,13 @@ def run_openai_call(monkeypatch, *, answer, hang_up_after=None):
             if hang_up_after:
                 await asyncio.wait_for(hang_up_after.wait(), timeout=5)
                 await asyncio.sleep(0.05)
+                assert not running.done(), "The call ended before the caller hung up."
                 await handlers["on_client_disconnected"](transport, None)
             # wait_for would cancel a call that goes on, and the call would then end.
             ended, _ = await asyncio.wait([running], timeout=5)
             running.cancel()
             assert ended, "The call did not end."
+            running.result()
 
     asyncio.run(run_call())
     return actions
@@ -380,3 +382,48 @@ def test_a_call_ends_when_the_voice_model_reports_an_error(monkeypatch):
             )
 
     assert run_openai_call(monkeypatch, answer=refuse) == ["ended"]
+
+
+SPOKEN = {"status": "completed", "output": [{"type": "message", "role": "assistant"}]}
+TOOL_CALL = {
+    "status": "completed",
+    "output": [{"type": "function_call", "name": "end_call", "call_id": "a-tool-call"}],
+}
+FAILED = {"status": "failed"}
+
+
+@pytest.mark.parametrize(
+    "replies, goes_on",
+    [
+        ([SPOKEN, FAILED], True),
+        ([FAILED], False),
+        ([SPOKEN, FAILED, FAILED], False),
+        ([TOOL_CALL, FAILED], False),
+        ([SPOKEN, FAILED, TOOL_CALL, FAILED], False),
+    ],
+)
+def test_a_failed_reply_ends_a_call_only_as_the_greeting_or_the_second_in_a_row(
+    monkeypatch, replies, goes_on
+):
+    replied = asyncio.Event()
+
+    async def reply(sent, send):
+        if sent == "response.create":
+            for response in replies:
+                await send(type="response.done", response={"id": "a-reply", **response})
+            await asyncio.sleep(0.3)
+            replied.set()
+
+    actions = run_openai_call(monkeypatch, answer=reply, hang_up_after=replied if goes_on else None)
+
+    assert actions == ["ended"]
+
+
+def test_a_failed_reply_that_a_call_outlives_passes_over_no_other_error(monkeypatch):
+    async def reply(sent, send):
+        if sent == "response.create":
+            await send(type="response.done", response={"id": "a-greeting", **SPOKEN})
+            await send(type="response.done", response={"id": "a-reply", **FAILED})
+            await send(type="error", error={"type": "server_error", "message": "It broke."})
+
+    assert run_openai_call(monkeypatch, answer=reply) == ["ended"]
