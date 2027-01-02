@@ -18,7 +18,7 @@ When you set `urls.webhook_host`, the doctor sends an unsigned GitHub probe and
 expects HTTP 401 from Druks. A different response means the request did not
 arrive at the webhook verifier.
 
-Druks ignores a second delivery of the same event, unless [a subscriber failed](#a-subscriber-fails).
+Druks ignores a second delivery of an event that it accepted.
 A handler failure returns an error so the provider can redeliver.
 
 ## A subscriber fails
@@ -31,10 +31,10 @@ the last failure and for a start that Druks refused:
 docker compose logs worker | grep -E "signal (failed for good|refused)"
 ```
 
-Each line has the name of the event. After you fix the cause, send the same delivery
-again from the provider. Druks runs each of its signals that failed for good again, and no
-other one. If the signal came from a route or a command, do the change again. While no
-`worker` runs, signals wait in the queue.
+Each line has the name of the event. After you fix the cause, trigger a new event at the
+provider, such as another comment, because Druks ignores the delivery that it accepted. If
+the signal came from a route or a command, do the change again. While no `worker` runs,
+signals wait in the queue.
 
 ## Slack sends many events that start nothing
 

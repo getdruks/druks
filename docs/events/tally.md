@@ -12,7 +12,7 @@ secret** with the secret of the card. See
 
 Druks checks the `Tally-Signature` header of each delivery: the HMAC-SHA256 of
 the body with the signing secret, in base64. It refuses a delivery with another
-signature with HTTP 401. Druks ignores repeated delivery IDs for 24 hours.
+signature with HTTP 401. Druks ignores repeated delivery IDs.
 
 Each submission publishes `tally.form_response`, with these fields:
 

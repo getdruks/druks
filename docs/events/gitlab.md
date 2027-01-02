@@ -17,7 +17,7 @@ You need the Maintainer or Owner role in the GitLab project.
 5. Select **Add webhook**.
 6. Paste the signing token in **Webhook signing token** on the [GitLab card](/services/gitlab).
 
-GitLab signs each delivery with a [signing token](https://docs.gitlab.com/user/project/integrations/webhooks/#signing-tokens). Druks checks `webhook-signature` and rejects signatures older than five minutes. It ignores repeat `webhook-id` values for 24 hours. The `X-Gitlab-Token` secret token cannot sign a delivery.
+GitLab signs each delivery with a [signing token](https://docs.gitlab.com/user/project/integrations/webhooks/#signing-tokens). Druks checks `webhook-signature` and rejects signatures older than five minutes. It ignores repeat `webhook-id` values. The `X-Gitlab-Token` secret token cannot sign a delivery.
 
 The card holds one signing token, and GitLab makes a new token for each
 webhook. To receive the events of more projects, give each webhook the same

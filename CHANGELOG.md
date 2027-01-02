@@ -32,9 +32,12 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 - **The subscribers of a request's signal run in the `worker`, after the request
   commits.** This is so for a webhook, a route and a command. A subscriber that
   raises no longer fails the request or makes the provider send the delivery again:
-  Druks runs it five times at most, and five times again when the provider sends
-  the same delivery again. What a subscriber writes no longer commits
+  Druks runs it five times at most. What a subscriber writes no longer commits
   with the request. A run still notifies its own subscribers in place.
+- **Druks never processes an accepted webhook delivery again.** It keeps the key of
+  each delivery in Postgres for 30 days, where Redis kept it for 24 hours. To process
+  an event again after a subscriber failed, trigger a new one at the provider. Druks
+  processes a delivery from before the upgrade again if the provider sends it again.
 - **A signal carries only JSON values.** `publish()` and `announce()` raise
   `SignalNotJson` for any other value, such as a `datetime`. An event class with
   a `datetime` field needs no change.

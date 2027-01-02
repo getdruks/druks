@@ -21,7 +21,7 @@ and its DBOS pools. `worker` opens one more, the DBOS notification listener. Wit
 the defaults, this is 70 connections for `web` and 91 for `worker`. Compose starts
 Postgres with `max_connections=300`. Give an external database the same room.
 
-Postgres stores workflow state. Redis tracks webhook deliveries, OAuth attempts, cached tokens and sandbox startup.
+Postgres stores workflow state and accepted webhook deliveries. Redis tracks OAuth attempts, cached tokens and sandbox startup.
 
 `DRUKS_SKILLS_DIR` selects the shared writable directory. Its default is
 `<DRUKS_DATA_DIR>/skills`.

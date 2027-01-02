@@ -58,10 +58,13 @@ authority is where that service's people sign in.
 
 When a subscriber starts a workflow, Druks uses the actor’s account. A named actor without an account cannot start work in a team-restricted app. An unrestricted app can use the supplied `account_id` or the default account.
 
-Druks deduplicates a
-delivery when the class supplies a delivery key. A handler that fails releases
-the claim, so that the provider can retry. A subscriber that fails does not
-change the answer. When it [failed for good](/fix/webhooks#a-subscriber-fails), a
-second delivery of the key runs its signal again, and not the handler.
+## Ignore a repeated delivery
+
+Return a key from `get_delivery_key()` that is the same each time the provider
+sends the delivery. Druks keeps the key for 30 days, in the transaction of the
+handler. A second delivery of the key gets a success response and runs nothing,
+even if [a subscriber failed](/fix/webhooks#a-subscriber-fails). When the handler
+raises, Druks keeps no key, so the retry of the provider runs the handler again.
+The default returns `None`, and Druks then runs the handler for each delivery.
 
 [Find a service and its events](/services).

@@ -7,7 +7,6 @@ from contextvars import Context
 
 from dbos import EnqueueOptions, WorkflowSerializationFormat
 from opentelemetry import context as trace_context
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid_utils import uuid7
 
@@ -15,10 +14,8 @@ from druks import signals
 from druks.accounts import context as accounts_context
 from druks.chat.exceptions import StartConfirmationRequired
 from druks.durable import constants, engine
-from druks.durable.dbos_state import workflow_status
 from druks.durable.engine import bound_session, enqueue_in_transaction
 from druks.exceptions import PermissionDenied
-from druks.locks import lock
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +38,8 @@ class _RequestSignals:
 
 
 def name_request(session: AsyncSession, request: str) -> None:
-    """Name the request of ``session``, so that the same request, when it comes again,
-    publishes its signals under the same ids. The queue then takes none of them again."""
+    """Name the request of ``session``. The id of each of its signals holds the name, so the
+    log of a signal that failed says which request published it."""
     session.info[_REQUEST] = _RequestSignals(request)
 
 
@@ -66,35 +63,6 @@ async def enqueue(session: AsyncSession, name: str, published: dict) -> None:
         "otel_context": trace_context.get_current(),
     }
     await enqueue_in_transaction(session, options, name, published, accounts_context.get_origin())
-
-
-async def send_failed_again(session: AsyncSession, request: str) -> bool:
-    """Run each signal of ``request`` again whose last try failed, and say whether there was
-    one. DBOS runs no workflow again that ended in ``ERROR``. So the signal runs as a fork, a
-    new workflow with the same values. The fork has five tries of its own, and when it fails
-    too, the next call forks that one."""
-    fork = workflow_status.alias()
-    failed = (
-        select(workflow_status.c.workflow_uuid)
-        .where(
-            workflow_status.c.status == "ERROR",
-            workflow_status.c.queue_name == constants.SIGNALS_QUEUE,
-            workflow_status.c.queue_partition_key == request,
-            ~select(fork.c.workflow_uuid)
-            .where(fork.c.forked_from == workflow_status.c.workflow_uuid)
-            .exists(),
-        )
-        .order_by(workflow_status.c.created_at, workflow_status.c.workflow_uuid)
-    )
-    if not (await session.scalars(failed)).first():
-        return False
-    # The provider can send the delivery twice at the same time.
-    async with lock(f"signals:{request}"):
-        for failed_id in (await session.scalars(failed)).all():
-            await engine.fork_workflow(
-                failed_id, 1, queue_name=constants.SIGNALS_QUEUE, queue_partition_key=request
-            )
-    return True
 
 
 async def deliver(name: str, published: dict, origin: dict) -> None:

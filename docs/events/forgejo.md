@@ -15,6 +15,6 @@ title: "Forgejo events"
 6. Select **Add webhook**.
 7. Paste the secret in **Webhook secret** on the [Forgejo card](/services/forgejo).
 
-Forgejo signs each [delivery](https://forgejo.org/docs/latest/user/webhooks/). Druks rejects missing or invalid `X-Forgejo-Signature` headers and ignores repeat `X-Forgejo-Delivery` IDs for 24 hours.
+Forgejo signs each [delivery](https://forgejo.org/docs/latest/user/webhooks/). Druks rejects missing or invalid `X-Forgejo-Signature` headers and ignores repeat `X-Forgejo-Delivery` IDs.
 
 A branch push publishes `forgejo.repo_pushed`. Use `repo` for the full repository name, such as `acme/skills`. `to_default_branch` is true for a push to the default branch. Druks acknowledges other events without publishing them.

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from conftest import install_service
+from druks.database import session_scope
 from druks.registry import service_registry
 from druks.testing import make_settings
 from fastapi import HTTPException
@@ -307,7 +308,9 @@ async def test_a_delivery_that_fails_publishes_each_of_its_comments_on_the_retry
     notifications = (commented(1, "7001"), commented(2, "7002"))
 
     with pytest.raises(LinkedinError):
-        await delivery(tmp_path, *notifications).respond(druks_db)
+        # The session of the request, which rolls back on the error.
+        async with session_scope() as session:
+            await delivery(tmp_path, *notifications).respond(session)
     comments.answers["7002"] = comment("7002", "Is there a blue one?")
     await delivery(tmp_path, *notifications).respond(druks_db)
 

@@ -29,6 +29,7 @@ from druks.secrets.models import VaultSecret
 from druks.services.exceptions import ServiceStoppedError
 from druks.services.health import clear_stop, mark_stopped
 from druks.usage.models import UsageScrape
+from druks.webhooks.models import WebhookDelivery
 from druks.workflows import Instruction, task
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,12 @@ async def reap_releases() -> None:
     # The worker runs this release until its next start, and it can be older than the current one.
     held = await Run.list_held_releases(db_session(), catalog) | {catalog.release_id}
     await Release.reap(db_session(), held=held)
+
+
+@task(every="45 3 * * *")
+async def reap_webhook_deliveries() -> None:
+    # Meta can send a delivery again for up to seven days.
+    await WebhookDelivery.prune_older_than(db_session(), days=30)
 
 
 @task(every="*/15 * * * *")

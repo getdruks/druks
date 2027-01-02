@@ -14,7 +14,6 @@ import httpx
 import psycopg
 import pytest
 from druks.testing import TEST_REDIS_URL, worker_name
-from redis import Redis
 
 # web and the worker as an installation runs them: two processes of one Druks, with one
 # Postgres and one Redis, and an app that Python finds as an installed package. The app
@@ -224,10 +223,10 @@ constants.SIGNAL_RETRY_SECONDS = 0.05
 
 @subscribe("two_process.note_kept")
 async def note_was_kept(*, note: str) -> None:
-    marker = Path(os.environ["TWO_PROCESS_LOG"]).with_name(note)
-    if note.startswith("fails") and not marker.exists():
-        raise RuntimeError("The cause is not fixed.")
-    if note.startswith("holds"):
+    if note == "fails":
+        raise RuntimeError("down")
+    if note == "holds":
+        marker = Path(os.environ["TWO_PROCESS_LOG"]).with_name(note)
         # A subscriber that calls a provider while its transaction is open.
         await db_session().execute(text("SELECT 1"))
         record("held", note=note)
@@ -543,16 +542,13 @@ def test_the_worker_runs_what_web_starts_at_once(installation):
 
 
 def test_web_answers_a_webhook_and_the_worker_runs_its_subscribers_once(installation):
-    client, redis = installation.client, Redis.from_url(TEST_REDIS_URL)
+    client = installation.client
     hook = {"url": "/_external/two_process/notes/", "headers": {"X-Delivery": "first"}}
 
     first = client.post(**hook, json={"note": "kept"})
     duplicate = client.post(**hook, json={"note": "kept"})
-    # Redis lost the claim, so the handler runs again and publishes again.
-    assert redis.delete(*redis.keys("*two_process:first*"))
-    repeated = client.post(**hook, json={"note": "kept"})
 
-    assert first.json() == repeated.json() == {"accepted": True}
+    assert first.json() == {"accepted": True}
     assert duplicate.json() == {"accepted": False, "duplicate": True}
     [listened] = wait_for(lambda: installation.list_done("listened"))
     assert (listened["pid"], listened["note"]) == (installation.worker, "kept")
@@ -566,8 +562,8 @@ def test_web_answers_a_webhook_and_the_worker_runs_its_subscribers_once(installa
     ) == [("signals.deliver:two_process:first:0001", "SUCCESS")]
 
 
-def test_a_second_delivery_runs_a_signal_again_that_failed_and_no_other(installation):
-    client, redis = installation.client, Redis.from_url(TEST_REDIS_URL)
+def test_a_second_delivery_runs_no_signal_again_that_failed(installation):
+    client = installation.client
     hook = {
         "url": "/_external/two_process/notes/",
         "headers": {"X-Delivery": "again"},
@@ -583,21 +579,12 @@ def test_a_second_delivery_runs_a_signal_again_that_failed_and_no_other(installa
 
     assert client.post(**hook).json() == {"accepted": True}
     wait_for(lambda: list_statuses() == ["ERROR"])
-    # The cause is still there, so the signal fails for good again.
-    assert client.post(**hook).json() == {"accepted": True, "sent_again": True}
-    wait_for(lambda: list_statuses() == ["ERROR", "ERROR"])
-    assert "fails" not in [line["note"] for line in installation.list_done("heard")]
 
-    installation.folder.joinpath("fails").touch()
-    # The claim of the key ended, as it does after 24 hours.
-    assert redis.delete(*redis.keys("*two_process:again*"))
-    assert client.post(**hook).json() == {"accepted": True, "sent_again": True}
-    wait_for(lambda: list_statuses() == ["ERROR", "ERROR", "SUCCESS"])
     assert client.post(**hook).json() == {"accepted": False, "duplicate": True}
 
-    assert list_statuses() == ["ERROR", "ERROR", "SUCCESS"]
-    heard = [line for line in installation.list_done("heard") if line["note"] == "fails"]
-    assert heard == [{"what": "heard", "pid": installation.worker, "note": "fails"}]
+    assert list_statuses() == ["ERROR"]
+    handled = [line for line in installation.list_done("noted") if "fails" in line["body"]]
+    assert len(handled) == 1
 
 
 def test_a_burst_of_slow_deliveries_leaves_connections_to_the_runs(installation):

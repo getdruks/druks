@@ -32,6 +32,6 @@ only the comments on public posts.
 
 To run a workflow, use [`runs.onEvent`](/build/yaml/events).
 
-LinkedIn can send the same notification in multiple deliveries. Druks skips repeated notifications for 24 hours. It skips deleted comments. If another comment cannot load, LinkedIn retries the delivery. Python subscribers can receive the same comment again, so make their actions safe to repeat. A YAML workflow starts when the delivery succeeds.
+LinkedIn can send the same notification in multiple deliveries. Druks skips repeated notifications. It skips deleted comments. If another comment cannot load, LinkedIn retries the delivery. Python subscribers can receive the same comment again, so make their actions safe to repeat. A YAML workflow starts when the delivery succeeds.
 
 [LinkedIn setup](/services/linkedin)

@@ -4,7 +4,7 @@ title: "Instagram events"
 
 In the Meta App Dashboard, select **Instagram**. Use `https://<webhook-host>/_external/instagram/events/` and the verify token from the [Instagram card](/services/instagram). Meta checks the URL when you save it. Subscribe to **comments** and **messages**.
 
-Druks verifies `X-Hub-Signature-256` with the card’s client secret and returns HTTP 401 for invalid signatures. The first 16 hex characters of the body’s SHA-256 hash identify the delivery. Druks ignores duplicate bodies for 24 hours and skips accounts outside the connection.
+Druks verifies `X-Hub-Signature-256` with the card’s client secret and returns HTTP 401 for invalid signatures. The first 16 hex characters of the body’s SHA-256 hash identify the delivery. Druks ignores duplicate bodies and skips accounts outside the connection.
 
 For `instagram.result_due`, see [post metrics](/events/meta-results).
 
