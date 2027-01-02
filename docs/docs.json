@@ -848,5 +848,39 @@
       "light": "#f7f7f7",
       "dark": "#f7f7f7"
     }
-  }
+  },
+  "redirects": [
+    {
+      "source": "/approvals",
+      "destination": "/use/approvals"
+    },
+    {
+      "source": "/chat",
+      "destination": "/use/chat"
+    },
+    {
+      "source": "/cloud",
+      "destination": "/start/cloud"
+    },
+    {
+      "source": "/deployment",
+      "destination": "/operate/deploy"
+    },
+    {
+      "source": "/files",
+      "destination": "/build/python/files"
+    },
+    {
+      "source": "/full-local",
+      "destination": "/start/local"
+    },
+    {
+      "source": "/services/twilio",
+      "destination": "/services/calls"
+    },
+    {
+      "source": "/troubleshooting",
+      "destination": "/fix/find"
+    }
+  ]
 }
