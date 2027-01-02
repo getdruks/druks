@@ -39,7 +39,7 @@ runs:
 with: {label: INBOX}
 ```
 
-[Save and restart Druks](/operate/install-files). The copy keeps the saved position. To restore the original watcher, remove the copy from `manifests/` and restart.
+[Save and restart Druks](/operate/install-files). The copy keeps the saved position. To restore the original watcher, [remove the copy](/operate/install-files#read-remove-or-restore-files) and restart.
 
 ## Watch one label
 

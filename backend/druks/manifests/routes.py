@@ -9,11 +9,12 @@ from druks.accounts.dependencies import current_account, current_admin_account
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.catalog import Catalog
+from druks.catalog.files import FileSet
 from druks.settings import get_settings
 
 from . import events, schemas, workflow_map, workflow_pages
 from .exceptions import ManifestError
-from .folder import ManifestFile
+from .files import ManifestFile
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
@@ -35,7 +36,7 @@ async def read_workflow_map(
 
 @router.get("/events", dependencies=[Depends(current_admin_account)])
 async def list_workflow_events(session: SessionDep) -> dict[str, schemas.WorkflowEventChoice]:
-    files = await ManifestFile.read_all(await Catalog.current(session))
+    files = await ManifestFile.read_all(session, await Catalog.current(session))
     return await events.list_events(session, files)
 
 
@@ -46,11 +47,12 @@ async def list_watchers(session: SessionDep) -> list[schemas.WatcherRow]:
 
 @router.post("/files/check", dependencies=[Depends(current_admin_account)])
 async def check_workflow_file(
-    text: str = Body(...), file: str | None = Body(None)
+    session: SessionDep, text: str = Body(...), file: str | None = Body(None)
 ) -> schemas.WorkflowCheck:
-    installed = await ManifestFile.get(file) if file else ManifestFile()
+    release = await FileSet.current(session)
+    installed = ManifestFile.get(release, file) if file else ManifestFile()
     try:
-        checked = await installed.check_text(text)
+        checked = await installed.check_text(release, text)
     except ManifestError as error:
         return schemas.WorkflowCheck.model_validate(
             {
@@ -61,7 +63,7 @@ async def check_workflow_file(
         )
     step_files = []
     if checked.kind == "Workflow":
-        step_files = await checked.list_step_files()
+        step_files = checked.list_step_files(release)
     return schemas.WorkflowCheck.model_validate(
         {
             "problems": [],
@@ -74,35 +76,44 @@ async def check_workflow_file(
 
 
 @router.get("/files/{file_name}", dependencies=[Depends(current_admin_account)])
-async def read_workflow_file(file_name: str, duplicate: bool = False) -> schemas.WorkflowFile:
+async def read_workflow_file(
+    session: SessionDep, file_name: str, duplicate: bool = False
+) -> schemas.WorkflowFile:
     """The file, or with ``duplicate`` the text for a new workflow with another name."""
-    file = await ManifestFile.get(file_name)
+    file = ManifestFile.get(await FileSet.current(session), file_name)
     return schemas.WorkflowFile.model_validate(file.duplicate() if duplicate else file)
 
 
-@router.post("/files", status_code=201, dependencies=[Depends(current_admin_account)])
-async def create_workflow_file(text: str = Body(..., embed=True)) -> dict[str, str]:
-    file = await ManifestFile.create(text)
+@router.post("/files", status_code=201)
+async def create_workflow_file(
+    text: str = Body(..., embed=True), account: Account = Depends(current_admin_account)
+) -> dict[str, str]:
+    file = await ManifestFile.create(text, account)
     return {"file": file.file_name}
 
 
-@router.put("/files/{file_name}", dependencies=[Depends(current_admin_account)])
+@router.put("/files/{file_name}")
 async def update_workflow_file(
-    file_name: str, text: str = Body(...), changed_at: datetime = Body(..., alias="changedAt")
+    file_name: str,
+    text: str = Body(...),
+    changed_at: datetime = Body(..., alias="changedAt"),
+    account: Account = Depends(current_admin_account),
 ) -> dict[str, str]:
-    await ManifestFile.update(file_name, text, changed_at)
+    await ManifestFile.update(file_name, text, changed_at, account)
     return {"file": file_name}
 
 
-@router.delete("/files/{file_name}", status_code=204, dependencies=[Depends(current_admin_account)])
-async def delete_workflow_file(file_name: str) -> None:
-    await ManifestFile.remove(file_name)
+@router.delete("/files/{file_name}", status_code=204)
+async def delete_workflow_file(
+    file_name: str, account: Account = Depends(current_admin_account)
+) -> None:
+    await ManifestFile.remove(file_name, account)
 
 
 @router.get("/watchers/{name}", dependencies=[Depends(current_admin_account)])
 async def read_watcher(session: SessionDep, name: str) -> schemas.WorkflowFile:
     """The file of a watcher that comes with a service, which an admin reads and copies."""
-    file = await ManifestFile.get_service_watcher(name, await Catalog.current(session))
+    file = await ManifestFile.get_service_watcher(session, name)
     return schemas.WorkflowFile.model_validate(file)
 
 

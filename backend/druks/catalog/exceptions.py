@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from druks.exceptions import DruksError
 
 
@@ -24,3 +26,25 @@ class SubjectOwnerError(DruksError):
 
     def __init__(self, module: str, name: str, reason: str) -> None:
         super().__init__(f"{module} declares the subject {name} {reason}")
+
+
+class ReleaseNotFoundError(DruksError):
+    """Druks does not have the files of the release that a person named. ``reason`` is a
+    sentence."""
+
+
+class ExportFolderError(DruksError):
+    """Druks cannot write the files of a release to the folder that a person named."""
+
+    def __init__(self, folder: Path) -> None:
+        super().__init__(f"{folder} is not an empty folder. Name a new one.")
+
+
+class ReleaseMovedError(DruksError):
+    """Another release became the current one while this change was made."""
+
+    def __init__(self, release_id: str | None) -> None:
+        super().__init__(
+            f"Release {release_id} is no longer current. Nothing changed. Read the files "
+            "again, then make the change again."
+        )

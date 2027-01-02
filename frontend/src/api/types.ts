@@ -988,7 +988,7 @@ export interface WorkflowEventChoice {
   inputs: WorkflowValue[]
   signIn: { slug: string, access: string[] } | null
   schedule: string | null
-  // The watcher that emits the event. Only a file of the manifests folder is editable: another
+  // The watcher that emits the event. Only an installed file is editable: another
   // watcher comes with its service and has no ``file``.
   watcher: WorkflowWatcher | null
 }

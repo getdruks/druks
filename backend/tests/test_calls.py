@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from conftest import InTestModule, bind_ambient_session, connect_service
+from conftest import InTestModule, bind_ambient_session, connect_service, install_manifests
 from druks import registry
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account, PersonalAccessToken
@@ -467,9 +467,11 @@ async def test_a_save_that_the_file_of_the_agent_refuses_links_no_number(
     await connect_service("twilio", identity={"account_sid": "AC1"}, secrets={"api_key": "t"})
     path = manifests / "release.md"
     path.write_text(RELEASE)
+    await install_manifests(manifests)
     await Agent.load_files(druks_db)
     [agent] = (await druks_client.get("/api/agents")).json()
     path.write_text(RELEASE + "\n")
+    await install_manifests(manifests)
 
     response = await druks_client.patch(
         f"/api/agents/{agent['id']}", json={"channels": [{"source": "call", "sid": "PN1"}]}

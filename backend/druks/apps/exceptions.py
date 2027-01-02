@@ -48,6 +48,22 @@ class AppNotFound(AppLoadError):
     ``druks.apps`` entry-point group — the package isn't installed."""
 
 
+class AppNotProvided(AppNotFound):
+    """druks.toml or a secret file configures ``names``, and no installed package and no App
+    file provides these apps."""
+
+    def __init__(self, names: list[str]) -> None:
+        self.names = names
+        super().__init__(
+            "\n".join(
+                f"druks.toml or a secret file configures the app {name!r}, and no installed "
+                f"package and no App file provides it. Remove [apps.{name}] and each file "
+                f"apps.{name}.*."
+                for name in names
+            )
+        )
+
+
 class MalformedApp(AppLoadError):
     """The app's entry point resolves to something that isn't an
     ``App`` subclass, or its metadata target can't be resolved at all —

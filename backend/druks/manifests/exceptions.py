@@ -8,6 +8,23 @@ class ManifestError(DruksError):
     installed, the message names the tool."""
 
 
+class CandidateRefusedError(ManifestError):
+    """Druks refused the files of a candidate for a release, and changed nothing. The refused
+    release keeps the problems."""
+
+
+class BuildFailedError(DruksError):
+    """Druks could not load the files of a candidate for a reason that is not in them, such as
+    a Python app that does not load. ``reason`` is a sentence."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"Druks could not check the files, and nothing changed. {reason}")
+
+
+class ManifestFolderError(DruksError):
+    """``druks apps install`` cannot read the files that a person named."""
+
+
 class TableChangeError(DruksError):
     """Druks cannot change the table of a record to match its App file: a field changed
     its type or its link, or the rows in the table do not fit the change. The message

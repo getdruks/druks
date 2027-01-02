@@ -21,14 +21,22 @@ from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.server import app
 from druks.apps import App
+from druks.catalog import writer
+from druks.catalog.enums import MadeWith
+from druks.catalog.files import FileSet, SourceFile
+from druks.catalog.models import Release
+from druks.catalog.reader import get_stamp
 from druks.chat.service import publish
-from druks.database import create_engine_from_url
+from druks.database import create_engine_from_url, session_scope
 from druks.db import db_session
 from druks.durable.dbos_state import DBOS_SYSTEM_SCHEMA, workflow_status
 from druks.durable.engine import _QUEUES, _workflow_schedules
 from druks.durable.enums import AgentCallStatus
 from druks.harnesses.providers import AnthropicProvider
-from druks.manifests import steps
+from druks.manifests import build, check, steps
+from druks.manifests.candidate import Candidate
+from druks.manifests.exceptions import ManifestError
+from druks.manifests.files import ManifestFile
 from druks.mcp.catalog import mcp_server_registry
 from druks.models import Base
 from druks.registry import (
@@ -404,11 +412,95 @@ def list_events_with_manifest_receiver() -> set[str]:
     }
 
 
+def read_manifests(folder: Path) -> FileSet:
+    """The manifest files of ``folder`` as a release holds them. A file that Druks refuses
+    stands for one that an older Druks installed."""
+    return FileSet(tuple(ManifestFile.list_sources(ManifestFile.read_folder(folder))))
+
+
+async def install_manifests(folder: Path) -> str:
+    """Make the files of ``folder`` the current release, as ``druks apps install --only``
+    does, with no check and no catalog. A process runs them after ``load_installed_apps``."""
+    async with session_scope() as session:
+        parent = await FileSet.current(session)
+        installed = parent.put(read_manifests(folder).files, is_whole=True)
+        manifests = {
+            Path(file.file_name): ManifestFile.of_source(file).manifest
+            for file in installed.own_files
+            if file.kind != "Agent"
+        }
+        # A file that Druks refuses stands for an installed one, so its release has the same
+        # watchers of the services as before.
+        if all(manifests.values()):
+            installed = installed.replace_service_files(list_service_files(manifests))
+        release = await Release.install(
+            session,
+            installed,
+            parent=parent.release_id,
+            made_with=MadeWith.CLI,
+        )
+    return release.id
+
+
+async def read_installed() -> dict[str, str]:
+    """The text of each installed file, by file name."""
+    async with session_scope() as session:
+        release = await FileSet.current(session)
+    return {file.file_name: file.text for file in release.own_files}
+
+
+def list_service_files(manifests: dict) -> list[SourceFile]:
+    """The watchers of the services that ``manifests`` leave, as the load adds them."""
+    return [
+        SourceFile(
+            kind="Watcher",
+            name=watcher.name,
+            file_name=path.name,
+            text=path.read_text(),
+            origin=f"service:{watcher.watches}",
+        )
+        for path, watcher in check.read_service_watchers(manifests).items()
+    ]
+
+
+# What a test of the process itself puts back.
+build_in_own_process = Candidate._build
+
+
+@pytest.fixture(autouse=True)
+def checks_candidates_here(monkeypatch):
+    """Check the files of a candidate in the process of the test. Druks does it in a process of
+    its own, which takes five seconds and knows nothing that a test declares."""
+
+    async def check_here(candidate: Candidate) -> build.Build:
+        given = candidate.files
+        try:
+            right, stays = check.check_change(given.texts, candidate.before.texts)
+        except ManifestError as error:
+            return build.Build(problems=build.group_by_file(str(error).splitlines(), given))
+        kept = build.group_by_file(stays, given)
+        yaml_files = {path for path in given.texts if path.suffix == ".yaml"}
+        own = {path: right[path] for path in yaml_files & right.keys()}
+        if own.keys() != yaml_files:
+            return build.Build(files=given.files, kept=kept)
+        return build.Build(
+            files=given.replace_service_files(list_service_files(own)).files,
+            kept=kept,
+            stamp=get_stamp(),
+            rows=writer.dump(writer.describe(app)),
+        )
+
+    monkeypatch.setattr(Candidate, "_build", check_here)
+
+
 @pytest.fixture
-def manifests(tmp_path, tmp_data_dir, registered_apps):
-    """The manifests folder of an installation whose data directory is the test's."""
+def manifests(tmp_path, tmp_data_dir, registered_apps, monkeypatch):
+    """A folder of manifest files. ``load_installed_apps`` loads them as the files of the
+    current release, and ``install_manifests`` makes them one in the database."""
     folder = tmp_path / "manifests"
     folder.mkdir()
+    monkeypatch.setattr(FileSet, "read_start", lambda: read_manifests(folder))
+    monkeypatch.setattr(FileSet, "loaded", FileSet.loaded)
     restore_apps = snapshot_apps()
     tables = set(Base.metadata.tables)
     events = set(event_registry)
@@ -448,6 +540,7 @@ _OWN_DATABASE_MODULES = {
     "test_proof_app_migration",
     "test_worker_process",
     "test_dbos_client_durable",
+    "test_release_upgrade",
 }
 
 

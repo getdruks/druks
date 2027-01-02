@@ -12,8 +12,8 @@ select its event in **New workflow** before anyone signs in. You need no
 local file for that watcher. If you disable the service, Druks omits its
 watchers.
 
-To change the poll or the schedule, put a local Watcher file in
-`<DRUKS_DATA_DIR>/manifests/` and restart Druks. A local file with the same
+To change the poll or the schedule, [install](/operate/install-files) a local
+Watcher file and restart Druks. A local file with the same
 YAML `name` or the same `emits.name` replaces the watcher of the service. The file
 name alone has no effect. Two local files cannot share a name or emit the
 same event. A watcher cannot emit the event of a webhook.
@@ -59,6 +59,6 @@ When a provider ends a sign-in, Druks notifies the owner and stops polling that 
 
 Check external effects before retrying. Druks sends one notification for consecutive failures until a poll succeeds.
 
-To change the interval, change the local cron and restart. Keep the name to reuse the position. A new name starts from null. Removing an override restores the shipped watcher and its saved position.
+To change the interval, install the file with another cron and restart. Keep the name to reuse the position. A new name starts from null. Removing an override restores the shipped watcher and its saved position.
 
 [Write the poll](/build/yaml/poll) · [Use a sign-in](/build/yaml/sign-in-events)

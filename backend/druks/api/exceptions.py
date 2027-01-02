@@ -87,6 +87,17 @@ class RunNotFailed(AgentApiError):
         super().__init__(f"Run {run_id} did not fail.")
 
 
+class FilesRemoved(AgentApiError):
+    status_code = 409
+    code = "FILES_REMOVED"
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__(
+            f"Run {run_id} is too old to start again: Druks removed the release that holds its "
+            "files. Start the workflow again."
+        )
+
+
 class ConversationDeleted(AgentApiError):
     status_code = 409
     code = "CONVERSATION_DELETED"

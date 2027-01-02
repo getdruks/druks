@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 
 from druks import models, registry, services
 from druks.apps import App
-from druks.manifests.check import check_manifests
+from druks.catalog.files import FileSet, SourceFile
+from druks.manifests.check import check_texts
 from druks.settings import get_settings
 
 from . import exceptions
@@ -26,15 +27,14 @@ _GROUP = "druks.apps"
 
 
 def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
-    """Fill the apps registry with every installed app and every App file of
-    ``<data_dir>/manifests/`` that druks.toml leaves enabled. Check the manifest files
-    of that folder and the watchers of the services as one installation. File the
-    workflow and the instructions of each Workflow file and the workflow of each watcher
-    in the registries of the installation, and register the service of each Service file.
-    ``checked`` holds the files as ``check_manifests`` read them, for a caller that ran
-    the check itself. Check that each secret file of an app names a Secret setting of
-    it. Register each service of ``druks.services`` that druks.toml names. A process
-    calls this once where it starts."""
+    """Fill the apps registry with every installed app and every App file of the current
+    release that druks.toml leaves enabled. Check the manifest files of the release and the
+    watchers of the services as one installation. File the workflow and the instructions of
+    each Workflow file and the workflow of each watcher in the registries of the
+    installation, and register the service of each Service file. ``checked`` holds the
+    files as ``check_manifests`` read them, for a caller that ran the check itself. Check
+    that each secret file of an app names a Secret setting of it. Register each service of
+    ``druks.services`` that druks.toml names. A process calls this once where it starts."""
     # A model can name a model of another package: Account.teams names Team. The
     # name resolves only when that package is loaded, so a process loads it here.
     import druks.teams.models  # noqa: F401
@@ -52,20 +52,32 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
     register_enabled_services(
         {slug for slug, table in settings.services.items() if table.get("enabled", True)}
     )
+    release = FileSet.read_start()
     manifests = checked
     if manifests is None:
         discover_apps()
-        folder = settings.manifests_dir
-        manifests = check_manifests([], installation=folder if folder.is_dir() else None)
-    installed = {entry.name for entry in entry_points(group=_GROUP)}
-    files = {manifest.name: path for path, manifest in manifests.items() if manifest.kind == "App"}
-    for name in tables:
-        if name not in installed | set(files):
-            raise exceptions.AppNotFound(
-                f"druks.toml or a secret file configures the app {name!r}, and no installed "
-                f"package and no App file provides it. Remove [apps.{name}] and each file "
-                f"apps.{name}.*."
+        # A wrong Agent file stops no start: ``Agent.load_files`` leaves its agent as it is.
+        texts = {
+            Path(file.file_name): file.text for file in release.own_files if file.kind != "Agent"
+        }
+        manifests = check_texts(texts)
+        release = release.replace_service_files(
+            SourceFile(
+                kind=manifest.kind,
+                name=manifest.name,
+                file_name=path.name,
+                text=path.read_text(),
+                origin=f"service:{manifest.watches}",
             )
+            for path, manifest in manifests.items()
+            if path not in texts
+        )
+    installed = {entry.name for entry in entry_points(group=_GROUP)}
+    app_files = {
+        manifest.name: manifest for manifest in manifests.values() if manifest.kind == "App"
+    }
+    if missing := [name for name in tables if name not in installed | app_files.keys()]:
+        raise exceptions.AppNotProvided(missing)
     step_files = {
         manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Step"
     }
@@ -73,9 +85,9 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
         manifest.name: manifest for manifest in manifests.values() if manifest.kind == "Workflow"
     }
     watchers = [manifest for manifest in manifests.values() if manifest.kind == "Watcher"]
-    for name, path in files.items():
+    for name, manifest in app_files.items():
         if name not in disabled:
-            manifest_loader.declare_app(manifests[path], step_files, workflow_files, watchers)
+            manifest_loader.declare_app(manifest, step_files, workflow_files, watchers)
     for manifest in manifests.values():
         if manifest.kind == "Workflow":
             manifest_loader.declare_workflow_file(manifest, step_files, workflow_files, watchers)
@@ -83,7 +95,7 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
             manifest_loader.declare_service(manifest)
         elif manifest.kind == "Step" and manifest.prompt:
             manifest_loader.declare_step_file(manifest)
-    if watchers and files:
+    if watchers and app_files:
         # A watcher runs only when something takes its event. A Python subscriber, also
         # one in the package of an App file, connects when Python imports its module.
         discover_apps()
@@ -98,6 +110,7 @@ def load_installed_apps(checked: "dict[Path, Manifest] | None" = None) -> None:
                     f"The file apps.{name}.{field} in DRUKS_SECRETS_DIR names no Secret "
                     "setting of an enabled app. Remove the file."
                 )
+    FileSet.loaded = release
 
 
 def register_enabled_apps(disabled: set[str]) -> None:

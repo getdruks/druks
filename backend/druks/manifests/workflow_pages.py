@@ -2,6 +2,7 @@ import bisect
 import contextlib
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pydantic
@@ -14,6 +15,8 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.apps.schemas import Operation
 from druks.catalog import Catalog
+from druks.catalog.files import FileSet
+from druks.catalog.models import Release
 from druks.catalog.records import WorkflowRecord
 from druks.durable import Run
 from druks.durable.dbos_state import workflow_status
@@ -27,16 +30,16 @@ from druks.user_settings.models import SettingsOverride
 
 from . import actions, constants, pages, schemas, spec, workflow_map
 from .enums import FileState
-from .folder import ManifestFile
+from .files import ManifestFile
 
 
 async def list_files(session: AsyncSession, account: Account) -> list[ManifestFile]:
     """Each Workflow file that an admin can see: each one that Druks can read, and each
-    workflow that this process runs. For another account, each workflow that it can start,
+    workflow that the worker runs. For another account, each workflow that it can start,
     with no file."""
     catalog = await Catalog.current(session)
     if account.is_admin:
-        files = await ManifestFile.check_all(catalog)
+        files = await ManifestFile.check_all(session, catalog)
         return [file for file in files if file.kind == "Workflow" and file.shown_manifest]
     return [
         ManifestFile(
@@ -49,7 +52,7 @@ async def list_files(session: AsyncSession, account: Account) -> list[ManifestFi
 
 
 def list_names_with_page(account: Account, catalog: Catalog) -> set[str]:
-    """The name of each workflow that this process runs and whose page ``account`` can
+    """The name of each workflow that the worker runs and whose page ``account`` can
     open."""
     return {
         workflow.kind
@@ -61,9 +64,10 @@ def list_names_with_page(account: Account, catalog: Catalog) -> set[str]:
 
 
 async def list_files_to_fix(session: AsyncSession, account: Account) -> list[ManifestFile]:
-    """Each file of the folder that an admin has to look at: a file with a problem, and the
-    file of a watcher whose event nothing takes."""
-    files = await ManifestFile.check_all(await Catalog.current(session))
+    """Each file that an admin has to look at: an installed file with a problem, the file of
+    a watcher whose event nothing takes, and each file that Druks refused when it first read
+    the manifests folder and that nobody installed since."""
+    files = await ManifestFile.check_all(session, await Catalog.current(session))
     idle = set()
     if any(file.kind == "Watcher" and file.file_name for file in files):
         parts = await workflow_map.get_workflow_map(session, account)
@@ -71,6 +75,15 @@ async def list_files_to_fix(session: AsyncSession, account: Account) -> list[Man
     to_fix = [
         file for file in files if file.file_name and (file.problems or file.file_name in idle)
     ]
+    if refused := await Release.get_refused_folder(session):
+        to_fix += [
+            # A refusal of no one file has no name.
+            ManifestFile(
+                path=Path(name or "manifests"), problems=problems, changed_at=refused.created_at
+            )
+            for name, problems in refused.problems.items()
+            if problems
+        ]
     return to_fix + await Agent.list_files_to_fix(session)
 
 
@@ -273,7 +286,7 @@ async def get_workflow(
         last_inputs=last_inputs,
         **await get_run_details(session, manifest, row.runs),
         next_cursor=next_cursor,
-        step_files=await file.list_step_files(),
+        step_files=file.list_step_files(await FileSet.current(session)),
         changed_at=file.changed_at,
         next_runs=next_runs,
         timezone=get_settings().timezone,
@@ -339,10 +352,11 @@ async def list_latest_polls(
 
 
 async def list_watchers(session: AsyncSession) -> list[schemas.WatcherRow]:
-    """Each watcher of the folder and of the services, and each watcher that Druks polls until
-    its next start although it has no file now, so that an admin can pause it."""
+    """Each watcher that is installed or that comes with a service, and each watcher that
+    Druks polls until its next start although it has no file now, so that an admin can pause
+    it."""
     catalog = await Catalog.current(session)
-    files = await ManifestFile.check_all(catalog)
+    files = await ManifestFile.check_all(session, catalog)
     targets = workflow_map.list_event_targets(files, catalog)
     loaded = [file.name for file in files if file.kind == "Watcher" and file.loaded]
     polls = await list_latest_polls(session, loaded)
@@ -621,7 +635,7 @@ async def list_steps(
     ``forEach`` is a value of ``run``, so it stays. No step shows what it gave to a hidden
     field of the record."""
     catalog = await Catalog.current(session)
-    records = catalog.records_of(workflow)
+    records = await Catalog.records_of_run(session, run)
     record = records.get(workflow.manifest.record)
     prefix = f"{workflow.kind}.step."
     checkpoints = await StepResult.list_checkpoints(session, run.id)

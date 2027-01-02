@@ -18,4 +18,4 @@ Use **YAML** for [other step operations](/build/yaml/steps). The editor treats e
 
 For admins, **Studio → Map** shows which workflows use each step. Remove references before you delete a workflow.
 
-You can also edit Step files. App, Service and Watcher files open read-only. [Copy a built-in watcher](/use/watchers) to customize it, or [install files on the server](/operate/install-files).
+You can also edit Step files. App, Service and Watcher files open read-only. [Copy a built-in watcher](/use/watchers) to customize it, or [install files](/operate/install-files) from the command line.

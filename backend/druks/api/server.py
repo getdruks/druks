@@ -31,6 +31,7 @@ from druks.browser.recording_routes import router as browser_recordings_router
 from druks.browser.routes import agent_browser_router
 from druks.browser.routes import router as browser_profiles_router
 from druks.catalog import writer
+from druks.catalog.exceptions import ReleaseMovedError
 from druks.chat.channels.calls.exceptions import CallsLinkError
 from druks.chat.channels.whatsapp.exceptions import WahaError, WhatsAppLinkError
 from druks.chat.dependencies import current_conversation
@@ -60,13 +61,14 @@ from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
 from druks.inbox.routes import router as inbox_router
 from druks.lessons.routes import router as lessons_router
-from druks.manifests.exceptions import ManifestError
+from druks.manifests.exceptions import BuildFailedError, ManifestError
 from druks.manifests.routes import router as workflows_router
 from druks.manifests.tables import check_file_tables
 from druks.mcp.catalog import load_mcp_catalog
 from druks.mcp.gateway import exceptions as gate_errors
 from druks.mcp.gateway.routes import router as gateway_router
 from druks.mcp.routes import router as mcp_router
+from druks.models import Base
 from druks.notifications.routes import external_router as notifications_external_router
 from druks.notifications.routes import router as notifications_router
 from druks.redis import close_client
@@ -168,7 +170,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Everything after this reads the catalog. web and the worker each install what they
         # loaded, in any order: the second finds the same release.
         async with session_scope(app.state.engine) as session:
-            await writer.install(session, app)
+            release = await writer.install(session, app)
+            if settings.role == "worker":
+                # The worker runs the workflows, so what it loaded is what the pages show.
+                release.activated_at = Base.utc_now()
         if settings.role == "worker":
             await start_worker(app)
 
@@ -244,12 +249,20 @@ async def _validation_error_handler(request: Request, error: ValidationError) ->
     return await _http_exception_handler(request, HTTPException(422, str(error)))
 
 
-# The refusals of a Workflow file that an admin saves or removes, one on each line. A
-# file of the manifests folder goes by its name, so no answer shows a path of the server.
+# The refusals of a Workflow file that an admin saves or removes, one on each line.
 @app.exception_handler(ManifestError)
 async def _manifest_error_handler(request: Request, error: ManifestError) -> JSONResponse:
-    refusals = str(error).replace(f"{get_settings().manifests_dir}/", "")
-    return await _http_exception_handler(request, HTTPException(422, refusals))
+    return await _http_exception_handler(request, HTTPException(422, str(error)))
+
+
+@app.exception_handler(BuildFailedError)
+async def _build_failed_handler(request: Request, error: BuildFailedError) -> JSONResponse:
+    return await _http_exception_handler(request, HTTPException(500, str(error)))
+
+
+@app.exception_handler(ReleaseMovedError)
+async def _release_moved_handler(request: Request, error: ReleaseMovedError) -> JSONResponse:
+    return await _http_exception_handler(request, HTTPException(409, str(error)))
 
 
 @app.exception_handler(PermissionDenied)

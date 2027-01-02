@@ -281,7 +281,7 @@ def installation(tmp_path_factory) -> Iterator[SimpleNamespace]:
             return counts
 
         wait_for(is_up, seconds=60)
-        # web alone made the first release, which each read needs.
+        # ``druks init-db`` made the first release, which each read needs, and web made no other.
         assert count_releases() == (1, 1)
         # No worker runs yet, so web puts this run in the queue and nothing takes it.
         queued = client.post("/api/apps/two_process/decide/first").raise_for_status().json()
@@ -480,11 +480,20 @@ def test_web_keeps_a_schedule_that_only_the_worker_declares(installation):
 def test_web_shows_a_workflow_that_only_the_worker_loaded(installation):
     client, name = installation.client, "sweep-the-yard"
     text = TIDY_FILE.replace("tidy-each-year", name)
+    generation, releases = installation.count_releases()
+
+    def read_state() -> str:
+        rows = client.get("/api/workflows").raise_for_status().json()["workflows"]
+        [state] = [row["state"] for row in rows if row["manifest"]["name"] == name]
+        return state
+
     saved = client.post("/api/workflows/files", json={"text": text})
     assert saved.status_code == 201, saved.text
-    generation, releases = installation.count_releases()
+    assert read_state() == "new"
     installation.restart_worker()
-    wait_for(lambda: installation.count_releases() == (generation + 1, releases + 1), seconds=60)
+    wait_for(lambda: read_state() == "loaded", seconds=60)
+    # The save made the release, and the start of the worker made no other.
+    assert installation.count_releases() == (generation + 1, releases + 1)
 
     for path in (f"/api/workflows/{name}", "/api/workflows"):
         shown = client.get(path)
@@ -499,9 +508,9 @@ def test_web_shows_a_workflow_that_only_the_worker_loaded(installation):
 def test_web_and_a_worker_that_start_at_once_make_one_release(installation):
     client, name = installation.client, "count-the-stars"
     text = TIDY_FILE.replace("tidy-each-year", name)
+    generation, releases = installation.count_releases()
     saved = client.post("/api/workflows/files", json={"text": text})
     assert saved.status_code == 201, saved.text
-    generation, releases = installation.count_releases()
 
     installation.restart_both_at_once()
 

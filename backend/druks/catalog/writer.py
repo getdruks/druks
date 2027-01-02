@@ -11,7 +11,7 @@ from blinker.base import default_namespace
 from fastapi import FastAPI
 from pydantic import BaseModel
 from pydantic_core import to_jsonable_python
-from sqlalchemy import Column, insert, select
+from sqlalchemy import Column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks import registry
@@ -29,7 +29,9 @@ from druks.webhooks import WebhookEvent
 from druks.workflows import Workflow
 
 from . import records
-from .exceptions import SubjectOwnerError
+from .enums import MadeWith
+from .exceptions import ReleaseMovedError, SubjectOwnerError
+from .files import FileSet
 from .models import CatalogRecord, Installation, Release
 from .reader import get_stamp
 
@@ -385,51 +387,39 @@ def describe(api: FastAPI) -> list[records.Record]:
     ]
 
 
-async def write(
-    session: AsyncSession, release_id: str, described: Iterable[records.Record]
-) -> None:
-    """Keep ``described`` as the catalog of the release, for the build of this process."""
-    stamp = get_stamp()
-    await session.execute(
-        insert(CatalogRecord),
-        [
-            {
-                "release_id": release_id,
-                "stamp": stamp,
-                "kind": record.record_kind,
-                "name": record.key,
-                "record": record.model_dump(mode="json"),
-            }
-            for record in described
-        ],
-    )
+def dump(described: Iterable[records.Record]) -> list[dict]:
+    """``described`` as the rows of a catalog, which another process can read."""
+    return [
+        {"kind": record.record_kind, "name": record.key, "record": record.model_dump(mode="json")}
+        for record in described
+    ]
 
 
-async def install(session: AsyncSession, api: FastAPI) -> None:
-    """Make what this process loaded the current release. The release stays when it declares
-    the same already. A release that another build or another druks.toml made gets the
-    records of this one beside its own."""
-    described = describe(api)
+async def install(session: AsyncSession, api: FastAPI) -> Release:
+    """Make what this process loaded the current release, and return it. The release stays
+    when it has the same files and declares the same already. A release that another build or
+    another druks.toml described gets the records of this one beside its own. Raise
+    ``ReleaseMovedError`` when someone installed a release after this process read its files."""
+    rows = dump(describe(api))
+    loaded = FileSet.loaded
     current = await Installation.lock(session)
-    if current:
-        rows = await session.execute(
+    release = current and await session.get(Release, current)
+    if release and release.files_digest == loaded.digest:
+        stored = await session.execute(
             select(CatalogRecord.kind, CatalogRecord.name, CatalogRecord.record).where(
                 CatalogRecord.release_id == current, CatalogRecord.stamp == get_stamp()
             )
         )
         # As text, because two dicts are equal in any order of their keys, and the order that
         # an author wrote is part of what a person sees.
-        stored = {(kind, name): json.dumps(record) for kind, name, record in rows}
-        if not stored:
-            await write(session, current, described)
-            return
-        if stored == {
-            (record.record_kind, record.key): json.dumps(record.model_dump(mode="json"))
-            for record in described
-        }:
-            return
-    release = Release(made_with="boot")
-    session.add(release)
-    await session.flush()
-    await write(session, release.id, described)
-    await Installation.move(session, release.id, parent=current)
+        known = {(kind, name): json.dumps(record) for kind, name, record in stored}
+        if not known:
+            await CatalogRecord.write(session, current, get_stamp(), rows)
+            return release
+        if known == {(row["kind"], row["name"]): json.dumps(row["record"]) for row in rows}:
+            return release
+    elif loaded.release_id and loaded.release_id != current:
+        raise ReleaseMovedError(loaded.release_id)
+    release = await Release.install(session, loaded, parent=current, made_with=MadeWith.BOOT)
+    await CatalogRecord.write(session, release.id, get_stamp(), rows)
+    return release

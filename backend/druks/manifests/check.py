@@ -7,6 +7,7 @@ import os
 import pkgutil
 import re
 import subprocess
+from collections.abc import Iterator
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
@@ -3569,6 +3570,69 @@ def read_service_watchers(manifests: dict[Path, spec.Manifest]) -> dict[Path, sp
     return watchers
 
 
+def list_refusals_in_turns(texts: dict[Path, str]) -> Iterator[list[str]]:
+    """The refusals of ``texts``, then those that the refused files hid, until the rest is
+    right. A file with the wrong shape hides the problems of the others, because the check
+    resolves the names only when each file has the right shape."""
+    while True:
+        try:
+            check_texts(texts)
+        except ManifestError as error:
+            refusals = str(error).splitlines()
+        else:
+            return
+        yield refusals
+        right = leave_out_refused(texts, refusals)
+        if right == texts:
+            return
+        texts = right
+
+
+def read_declared_names(texts: dict[Path, str]) -> set[str]:
+    """The name that each file gives, also a file with the wrong shape."""
+    declared = re.findall(r"^name:[ \t]*[\"']?([\w-]+)", "\n".join(texts.values()), re.MULTILINE)
+    return set(declared)
+
+
+def leave_out_names(refusals: list[str], names: set[str]) -> list[str]:
+    return [line for line in refusals if not any(f"'{name}'" in line for name in names)]
+
+
+def leave_out_refused(texts: dict[Path, str], refusals: list[str]) -> dict[Path, str]:
+    return {
+        path: text
+        for path, text in texts.items()
+        if not any(refusal.startswith(f"{path}: ") for refusal in refusals)
+    }
+
+
+def check_change(
+    texts: dict[Path, str], before: dict[Path, str], edited: Path | None = None
+) -> tuple[dict[Path, spec.Manifest], list[str]]:
+    """``check_texts`` for ``texts``, which take the place of ``before``. Return what each
+    right file declares, and the problems that stay. Raise ``ManifestError`` only for the
+    problems that ``before`` does not have, and for each problem of the file ``edited``."""
+    known = set()
+    kept = []
+    right = texts
+    for refusals in list_refusals_in_turns(texts):
+        if not kept:
+            first, *hidden = [*list_refusals_in_turns(before)] or [[]]
+            known.update(first)
+            # A later turn has no refused file, so it says that nothing has the name of that
+            # file. This is a new problem when no file of ``texts`` has the name either.
+            gone = read_declared_names(before) - read_declared_names(texts)
+            for turn in hidden:
+                known.update(leave_out_names(turn, gone))
+        new = [line for line in refusals if line not in known or line.startswith(f"{edited}: ")]
+        if new:
+            raise ManifestError("\n".join(new))
+        left_out = read_declared_names(texts) - read_declared_names(right)
+        kept += leave_out_names(refusals, left_out)
+        right = leave_out_refused(right, refusals)
+    return check_texts(right), kept
+
+
 def list_shape_refusals(
     error: pydantic.ValidationError, *, starts_with_kind: bool = True
 ) -> list[str]:
@@ -3596,27 +3660,49 @@ def list_shape_refusals(
 
 
 def check_manifests(
-    paths: list[Path], installation: Path | None = None, lint: bool = False
+    paths: list[Path],
+    installation: Path | None = None,
+    lint: bool = False,
+    installed: dict[Path, str] | None = None,
 ) -> dict[Path, spec.Manifest]:
-    """Check the given manifest files together with the files of ``installation``, as
-    one installation, and return each file as the check read it. A given file
-    replaces an installed file with the same file name. The check reads every file
-    before it raises, so one ``ManifestError`` holds every refusal of every file. It
-    resolves the names and parses the scripts only when each file has the right
-    shape. With ``lint``, a finding of ruff or shellcheck in a script is a refusal
-    too."""
-    refusals = []
-    installed = []
+    """Check the given manifest files together with the files of the folder
+    ``installation``, or with the texts of ``installed``, as ``check_texts`` does. A given
+    file replaces an installed file with the same file name."""
+    unread = {}
+    given = {path.name for path in paths}
+    texts = {path: text for path, text in (installed or {}).items() if path.name not in given}
     if installation:
         if not installation.is_dir():
-            refusals.append(f"{installation}: The folder does not exist.")
-        given = {path.name for path in paths}
-        installed = [path for path in sorted(installation.glob("*.yaml")) if path.name not in given]
+            texts[installation], unread[installation] = "", "The folder does not exist."
+        found = sorted(installation.glob("*.yaml"))
+        paths = [*(path for path in found if path.name not in given), *paths]
+    for path in paths:
+        try:
+            texts[path] = read_file(path)
+        except ManifestError as error:
+            texts[path], unread[path] = "", str(error)
+    return check_texts(texts, unread, lint=lint)
+
+
+def check_texts(
+    texts: dict[Path, str], unread: dict[Path, str] | None = None, lint: bool = False
+) -> dict[Path, spec.Manifest]:
+    """Check the manifest files that ``texts`` holds as one installation, with the watchers
+    that come with a service, and return what each one declares. ``unread`` holds the reason
+    for each of them that nobody could read. The check parses every file before it raises, so
+    one ``ManifestError`` holds every refusal of every file. It resolves the names and parses
+    the scripts only when each file has the right shape. With ``lint``, a finding of ruff or
+    shellcheck in a script is a refusal too."""
+    unread = unread or {}
+    refusals = []
     manifests = {}
     agents = {}
-    for path in [*installed, *paths]:
+    for path, text in texts.items():
+        if path in unread:
+            refusals.append(f"{path}: {unread[path]}")
+            continue
         try:
-            manifest = parse_file(path, read_file(path))
+            manifest = parse_file(path, text)
         except ManifestError as error:
             refusals.extend(f"{path}: {line}" for line in str(error).splitlines())
             continue

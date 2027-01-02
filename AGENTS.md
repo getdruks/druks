@@ -136,8 +136,8 @@ For app-surface changes, inspect the proof app at
   and the platform reads them from the database.
 - **Manifest files:** `backend/druks/manifests/` checks all six kinds and loads
   App, Workflow, Step, Service and Watcher files. `Agent.load_files` in
-  `backend/druks/agents/` loads Agent files. Files live in
-  `<DRUKS_DATA_DIR>/manifests/`.
+  `backend/druks/agents/` loads Agent files. The files are the rows of a release in
+  Postgres (`backend/druks/catalog/`). `druks apps install` and a save make a release.
 - **Services:** `backend/druks/services/` contains the base that every service
   shares and one package for each service of Druks, such as
   `backend/druks/services/github/`. A package holds the card of the service in

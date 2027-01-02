@@ -9,7 +9,7 @@ from conftest import bind_ambient_session, connect_service, snapshot_webhooks
 from druks.accounts.models import Account
 from druks.chat.channels.whatsapp.services import Waha
 from druks.manifests.events import list_events
-from druks.manifests.folder import ManifestFile
+from druks.manifests.files import ManifestFile
 from druks.manifests.spec import Watcher
 from druks.mcp.models import McpServer
 from druks.secrets.datastructures import Audience

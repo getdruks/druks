@@ -18,7 +18,8 @@ import redis.asyncio as aioredis
 from blinker.base import default_namespace
 from dbos import run_dbos_database_migrations
 from fastapi import FastAPI
-from sqlalchemy import NullPool, select, text, update
+from sqlalchemy import NullPool, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import URL, Engine, make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from uuid_utils import uuid7
@@ -55,7 +56,9 @@ from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.apps.loader import import_app_models, load_installed_apps
 from druks.catalog import Catalog
-from druks.catalog.models import Installation
+from druks.catalog.enums import MadeWith
+from druks.catalog.files import FileSet
+from druks.catalog.models import CatalogRecord, Release, ReleaseCode
 from druks.catalog.reader import get_stamp
 from druks.database import configure_session, create_engine_from_url
 from druks.db import db_session
@@ -188,6 +191,8 @@ def pytest_load_initial_conftests(early_config, parser, args) -> None:
     # App commits become savepoints inside the fixture's outer transaction, which
     # remains available for rollback at test teardown.
     db_session.session_factory.configure(join_transaction_mode="create_savepoint")
+    # A test database holds no installed manifest file.
+    FileSet.given = FileSet()
     # A Workflow class resolves its declaring app at definition time, so
     # ownership must be claimed before collection imports a module that defines one.
     try:
@@ -235,11 +240,16 @@ def init_db(engine: Engine) -> None:
     with engine.begin() as connection:
         connection.execute(text("CREATE EXTENSION IF NOT EXISTS citext"))
     Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        # A migration adds this row to another database.
+        connection.execute(
+            insert(ReleaseCode).values(id=ReleaseCode.IMAGE).on_conflict_do_nothing()
+        )
     _releases.pop(engine.url, None)
 
 
-# What the harness installed last in each database: what the process had loaded, the
-# records of it, and the release that has them.
+# The last release that the harness added to each database: what the process had loaded,
+# the records of it, and the id of the release.
 _releases: dict[URL, tuple[list, dict, str]] = {}
 _read_current_catalog = Catalog.current.__func__
 
@@ -258,14 +268,21 @@ def _list_loaded(api: FastAPI) -> list:
         *registry.event_registry.values(),
     ]
     receivers = sum(len(signal.receivers) for signal in default_namespace.values())
-    return [get_stamp(), id(api), receivers, list_tasks(), [*map(id, holders), *map(id, held)]]
+    return [
+        (get_stamp(), FileSet.loaded.digest),
+        id(api),
+        receivers,
+        list_tasks(),
+        [*map(id, holders), *map(id, held)],
+    ]
 
 
 async def _read_loaded_catalog(cls: type[Catalog], session: AsyncSession) -> Catalog:
-    """``Catalog.current``, after an install of what the process has loaded now. A test
-    declares an app, a workflow or a setting at any time, and a server only before its
-    start, where it installs them. The install commits in a session of its own, so the
-    rollback of the test keeps it, and a later test finds its release or makes another."""
+    """``Catalog.current``, after the harness described what the process has loaded now. A
+    test declares an app, a workflow or a setting at any time, and a server only before its
+    start, where it installs them. The harness adds a release that no pointer names, because
+    a test can hold the row of the pointer. It commits the release in a session of its own, so
+    the rollback of the test keeps it, and a later test finds it or adds another."""
     # Druks loads its settings again when it assembles its API.
     settings = get_settings()
     from druks.api.server import app
@@ -287,16 +304,20 @@ async def _read_loaded_catalog(cls: type[Catalog], session: AsyncSession) -> Cat
         or (catalog and transaction is session.sync_session.get_transaction())
     )
     if not is_known:
-        records = {
-            (record.record_kind, record.key): record.model_dump(mode="json")
-            for record in writer.describe(app)
-        }
+        rows = writer.dump(writer.describe(app))
+        records = {(row["kind"], row["name"]): row["record"] for row in rows}
         if installed != records or was_loaded[0] != loaded[0]:
             engine = create_async_engine(url, poolclass=NullPool)
             async with AsyncSession(engine) as own_session:
-                await writer.install(own_session, app)
+                release = Release(
+                    files_digest=FileSet.loaded.digest,
+                    made_with=MadeWith.BOOT,
+                )
+                own_session.add(release)
+                await own_session.flush()
+                release_id = release.id
+                await CatalogRecord.write(own_session, release_id, get_stamp(), rows)
                 await own_session.commit()
-                release_id = await own_session.scalar(select(Installation.current_release))
             await engine.dispose()
         # The pages of an App file, which the description lists, set an attribute of its class.
         _releases[url] = _list_loaded(app), records, release_id

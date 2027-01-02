@@ -131,7 +131,7 @@ class FileUpdate(Schema):
     model_config = ConfigDict(from_attributes=True)
 
     file: str = Field(validation_alias="file_name")
-    # The kind that the file gives. A file that is not valid can give none.
+    # None for a file that is not installed, because Druks refused the manifests folder.
     kind: str | None
     title: str
     at: datetime = Field(validation_alias="changed_at")

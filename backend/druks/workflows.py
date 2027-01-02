@@ -299,6 +299,7 @@ _ACCOUNT_INPUT_KEY = "__account_id__"
 _CONVERSATION_INPUT_KEY = "__conversation_id__"
 _SCHEDULE_INPUT_KEY = "__schedule_id__"
 _UNATTENDED_INPUT_KEY = "__unattended__"
+_RELEASE_INPUT_KEY = "__release__"
 # The name of the sandbox that a ``uses`` step gives the run that it starts. Without it,
 # the agents of that run cannot find the box of the run that called it.
 _SHARED_SANDBOX_INPUT_KEY = "__shared_sandbox__"
@@ -1314,6 +1315,7 @@ async def _execute_run(
             input=input_,
             conversation_id=workflow.conversation_id,
             schedule_id=workflow._schedule_id,
+            release_id=workflow._release_id,
         )
         run = await session.get(Run, workflow_id)
         if run.schedule_id:
@@ -1627,6 +1629,8 @@ class Workflow:
         self.conversation_id: str | None = None
         # The schedule whose call started the run.
         self._schedule_id: str | None = None
+        # The release that the run started on.
+        self._release_id: str | None = None
         # True for a run that a schedule for a room started. Druks makes its conversation.
         self._has_room = False
         # True for a run that a ``uses`` step started. Its caller takes its outputs.
@@ -2567,6 +2571,10 @@ class Workflow:
             if is_called:
                 arguments[CALLED_INPUT_KEY] = True
             starter = current_workflow.get(None)
+            # A called run is a part of its caller, so both are of the same files.
+            release_id = starter._release_id if is_called else None
+            release_id = release_id or (await Catalog.current(session)).release_id
+            arguments[_RELEASE_INPUT_KEY] = release_id
             # Another start can join the run of a subject, so that run shares no box.
             if is_called and not subject and starter._shared_sandbox:
                 arguments[_SHARED_SANDBOX_INPUT_KEY] = starter._shared_sandbox
@@ -2697,6 +2705,7 @@ class Workflow:
                 conversation_id=conversation_id,
                 schedule_id=current_schedule_id.get(),
                 schedule_item=current_schedule_item.get(),
+                release_id=release_id,
             )
             if subject:
                 facts = {}
@@ -2827,6 +2836,7 @@ def _bind_instance(
     instance._is_unattended = input_.pop(_UNATTENDED_INPUT_KEY, False)
     instance.conversation_id = input_.pop(_CONVERSATION_INPUT_KEY, None)
     instance._schedule_id = input_.pop(_SCHEDULE_INPUT_KEY, None)
+    instance._release_id = input_.pop(_RELEASE_INPUT_KEY, None)
     # The body's input validates again from its wire dict. A cron fires with no input. A
     # scheduled workflow must then give every parameter a default. Druks also sets the
     # validated input on the instance, for templates and derived properties.
@@ -2904,10 +2914,19 @@ async def _run_scheduled_instance(cls: type[Workflow], _context: dict):
     # account.
     async with step_session() as session:
         account, _ = await cls._get_run_account(session, account_id=None)
+        # A replay keeps the release that the first attempt put in the row of the run.
+        release_id = await session.scalar(
+            select(Run.release_id).where(Run.id == engine.get_workflow_id())
+        )
+        release_id = release_id or (await Catalog.current(session)).release_id
     return await _run_instance(
         cls,
         subject=None,
-        input_={_ACCOUNT_INPUT_KEY: account.id, _UNATTENDED_INPUT_KEY: True},
+        input_={
+            _ACCOUNT_INPUT_KEY: account.id,
+            _UNATTENDED_INPUT_KEY: True,
+            _RELEASE_INPUT_KEY: release_id,
+        },
         is_cron=True,
     )
 

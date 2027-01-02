@@ -3,7 +3,7 @@ from datetime import date
 
 import druks.settings
 
-from .database import make_app_migration, run_migrations
+from .database import make_app_migration, run_core_migrations, run_migrations
 from .exceptions import DruksError
 
 
@@ -116,14 +116,15 @@ def main() -> None:
         ),
     )
     manifest_parser.add_argument("files", nargs="+", metavar="file", help="A manifest file.")
-    # --step reads the manifest files of the configured install.
+    # --step reads the installed files of the configured install.
     installation_or_step = manifest_parser.add_mutually_exclusive_group()
     installation_or_step.add_argument(
         "--installation",
         metavar="dir",
         help=(
-            "The folder of the installed manifest files. The check reads them "
-            "together with the given files."
+            "A folder with the other manifest files of the installation, as "
+            "`druks apps export` writes them. The check reads them together with the "
+            "given files."
         ),
     )
     manifest_parser.add_argument(
@@ -146,6 +147,35 @@ def main() -> None:
     )
     manifest_parser.add_argument(
         "--account", metavar="username", help="The person of the install who runs --step."
+    )
+    apps_parser = subparsers.add_parser("apps", help="Install manifest files.")
+    apps_subparsers = apps_parser.add_subparsers(dest="action", required=True)
+    install_parser = apps_subparsers.add_parser(
+        "install",
+        help=(
+            "Check manifest files and install them. A file replaces the installed file with "
+            "its file name, and the one with its kind and name. Each other installed file "
+            "stays. When Druks refuses a file, it installs none. Restart Druks to run the "
+            "files."
+        ),
+    )
+    install_parser.add_argument(
+        "paths", nargs="+", metavar="path", help="A manifest file, or a folder of them."
+    )
+    install_parser.add_argument(
+        "--only",
+        action="store_true",
+        help="Remove each installed file that is not among the given ones.",
+    )
+    export_parser = apps_subparsers.add_parser(
+        "export", help="Write the installed manifest files to a new folder."
+    )
+    export_parser.add_argument("folder", help="A folder that is empty or does not exist.")
+    export_parser.add_argument(
+        "--release", metavar="id", help="An older release, from `druks apps releases`."
+    )
+    apps_subparsers.add_parser(
+        "releases", help="List each release: who made it, with what, and why Druks refused it."
     )
     app_parser = check_subparsers.add_parser(
         "app",
@@ -232,10 +262,12 @@ def main() -> None:
         from pathlib import Path
 
         from .apps import loader
+        from .catalog.files import FileSet
         from .manifests.check import check_manifests
         from .manifests.exceptions import ManifestError
 
         installation = Path(args.installation) if args.installation else None
+        installed = None
         if args.step:
             if not args.account:
                 raise SystemExit(
@@ -248,10 +280,13 @@ def main() -> None:
                     "runs in a box of the install. Run the command where druks.toml is, or "
                     "set DRUKS_CONFIG to its path."
                 )
-            settings = druks.settings.load_settings()
-            druks.settings.configure_settings(settings)
-            if settings.manifests_dir.is_dir():
-                installation = settings.manifests_dir
+            druks.settings.configure_settings(druks.settings.load_settings())
+            release = FileSet.read_current()
+            installed = {
+                Path(file.file_name): file.text
+                for file in release.own_files
+                if file.kind != "Agent"
+            }
         paths = [Path(file) for file in args.files]
         # A file names the services and the events of the apps and the services that the
         # installation enables, as the start reads them.
@@ -259,7 +294,9 @@ def main() -> None:
         loader.register_enabled_services(druks.settings.list_enabled_services())
         loader.discover_apps()
         try:
-            manifests = check_manifests(paths, installation=installation, lint=not args.no_lint)
+            manifests = check_manifests(
+                paths, installation=installation, lint=not args.no_lint, installed=installed
+            )
         except ManifestError as error:
             raise SystemExit(f"druks check manifest:\n{error}") from error
         for file in args.files:
@@ -292,12 +329,40 @@ def main() -> None:
     druks.settings.configure_settings(settings)
     druks.settings.setup_logging(settings)
     druks.settings.ensure_data_dirs(settings)
+
+    # It loads no apps, so that a person can replace a file that stops the load.
+    if args.command == "apps":
+        from .manifests import commands
+
+        raise SystemExit(commands.run(args))
+
+    refused_folder = ""
+    if args.command == "init-db":
+        from .manifests import commands
+
+        # The release that says what to load is a row of the tables of Druks.
+        run_core_migrations(settings.database_url.get_secret_value())
+        refused_folder = commands.read_first_folder(settings.manifests_dir)
+
+    from .apps.exceptions import AppNotProvided
     from .apps.loader import load_installed_apps
 
-    load_installed_apps()
+    try:
+        load_installed_apps()
+    except AppNotProvided as error:
+        if not refused_folder:
+            raise
+        # The App file can be one of that folder.
+        names = ", ".join(error.names)
+        raise SystemExit(
+            f"{refused_folder}\nUntil then Druks does not start, because druks.toml or a secret "
+            f"file configures {names}, and no installed file provides it."
+        ) from error
 
     if args.command == "init-db":
         run_migrations(settings.database_url.get_secret_value())
+        if refused_folder:
+            print(refused_folder)
         return
 
     if args.command == "makemigrations":

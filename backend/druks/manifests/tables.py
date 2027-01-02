@@ -51,6 +51,17 @@ def change_file_tables(connection: Connection) -> None:
                 ) from error
 
 
+def list_refused_changes(connection: Connection) -> dict[str, str]:
+    """Why ``change_file_tables`` refuses an App file, by app. It changes no table."""
+    refusals = {}
+    for app in [app for app in iter_apps() if app.has_app_file]:
+        try:
+            list_table_changes(connection, app)
+        except TableChangeError as error:
+            refusals[app.name] = str(error)
+    return refusals
+
+
 def check_file_tables(connection: Connection) -> None:
     """Raise ``TableMismatchError`` when the tables of an enabled App file do not match
     the file. Each process calls it at start; it changes no table, only ``druks init-db``

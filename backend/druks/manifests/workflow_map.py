@@ -14,7 +14,7 @@ from druks.durable import Run
 from druks.durable.enums import ACTIVE_STATES
 
 from . import spec
-from .folder import ManifestFile
+from .files import ManifestFile
 from .schemas import WorkflowMapPart
 
 
@@ -31,10 +31,10 @@ def list_service_links(names: list[str]) -> set[str]:
     return {f"Service:{name.partition('.')[0]}" for name in names}
 
 
-async def list_files_by_service(catalog: Catalog) -> dict[str, set[str]]:
+async def list_files_by_service(session: AsyncSession, catalog: Catalog) -> dict[str, set[str]]:
     """For each service, the names of the App, Workflow and Watcher files that use it,
     directly or through a Step file or a Watcher file."""
-    manifest_files = await ManifestFile.read_all(catalog)
+    manifest_files = await ManifestFile.read_all(session, catalog)
     parts = list_file_parts(manifest_files, list_event_sources(manifest_files, catalog), {})
     files = defaultdict(set)
     for part in parts.values():
@@ -199,7 +199,7 @@ async def get_workflow_map(session: AsyncSession, account: Account) -> dict[str,
     """Each part by its key. ``uses`` holds the keys of the parts that it uses. ``live``
     counts the live runs that ``account`` may see."""
     catalog = await Catalog.current(session)
-    files = await ManifestFile.check_all(catalog)
+    files = await ManifestFile.check_all(session, catalog)
     counts = await session.execute(
         select(Run.kind, func.count())
         .where(Run.state.in_(ACTIVE_STATES), Run.is_visible_to(account, catalog))

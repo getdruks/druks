@@ -18,11 +18,14 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from drukbox_sdk import SandboxAPI, Secret
 from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .accounts.models import Account
+from .apps.exceptions import AppNotFound
 from .apps.loader import load_installed_apps
 from .browser.sessions import BrowserSession
+from .catalog.files import FileSet
 from .chat.bridge import Bridge
 from .chat.channels.base import Channel
 from .database import (
@@ -796,7 +799,16 @@ def main(*, sandbox: bool = False) -> int:
         return 1
     configure_settings(settings)
     try:
-        load_installed_apps()
+        try:
+            load_installed_apps()
+        except OperationalError as error:
+            # The check of Postgres says why. The other checks run without the manifest files.
+            FileSet.given = FileSet()
+            try:
+                load_installed_apps()
+            except AppNotFound:
+                # druks.toml can configure an app of a file, and only Postgres has the files.
+                raise error from None
     except Exception as error:  # noqa: BLE001 — an app's own import can raise anything
         print(f"✗  load_installed_apps     {error}")
         print()

@@ -29,21 +29,34 @@ def run_migrations(database_url: str) -> None:
     not a cross-repo revision link. Production schema is owned by Alembic. DBOS
     migrates its own tables, and it is first, because a migration can change what
     they hold. The tables of the App files come last, in one transaction."""
-    from druks.durable.engine import migrate_dbos
     from druks.manifests.tables import change_file_tables
 
-    migrate_dbos(database_url)
-    for _, _, config in list_migration_histories(database_url):
-        command.upgrade(config, "head")
+    run_core_migrations(database_url)
+    for name, _, config in list_migration_histories(database_url):
+        if name:
+            command.upgrade(config, "head")
     with create_engine_from_url(database_url).begin() as connection:
         change_file_tables(connection)
 
 
+def run_core_migrations(database_url: str) -> None:
+    """Bring the tables of DBOS and of Druks to head. This needs no app, so ``druks init-db``
+    can do it before it reads which App files the database holds."""
+    from druks.durable.engine import migrate_dbos
+
+    migrate_dbos(database_url)
+    command.upgrade(get_core_config(database_url), "head")
+
+
+def get_core_config(database_url: str) -> Config:
+    config = Config(str(_ALEMBIC_INI))
+    config.set_main_option("sqlalchemy.url", database_url)
+    return config
+
+
 def list_migration_histories(database_url: str):
     """Each history ``druks init-db`` upgrades: its app (None for core), version table, config."""
-    core = Config(str(_ALEMBIC_INI))
-    core.set_main_option("sqlalchemy.url", database_url)
-    histories = [(None, "alembic_version", core)]
+    histories = [(None, "alembic_version", get_core_config(database_url))]
     for app in iter_apps():
         if migrations_dir := app.migrations_dir():
             config = Config(str(_ALEMBIC_INI))

@@ -1045,6 +1045,7 @@ async def test_a_run_and_its_retry_keep_the_arguments_of_the_start(runtime, decl
         "limit": None,
         "__account_id__": failed.account_id,
         "__unattended__": True,
+        "__release__": failed.release_id,
     }
     assert retried.input == failed.input
 

@@ -24,7 +24,9 @@ For a [model provider key](/operate/provider-key), check that the provider ID ma
 
 ## A manifest fails validation
 
-A bad YAML file can prevent startup. [Check the file](/build/check) and correct the field in the error. While Druks still runs, admins see **Not valid** and each problem on the page of the workflow or watcher. **Inbox → Updates** lists every bad file. A new file that Druks cannot read shows only there. Druks skips invalid [Agent files](/build/agent-file) and reports them there too.
+Druks checks a file before it installs it. A later change of `druks.toml` or a newer Druks can make an installed YAML file fail at startup. [Install a corrected file](/operate/install-files#on-your-computer-or-server), which also works while Druks is down and for one of several bad files at a time. Druks starts when the last YAML file is correct. While Druks still runs, admins see **Not valid** and each problem on the page of the workflow or watcher.
+
+**Inbox → Updates** lists every bad file. It also lists the files that `druks init-db` refused when it first read the `manifests/` folder. In that case Druks runs with no YAML file of the folder until you install it, in one install or one file at a time. To drop the files that you do not install, [install the rest with `--only`](/operate/install-files#read-remove-or-restore-files). If `druks.toml` has an `[apps.<name>]` table for one of those App files, Druks starts only after the install. Druks skips invalid [Agent files](/build/agent-file) and reports them there too.
 
 ## Postgres or Redis is unreachable
 

@@ -42,7 +42,8 @@ const test = base.extend<{ startRun: (row: Row, workflow: string) => Promise<str
 // A second install of the same file changes nothing, so each run of the suite installs it.
 test.beforeAll(async ({ request }) => {
   // compose runs in the folder of the installation, so the path is absolute.
-  compose('cp', fileURLToPath(new URL('records.yaml', import.meta.url)), 'web:/app/data/manifests/e2e-records.yaml')
+  compose('cp', fileURLToPath(new URL('records.yaml', import.meta.url)), 'web:/tmp/e2e-records.yaml')
+  compose('exec', '-T', 'web', 'druks', 'apps', 'install', '/tmp/e2e-records.yaml')
   compose('run', '--rm', 'web', 'druks', 'init-db')
   await restartDruks(request)
 })

@@ -10,8 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from druks.settings import get_settings
 
+from .enums import ReleaseState
 from .exceptions import CatalogMissingError, NoReleaseError
-from .models import CatalogRecord, Installation
+from .files import FileSet
+from .models import CatalogRecord, Installation, Release
 
 if TYPE_CHECKING:
     from druks.durable.models import Run
@@ -62,15 +64,35 @@ class Catalog:
 
     @classmethod
     async def current(cls, session: AsyncSession) -> Self:
-        """The catalog of the current release. A transaction asks the database once which one
-        that is, so every read in it is of one release."""
+        """The catalog of the release that the worker runs: the one that it loaded at its last
+        start. Until a worker has started, it is the release that this process loaded. A release
+        that someone installed since runs after the next start. A transaction asks the database
+        once which one that is, so every read in it is of one release."""
         transaction, catalog = session.info.get("catalog", (None, None))
         if transaction and transaction is session.sync_session.get_transaction():
             return catalog
         # A read of the catalog writes nothing of its caller. A flush would also expire the
         # facts of a changed run, which its caller reads next.
+        is_described = (
+            select(CatalogRecord)
+            .where(CatalogRecord.release_id == Release.id, CatalogRecord.stamp == get_stamp())
+            .exists()
+        )
         with session.no_autoflush:
-            release_id = await session.scalar(select(Installation.current_release))
+            release_id = await session.scalar(
+                select(Release.id)
+                .where(Release.state == ReleaseState.LIVE)
+                .order_by(
+                    # After an upgrade, web can start before the worker. Then this build did not
+                    # describe the release that the worker of the older build ran.
+                    is_described.desc(),
+                    Release.activated_at.desc().nulls_last(),
+                    Release.files_digest.is_not_distinct_from(FileSet.loaded.digest).desc(),
+                    Release.id.in_(select(Installation.current_release)).desc(),
+                    Release.id.desc(),
+                )
+                .limit(1)
+            )
         if not release_id:
             raise NoReleaseError
         catalog = await cls.of(session, release_id)
@@ -84,7 +106,9 @@ class Catalog:
         from .records import RECORDS  # noqa: PLC0415
 
         stamp = get_stamp()
-        if catalog := _catalogs.get((release_id, stamp)):
+        if catalog := _catalogs.pop((release_id, stamp), None):
+            # The one that was read last is the last one to go.
+            _catalogs[release_id, stamp] = catalog
             return catalog
         with session.no_autoflush:
             rows = await session.execute(
@@ -105,9 +129,33 @@ class Catalog:
         return catalog
 
     @classmethod
+    async def of_run(cls, session: AsyncSession, run: "Run") -> Self:
+        """The catalog that holds the workflow of ``run``. A run of a manifest file keeps the
+        release that it started on, and a run of a Python class has the one of the worker.
+        So has a run whose release this build of Druks did not describe."""
+        current = await cls.current(session)
+        if run.release_id in (None, current.release_id):
+            return current
+        workflow = current.workflows.get(run.kind)
+        if workflow and not workflow.is_manifest:
+            return current
+        try:
+            catalog = await cls.of(session, run.release_id)
+        except CatalogMissingError:
+            return current
+        return catalog if run.kind in catalog.workflows else current
+
+    @classmethod
     async def for_run(cls, session: AsyncSession, run: "Run") -> "records.WorkflowRecord | None":
-        """The workflow of ``run``. None when the release has no workflow of its kind."""
-        return (await cls.current(session)).workflows.get(run.kind)
+        """The workflow of ``run``, as the files of its release declare it. None when no
+        release has a workflow of its kind."""
+        return (await cls.of_run(session, run)).workflows.get(run.kind)
+
+    @property
+    def python_kinds(self) -> list[str]:
+        """The kinds of the workflows that are Python classes. Each other kind of a run is of
+        a manifest file, also one that the release does not have any more."""
+        return [kind for kind, workflow in self.workflows.items() if not workflow.is_manifest]
 
     def subject_of(self, workflow: "records.WorkflowRecord") -> "records.SubjectRecord | None":
         """What the runs of ``workflow`` are about."""
@@ -146,6 +194,15 @@ class Catalog:
         if app and app.manifest:
             return {record.name: record for record in app.manifest.records}
         return {}
+
+    @classmethod
+    async def records_of_run(cls, session: AsyncSession, run: "Run") -> "dict[str, spec.Record]":
+        """``records_of`` the workflow of ``run``. A record that the app still has is as the
+        worker loaded it, so that a field that an admin hid since stays off the page."""
+        catalog, current = await cls.of_run(session, run), await cls.current(session)
+        workflow = catalog.workflows[run.kind]
+        newest = current.records_of(workflow) if workflow.app in current.apps else {}
+        return catalog.records_of(workflow) | newest
 
     def get_file(self, name: str) -> "spec.Workflow | spec.Watcher | None":
         """The Workflow file or the Watcher file ``name`` that Druks runs."""

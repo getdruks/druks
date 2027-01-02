@@ -14,7 +14,7 @@ import { initials } from '../lib/format'
 import '../agents.css'
 import '../workflows.css'
 
-/** The workflows that belong to no app. An admin gets each file of the manifests folder, and
+/** The workflows that belong to no app. An admin gets each installed file, and
  * each other account the workflows that it can start. */
 export function WorkflowsPage({ isAdmin }: { isAdmin: boolean }) {
   const listed = useQuery({ queryKey: ['page', '', 'workflows'], queryFn: api.listWorkflows })

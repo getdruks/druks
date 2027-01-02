@@ -23,6 +23,9 @@ WORKER_THREADS = 32
 # that fails, or a process that dies with the claim, blocks the round no longer than that.
 ANSWER_CLAIM_KEY = "run:{run}:answer:{parked_at}"
 ANSWER_CLAIM_SECONDS = 60
+# How long after its failure Druks keeps the files of a run, so that a person can start the run
+# again on them.
+RETRY_DAYS = 30
 # The phase of a run that waits for the end of a usage limit, and of one that waits until
 # someone adds credit to an API key.
 QUOTA_WAIT_PHASE = "waiting_for_quota"

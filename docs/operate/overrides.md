@@ -46,7 +46,7 @@ docker compose build web worker
 ```
 
 - **Python app** — Run `docker compose run --rm web druks check app night_watch`. Look for `night_watch: ok`.
-- **App file with Python code** — [Check the YAML file](/build/check), copy it to the [manifests directory](/operate/install-files#on-your-computer-or-server) and run `docker compose run --rm web druks init-db`.
+- **App file with Python code** — [Check the YAML file](/build/check), [install it](/operate/install-files#on-your-computer-or-server) and run `docker compose run --rm web druks init-db`.
 
 Start new containers with the image.
 

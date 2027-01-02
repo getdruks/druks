@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl, urlparse
 
 import httpx
 import pytest
-from conftest import connect_service
+from conftest import connect_service, install_manifests
 from druks.accounts.dependencies import current_account
 from druks.accounts.models import Account
 from druks.apps import App
@@ -1791,6 +1791,7 @@ steps:
     run: "true"
 """
     )
+    await install_manifests(manifests)
     entries = (await druks_client.get("/api/services")).json()
     assert next(row for row in entries if row["slug"] == Acme.slug)["usedBy"] == ["send-report"]
 

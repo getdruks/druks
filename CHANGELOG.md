@@ -7,6 +7,13 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Breaking changes
 
+- **Druks keeps the manifest files in Postgres and reads the `manifests/` folder
+  once.** The first `druks init-db` after the upgrade installs the files of the
+  folder. A later change in the folder does nothing. Install a changed file with
+  `druks apps install <folder>`, then restart Druks. If Druks refuses one YAML file of
+  the folder, it installs no YAML file of it. `druks init-db` and the Inbox name each
+  problem. Before the upgrade, run `druks check manifest` on the files of the
+  folder.
 - **An app answers under `/api/apps/<app>/`.** The old path `/api/<app>/` answers
   404. This also moves the built-in apps, such as `/api/apps/chat/`. A frontend in an
   app package that reads `ctx.apiBase` needs no change. Change each other
@@ -74,6 +81,11 @@ while Druks is pre-1.0, a minor bump may break compatibility.
 
 ### Added
 
+- **Each change of the manifest files is a release.** `druks apps install` checks the
+  files together and installs all of them or none, `druks apps releases` lists who
+  changed what and when, and `druks apps export` writes the files of a release to a
+  folder. The page of a run shows its workflow as it was in the release that the run
+  started on.
 - **A workflow and the workflows that it calls can work in one sandbox.** A
   workflow of an App file or a Workflow file with `sandbox: shared` gives one box
   and one clone of its repository to its agent steps and to the agent steps of

@@ -2,6 +2,8 @@ import logging
 from zoneinfo import ZoneInfo
 
 from druks.browser.models import BrowserRecording
+from druks.catalog import Catalog
+from druks.catalog.models import Release
 from druks.chat.models import Conversation
 from druks.db import db_session
 from druks.durable import engine
@@ -52,6 +54,15 @@ async def reap_browser_recordings() -> None:
 @task(every="0 * * * *")
 async def reap_usage_readings() -> None:
     await UsageScrape.prune_older_than(db_session(), days=30)
+
+
+# Once a day, because each start, save and install makes at most one release.
+@task(every="30 3 * * *")
+async def reap_releases() -> None:
+    catalog = await Catalog.current(db_session())
+    # The worker runs this release until its next start, and it can be older than the current one.
+    held = await Run.list_held_releases(db_session(), catalog) | {catalog.release_id}
+    await Release.reap(db_session(), held=held)
 
 
 @task(every="*/15 * * * *")

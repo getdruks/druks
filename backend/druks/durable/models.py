@@ -37,6 +37,8 @@ from sqlalchemy.orm import (
 
 from druks.accounts.models import Account
 from druks.catalog import Catalog
+from druks.catalog.enums import ReleaseState
+from druks.catalog.models import Release
 from druks.chat.constants import POST_CANCEL_WORKFLOW
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
@@ -49,6 +51,7 @@ from druks.durable.constants import (
     CREDIT_WAIT_PHASE,
     FILE_CHANGED_FAILURE,
     NOTIFICATIONS_QUEUE,
+    RETRY_DAYS,
     RUN_QUEUE,
     STEP_CHANGED_WORKFLOW,
     SUBJECT_RUN_QUEUE,
@@ -201,6 +204,9 @@ class Run(Base):
     )
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
     account: Mapped[Account] = relationship(lazy="joined", foreign_keys=[account_id])
+    # The release that the run started on. None for a run from before releases held files. It
+    # is no foreign key, because the run keeps it after Druks removed the release.
+    release_id: Mapped[str | None] = mapped_column(default=None)
     # The chat conversation whose tool call started the run, or the conversation that
     # Druks made for a run that no chat started. Druks tells it how the run ended,
     # whether or not the run waited for an answer. This key closes a cycle
@@ -325,6 +331,7 @@ class Run(Base):
         conversation_id: str | None = None,
         schedule_id: str | None = None,
         schedule_item: dict | None = None,
+        release_id: str | None = None,
     ) -> None:
         # Idempotent: a scheduled run creates its row inside the (replayable) body.
         # A start that races its own retry must not double-insert.
@@ -339,6 +346,7 @@ class Run(Base):
                 conversation_id=conversation_id,
                 schedule_id=schedule_id,
                 schedule_item=schedule_item,
+                release_id=release_id,
             )
             .on_conflict_do_nothing()
         )
@@ -582,6 +590,12 @@ class Run(Base):
         )
 
     @classmethod
+    def order_by_latest(cls) -> tuple[sqlalchemy.ColumnElement, ...]:
+        """The order of the runs of a workflow on one subject, in which the first one speaks
+        for the subject: the run that DBOS dequeued, else the newest run."""
+        return cls.is_dequeued.desc(), cls.created_at.desc(), cls.id.desc()
+
+    @classmethod
     async def get_latest_for_subject(
         cls,
         session: AsyncSession,
@@ -601,7 +615,7 @@ class Run(Base):
         statement = (
             select(cls)
             .where(subject_filter(cls.id, subject_app, subject_type, subject_id))
-            .order_by(cls.is_dequeued.desc(), cls.created_at.desc(), cls.id.desc())
+            .order_by(*cls.order_by_latest())
             .limit(1)
             .options(selectinload(cls.agent_calls))
         )
@@ -658,13 +672,62 @@ class Run(Base):
         failed_run_ids = [run.id for run in runs if run.state == RunState.FAILED]
         if not account or not failed_run_ids:
             return set()
-        is_visible = cls.is_visible_to(account, await Catalog.current(session))
+        catalog = await Catalog.current(session)
         statement = (
             select(cls.id)
             .outerjoin(Conversation, Conversation.id == cls.conversation_id)
-            .where(cls.id.in_(failed_run_ids), is_visible, Conversation.is_active)
+            .where(
+                cls.id.in_(failed_run_ids),
+                cls.is_visible_to(account, catalog),
+                Conversation.is_active,
+                cls.has_its_files(catalog),
+            )
         )
         return set(await session.scalars(statement))
+
+    @classmethod
+    def has_its_files(cls, catalog: Catalog) -> sqlalchemy.ColumnElement[bool]:
+        """Whether Druks still has the files that the run started on. A run of a Python class
+        needs none."""
+        removed = select(Release.id).where(Release.state == ReleaseState.REMOVED)
+        return sqlalchemy.or_(
+            cls.release_id.is_(None),
+            cls.release_id.not_in(removed),
+            cls.kind.in_(catalog.python_kinds),
+        )
+
+    @classmethod
+    async def list_held_releases(cls, session: AsyncSession, catalog: Catalog) -> set[str]:
+        """The release of each run of a file that still needs it: a live run, and a run that
+        failed in the last 30 days and that a person can still start again. Of the runs of a
+        workflow on one subject, that is only the one that ``get_latest_for_subject`` gives."""
+        run = cls.join_status()
+        place = func.row_number().over(
+            partition_by=(run.kind, run.subject_app, run.subject_type, run.subject_id),
+            order_by=run.order_by_latest(),
+        )
+        runs = (
+            select(
+                run.kind,
+                run.release_id,
+                run.state,
+                run.updated_at,
+                (run.subject_id.is_(None) | (place == 1)).label("is_latest"),
+            )
+            .subquery()
+            .c
+        )
+        can_start_again = sqlalchemy.and_(
+            runs.state == RunState.FAILED,
+            runs.updated_at >= Base.utc_now() - timedelta(days=RETRY_DAYS),
+            runs.is_latest,
+        )
+        held = select(runs.release_id).where(
+            runs.release_id.is_not(None),
+            runs.kind.not_in(catalog.python_kinds),
+            runs.state.in_(ACTIVE_STATES) | can_start_again,
+        )
+        return set(await session.scalars(held.distinct()))
 
     @classmethod
     def get_status_runs(
@@ -817,7 +880,9 @@ class Run(Base):
     async def list_changed(cls, session: AsyncSession) -> list["Run"]:
         """The live runs of a workflow of a file whose file changed or went away since the
         run started: the fingerprint that ``Workflow.start`` stamped on the run is not that
-        of the loaded file. A run with no fingerprint is left out."""
+        of the loaded file. A run with no fingerprint is left out. So is a run from before
+        releases held files, when no file of its workflow is loaded because Druks refused the
+        folder that holds it: an admin corrects the folder."""
         fingerprint = workflow_status.c.attributes["fingerprint"].as_string()
         rows = await session.execute(
             select(cls, fingerprint)
@@ -827,10 +892,16 @@ class Run(Base):
                 fingerprint.is_not(None),
             )
         )
+        workflows = (await Catalog.current(session)).workflows
+        refused_folder = await Release.get_refused_folder(session)
         changed = []
         for run, started_on in rows:
-            workflow = await Catalog.for_run(session, run)
-            if not workflow or workflow.digest != started_on:
+            workflow = workflows.get(run.kind)
+            if workflow:
+                is_changed = workflow.digest != started_on
+            else:
+                is_changed = bool(run.release_id) or not refused_folder
+            if is_changed:
                 changed.append(run)
         return changed
 
@@ -942,7 +1013,7 @@ class Run(Base):
                     cls.subject_type,
                     func.coalesce(cls.subject_id, cls.id),
                 ),
-                order_by=(cls.is_dequeued.desc(), cls.created_at.desc(), cls.id.desc()),
+                order_by=cls.order_by_latest(),
             )
             .label("rank"),
         )
@@ -1497,6 +1568,7 @@ class Run(Base):
                 conversation_id=self.conversation_id,
                 schedule_id=self.schedule_id,
                 schedule_item=self.schedule_item,
+                release_id=self.release_id,
             )
             await StepResult.copy(session, self.id, workflow_id, start_step=start_step)
             # A stop finds a run that waits in the queue only by its row.
@@ -1510,10 +1582,11 @@ class Run(Base):
                     account_id=replaced_run.account_id,
                     input=replaced_run.input,
                     conversation_id=replaced_run.conversation_id,
+                    release_id=replaced_run.release_id,
                 )
                 # The new run takes no step from the old one, so it starts on the file that
                 # is loaded now. DBOS copied the fingerprint of the old file.
-                workflow = await Catalog.for_run(session, replaced_run)
+                workflow = (await Catalog.current(session)).workflows.get(replaced_run.kind)
                 if workflow and workflow.digest:
                     await engine.merge_workflow_attributes(
                         replacement_children[replaced_run.id],

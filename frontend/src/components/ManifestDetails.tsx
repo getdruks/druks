@@ -72,7 +72,7 @@ export function ManifestDetails({ part, parts }: { part: WorkflowMapPart, parts:
       {isApp ? (
         <div className="druks-callout druks-callout--info wf-impact" role="note">
           <Table2 aria-hidden="true" /><div><strong>A record is a table</strong>
-            <p>After you change the file on the server, run <code>druks init-db</code>. A new field adds a column. A field that you remove keeps its column and its data. Druks refuses a change of type. Restart Druks to use the file.</p>
+            <p>After you install a change of the file, run <code>druks init-db</code>. A new field adds a column. A field that you remove keeps its column and its data. Druks refuses a change of type. Restart Druks to use the file.</p>
           </div>
         </div>
       ) : reaches.length > 0 && (

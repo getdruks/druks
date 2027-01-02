@@ -453,6 +453,19 @@ describe('Inbox', () => {
     expect(screen.getByRole('tab', { name: 'Updates' })).toBeTruthy()
   })
 
+  it('says how to install a file that Druks refused, and opens no page for it', async () => {
+    vi.mocked(api.inboxUpdates).mockResolvedValue([
+      { file: 'rotate.yaml', kind: null, at: parkedAt, title: 'Rotate', problems: ['steps: Field required'] },
+    ])
+    renderApp('/')
+    fireEvent.click(await screen.findByRole('tab', { name: 'Updates 1' }))
+    expect(screen.getByText('Not installed. rotate.yaml has 1 problem.')).toBeTruthy()
+    const file = screen.getByRole('heading', { name: 'Druks refused the file' }).closest('section')!
+    expect(file.textContent).toContain('Correct rotate.yaml, then install it with druks apps install.')
+    expect(within(file).getByRole('listitem').textContent).toBe('steps: Field required')
+    expect(screen.queryByRole('link', { name: /rotate\.yaml|Open the file/ })).toBeNull()
+  })
+
   it('opens the files and Skills from their cards without a notice', async () => {
     vi.mocked(api.inboxUpdates).mockResolvedValue([
       { file: 'rotate.yaml', kind: 'Workflow', at: parkedAt, title: 'Rotate keys', problems: ['Missing name.', 'Missing steps.'] },

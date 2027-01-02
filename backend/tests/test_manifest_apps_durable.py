@@ -30,6 +30,7 @@ from conftest import (
     hide_row,
     install_service,
     make_agent_result,
+    read_manifests,
     snapshot_apps,
     snapshot_webhooks,
 )
@@ -43,6 +44,9 @@ from druks.agents.models import Agent
 from druks.api import runs as runs_api
 from druks.apps import loader
 from druks.catalog import Catalog
+from druks.catalog.enums import MadeWith
+from druks.catalog.files import FileSet
+from druks.catalog.models import CatalogRecord, Release
 from druks.chat import routes as chat_routes
 from druks.chat import service as chat
 from druks.chat.channels.msteams.delivery import get_question
@@ -2036,6 +2040,8 @@ async def runtime(tmp_path_factory):
             database_url=URL, data_dir=data_dir, urls=Urls(mcp_url="https://druks.example/mcp")
         )
     )
+    original_files = FileSet.given, FileSet.loaded
+    FileSet.given = read_manifests(data_dir / "manifests")
     loader.load_installed_apps()
     workflow = get_workflow("run_peers.score_peer")
 
@@ -2116,6 +2122,7 @@ async def runtime(tmp_path_factory):
         shutdown()
         await engine.dispose()
         configure_settings(original_settings)
+        FileSet.given, FileSet.loaded = original_files
         restore_webhooks()
         for registry, items in saved.items():
             registry._items.clear()
@@ -5138,6 +5145,85 @@ async def test_a_called_workflow_that_fails_fails_its_caller_and_a_retry_calls_i
     # The start names no account. Its called runs and its retry copy its mark.
     run_ids = (run_id, called.id, retry_id, again.id)
     assert [await is_unattended(each) for each in run_ids] == [True] * 4
+
+
+async def move_release(runtime):
+    """The id of the current release, and of a newer one that takes its place."""
+    async with session_scope(runtime.engine) as session:
+        first = (await Catalog.current(session)).release_id
+        # The newest release is the current one of a database with no pointer.
+        release = await Release.add(session, FileSet.loaded, parent=first, made_with=MadeWith.CLI)
+        await CatalogRecord.copy(session, first, release.id)
+    return first, release.id
+
+
+async def test_a_retry_and_a_called_run_keep_a_release_that_is_not_current_any_more(
+    runtime, box, scout, turns
+):
+    judged = []
+
+    async def script(command, **kwargs):
+        if command[2] == "judge":
+            judged.append(kwargs["stdin"])
+            # The first run of the Workflow file fails, and the next ones end well.
+            return subprocess.CompletedProcess(
+                [], len(judged) == 1, stdout='{"rating": 8}', stderr=""
+            )
+        return printing({})
+
+    box.script = AsyncMock(side_effect=script)
+    rate = get_workflow("follow_teams.rate_team")
+    team = await add_row(runtime.engine, rate.subject, name="release-moved")
+    rated = await list_run_ids(runtime, "rate-a-team")
+    failed = await wait_for_the_end(runtime.engine, await rate.start(subject=team))
+    [called] = await list_new_runs(runtime, "rate-a-team", rated)
+    first, newest = await move_release(runtime)
+
+    async with session_scope(runtime.engine) as session:
+        retry_id = await (await session.get(Run, failed.id)).retry()
+    retry = await wait_for_the_end(runtime.engine, retry_id)
+    [again] = await list_new_runs(runtime, "rate-a-team", rated | {called.id})
+    started = await wait_for_the_end(runtime.engine, await rate.start(subject=team))
+    ticked = await wait_for_the_end(runtime.engine, await trigger_schedule("review-a-push"))
+
+    assert (failed.state, retry.state, started.state) == (
+        RunState.FAILED,
+        RunState.FINISHED,
+        RunState.FINISHED,
+    )
+    assert [run.release_id for run in (failed, called, retry, again)] == [first] * 4
+    assert [run.release_id for run in (started, ticked)] == [newest] * 2
+
+
+async def test_a_replay_of_a_tick_keeps_its_release_after_another_one_is_current(
+    runtime, scout, turns, monkeypatch
+):
+    workflow = get_workflow("review-a-push")
+    run_body = getattr(workflow, workflow._body_method)
+    given = []
+    is_replayed = asyncio.Event()
+
+    async def wait_for_the_replay(self, **inputs):
+        given.append(self._release_id)
+        if len(given) == 1:
+            await is_replayed.wait()
+        return await run_body(self, **inputs)
+
+    monkeypatch.setattr(workflow, workflow._body_method, wait_for_the_replay)
+    tick_id = await trigger_schedule("review-a-push")
+    async with asyncio.timeout(15):
+        while not given:
+            await asyncio.sleep(0.05)
+    first, newest = await move_release(runtime)
+    async with get_session(runtime.engine) as session:
+        assert (await Catalog.current(session)).release_id == newest
+
+    await replay(tick_id)
+    run = await wait_for_the_end(runtime.engine, tick_id)
+    is_replayed.set()
+
+    assert given == [first, first]
+    assert (run.state, run.release_id) == (RunState.FINISHED, first)
 
 
 async def wait_for_the_calls(run_id, kind, count=1):

@@ -56,5 +56,5 @@ Druks skips invalid files and keeps the last valid settings. Check **Inbox → U
 ## Edit or remove the file
 
 - On the [agent page](/use/agents), **Save changes** and **Move to instructions** write the file immediately. Druks removes comments in the YAML settings. **Try it** leaves the file alone.
-- After you change or remove the file on the server, restart Druks before saving in the editor. Removing the file or changing `name` leaves the original agent in **Studio → Agents**.
+- After you [install a change or remove the file](/operate/install-files), restart Druks before saving in the editor. Removing the file or changing `name` leaves the original agent in **Studio → Agents**.
 - To remove both the agent and the file, select [**Delete agent**](/use/agents#delete-an-agent). An agent created in the editor has no file.

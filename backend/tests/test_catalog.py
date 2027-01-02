@@ -42,7 +42,7 @@ steps: [{name: read, run: "true"}]
 async def installation(druks_db, monkeypatch):
     """A database where nothing started yet, read as a server reads it."""
     monkeypatch.setattr(Catalog, "current", classmethod(testing._read_current_catalog))
-    await druks_db.execute(text("TRUNCATE installation, releases, catalog_records"))
+    await druks_db.execute(text("TRUNCATE installation, releases CASCADE"))
     return druks_db
 
 

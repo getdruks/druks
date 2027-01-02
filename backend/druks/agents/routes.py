@@ -567,7 +567,7 @@ async def delete_agent(
     agent_id: str, session: SessionDep, account: Account = Depends(current_session_account)
 ) -> None:
     agent = await Agent.get_for_account(session, agent_id, account)
-    await agent.delete()
+    await agent.delete(editor=account)
 
 
 @media_router.get("/{file_id}")

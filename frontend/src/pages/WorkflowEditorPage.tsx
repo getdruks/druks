@@ -252,7 +252,7 @@ function Editor({ file, watcher }: { file?: string, watcher?: string }) {
       <PageHeading
         title={isReadOnly ? file ?? workflowLabel(watcher!) : copy ? 'New watcher' : !file ? 'New workflow' : isStep ? `Edit ${savedName ? workflowLabel(savedName) : 'step'}` : savedName ? workflowLabel(savedName) : file}
         description={file ? draft?.description : watcherName
-          ? 'This watcher comes with its service, so it does not change here. A copy is a new file of the manifests folder.'
+          ? 'This watcher comes with its service, so it does not change here. A copy is a file of your own.'
           : 'A workflow does the same steps each time. For work that changes each time, make an agent and talk to it.'}
         icon={isStep ? <Puzzle aria-hidden="true" /> : undefined}
         actions={watcher && saved.data && <Link className="druks-button druks-button--primary druks-button--compact" href={`/workflows/new?copy=${encodeURIComponent(watcher)}`}>Copy</Link>}

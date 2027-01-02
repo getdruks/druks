@@ -137,7 +137,7 @@ def test_a_wrong_file_stops_the_load_and_the_error_names_the_file(manifests):
     with pytest.raises(ManifestError) as refused:
         loader.load_installed_apps()
 
-    assert str(refused.value).startswith(f"{path}: colour: ")
+    assert str(refused.value).startswith(f"{path.name}: colour: ")
 
 
 def test_the_check_command_refuses_the_name_of_an_installed_python_app(tmp_path, monkeypatch):
@@ -163,7 +163,7 @@ def test_an_app_file_cannot_take_the_name_workflows(manifests):
         loader.load_installed_apps()
 
     assert str(refused.value) == (
-        f"{path}: name: An app cannot take the name 'workflows'. The dashboard has its own "
+        f"{path.name}: name: An app cannot take the name 'workflows'. The dashboard has its own "
         "page at /workflows. Give the app another name."
     )
 
@@ -655,10 +655,13 @@ async def test_init_db_reads_no_module_named_manifest_of_a_python_app(
     await (await druks_db.connection()).run_sync(change_file_tables)
 
 
-def test_a_wrong_file_stops_init_db_before_any_table_changes(manifests, monkeypatch):
+def test_a_wrong_file_stops_init_db_before_any_table_of_an_app_changes(manifests, monkeypatch):
     (manifests / "peer-tracker.yaml").write_text(APP_FILE + "colour: blue\n")
     migrated = []
     monkeypatch.setattr(cli, "run_migrations", migrated.append)
+    # These two come first. The tables of Druks hold the files.
+    monkeypatch.setattr(cli, "run_core_migrations", lambda url: None)
+    monkeypatch.setattr("druks.manifests.commands.read_first_folder", lambda folder: "")
     monkeypatch.setattr(sys, "argv", ["druks", "init-db"])
     monkeypatch.setenv("DRUKS_DATA_DIR", str(manifests.parent))
 
@@ -1457,7 +1460,7 @@ def test_the_check_refuses_a_python_package_that_an_app_file_cannot_use(
     with pytest.raises(ManifestError) as refused:
         loader.load_installed_apps()
 
-    assert str(refused.value) == f"{path}: python: {refusal}"
+    assert str(refused.value) == f"{path.name}: python: {refusal}"
 
 
 def test_the_input_of_a_workflow_takes_any_name_and_fills_no_default(manifests):

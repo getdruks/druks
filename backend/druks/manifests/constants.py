@@ -5,8 +5,20 @@ from jinja2 import TemplateError
 from druks.durable.enums import RunState
 from druks.ui.constants import FAILED, WORKING
 
-# A save and a remove each check the folder and then change it, so one runs at a time.
-FOLDER_LOCK = "manifests"
+# A save and a remove each read the current release and then make the next one from it, so one
+# runs at a time. Without the lock the second one is refused, because its parent moved.
+RELEASE_LOCK = "release"
+# What ``druks init-db`` leaves in the folder that it read.
+NOTE_NAME = "DRUKS-DOES-NOT-READ-THIS-FOLDER.txt"
+NOTE = """\
+Druks read the manifest files of this folder once, and keeps its own copy of them in Postgres.
+It does not read the folder again, so a change here does nothing.
+
+Write the installed files to a new folder:  druks apps export <folder>
+Install the files of a folder:              druks apps install <folder>
+"""
+# How long the load of the files of a candidate can take, in seconds.
+BUILD_TIME_LIMIT = 120
 # A length or a count that Postgres and Python both hold.
 LARGEST_LIMIT = 2**31 - 1
 TYPES = (

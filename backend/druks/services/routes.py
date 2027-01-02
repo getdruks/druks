@@ -50,7 +50,7 @@ async def list_service_responses(
     """Each of ``services`` as ``account`` sees it on Settings → Connections."""
     people_counts = await VaultSecret.list_service_people_counts(session)
     connections = await VaultSecret.list_owned_by(session, account.id)
-    files = await list_files_by_service(await Catalog.current(session))
+    files = await list_files_by_service(session, await Catalog.current(session))
     rows = {
         service.slug: await VaultSecret.lookup(
             session, service.secret_kind, Audience.service(service.slug)

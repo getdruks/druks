@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
+from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from druks.accounts.context import current_account_id, current_conversation_id
@@ -9,6 +10,7 @@ from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
 from druks.api.exceptions import (
     ConversationDeleted,
+    FilesRemoved,
     RunNotActive,
     RunNotFailed,
     RunNotFound,
@@ -54,12 +56,12 @@ async def get_run(
     run = await session.get(Run, run_id, options=[selectinload(Run.agent_calls)])
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
-    catalog = await Catalog.current(session)
     workflow = await Catalog.for_run(session, run)
     # Only the workflow of a manifest file names its steps and the types of their answers.
     texts, steps = {}, []
     if workflow and workflow.manifest:
-        texts = await list_texts(session, workflow, run.id, catalog.records_of(workflow))
+        records = await Catalog.records_of_run(session, run)
+        texts = await list_texts(session, workflow, run.id, records)
         steps = await list_steps(session, workflow, run, account)
     return RunDetailResponse(
         subject=await run.get_subject(),
@@ -181,6 +183,7 @@ async def cancel_run(
     responses=agent_error_responses(
         RunNotFound("run-123"),
         RunNotFailed("run-123"),
+        FilesRemoved("run-123"),
         ConversationDeleted(),
         SubjectBusy("run-456"),
         SubjectDeleted(),
@@ -199,6 +202,9 @@ async def retry_run(
         raise RunNotFound(run_id)
     if run.state != RunState.FAILED.value:
         raise RunNotFailed(run_id)
+    has_its_files = Run.has_its_files(await Catalog.current(session))
+    if not await session.scalar(select(has_its_files).where(Run.id == run_id)):
+        raise FilesRemoved(run_id)
 
     label = await run.get_label()
     message = f"**{label}** started again."

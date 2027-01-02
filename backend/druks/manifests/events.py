@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from druks.catalog import Catalog
 
 from . import spec
-from .folder import ManifestFile
+from .files import ManifestFile
 from .schemas import WorkflowEventChoice
 
 
