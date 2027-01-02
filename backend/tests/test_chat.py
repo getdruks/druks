@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import secrets
+import sys
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -35,6 +36,7 @@ from druks.accounts.enums import AccountKind, Role
 from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
+from druks.apps import loader
 from druks.browser.models import BrowserProfile
 from druks.chat import service, sockets
 from druks.chat.app import Chat
@@ -113,6 +115,7 @@ from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.secrets.datastructures import Audience
 from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
+from druks.services.sign_ins import list_sign_ins
 from druks.settings import Sandbox, Urls, get_settings
 from druks.skills.datastructures import InstalledSkill
 from druks.skills.models import Skill, SkillCollection
@@ -2892,6 +2895,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
             "name": "linear",
             "title": "Linear",
             "host": "",
+            "header": "",
             "credential": Credential.HEADERS,
             "connected": True,
             "profile": {},
@@ -2900,6 +2904,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
             "name": "sentry",
             "title": "sentry",
             "host": "",
+            "header": "",
             "credential": Credential.GRANT,
             "connected": False,
             "profile": {},
@@ -2908,6 +2913,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
             "name": "github",
             "title": "GitHub",
             "host": "github.com",
+            "header": "",
             "credential": Credential.SERVICE_CONNECTION,
             "connected": True,
             "profile": {"login": "octocat"},
@@ -2916,6 +2922,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
             "name": "microsoft_teams",
             "title": "Microsoft Teams",
             "host": "graph.microsoft.com",
+            "header": "",
             "credential": Credential.SERVICE_CONNECTION,
             "connected": False,
             "profile": {},
@@ -2924,6 +2931,7 @@ async def test_only_the_operator_reaches_the_connected_mcp_servers_and_holds_the
             "name": "slack",
             "title": "Slack",
             "host": "slack.com",
+            "header": "",
             "credential": Credential.SERVICE_CONNECTION,
             "connected": False,
             "profile": {},
@@ -5096,6 +5104,33 @@ async def test_the_chat_prompt_names_the_sites_of_the_persons_browser_profiles(d
     _, prompt, _ = await service.get_agent(druks_db, conversation)
 
     assert "atlas.example" in prompt
+
+
+async def test_the_chat_prompt_names_the_header_that_uses_a_sign_in(
+    druks_db, declared_services, monkeypatch
+):
+    # No app of the suite uses Gmail, so the test adds it as druks.toml does.
+    for module in ("druks.services.gmail", "druks.services.gmail.services"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    loader.register_enabled_services({"gmail"})
+    person = await Account.get_or_create(druks_db, "person@example.com")
+    await VaultSecret.connect(
+        druks_db, Audience.service("gmail"), account_id=person.id, refresh_token="one", scopes=[]
+    )
+    await VaultSecret.connect(
+        druks_db, Audience.service("github"), account_id=person.id, refresh_token="two", scopes=[]
+    )
+    conversation = await Conversation.create(druks_db, account_id=person.id, body="Hi")
+    await druks_db.refresh(conversation, ["account"])
+
+    _, prompt, _ = await service.get_agent(
+        druks_db, conversation, sign_ins=await list_sign_ins(druks_db, person)
+    )
+
+    assert "the header `Authorization: Bearer $GMAIL` in each request" in prompt
+    # Drukbox signs in git and gh, so the prompt names no header for GitHub.
+    assert "tools in your sandbox that reach github.com are signed in" in prompt
+    assert prompt.count("Authorization: Bearer") == 1
 
 
 async def test_each_agent_turn_answers_by_the_agents_instructions_at_that_turn(

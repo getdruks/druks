@@ -10,10 +10,12 @@ from druks.mcp import models as mcp_models
 from druks.mcp.enums import Credential
 from druks.mcp.helpers import get_host_service
 from druks.registry import service_registry
+from druks.sandbox.models import SecretRef
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 
 from .base import Connection
+from .github.services import Github
 
 
 async def list_sign_in_names(session: AsyncSession) -> set[str]:
@@ -48,6 +50,7 @@ async def list_sign_ins(
                 "name": access.service or access.name,
                 "title": title,
                 "host": "",
+                "header": "",
                 "credential": access.credential,
                 "connected": access.has_token,
                 "profile": {},
@@ -57,15 +60,26 @@ async def list_sign_ins(
             rows = await VaultSecret.list_account_connections(
                 session, Audience.service(service.slug), account.id
             )
-            sign_ins[service.slug] = {
+            sign_in = {
                 "name": service.slug,
                 "title": service.title,
-                # With no sign-in, the card that fills the host may not exist.
-                "host": await service.get_host() if rows else service.host,
+                "host": service.host,
+                "header": "",
                 "credential": Credential.SERVICE_CONNECTION,
                 "connected": bool(rows),
-                "profile": service.get_profile(rows[0].identity) if rows else {},
+                "profile": {},
             }
+            if rows:
+                # With no sign-in, the card that fills the host may not exist.
+                sign_in["host"] = await service.get_host()
+                sign_in["profile"] = service.get_profile(rows[0].identity)
+                # At GitHub's host Drukbox signs in git and gh, and ignores the variable and the
+                # header that Druks names.
+                if sign_in["host"] != Github.host:
+                    ref = SecretRef(name=service.slug, secret_id=rows[0].id, host=sign_in["host"])
+                    header, prefix = ref.get_auth(rows[0])
+                    sign_in["header"] = f"{header}: {prefix}${ref.variable}"
+            sign_ins[service.slug] = sign_in
     return [
         sign_in
         for sign_in in sign_ins.values()
