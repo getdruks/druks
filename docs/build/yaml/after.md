@@ -46,6 +46,6 @@ Druks checks input types and `needs` at runtime. Invalid values, missing require
 
 ## Avoid duplicate starts
 
-Combining `onRecordChange` and `onWorkflowFinished` can start the same workflow twice. Runs on one row can share a queue entry. Workflows without a record can run concurrently.
+Combining `onRecordChange` and `onWorkflowFinished` can start the same workflow twice. Runs on one row can share a queue entry. Workflows without a record can run concurrently unless you set [`overlap: false`](/build/yaml/overlap).
 
 The manifest check rejects cycles. Druks also limits a file workflow to ten preceding runs, including starts from Python and record changes. Retries keep that count. At the limit, a `uses` call fails its step and a Python start raises `FatalError`.

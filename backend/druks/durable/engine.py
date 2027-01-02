@@ -11,7 +11,7 @@ that the process does not declare. A module calls a function here as
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from functools import cache
 from typing import Any
@@ -27,6 +27,7 @@ from dbos import (
     SetWorkflowAttributes,
     SetWorkflowID,
     StepInfo,
+    StepOptions,
     WorkflowSchedule,
     WorkflowStatus,
     run_dbos_database_migrations,
@@ -613,3 +614,18 @@ async def bound_session() -> AsyncIterator[AsyncSession]:
         return
     async with step_session() as session:
         yield session
+
+
+async def run_recorded(name: str, work: Callable[[AsyncSession], Awaitable]):
+    """In a workflow body, ``work`` is one checkpoint named ``name`` with a transaction of
+    its own, and a replay does not run it again. Elsewhere it runs in the session of the
+    caller."""
+
+    async def checkpoint():
+        async with step_session() as session:
+            return await work(session)
+
+    if get_workflow_id() and not is_in_step():
+        return await run_step(StepOptions(name=name), checkpoint)
+    async with bound_session() as session:
+        return await work(session)

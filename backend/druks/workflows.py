@@ -83,9 +83,12 @@ from druks.db import db_session
 from druks.durable import engine
 from druks.durable.activity import set_run_phase
 from druks.durable.constants import (
+    ANSWER_CLAIM_SECONDS,
     CALLED_INPUT_KEY,
     CREDIT_WAIT_PHASE,
+    EARLIER_RUN_EVENT,
     NOTIFICATIONS_QUEUE,
+    OVERLAP_LOCK,
     QUOTA_WAIT_PHASE,
     REPLACED_FAILURE,
     RUN_QUEUE,
@@ -110,6 +113,7 @@ from druks.durable.exceptions import (
     FatalError,
     GateTimeout,
     ResultNotJson,
+    RunOverlapError,
     SubjectlessGate,
     WaitFailed,
     WaitTimeout,
@@ -2619,7 +2623,11 @@ class Workflow:
     ) -> str:
         """What ``start`` does, from the identity and the key of the subject. It reads no
         row of the subject, so a replay takes the same path when the row is deleted.
-        ``is_called`` marks the start of a ``uses`` step."""
+        ``is_called`` marks the start of a ``uses`` step.
+
+        A start that must not overlap raises ``RunOverlapError`` while an earlier run is
+        queued or running. It commits in a session of its own, so its run stays when the
+        transaction of the caller rolls back."""
         if cls.abstract:
             raise WorkflowError(
                 f"{cls.__name__} is an abstract base, which has no runs. Start one of its "
@@ -2630,7 +2638,18 @@ class Workflow:
                 "start() cannot run inside a @step, because DBOS starts a run only from a "
                 "workflow body. Call it there."
             )
-        async with bound_session() as session:
+        # Each item of the list of a schedule gets a run of its own.
+        is_by_schedule = bool(current_schedule_id.get()) and not current_schedule_item.get()
+        must_not_overlap = (
+            cls.manifest
+            and not subject
+            and cls.manifest.runs.must_not_overlap(is_by_schedule=is_by_schedule)
+        )
+        overlap_lock, start_session = nullcontext(), bound_session
+        if must_not_overlap:
+            # The next start finds this run, because the run commits before the lock ends.
+            overlap_lock, start_session = lock(OVERLAP_LOCK.format(kind=cls.kind)), step_session
+        async with overlap_lock, start_session() as session:
             account, is_fallback = await cls._get_run_account(
                 session, account_id or current_account_id.get(), actor=actor
             )
@@ -2723,6 +2742,9 @@ class Workflow:
                     "hand, or make the chain of 'onWorkflowFinished' and 'onRecordChange' "
                     "shorter."
                 )
+            # A cancel in DBOS joins no transaction, so each other refusal comes first.
+            if must_not_overlap:
+                await engine.run_recorded(f"{cls.kind}.replace", cls._replace_parked)
             workflow_id = str(uuid7())
             options: EnqueueOptions = {
                 "workflow_name": cls.kind,
@@ -2836,6 +2858,63 @@ class Workflow:
             partial(cls.cancel, subject, failure=REPLACED_FAILURE),
         )
         return await cls.start(subject=subject, **input_)
+
+    @classmethod
+    async def _replace_parked(cls, session: AsyncSession) -> None:
+        """Cancel each run of this workflow that waits at a question, for a start that must
+        not overlap. Raise ``RunOverlapError`` while a run is queued or running, and cancel
+        nothing."""
+        # The run that starts can have its row already.
+        active_runs = [
+            run
+            for run in await Run.list_active(session, [cls.kind])
+            if run.id != engine.get_workflow_id()
+        ]
+        parked_runs = [run for run in active_runs if run.is_parked]
+        busy_run = next((run for run in active_runs if not run.is_parked), None)
+        claimed_runs = []
+        try:
+            while parked_runs and not busy_run:
+                run = parked_runs.pop()
+                # This start takes the answer of the question, so that no answer resumes a
+                # cancelled run. A run whose answer is on its way goes on.
+                if await get_client().set(run.answer_claim, "1", nx=True, ex=ANSWER_CLAIM_SECONDS):
+                    claimed_runs.append(run)
+                else:
+                    busy_run = run
+            if busy_run:
+                raise RunOverlapError(busy_run.id, busy_run.get_link())
+            while claimed_runs:
+                await claimed_runs[-1].cancel(failure=REPLACED_FAILURE)
+                claimed_runs.pop()
+        finally:
+            # A question that stays open takes an answer again, also when a cancel fails.
+            for run in claimed_runs:
+                await get_client().delete(run.answer_claim)
+
+    @classmethod
+    async def _create_scheduled_run(cls, release_id: str) -> None:
+        """Make the row of the tick that calls this, which is the run itself. Raise
+        ``RunOverlapError`` and make none while an earlier run must finish first."""
+        run_id = engine.get_workflow_id()
+        # The next start finds the row, because it commits before the lock ends.
+        async with lock(OVERLAP_LOCK.format(kind=cls.kind)), step_session() as session:
+            # A retry has its row before it begins, and a step that runs again made it.
+            if await session.get(Run, run_id):
+                return
+            account, _ = await cls._get_run_account(session, account_id=None)
+            await Run.create_row(
+                session,
+                workflow_id=run_id,
+                kind=cls.kind,
+                account_id=account.id,
+                input=None,
+                release_id=release_id,
+            )
+            run = await session.get_one(Run, run_id)
+            # A person starts Run now.
+            if cls.manifest.runs.must_not_overlap(is_by_schedule=run.started_by == "schedule"):
+                await cls._replace_parked(session)
 
 
 def _bind_dispatch(method: classmethod) -> classmethod:
@@ -3099,11 +3178,27 @@ async def run_tick(_scheduled_at: datetime, context: dict) -> None:
 
     async def read_release() -> str:
         async with step_session() as session:
-            return (await Catalog.current(session)).release_id
+            release_id = (await Catalog.current(session)).release_id
+            definitions = await Definitions.of(session, release_id)
+        # A step of its own for the row would end each run that waits while Druks upgrades,
+        # because its replay would meet a step that it did not record.
+        with registry.pin(definitions):
+            workflow = get_workflow(context["kind"])
+            if workflow and workflow.every and not workflow.dispatch:
+                await workflow._create_scheduled_run(release_id)
+        return release_id
 
-    release_id = await engine.run_step(
-        StepOptions(name=f"{TICK_WORKFLOW}.release", **_IO_RETRIES), read_release
-    )
+    options = StepOptions(name=f"{TICK_WORKFLOW}.release", **_IO_RETRIES)
+    options["should_retry"] = lambda error: not isinstance(error, FatalError)
+    try:
+        release_id = await engine.run_step(options, read_release)
+    except RunOverlapError as error:
+        await engine.set_event(
+            EARLIER_RUN_EVENT,
+            error.run_id,
+            serialization_type=WorkflowSerializationFormat.PORTABLE,
+        )
+        return
     async with step_session() as session:
         # A tick that is a run itself can go on from another run: a retry has the release of
         # that run, and a run that someone continued has the current one.

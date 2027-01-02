@@ -36,7 +36,7 @@ async def get_gate(session: AsyncSession, run_id: str) -> schemas.GateResponse:
     if not run:
         raise RunNotFound(run_id)
     if run.state != RunState.PARKED.value:
-        raise exceptions.GateNotOpen(run_id)
+        raise exceptions.GateNotOpen(run_id, run.failure if run.is_replaced else "")
     ask = await read_ask(session, run)
     # Run.get_ask gives an in-app ask its document, or none. Each other ask names none,
     # so the gate shows the last document of the run.
@@ -88,7 +88,7 @@ async def answer_gate(
     if run.answer_parked_at == parked_at:
         return already_answered
     if run.state != RunState.PARKED.value:
-        raise exceptions.GateNotOpen(run_id)
+        raise exceptions.GateNotOpen(run_id, run.failure if run.is_replaced else "")
     if run.input_requested_at != parked_at:
         raise exceptions.GateRoundStale(run_id)
     ask = run.input_request

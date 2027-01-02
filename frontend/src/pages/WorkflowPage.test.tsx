@@ -168,6 +168,21 @@ describe('WorkflowPage', () => {
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
   })
 
+  it('shows why a run stopped below the newer run that replaced it, and gives no retry of it', async () => {
+    const replaced: WorkflowRun = { ...run(1), state: 'cancelled', failure: 'A newer run replaced this run.' }
+    vi.spyOn(api, 'readWorkflow').mockResolvedValue({ ...workflow, runs: [{ ...run(0), state: 'running' }, replaced] })
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <Router><WorkflowPage name="daily-tip-note" account={account} /></Router>
+      </QueryClientProvider>,
+    )
+
+    const runs = within(await screen.findByRole('region', { name: 'History' })).getAllByRole('listitem')
+    expect(within(runs[0]!).getByText('Working')).toBeTruthy()
+    expect(within(runs[1]!).getByText('A newer run replaced this run.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
   it('names the timezone that its schedule runs in', async () => {
     vi.spyOn(api, 'readWorkflow').mockResolvedValue({ ...workflow, schedule: '45 11 * * *' })
     render(

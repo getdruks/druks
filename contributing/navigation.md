@@ -18,7 +18,8 @@ an open Inbox question, `target` carries `run` and `parkedAt`. A completed
 question opens the row without `parkedAt`. Build the
 query with `targetQuery` from the registry. The owner selects that run and
 passes `parkedAt` to `GateControls`. If the current round is different,
-`GateControls` shows a stale-link message. After an answer, `GateControls` removes
+`GateControls` shows a stale-link message. If a newer run replaced the run of the
+question, `GateControls` says so. After an answer, `GateControls` removes
 `parkedAt` from the URL.
 
 Return `undefined` for the run page fallback. An external request opens only

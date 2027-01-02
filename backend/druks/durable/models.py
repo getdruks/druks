@@ -53,6 +53,7 @@ from druks.durable.constants import (
     CREDIT_WAIT_PHASE,
     FILE_CHANGED_FAILURE,
     NOTIFICATIONS_QUEUE,
+    REPLACED_FAILURE,
     RETRY_DAYS,
     RUN_QUEUE,
     STEP_CHANGED_WORKFLOW,
@@ -84,6 +85,7 @@ from druks.durable.exceptions import (
     ArtifactContentMissing,
     ContinueRefusedError,
     DefinitionError,
+    RunOverlapError,
 )
 from druks.durable.schemas import get_display_label
 from druks.events.models import Event
@@ -298,6 +300,16 @@ class Run(Base):
         return self.state == RunState.RUNNING.value
 
     @property
+    def is_replaced(self) -> bool:
+        """Whether Druks cancelled this run because a newer run took its place."""
+        return self.state == RunState.CANCELLED.value and self.failure == REPLACED_FAILURE
+
+    @property
+    def answer_claim(self) -> str:
+        """The key in Redis of the one answer that the round of this run's question takes."""
+        return ANSWER_CLAIM_KEY.format(run=self.id, parked_at=self.input_requested_at.isoformat())
+
+    @property
     def open_request(self) -> dict | None:
         """The question that the run waits on. A run that failed before its body ran keeps
         ``input_request``."""
@@ -455,6 +467,22 @@ class Run(Base):
                 select(cls).where(
                     cls.state == RunState.PARKED.value, cls.input_expires_at < an_hour_ago
                 )
+            )
+        )
+
+    @classmethod
+    async def list_active(cls, session: AsyncSession, kinds: Sequence[str]) -> list["Run"]:
+        """The runs of the workflows ``kinds`` that still work or wait, of every account,
+        oldest first, as the database holds them now."""
+        return list(
+            await session.scalars(
+                select(cls)
+                .where(
+                    cls.kind.in_(kinds),
+                    cls.state.in_([state.value for state in ACTIVE_STATES]),
+                )
+                .order_by(cls.created_at, cls.id)
+                .execution_options(populate_existing=True)
             )
         )
 
@@ -1460,8 +1488,7 @@ class Run(Base):
         if not self.input_gate:
             raise ValueError(f"run {self.id} is not parked on a gate")
         # DBOS drops a second reply and does not say so. The claim tells the resumer.
-        claim = ANSWER_CLAIM_KEY.format(run=self.id, parked_at=self.input_requested_at.isoformat())
-        if not await get_client().set(claim, "1", nx=True, ex=ANSWER_CLAIM_SECONDS):
+        if not await get_client().set(self.answer_claim, "1", nx=True, ex=ANSWER_CLAIM_SECONDS):
             return False
         # The idempotency key names the parked round the resumer read (each park
         # stamps a fresh input_requested_at beside the gate). One round admits one
@@ -1728,6 +1755,22 @@ class Run(Base):
             .where(run.kind.in_(changed), run.state.in_(ACTIVE_STATES))
         )
 
+    async def _check_overlap(self, runs: "list[Run]") -> None:
+        # A person starts ``runs`` again, and no question of another run ends for that. So a
+        # parked run counts here too.
+        workflows = (await Catalog.current(self.session)).workflows
+        kinds = [
+            run.kind
+            for run in runs
+            if (workflow := workflows.get(run.kind))
+            and workflow.manifest
+            and workflow.manifest.runs.must_not_overlap(is_by_schedule=False)
+        ]
+        for run in await Run.list_active(self.session, kinds):
+            # A run that waits can go on itself, on the current file.
+            if run.id != self.id:
+                raise RunOverlapError(run.id, run.get_link())
+
     async def _go_on(
         self,
         steps: list[dict],
@@ -1738,7 +1781,10 @@ class Run(Base):
         """Start a run that takes the place of this one: it keeps the results of those of
         ``steps``, the steps of this run, that are before ``start_step``, and does the rest in
         ``release_id``. ``replaced_runs`` are runs that this one waited for, by the id of the run
-        that starts again in place of each. Return the id of the new run."""
+        that starts again in place of each. Return the id of the new run. Raise
+        ``RunOverlapError`` when one of them must not overlap an active run of its workflow."""
+        replaced_runs = replaced_runs or {}
+        await self._check_overlap([self, *replaced_runs.values()])
         workflow_id = str(uuid7())
         facts = {
             # The fork reuses the steps that parked, and the step that made the conversation.
@@ -1752,7 +1798,6 @@ class Run(Base):
         ):
             await self.session.refresh(self, ["result"])
             facts["result"] = self.result
-        replaced_runs = replaced_runs or {}
         # Each row comes before its fork, because a fork can begin at once, and its row names
         # the release that it runs in. When Druks stops in between, the run is orphaned.
         async with get_session(_step_engine()) as session:

@@ -25,8 +25,15 @@ class AlreadyAcknowledgedError(NotificationError):
 
 
 class StaleRoundError(NotificationError):
-    def __init__(self):
-        super().__init__("The run has moved past the round this notification was sent for.")
+    """The round of the question that a notification asks has ended. ``reason`` is why
+    Druks cancelled the run at that question, when the run recorded it. A channel shows
+    it in place of the buttons."""
+
+    def __init__(self, reason: str = ""):
+        super().__init__(
+            reason or "The run has moved past the round this notification was sent for."
+        )
+        self.reason = reason
 
 
 class DeliveryError(NotificationError):

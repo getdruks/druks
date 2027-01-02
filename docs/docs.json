@@ -558,6 +558,7 @@
               "build/yaml/triggers",
               "build/yaml/record-change",
               "build/yaml/schedules",
+              "build/yaml/overlap",
               "build/yaml/after",
               "build/yaml/save-event",
               "build/yaml/events",

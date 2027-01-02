@@ -78,6 +78,17 @@ describe('WorkflowsPage', () => {
     expect(screen.getAllByText('Druks runs this workflow after its next start, because an App file changed too.')).toHaveLength(2)
   })
 
+  it('shows a stopped run and its reason below the newer run that replaced it', async () => {
+    const replaced: WorkflowRun = { ...FAILED, state: 'cancelled', failure: 'A newer run replaced this run.' }
+    const newer: WorkflowRun = { ...FAILED, id: 'r2', state: 'running', failure: null }
+    renderPage({ workflows: [row('morning-routine', { runs: [newer, replaced] })] })
+
+    const table = within(await screen.findByRole('table', { name: 'Workflows' }))
+    const latest = table.getByText('Working').closest('td')!
+    expect(within(latest).getByText('Stopped')).toBeTruthy()
+    expect(within(latest).getByText('A newer run replaced this run.')).toBeTruthy()
+  })
+
   it('gives a member the workflows to start, and no new workflow', async () => {
     const manifest = { name: 'check-blog-post', runs: { onDemand: true }, inputs: [{ name: 'draft' }], steps: [] }
     renderPage({ workflows: [row('check-blog-post', { manifest })] }, false)

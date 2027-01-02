@@ -23,6 +23,7 @@ from druks.accounts.models import Account
 from druks.agents.models import Agent
 from druks.agents.routes import router as agents_router
 from druks.api import artifacts, runs, subjects
+from druks.api.exceptions import WorkflowBusy
 from druks.api.server import _row_refused_handler
 from druks.apps import loader
 from druks.apps.exceptions import AppSubjectContractError
@@ -34,7 +35,7 @@ from druks.chat.enums import ConversationSource
 from druks.chat.models import Conversation
 from druks.chat.workflows import RunTask
 from druks.durable.dbos_state import workflow_status
-from druks.durable.exceptions import FatalError
+from druks.durable.exceptions import FatalError, RunOverlapError
 from druks.durable.models import Artifact, Run
 from druks.events.models import Event
 from druks.exceptions import ObjectNotFound, PermissionDenied, ValidationError
@@ -1085,6 +1086,22 @@ def test_a_change_to_a_step_file_changes_the_fingerprint_of_a_workflow_that_uses
         fingerprints.append(get_app("mailer").workflows.get("mailer.send")._fingerprint)
 
     assert fingerprints[0] == fingerprints[1] != fingerprints[2]
+
+
+def test_overlap_changes_the_fingerprint_of_a_workflow_and_a_file_with_no_overlap_keeps_its_own(
+    manifests,
+):
+    sweep = WORKFLOW_FILES["nightly-sweep-repos.yaml"]
+    fingerprints = []
+    for overlap in ("", "runs: {overlap: true}\n", "runs: {overlap: false}\n"):
+        (manifests / "nightly-sweep-repos.yaml").write_text(sweep + overlap)
+        loader.load_installed_apps()
+        fingerprints.append(get_workflow("nightly-sweep-repos")._fingerprint)
+
+    # A run keeps the fingerprint of its file from its start. A key of the format that the
+    # file does not have must not change it, or each such run meets a changed file.
+    assert fingerprints[0] == "9bd90f70d7d04554033e85dab56d3e505dbb40c39f28bf32735acf70870bbf2e"
+    assert len(set(fingerprints)) == 3
 
 
 def test_a_fact_of_a_service_file_is_a_text_field_on_its_card(manifests, declared_services):
@@ -7241,6 +7258,23 @@ async def test_the_retry_names_the_row_by_the_title_that_it_has_now(
 
     assert reply.run == "next"
     assert reply.message == "**Write post** started again for Launch day."
+
+
+async def test_the_retry_of_a_workflow_that_must_not_overlap_names_the_run_that_holds_it_back(
+    manifests, declared_services, druks_db, monkeypatch
+):
+    (manifests / "osv-scan-deps.yaml").write_text(WORKFLOW_FILES["osv-scan-deps.yaml"])
+    loader.load_installed_apps()
+    failed = await seed_run(druks_db, kind="osv-scan-deps", state="failed")
+    monkeypatch.setattr(Run, "retry", AsyncMock(side_effect=RunOverlapError("earlier", None)))
+
+    with pytest.raises(WorkflowBusy) as refused:
+        await runs.retry_run(druks_db, failed.id)
+
+    assert str(refused.value) == (
+        "The workflow must not overlap, and it already has active run earlier. Wait for that "
+        "run, or stop it. Then try again."
+    )
 
 
 async def test_a_question_on_another_persons_row_counts_only_in_the_total(

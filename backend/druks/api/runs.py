@@ -22,6 +22,7 @@ from druks.api.exceptions import (
     RunNotStopped,
     SubjectBusy,
     SubjectDeleted,
+    WorkflowBusy,
     agent_error_responses,
 )
 from druks.api.forwarding import WorkerAwareRoute, served_by_worker
@@ -36,7 +37,7 @@ from druks.api.schemas import (
 from druks.catalog import Catalog
 from druks.chat.models import Conversation
 from druks.durable.enums import RunState
-from druks.durable.exceptions import ContinueRefusedError, DefinitionError
+from druks.durable.exceptions import ContinueRefusedError, DefinitionError, RunOverlapError
 from druks.durable.models import AgentCall, Artifact, Run
 from druks.durable.reads import get_run_response, read_ask
 from druks.events.feed import FeedItem
@@ -148,7 +149,8 @@ async def resume_run(
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
     if run.state != RunState.PARKED.value or not run.input_request:
-        raise HTTPException(status.HTTP_409_CONFLICT, "run is not waiting on an in-app decision")
+        reason = "run is not waiting on an in-app decision"
+        raise HTTPException(status.HTTP_409_CONFLICT, run.failure if run.is_replaced else reason)
     try:
         resume_payload = await validate_in_app_answer(
             session,
@@ -232,6 +234,7 @@ async def cancel_run(
         SubjectBusy("run-456"),
         SubjectDeleted(),
         RunNotLatest("run-123", "run-456"),
+        WorkflowBusy("run-456"),
     ),
 )
 @served_by_worker
@@ -253,7 +256,10 @@ async def retry_run(
         raise FilesRemoved(run_id) from error
     about = await _check_replaceable(session, run, workflow)
     message = f"**{await run.get_label()}** started again{about}."
-    return RetryRunResponse(run=await run.retry(), message=message)
+    try:
+        return RetryRunResponse(run=await run.retry(), message=message)
+    except RunOverlapError as error:
+        raise WorkflowBusy(error.run_id) from error
 
 
 @router.post(
@@ -277,6 +283,7 @@ async def retry_run(
         SubjectBusy("run-456"),
         SubjectDeleted(),
         RunNotLatest("run-123", "run-456"),
+        WorkflowBusy("run-456"),
     ),
 )
 @served_by_worker
@@ -310,6 +317,8 @@ async def continue_run(
         return ContinueRunResponse(run=await run.continue_on_current_file(), message=message)
     except ContinueRefusedError as error:
         raise CannotContinue(run_id, str(error)) from error
+    except RunOverlapError as error:
+        raise WorkflowBusy(error.run_id) from error
 
 
 async def _check_replaceable(session: AsyncSession, run: Run, workflow: type[Workflow]) -> str:

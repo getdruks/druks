@@ -41,7 +41,7 @@ Each output becomes a list. A matching record field needs `many: true`.
 
 ## Retry failed calls
 
-The caller waits for all calls. A failed, stopped or refused call fails the step. **Try again** starts only unsuccessful calls. [Continue on the current file](/fix/runs#continue-on-the-current-file) repeats every call of the step where the caller stopped. [Request changes](/build/yaml/revisions) reads the current list and repeats every call.
+The caller waits for all calls. A failed, stopped or refused call fails the step. A workflow with [`overlap: false`](/build/yaml/overlap) refuses a call while an earlier run is queued or running, so `forEach` with more than one item fails there. **Try again** starts only unsuccessful calls. [Continue on the current file](/fix/runs#continue-on-the-current-file) repeats every call of the step where the caller stopped. [Request changes](/build/yaml/revisions) reads the current list and repeats every call.
 
 ## Stop a workflow
 

@@ -1447,6 +1447,8 @@ class Runs(Part):
     on_event: dict[str, EventRun] = {}
     on_demand: bool = False
     skip_unchanged: bool = False
+    # None is a file with no 'overlap', where only a schedule must not start a second run.
+    overlap: bool | None = None
 
     @property
     def cron(self) -> str | None:
@@ -1457,6 +1459,12 @@ class Runs(Part):
     def time_field(self) -> str | None:
         if self.on_schedule and not is_cron(self.on_schedule):
             return self.on_schedule
+
+    def must_not_overlap(self, *, is_by_schedule: bool) -> bool:
+        """Whether a start makes no run while an earlier run of the workflow is queued or
+        running, and replaces a run that waits at a question."""
+        # ast-grep-ignore: rule-2
+        return is_by_schedule if self.overlap is None else not self.overlap
 
 
 class WorkflowPart(Part):

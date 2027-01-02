@@ -34,7 +34,7 @@ from druks.accounts.models import Account, PersonalAccessToken
 from druks.agents.constants import PRIVATE_AGENT_MESSAGE
 from druks.agents.models import Agent
 from druks.api.exceptions import AgentApiError, InvalidToolArguments
-from druks.api.server import _agent_api_error_handler, mcp_app
+from druks.api.server import _agent_api_error_handler, _row_refused_handler, mcp_app
 from druks.apps import App, loader
 from druks.browser.constants import BROWSER_TOOLS
 from druks.catalog import writer
@@ -55,6 +55,7 @@ from druks.contrib.software_factory.workflows import Build
 from druks.durable.engine import enqueue_in_transaction
 from druks.durable.models import Artifact, Run
 from druks.harnesses.providers import OpenAiProvider
+from druks.manifests.exceptions import RowRefusedError
 from druks.manifests.pointer import pointer
 from druks.manifests.release_files import ReleaseFiles
 from druks.manifests.tables import change_file_tables
@@ -75,7 +76,7 @@ from druks.secrets.models import VaultSecret
 from druks.services.exceptions import UnknownTicketError
 from druks.services.github import Github
 from druks.teams.models import Team
-from druks.testing import asgi_client, configure_app_for_test, make_settings
+from druks.testing import asgi_client, configure_app_for_test, make_settings, seed_run
 from druks.usage.models import UsageScrape
 from druks.workflows import _UNATTENDED_INPUT_KEY, Workflow, current_workflow
 from druks_field_notes.models import Note
@@ -765,6 +766,48 @@ async def test_gate_cycle_reads_answers_and_reports_stale_rounds(
             {"run": external.id, "parkedAt": gate["parkedAt"], "control": "approve"},
         )
     assert unanswerable["code"] == "GATE_NOT_ANSWERABLE"
+
+
+async def test_a_gate_that_a_newer_run_closed_says_that_a_newer_run_started(
+    app, pat_token, druks_db, resume_spy
+):
+    answered_round = datetime.now(UTC) - timedelta(hours=1)
+    superseded = await seed_note_run(
+        druks_db, state="cancelled", failure="A newer run replaced this run."
+    )
+    superseded.input_requested_at = datetime.now(UTC)
+    superseded.answer_parked_at = answered_round
+    stopped = await seed_note_run(druks_db, state="cancelled", failure="wrong branch")
+    await druks_db.flush()
+    answer = {
+        "run": superseded.id,
+        "parkedAt": superseded.input_requested_at.isoformat(),
+        "control": "approve",
+    }
+
+    async with live(app), _client(app, pat_token) as client:
+        read = await _call_error(client, "get_gate", {"run": superseded.id})
+        late = await _call_error(client, "answer_gate", answer)
+        repeat = (
+            await client.call_tool(
+                "answer_gate", {**answer, "parkedAt": answered_round.isoformat()}
+            )
+        ).structured_content
+        other = await _call_error(client, "get_gate", {"run": stopped.id})
+
+    assert (
+        read
+        == late
+        == {
+            "code": "GATE_NOT_OPEN",
+            "message": "A newer run replaced this run.",
+            "retryable": False,
+        }
+    )
+    # The answer of an earlier question of the run has its receipt.
+    assert repeat["result"] == "already_answered"
+    assert other["message"] == f"Run {stopped.id} is not parked on a gate."
+    assert resume_spy == []
 
 
 async def test_get_agent_call_serves_bounded_tails(app, pat_token, druks_db):
@@ -2136,3 +2179,47 @@ async def test_a_command_starts_a_workflow_on_the_row_that_a_person_names(
         "the end of the address of its page.\n\n"
         "`!vendor_names.research_vendor <vendor> <subject>`"
     )
+
+
+async def test_a_schedule_start_with_no_input_names_the_earlier_run_that_has_not_finished(
+    manifests, druks_db, account, monkeypatch
+):
+    set_endpoint("https://druks.example.com")
+    monkeypatch.setattr(Workflow, "start", classmethod(_START_WORKFLOW))
+    (manifests / "sweep-stale-repos.yaml").write_text(
+        "apiVersion: druks/v1\nkind: Workflow\nname: sweep-stale-repos\n"
+        'runs: {onDemand: true}\nsteps:\n  - {name: sweep, run: "true"}\n'
+    )
+    loader.load_installed_apps()
+    api = FastAPI()
+    api.add_exception_handler(RowRefusedError, _row_refused_handler)
+    loader.load(api)
+    mcp = create_mcp_app(api)
+    api.router.routes.append(
+        Route("/mcp", mcp, methods=["POST", "DELETE"], include_in_schema=False)
+    )
+    monkeypatch.setattr("druks.api.server.app", api)
+    conversation = await Conversation.create(druks_db, account_id=account.id, body="Sweep daily")
+    schedule = await Schedule.create(
+        druks_db,
+        account=account,
+        agent_id=conversation.agent_id,
+        conversation_id=conversation.id,
+        tool="start_sweep_stale_repos",
+        arguments={},
+        cron="0 9 * * *",
+        tool_names=["start_sweep_stale_repos"],
+    )
+    earlier = await seed_run(druks_db, kind="sweep-stale-repos", account_id=account.id)
+    await druks_db.commit()
+
+    async with mcp.lifespan(api):
+        with pytest.raises(ScheduleSkipped) as skipped:
+            await call_tool(schedule.id)
+
+    assert str(skipped.value) == (
+        "An earlier run of the workflow has not finished: "
+        f"https://druks.example.com/runs/{earlier.id}. Wait for that run, or stop it. Then "
+        "start the workflow again."
+    )
+    assert (await druks_db.scalars(select(Run.id))).all() == [earlier.id]

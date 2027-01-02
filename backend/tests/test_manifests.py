@@ -965,6 +965,12 @@ def fields(manifest):
             "instructions.1.outputs.0.writes",
             "The output 'summary' has 'writes', and it is no 'many' output of a record",
         ),
+        (
+            "osv-scan-dependencies.yaml",
+            lambda manifest: manifest["runs"].update(overlap="yes"),
+            "runs.overlap",
+            "Input should be a valid boolean",
+        ),
     ],
 )
 def test_the_check_refuses_a_broken_copy_with_its_file_and_key(tmp_path, name, change, key, reason):
@@ -1463,6 +1469,38 @@ def call(manifest, name, **arguments):
             "runs.skipUnchanged",
             "The workflow 'osv-scan-dependencies' has 'skipUnchanged', and no field of its "
             "record tells whether a row changed. Only a field of the type 'repository' does.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: runs(manifest).update(overlap=True),
+            "workflows.0.runs.overlap",
+            "The workflow 'compare_peer' works on the record 'Peer', and a row has one going "
+            "run of a workflow at a time. Remove 'overlap'.",
+        ),
+        (
+            "peer-tracker.yaml",
+            lambda manifest: runs(manifest).update(overlap=False),
+            "workflows.0.runs.overlap",
+            "The workflow 'compare_peer' works on the record 'Peer', and a row has one going "
+            "run of a workflow at a time. Remove 'overlap'.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: take_mail(
+                manifest, runs={"onEvent": {"gmail.email_received": {}}, "overlap": True}
+            ),
+            "workflows.1.runs.overlap",
+            "The workflow 'read_mail' works on the sign-in of a person, and a sign-in has one "
+            "going run of a workflow at a time. Remove 'overlap'.",
+        ),
+        (
+            "mailbox.yaml",
+            lambda manifest: take_mail(
+                manifest, runs={"onEvent": {"gmail.email_received": {}}, "overlap": False}
+            ),
+            "workflows.1.runs.overlap",
+            "The workflow 'read_mail' works on the sign-in of a person, and a sign-in has one "
+            "going run of a workflow at a time. Remove 'overlap'.",
         ),
         (
             "peer-tracker.yaml",
@@ -4127,6 +4165,22 @@ def check_each_inbox_at_nine(manifest):
 )
 def test_the_check_accepts_each_shape_of_the_format(tmp_path, change):
     check_manifests(write_installation(tmp_path, "peer-tracker.yaml", change))
+
+
+@pytest.mark.parametrize(
+    ("name", "change"),
+    [
+        (
+            "peer-tracker.yaml",
+            lambda manifest: schedule(manifest, runs={"onSchedule": "0 9 * * *", "overlap": False}),
+        ),
+        ("osv-scan-dependencies.yaml", lambda manifest: manifest["runs"].update(overlap=True)),
+    ],
+)
+def test_the_check_accepts_overlap_on_a_workflow_with_no_record_and_no_sign_in(
+    tmp_path, name, change
+):
+    check_manifests(write_installation(tmp_path, name, change))
 
 
 def take_mail(manifest, **parts):

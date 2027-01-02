@@ -2539,6 +2539,15 @@ async def test_apply_schedules_resolves_operator_overrides(runtime):
         swept = await Run.wait_for_end(session, invocation)
     # No start gave it an input.
     assert (swept.input, swept.result) == (None, "Two rows swept")
+    # Only the workflow of a file has the rule of 'overlap'. The tick of a Python workflow
+    # records no checkpoint of it.
+    recorded = await DBOS.list_workflow_steps_async(invocation, load_output=False)
+    assert [step["function_name"] for step in recorded] == [
+        "durable_sdk.daily_sweep.can_use_app",
+        "run.running",
+        "durable_sdk.daily_sweep.run",
+        "run.finished",
+    ]
     async with session_scope(runtime.engine) as session:
         history = await session.execute(latest_invocations(["durable_sdk.daily_sweep"], limit=8))
     assert [row.run for row in history] == [invocation]

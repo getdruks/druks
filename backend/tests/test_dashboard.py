@@ -6,9 +6,11 @@ from zoneinfo import ZoneInfo
 import pytest
 from druks.accounts.models import Account
 from druks.api import dashboard
+from druks.apps import loader
 from druks.catalog import Catalog
 from druks.chat.channels.slack.channel import SlackChannel
 from druks.chat.models import Conversation, Reminder
+from druks.durable.constants import EARLIER_RUN_EVENT
 from druks.durable.dbos_state import workflow_events, workflow_status
 from druks.schedules.models import Schedule
 from druks.teams.models import Team
@@ -100,6 +102,7 @@ async def test_schedule_history_is_bounded_and_excludes_downstream_runs(
         "startedAt": "2026-01-01T00:11:01Z",
         "finishedAt": "2026-01-01T00:11:39Z",
         "rows": None,
+        "earlierRun": None,
     }
 
 
@@ -168,6 +171,33 @@ async def test_schedule_history_gives_what_each_finished_tick_did_with_each_row(
             },
         ),
     ]
+
+
+async def test_schedule_history_gives_why_a_tick_started_nothing_and_the_earlier_run(
+    client, druks_db, monkeypatch
+):
+    monkeypatch.setattr(Summarize, "every", "0 9 * * *")
+    await druks_db.execute(
+        workflow_status.insert().values(
+            workflow_uuid="tick",
+            schedule_name=Summarize.kind,
+            status="SUCCESS",
+            created_at=int(datetime(2026, 1, 1, tzinfo=UTC).timestamp() * 1000),
+        )
+    )
+    await druks_db.execute(
+        workflow_events.insert().values(
+            workflow_uuid="tick",
+            key=EARLIER_RUN_EVENT,
+            value=json.dumps("earlier"),
+            serialization="portable_json",
+        )
+    )
+
+    response = client.get("/api/dashboard/schedules")
+
+    row = next(row for row in response.json()["rows"] if row["kind"] == Summarize.kind)
+    assert [(run["run"], run["earlierRun"]) for run in row["runs"]] == [("tick", "earlier")]
 
 
 async def test_next_invocation_uses_installation_wall_clock(client, monkeypatch):
@@ -241,6 +271,42 @@ async def test_run_now_names_no_run_for_a_workflow_with_dispatch(client, monkeyp
     # The tick only calls dispatch(), so it has no Run row for a link to open.
     assert response.json() == {"run": None}
     trigger.assert_called_once_with(Summarize.kind)
+
+
+NIGHTLY_SWEEP = """
+apiVersion: druks/v1
+kind: Workflow
+name: nightly-sweep-repos
+steps:
+  - {name: sweep, run: "true"}
+runs:
+  onSchedule: "0 9 * * *"
+"""
+
+
+@pytest.mark.parametrize(
+    ("overlap", "run"),
+    [("  overlap: false\n", None), ("", "tick")],
+    ids=["overlap-false", "no-overlap"],
+)
+async def test_run_now_names_no_run_only_for_a_workflow_file_with_overlap_false(
+    client, manifests, monkeypatch, overlap, run
+):
+    (manifests / "nightly-sweep-repos.yaml").write_text(NIGHTLY_SWEEP + overlap)
+    loader.load_installed_apps()
+    monkeypatch.setattr(
+        "druks.durable.engine.get_schedule", AsyncMock(return_value={"status": "ACTIVE"})
+    )
+    trigger = Mock(return_value=Mock(get_workflow_id=Mock(return_value="tick")))
+    monkeypatch.setattr(
+        "druks.durable.engine.get_dbos_client", lambda: Mock(trigger_schedule=trigger)
+    )
+
+    response = client.post("/api/dashboard/schedules/nightly-sweep-repos/run")
+
+    # With 'overlap: false' the tick can meet an earlier run and start nothing. It then has
+    # no run for a link to open. With no 'overlap', a start by a person always makes a run.
+    assert response.json() == {"run": run}
 
 
 async def test_run_now_rejects_unknown_unscheduled_and_unavailable_workflows(client, monkeypatch):

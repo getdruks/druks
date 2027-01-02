@@ -41,6 +41,12 @@ QUOTA_WAIT_PHASE = "waiting_for_quota"
 CREDIT_WAIT_PHASE = "waiting_for_credit"
 # The failure a run records when a newer run replaces it.
 REPLACED_FAILURE = "A newer run replaced this run."
+# The lock in Redis of the starts of one workflow that must not overlap. Its holder reads
+# the live runs of the workflow and commits its own run before the next start reads them.
+OVERLAP_LOCK = "workflow:{kind}:overlap"
+# The event of a tick of a schedule that started nothing: the earlier run of the workflow
+# that had not finished. The Schedules page reads it.
+EARLIER_RUN_EVENT = "earlier_run"
 # The failure a run records when Druks cancels it, still parked after its ask expired.
 STALE_PARKED_FAILURE = "No worker continued this workflow after its question expired."
 # The failure of a run that started before Druks kept the files of each release, when the file

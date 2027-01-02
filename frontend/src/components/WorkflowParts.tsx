@@ -6,15 +6,20 @@ import { useLocationProperty } from 'wouter/use-browser-location'
 import { api } from '../api/client'
 import type { RunState, Service, WorkflowEvents, WorkflowManifest, WorkflowRun } from '../api/types'
 import { cronWords } from '../lib/cron'
-import { eventWords, EXAMPLES, isFailed, stepLabels, LOOKS, uncapitalize, workflowEventsQuery, workflowLabel } from '../lib/workflows'
+import { cancelReason, eventWords, EXAMPLES, isFailed, stepLabels, LOOKS, uncapitalize, workflowEventsQuery, workflowLabel } from '../lib/workflows'
 
-/** The icon and the word of the state of a run. ``question`` is the run that waits for the person. */
+/** The icon and the word of the state of a run, and the reason of a stopped run.
+ * ``question`` is the run that waits for the person. */
 export function RunStateLabel({ run, question }: { run?: WorkflowRun; question?: string | null }) {
   const [look, Icon, word] = run ? LOOKS[run.state] : ['none', CircleDashed, 'No runs yet']
+  const reason = cancelReason(run)
   return (
-    <span className={`wf-state wf-state--${look}`}>
-      <Icon size={16} aria-hidden="true" />{run && run.id === question ? 'Waits for your answer' : word}
-    </span>
+    <>
+      <span className={`wf-state wf-state--${look}`}>
+        <Icon size={16} aria-hidden="true" />{run && run.id === question ? 'Waits for your answer' : word}
+      </span>
+      {reason && <span className="wf-sub">{reason}</span>}
+    </>
   )
 }
 

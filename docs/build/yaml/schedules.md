@@ -14,7 +14,7 @@ runs:
   skipUnchanged: true
 ```
 
-Druks reads this as 09:00 daily in the installation time zone. `skipUnchanged` requires a single `repository` field on the record. Without a record, each tick starts once. With a record, it checks rows in ID order. The default account starts runs unless a row holds a sign-in. Then the row owner starts it.
+Druks reads this as 09:00 daily in the installation time zone. `skipUnchanged` requires a single `repository` field on the record. Without a record, each tick starts once, unless [an earlier run has not finished](/build/yaml/overlap). With a record, it checks rows in ID order. The default account starts runs unless a row holds a sign-in. Then the row owner starts it.
 
 - An empty `needs` value skips the row. An account refusal adds `workflow.not_started` to the feed. A waiting run on that row can satisfy a start.
 - `skipUnchanged` compares the default branch head with the last completed run’s [pinned commit](/build/yaml/repository) for that workflow and row. It skips only a known match. A missing repository, failed lookup or new repository still starts a run.

@@ -423,7 +423,7 @@ function RunLine({ run, workflow, named, inBox, showInput, username }: {
   const cost = workflow.costs[run.id]
   const by = run.startedBy === 'schedule' ? 'the timetable' : run.startedBy ? 'a ' + run.startedBy :
     username === run.username ? 'you' : run.username.split('@')[0]
-  const summary = run.state === 'failed' ? run.failure :
+  const summary = run.state === 'failed' || run.state === 'cancelled' ? run.failure :
     run.state === 'parked' ? run.requestLabel : look === 'running' ? stepLine(workflow, run) : workflow.results[run.id]
   return <li>
     <span className={'wf-state wf-state--' + look}><Icon size={18} aria-hidden /></span>

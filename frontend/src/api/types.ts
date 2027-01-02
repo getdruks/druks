@@ -158,6 +158,9 @@ export interface ScheduledRun {
   finishedAt: string | null
   // Only a finished tick of a workflow on a record has one.
   rows: ScheduledRows | null
+  // Only a tick that started nothing has one: the earlier run of the workflow that had not
+  // finished. ``run`` above is then the id of the tick, which has no page.
+  earlierRun: string | null
 }
 
 export interface DashboardSchedule {
@@ -1025,6 +1028,7 @@ export interface WorkflowManifest {
     onSchedule?: string
     onEvent?: Record<string, Record<string, unknown>>
     onWorkflowFinished?: string[]
+    overlap?: boolean
   }
   inputs?: { name: string, label?: string, type?: string, optional?: boolean, choices?: string[], maxLength?: number }[]
   instructions?: { name: string, prompt?: string, outputs?: WorkflowValue[] }[]

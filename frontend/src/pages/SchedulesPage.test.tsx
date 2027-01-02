@@ -90,7 +90,7 @@ describe('SchedulesPage', () => {
   })
 
   it('names the schedules that failed today', async () => {
-    const failed = { run: 'tick-1', status: 'ERROR', createdAt: '2026-12-15T06:00:00Z', startedAt: null, finishedAt: null, rows: null }
+    const failed = { run: 'tick-1', status: 'ERROR', createdAt: '2026-12-15T06:00:00Z', startedAt: null, finishedAt: null, rows: null, earlierRun: null }
     vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [{ ...digest, runs: [failed] }], schedules: [], reminders: [] })
     mount()
 
@@ -131,6 +131,7 @@ describe('SchedulesPage', () => {
     const tick = {
       run: 'tick-2', status: 'SUCCESS', createdAt: '2026-12-15T06:00:00Z', startedAt: null, finishedAt: null,
       rows: { started: [{ id: 1, key: 'acme/api' }], emptyNeeds: [{ id: 2, key: 'acme/web', needs: ['branch'] }], upToDate: [] },
+      earlierRun: null,
     }
     vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [{ ...digest, runs: [tick] }], schedules: [], reminders: [] })
     mount()
@@ -138,6 +139,20 @@ describe('SchedulesPage', () => {
 
     expect(within(dialog).getByText('Finished · 1 started, 1 not started')).toBeTruthy()
     expect(within(dialog).getByText('acme/web').closest('li')!.textContent).toBe('acme/web · empty: branch')
+  })
+
+  it('says why Druks skipped the last invocation of a workflow, and links to the earlier run', async () => {
+    const tick = {
+      run: 'tick-3', status: 'SUCCESS', createdAt: '2026-12-15T06:00:00Z', startedAt: null, finishedAt: null, rows: null,
+      earlierRun: 'r7',
+    }
+    vi.mocked(api.dashboardSchedules).mockResolvedValue({ rows: [{ ...digest, runs: [tick] }], schedules: [], reminders: [] })
+    mount()
+    const dialog = await open('Daily Digest')
+
+    expect(within(dialog).getByText('Skipped. An earlier run of the workflow has not finished.')).toBeTruthy()
+    expect(within(dialog).getByRole('link', { name: 'Open the earlier run' }).getAttribute('href')).toBe('/runs/r7')
+    expect(within(dialog).queryByText(/Finished/)).toBeNull()
   })
 
   it('changes the days of an agent schedule in its window', async () => {

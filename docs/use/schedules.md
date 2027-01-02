@@ -36,4 +36,4 @@ Recurring schedules skip missed starts after downtime. [One-time starts on recor
 Times in the schedule window use the timezone shown there.
 
 - **Agent task** — **Last run** shows the newest item result. If any item’s latest run failed, the schedule shows **Failed**. Check **Report in** if the task succeeded without a message. On the agent page, each run links to its chat, and to its Slack thread when it has one.
-- **Workflow timer** — **Last run** shows the scheduler’s latest attempt. Open the runs it started to check the work itself.
+- **Workflow timer** — **Last run** shows the scheduler’s latest attempt. Open the runs it started to check the work itself. **Skipped** means [an earlier run had not finished](/build/yaml/overlap). Follow the link to that run.
