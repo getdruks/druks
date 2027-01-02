@@ -1,5 +1,3 @@
-"""What an agent reads and answers."""
-
 from collections.abc import Iterator
 from functools import cached_property
 from typing import TYPE_CHECKING
@@ -12,17 +10,13 @@ from .entry import OutputCheck
 from .template import Uses, ValueTemplateCheck
 
 if TYPE_CHECKING:
-    from .workflow import WorkflowCheck
+    from .workflow import BaseWorkflowCheck
 
 
 class PromptCheck(Check):
-    """What the check of an instruction and of a Step file with ``prompt`` share."""
-
     def check_documents(
         self, answered: spec.Instruction | spec.Step, givers: list[spec.Entry]
     ) -> Iterator[Refusal]:
-        """One call of an instruction keeps one document, so ``answered`` has at most one
-        ``markdown`` output. ``givers`` give the type of an output with only a name."""
         documents = [
             output.name
             for output in answered.outputs
@@ -39,17 +33,12 @@ class PromptCheck(Check):
 
 
 class InstructionCheck(PromptCheck):
-    """The check of one instruction of an App file or a Workflow file against the steps that
-    use it. Its prompt and each ``value`` of its outputs read what those steps have, and their
-    workflows give the type of an output with only a name. ``checks`` holds the check of each
-    workflow of the file."""
-
     def __init__(
         self,
         parent: Check,
         number: int,
         instruction: spec.Instruction,
-        checks: list["WorkflowCheck"],
+        checks: list["BaseWorkflowCheck"],
     ) -> None:
         super().__init__(parent, f"instructions.{number}")
         self.instruction = instruction
@@ -62,11 +51,10 @@ class InstructionCheck(PromptCheck):
 
     @cached_property
     def uses(self) -> Uses:
-        """The record and the values of each step that uses the instruction."""
+        step_checks = [step_check for user in self.placed_users for step_check in user.step_checks]
         return [
             (step_check.record, step_check.values)
-            for user in self.placed_users
-            for step_check in user.step_checks
+            for step_check in step_checks
             if step_check.step.instruction == self.instruction.name
         ]
 
@@ -85,7 +73,6 @@ class InstructionCheck(PromptCheck):
                 yield from self.check_output(check)
 
     def check_unused(self) -> Iterator[Refusal]:
-        """Nothing gives a type to an output of an instruction that no step uses."""
         yield from self.check_documents(self.instruction, [])
         for check in self.output_checks:
             output = check.entry
@@ -109,8 +96,7 @@ class InstructionCheck(PromptCheck):
         # The check refuses givers that differ below, so the first one counts.
         declaration = declarations[0] if declarations else None
         if output.value:
-            # A ``value`` also reads the outputs that the agent answers, because Druks
-            # fills it after the answer.
+            # Druks fills a ``value`` after the agent answers, so it reads those answers too.
             answered = {each.name for each in self.instruction.outputs if not each.value}
             uses = [(record, values | answered) for record, values in self.uses]
             yield from check.check_templates(declaration, uses)

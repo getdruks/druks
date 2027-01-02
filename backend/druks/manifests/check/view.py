@@ -1,17 +1,14 @@
-"""The ways to show the list of a record."""
-
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 
 from druks.manifests import spec
 from druks.manifests.exceptions import Refusal
+from druks.registry import ChosenByKey
 
 from .base import Check
 
 
-class ViewCheck(Check, ABC):
-    """The check of ``view``, one way to show the rows of ``record``."""
-
+class ViewCheck(Check, ChosenByKey, ABC):
     def __init__(
         self,
         parent: Check,
@@ -28,10 +25,7 @@ class ViewCheck(Check, ABC):
     def list_refusals(self) -> Iterator[Refusal]: ...
 
 
-class ChartCheck(ViewCheck):
-    """A chart needs one category field and one or more number fields, each named once. A pie
-    takes one number field."""
-
+class ChartCheck(ViewCheck, key="chart"):
     def list_refusals(self) -> Iterator[Refusal]:
         chart = self.view
         category = self.fields.get(chart.categories)
@@ -57,9 +51,7 @@ class ChartCheck(ViewCheck):
                 )
 
 
-class TimelineCheck(ViewCheck):
-    """A timeline needs one time field on the row itself."""
-
+class TimelineCheck(ViewCheck, key="timeline"):
     def list_refusals(self) -> Iterator[Refusal]:
         field = self.fields.get(self.view.time)
         if not field or not field.holds_one("time"):
@@ -70,9 +62,7 @@ class TimelineCheck(ViewCheck):
             )
 
 
-class CalendarCheck(ViewCheck):
-    """A calendar needs a time on the row or on the rows that it lists."""
-
+class CalendarCheck(ViewCheck, key="calendar"):
     def list_refusals(self) -> Iterator[Refusal]:
         name = self.view.time
         field = self.fields.get(name)
@@ -92,10 +82,6 @@ class CalendarCheck(ViewCheck):
 
 
 class TableCheck(ViewCheck):
-    """A group needs a field with choices, a time, a link to one row, or ``status`` on a record
-    with a workflow. Each name of ``sort`` needs a field with one plain value, and ``sort``
-    names a field once. A ``-`` reverses its order."""
-
     def list_refusals(self) -> Iterator[Refusal]:
         table = self.view
         if table.group == "status":
@@ -138,12 +124,3 @@ class TableCheck(ViewCheck):
             or field.holds_one("time")
             or bool(field.choices and field.holds_one_plain_value)
         )
-
-
-# The check of a view by ``RecordView.kind``.
-VIEW_CHECKS: dict[str, type[ViewCheck]] = {
-    "table": TableCheck,
-    "calendar": CalendarCheck,
-    "chart": ChartCheck,
-    "timeline": TimelineCheck,
-}

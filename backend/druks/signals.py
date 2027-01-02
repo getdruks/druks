@@ -77,6 +77,11 @@ def subscribe(name: str, **filters: Any) -> Callable[[Subscriber], Subscriber]:
                 f"{workflow_class.__name__} already declares what its runs are about."
             )
         if workflow_class:
+            if workflow_class.abstract:
+                raise SubscriberDeclarationError(
+                    f"{fn.__name__}() names workflow={workflow_class.__name__}, an abstract "
+                    "base, which has no runs. Name one of its subclasses."
+                )
             filters["kind"] = workflow_class.kind
             subject_class = workflow_class.subject
         if subject_class:

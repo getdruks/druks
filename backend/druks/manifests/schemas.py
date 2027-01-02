@@ -343,7 +343,7 @@ class ManifestText(Schema):
     model_config = pydantic.ConfigDict(from_attributes=True)
 
     text: str
-    kind: str | None = pydantic.Field(validation_alias="type_name")
+    kind: str | None
     name: str | None
     changed_at: datetime
 

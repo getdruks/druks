@@ -8,9 +8,8 @@ from typing import TYPE_CHECKING
 from druks import models, registry, services
 from druks.apps import App
 from druks.catalog.files import FileSet, SourceFile
-from druks.manifests import spec
 from druks.manifests.check import check_files
-from druks.manifests.files import ManifestFile
+from druks.manifests.files import ManifestFile, ManifestSet
 from druks.settings import get_settings
 
 from . import exceptions
@@ -25,7 +24,7 @@ if TYPE_CHECKING:
 _GROUP = "druks.apps"
 
 
-def load_installed_apps(checked: spec.ManifestSet | None = None) -> None:
+def load_installed_apps(checked: ManifestSet | None = None) -> None:
     """Fill the apps registry with every installed app and every App file of the current
     release that druks.toml leaves enabled. Check the manifest files of the release and the
     watchers of the services as one installation, and make its ``Definitions`` what this

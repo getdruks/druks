@@ -39,7 +39,7 @@ skills: [alpha]
 browser: {headless: true, readOnly: true}
 """,
 ]
-# The steps of each way, and each key that only some ways take.
+# The steps of each kind of work, and each key that only some of them take.
 APP_FILE = """
 apiVersion: druks/v1
 kind: App

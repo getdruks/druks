@@ -1,5 +1,3 @@
-"""What each page that Druks makes for an App file shares with the other ones."""
-
 from collections import defaultdict
 from collections.abc import Sequence
 from functools import cached_property
@@ -26,7 +24,6 @@ def get_header_controls(
     add: ui.Link | ui.Action | None = None,
     primary: ui.Link | ui.Action | None = None,
 ) -> list[ui.Link | ui.Action | ui.Menu]:
-    """Keep the main action in reach. A menu cannot hold another menu."""
     if primary:
         primary.tone = "primary"
     has_menu = len(starts) >= 3
@@ -37,9 +34,11 @@ def get_header_controls(
     if len(controls) == 2 and sum(len(control.label) for control in controls) <= 40:
         return controls
     main = primary or controls[0]
+    # A main action inside "Start a task" keeps that whole menu outside "More".
     if has_menu and primary in starts:
         main = tasks[0]
     others = controls
+    # A menu cannot hold another menu, so "More" takes the starts themselves.
     if has_menu and main is not tasks[0]:
         others = [edit, *starts, add]
     return [
@@ -49,13 +48,10 @@ def get_header_controls(
 
 
 def get_first_paragraph(failure: str | None) -> str:
-    """The first paragraph of ``failure``, which is enough on a line."""
     return (failure or "").partition("\n\n")[0]
 
 
 class AppPage(AppReads):
-    """One page of an App file as one account sees it. Each kind of page is a class."""
-
     @cached_property
     def forms(self) -> FormFields:
         return FormFields(self.session, self.account, self.app)
@@ -70,8 +66,7 @@ class AppPage(AppReads):
     async def get_statuses(
         self, model: type[RecordRow], rows: Sequence[RecordRow]
     ) -> dict[int, SubjectStatus]:
-        """Where the work on each of ``rows`` stands, by the id of the row. A record that no
-        workflow works on gives none."""
+        """By the id of the row. Empty for a record that no workflow works on."""
         if model.record.name not in self.manifest.subjects:
             return {}
         identities = {row.id: (self.app.name, model.subject_type, str(row.id)) for row in rows}
@@ -86,8 +81,8 @@ class AppPage(AppReads):
         rows: Sequence[RecordRow],
         values: dict[int, dict] | None = None,
     ) -> dict[int, schemas.RowTitle]:
-        """The cell that names each of ``rows`` as the list of its record shows the row, by the
-        id of the row. ``values`` holds what a template reads of each row."""
+        """The first cell of each of ``rows`` in the list of ``model``, by the id of the row.
+        Give ``values``, what a template reads of each row, when you already have them."""
         if not values:
             counted = model.record.counted_fields if model.record.title_description else []
             values = await model.get_row_values(self.session, rows, self.account, counted)
@@ -106,8 +101,7 @@ class AppPage(AppReads):
         return titles
 
     async def get_row_titles(self, rows: Sequence[RecordRow]) -> dict[RecordRow, schemas.RowTitle]:
-        """The title of each of ``rows``, with its page and its picture. The rows can be of
-        more than one record."""
+        """The rows can be of more than one record."""
         rows_by_model = defaultdict(list)
         for row in rows:
             rows_by_model[type(row)].append(row)
@@ -132,9 +126,8 @@ class AppPage(AppReads):
     async def get_listed_row_facts(
         self, model: type[RecordRow], rows: Sequence[RecordRow]
     ) -> dict[int, list[ui.StatusValue]]:
-        """What each of ``rows`` says about the work on the rows that it lists, such as
-        "2 Quotes need you", by its id. Each fact is one record and one state, in the order of
-        the lists, and links to the row or to the list of the rows."""
+        """By the id of the row, what it says about the work on the rows that it lists, such
+        as "2 Quotes need you". The questions come first."""
         if not rows or not self.manifest.list_listed_subjects(model.record):
             return {}
         statement = await self.select_listed_work(model)
@@ -181,21 +174,21 @@ class AppPage(AppReads):
     async def get_add_control(
         self, record: spec.Record, owner: RecordRow | None = None
     ) -> ui.Link | ui.Action | None:
-        """What adds a row of ``record``: the page of the package, the page of a long form, or
-        else the form itself. On the page of ``owner``, the new row goes in its list."""
+        """None when no page and no form can add a row of ``record``. With ``owner``, the new
+        row goes in its list."""
         name = models.snake_name(record.name)
         add = Add(self.app, record, owner)
+        # The add page knows no owner, so the page of an owner uses only the form.
         if not owner and (page := self.find_page(f"/{name}/add")):
+            # ``PageDeclarer`` names its own add page ``add:<name>``.
             is_from_package = page.name != f"add:{name}"
-            if is_from_package or add.has_form and add.needs_page:
+            is_long_form = add.has_form and add.needs_page
+            if is_from_package or is_long_form:
                 return ui.Link(page.label, page=page.name, icon="plus")
         if add.has_form:
             return await add.get_action(self.forms)
 
     async def get_app_metrics(self, *, drops_zeros: bool = False) -> ui.Metrics | None:
-        """The ``metrics`` of the App file, on Overview, each record list and each app view.
-        They count the rows that the account sees, each field of the app in the same query. A
-        description reads each number as ``app.<name>``."""
         manifest = self.manifest
         if not manifest.metrics:
             return
@@ -221,8 +214,8 @@ class AppPage(AppReads):
         numbers_shown: dict[str, ui.Value],
         descriptions: Sequence[str],
     ) -> ui.Metrics:
-        """The numbers ``entries`` of ``holder``, the app or a record, each with the small line
-        under it. ``numbers_shown`` gives what each number shows, by the name of its field."""
+        """``numbers_shown`` is by the name of the field. ``descriptions`` are in the order of
+        ``entries``."""
         metrics = []
         for entry, description in zip(entries, descriptions, strict=True):
             cell = numbers_shown[entry.field]

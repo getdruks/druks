@@ -1,35 +1,8 @@
-"""The steps of a workflow of a manifest file: how a run does each one. ``workflow_body``
-holds the body that goes through the steps.
-
-A step is two checkpoints of the run: ``<kind>.step.<name>``, which fills its values and
-runs its script, and ``<kind>.step.<name>.write``, which saves the answer. So a replay
-does not run a finished step again, a write that runs again saves the answer that the
-script gave, and a step that the run skipped stays skipped. An ``instruction`` step, and a
-``uses`` step on a Step file with a ``prompt``, is three: ``<kind>.step.<name>.read``, the
-call ``<kind>.step.<name>``, and ``<kind>.step.<name>.write``. An ``ask`` step is the
-checkpoint ``<kind>.step.<name>.read``, and then the run waits on the gate ``ask``. With
-``approves``, the run saves the approval in ``<kind>.step.<name>.write`` after Approve,
-with each text that the person changed in the question. A ``uses`` step on a Workflow file
-is two: ``<kind>.step.<name>.read``, which lists the start of the workflow of that file,
-and ``<kind>.step.<name>.write``, which saves its outputs. Between them the body starts
-that workflow and waits for it. With ``forEach``, the read lists one start for each item,
-``<kind>.step.<name>.for_each`` checks the starts of one pass, and the body starts each
-workflow and then waits for all of them. A step with an ``actor`` starts with one more
-checkpoint, ``<kind>.step.<name>.actor``, which finds the sign-ins of that user, as
-``find_user_sign_ins`` says. While the user has none that allows the app, the run waits on
-the gate ``ask`` and then reads them again. A ``call`` step is two checkpoints, as a step
-with a script: ``<kind>.step.<name>`` calls the client of the service and holds its
-answer. With ``repeat``, each try has its own checkpoints. The write also keeps the answer
-of ``until``. Each wait has its own checkpoint. A step with ``announce`` ends with the
-checkpoint ``<kind>.step.<name>.announce``, which fills the sentence. After a request for
-changes, the run does the steps again. A step that it then skips has the checkpoint
-``<kind>.step.<name>.left_out``, which empties what the step gave before. In a workflow
-with no repository, a step with a GitHub sign-in whose answer is from an agent gets its
-token in the checkpoint ``<kind>.step.<name>.github``. A step with a script gets the token
-in the checkpoint of its script.
+"""A live run can go on with another version of Druks. So each checkpoint of a step keeps
+its name, its place in the run and the shape of its answer.
 
 No checkpoint starts a run. A checkpoint lists what its work starts, and the body starts
-it, as ``starts`` says."""
+it."""
 
 import copy
 import functools
@@ -55,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import druks.workflows
 from druks import registry, ui
 from druks.accounts.models import Account
+from druks.apps import App
 from druks.catalog import Catalog
 from druks.core.models import uuid7_str
 from druks.durable import Run, RunState, engine
@@ -71,7 +45,7 @@ from druks.sandbox.exceptions import CommitNotFoundError, SandboxDownloadError
 from druks.secrets.datastructures import Audience
 from druks.secrets.models import VaultSecret
 from druks.services import exceptions as service_errors
-from druks.services.base import Connection, ServiceField
+from druks.services.base import Connection, Service, ServiceField
 from druks.services.constants import NO_SIGN_IN_CLIENT
 from druks.services.github import Github
 from druks.services.github.exceptions import (
@@ -79,17 +53,15 @@ from druks.services.github.exceptions import (
     GitHubUnavailableError,
     RepositoryNotFoundError,
 )
-from druks.signals import every_signal
 from druks.workflows import AskReply, step
 from druks.workspaces import RepoWorkspace, Workspace
 
-from . import constants, exceptions, python_types, schemas, spec, starts
+from . import constants, exceptions, files, python_types, schemas, spec
 from .cells import Clock, ValueCells
 from .contracts import ManifestOutput, StoredFile
-from .datastructures import NoBox
+from .datastructures import Changes, NoBox
 from .field_types import FileType, UserType
-from .models import Changes
-from .starts import EventDelivery, Start, run_recorded
+from .starts import Start, get_definitions
 
 if TYPE_CHECKING:
     from .workflow_body import ManifestWorkflow
@@ -98,14 +70,6 @@ logger = logging.getLogger(__name__)
 
 
 class PinnedWorkspace(RepoWorkspace):
-    """The checkout of the repository of a run of a file, at the commit that the run
-    pinned when it started. Its box holds one GitHub token, which reaches only that
-    repository: the token of the sign-in that the step acts with, or else the token of
-    the GitHub App when the App covers the repository. The token only reads, unless the
-    step names ``github.write``. With no sign-in and no App that covers the repository,
-    the box holds no GitHub token. Git then reads a public repository with no token, and
-    nobody authors its commits."""
-
     def __init__(self, subject) -> None:
         super().__init__(subject)
         # The run sets its pin, and the step its sign-in, before the step asks for a box.
@@ -115,24 +79,20 @@ class PinnedWorkspace(RepoWorkspace):
 
     @classmethod
     async def read_pin(cls, repo: str | None) -> dict | None:
-        """The repository ``repo`` and the head commit of its default branch, as GitHub
-        answers them now, and whether the GitHub App covers the repository. None when there
-        is no repository. A repository that GitHub does not find, or that holds no commit,
-        fails the run at once: a new read would find none either."""
         if repo:
             commit, covered = await cls.read_head_commit(repo)
             return {"repo": repo, "commit": commit, "covered": covered}
 
     @classmethod
     async def read_head_commit(cls, repo: str) -> tuple[str, bool]:
-        """The head commit of the default branch of ``repo``, as GitHub answers it now, and
-        whether the GitHub App covers the repository. A repository that GitHub does not
-        find, or that holds no commit, raises ``FatalError``: a new read would find none
-        either. Any other failure raises ``GitHubUnavailableError``."""
+        """The head commit, and whether the GitHub App covers the repository.
+        ``GitHubUnavailableError`` when GitHub fails or does not answer."""
         failure = f"Druks could not read the head commit of the repository '{repo}'"
         try:
             return await Github.get_head_commit(repo)
         except RepositoryNotFoundError as error:
+            # A new read would find no repository either, and DBOS does not try a step
+            # again after a ``FatalError``.
             raise FatalError(str(error)) from error
         except RequestFailed as error:
             status = error.response.status_code
@@ -173,6 +133,7 @@ class PinnedWorkspace(RepoWorkspace):
                     f"The GitHub App does not cover the repository '{pin['repo']}'. "
                     "Install the App on the repository or remove 'github.write'."
                 )
+            # Git reads a public repository with no token.
             return []
         return [
             await cls.github.get_sandbox_secret(
@@ -204,6 +165,8 @@ class PinnedWorkspace(RepoWorkspace):
         if self.pin["covered"] and not self.github_sign_in:
             await super().prepare()
         else:
+            # The base ``prepare`` also makes the App's bot the author. ``clone`` does that
+            # for a sign-in, and with no sign-in here the App does not cover the repository.
             await self.clone()
 
     async def prepare_folder(self) -> None:
@@ -220,24 +183,9 @@ class PinnedWorkspace(RepoWorkspace):
         )
 
 
-class StepRunner:
-    """One step of a workflow of a file, and how a run does it. What the step does chooses
-    the class, as ``get_class`` says. One object does the step in each run, so it
-    holds what the files say, and nothing of a run: each method takes the ``run``.
-
-    The body of the run calls ``do``. ``do`` calls the checkpoints of the step, which
-    ``list_checkpoints`` lists, each one through ``get_checkpoint``. DBOS keeps the answer
-    of a checkpoint with pickle, so a checkpoint answers plain JSON.
-
-    A step first reads ``{"record": ..., "workflow": ..., "now": ...}``: the row of the
-    run, the values of the run and the time of the read. Each checkpoint reads them
-    again, so the templates that one checkpoint fills read the same time.
-
-    Each class gets the same arguments and takes what it needs. ``records`` and
-    ``instructions`` are those of the file of the workflow, by name, and ``manifests`` holds
-    the files of the installation. ``givers`` gives a type to an output with only a name, as
-    ``ManifestSet.list_typed_values`` says. ``readable_names`` holds the names that the step
-    can read under ``workflow``."""
+class StepRunner(registry.ChosenByKey):
+    """One object does one step in every run of its workflow, so it holds only what the
+    files say. Each method takes the ``run``."""
 
     # Whether the step is finished when a person stops the run at it.
     is_finished_by_stop: ClassVar[bool] = False
@@ -245,17 +193,13 @@ class StepRunner:
     # answers.
     answer_model: type[pydantic.BaseModel] = ManifestOutput
 
-    @staticmethod
+    @classmethod
     def get_class(
-        workflow_step: spec.WorkflowStep, manifests: spec.ManifestSet
+        cls, workflow_step: spec.WorkflowStep, manifests: files.ManifestSet
     ) -> "type[StepRunner]":
-        """The one place that tells what runs a step. A step with ``uses`` on a Step file does what
-        that file does."""
         if step_file := manifests.steps.get(workflow_step.uses):
             return ScriptStep if step_file.run else AgentStep
-        if workflow_step.for_each:
-            return ForEachStep
-        return RUNNERS[workflow_step.way]
+        return workflow_step.choose(cls.by_key)
 
     @classmethod
     def make_all(
@@ -265,11 +209,10 @@ class StepRunner:
         *,
         records: dict[str, spec.Record],
         instructions: dict[str, spec.Instruction],
-        manifests: spec.ManifestSet,
+        manifests: files.ManifestSet,
     ) -> "dict[str, StepRunner]":
-        """The runner of each step of ``workflow``, in their order, by the name of the step.
-        ``records`` and ``instructions`` are those of the file of the workflow, by name, and
-        ``manifests`` holds the files of the installation."""
+        """By the name of the step, in the order of the steps. The body goes through them in
+        this order."""
         readable_names = manifests.list_readable_names(workflow, instructions)
         return {
             workflow_step.name: cls.get_class(workflow_step, manifests)(
@@ -292,7 +235,7 @@ class StepRunner:
         *,
         records: dict[str, spec.Record],
         instructions: dict[str, spec.Instruction],
-        manifests: spec.ManifestSet,
+        manifests: files.ManifestSet,
         givers: list[spec.Entry],
         readable_names: set[str],
     ) -> None:
@@ -300,10 +243,8 @@ class StepRunner:
         self.records = records
         self.readable_names = readable_names
         self.record = records[workflow.record] if workflow.record else None
-        # The fields of the record that have a column, and those that list rows.
         self.columns = []
         self.lists = {}
-        # The key of the record behind each link, by the name of the link.
         self.link_keys = {}
         if self.record:
             self.columns = self.record.list_column_fields(records)
@@ -313,19 +254,17 @@ class StepRunner:
             self.link_keys = self.record.get_link_keys(records)
 
     def name_checkpoint(self, part: str) -> str:
-        """The name of the checkpoint ``part`` of the step, without the kind of the workflow.
-        The checkpoint that does the work of a step has the name of the step, and its
-        part is empty."""
+        # DBOS records this name with the kind of the workflow before it. A replay of a
+        # live run takes only the names that the run recorded.
         return f"step.{self.step.name}.{part}" if part else f"step.{self.step.name}"
 
     def list_checkpoints(self) -> dict[str, Callable]:
-        """The method of each checkpoint of the step, by its part."""
         return {"announce": self.fill_announcement} if self.step.announce else {}
 
     def declare(self) -> dict[str, Callable]:
-        """The checkpoints of the step as attributes of the class of its workflow. Workflow
-        makes each ``@step`` of the class a checkpoint named after its attribute. A name
-        with a dot is no Python name, so it never hides a method of Workflow."""
+        """The checkpoints of the step, as attributes for the class of its workflow."""
+        # Workflow names each checkpoint after its attribute. The dots keep that name clear
+        # of every method of Workflow.
         return {
             # ``step`` marks the function that it gets, and Python marks no bound method.
             self.name_checkpoint(part): step(functools.partial(method))
@@ -333,26 +272,20 @@ class StepRunner:
         }
 
     def get_checkpoint(self, run: "ManifestWorkflow", part: str = "") -> Callable:
-        """The checkpoint ``part`` of the step in ``run``. Only the body calls it."""
+        """Only the body of the run calls a checkpoint."""
         return getattr(run, self.name_checkpoint(part))
 
     def describe(self, run: "ManifestWorkflow") -> str:
-        """The step and its workflow, as an error names them."""
         return f"The step '{self.step.name}' of the workflow '{run.kind}'"
 
     async def do(self, run: "ManifestWorkflow", values: dict, fallbacks: dict) -> dict | None:
-        """Do the step in the body of ``run`` with ``values``, the values of the run. Give
-        what ``write`` answers, or None for a step that the run skips.
-
-        ``fallbacks`` holds each name that the step gave before a request for changes, with
-        the input of that name, or None. The run takes that value for a name that the new
-        answer leaves out."""
+        """None for a step that the run skips. ``fallbacks`` holds each name that the step
+        gave before a request for changes, with the input of that name, or None. The run
+        takes that value for a name that the new answer leaves out."""
         raise NotImplementedError
 
     async def try_sample(self, run: "ManifestWorkflow", sample: dict) -> dict:
-        """What ``try_step`` of the workflow gives for the step on ``sample``, with nothing
-        saved. A check has nobody who answers a step that waits for a person, so this raises
-        ``StepAsksPersonError``. ``OutputStep`` tries each other step."""
+        # A check has nobody who answers a question. ``OutputStep`` tries each other step.
         raise exceptions.StepAsksPersonError(f"{run.manifest.name}.{self.step.name}")
 
     async def read_given(self, run: "ManifestWorkflow", values: dict) -> dict:
@@ -364,13 +297,8 @@ class StepRunner:
         return given
 
     async def get_skip_reason(self, given: dict) -> str | None:
-        """Why the run skips the step, and None for a step that runs: a value that
-        ``needs`` names is empty, as ``is_empty_need`` says, or ``when`` is false.
-        A need names a value of the run, or else, when the run has none, a field of the
-        record, also through one link, such as ``product.profile``."""
         for need in self.step.needs:
-            # Each run has the facts that Druks gives, so a need that names one is never
-            # empty.
+            # A fact that Druks gives skips no step, also ``since`` when it is empty.
             if need.split(".")[0] not in constants.FACTS and python_types.is_empty_need(
                 read_value(need, given, self.link_keys)
             ):
@@ -390,8 +318,6 @@ class StepRunner:
             ) from error
 
     async def fill_announcement(self, run: "ManifestWorkflow", values: dict) -> str:
-        """The checkpoint ``announce``: the sentence of ``announce``, or the label of the
-        step when Druks cannot fill it."""
         given = await self.read_given(run, values)
         template = get_template_from_text(self.step.announce)
         try:
@@ -416,28 +342,17 @@ class StepRunner:
         original: dict | None = None,
         approval: dict | None = None,
     ) -> dict:
-        """Save ``checked_answers`` on the row, and ``approval`` by the name of its field.
-        Druks writes each answer named like a column of the record to that field, unless it
-        gives what ``original``, the record that the step read, holds. A link gives what the
-        step read when it gives the key of the row that the step read. An answer named like
-        a ``many`` field that lists a record saves the rows of that field, as
-        ``RecordRow.save_rows`` says.
-
-        Give the outputs of the step as ``answer``, what the feed line of the step names as
-        ``written``, and what ``list_change_starts`` of the run gives for the change as
-        ``starts``. A name of ``fallbacks`` that the answers leave out, or give as null, is
-        one of ``left_out``. Its field of the row becomes empty, but never the key."""
-        failure = self.describe(run)
         answer = {}
         fields = dict(approval or {})
         listed_rows = {}
         column_names = {field.name for field in self.columns}
         for checked in checked_answers:
-            # An optional output that the step leaves out changes no field.
+            # An optional output that the step leaves out changes no field. The checkpoint
+            # keeps JSON, and the row takes the Python values, such as a datetime.
             answer |= checked.model_dump(mode="json", exclude_unset=True)
-            given = checked.model_dump(exclude_unset=True)
-            fields |= {name: value for name, value in given.items() if name in column_names}
-            for name, rows in given.items():
+            values = checked.model_dump(exclude_unset=True)
+            fields |= {name: value for name, value in values.items() if name in column_names}
+            for name, rows in values.items():
                 # An empty list is an answer: it removes the rows of a record with no key.
                 # ast-grep-ignore: rule-2
                 if name in self.lists and rows is not None:
@@ -458,52 +373,54 @@ class StepRunner:
             as_read = original | {
                 name: original[name][key] for name, key in self.link_keys.items() if original[name]
             }
+            # Compare with what the step read, not with the row now, so the step does not
+            # write back over a change that came while it ran.
             fields = {name: value for name, value in fields.items() if value != as_read[name]}
         written = []
         starts = []
-
         if fields or listed_rows:
-            # One transaction, so a row that Druks refuses leaves each field and each
-            # row of the step as it was.
-            async with step_session() as session:
-                row = await run.subject
-                changed = Changes()
-
-                if fields:
-                    changed = await type(row).write_fields(session, row.id, fields, failure=failure)
-                    names = changed.get((self.record.name, row.id), set())
-                    written = [name for name in fields if f"{self.record.name}.{name}" in names]
-                for name, rows in listed_rows.items():
-                    original_rows = []
-                    if original:
-                        original_rows = original[name]
-                    counts = await type(row).save_rows(
-                        session,
-                        row.id,
-                        self.lists[name],
-                        rows,
-                        original=original_rows,
-                        changed=changed,
-                        failure=failure,
-                    )
-                    if any(counts.values()):
-                        saved = ", ".join(
-                            f"{count} {change}" for change, count in counts.items() if count
-                        )
-                        written.append(f"{name} ({saved})")
-                starts = await run.list_change_starts(session, changed)
+            written, starts = await self.save_changes(run, fields, listed_rows, original=original)
         return {"answer": answer, "left_out": left_out, "written": written, "starts": starts}
 
+    async def save_changes(
+        self, run: "ManifestWorkflow", fields: dict, listed_rows: dict, *, original: dict | None
+    ) -> tuple[list[str], list[dict]]:
+        """What the feed line of the step names as written, and what the change starts."""
+        failure = self.describe(run)
+        written = []
+        # One transaction, so a row that Druks refuses leaves each field and each row of the
+        # step as it was.
+        async with step_session() as session:
+            row = await run.subject
+            changed = Changes()
+            if fields:
+                changed = await run.write_fields(session, row, fields, failure=failure)
+                names = changed.get((self.record.name, row.id), set())
+                written = [name for name in fields if f"{self.record.name}.{name}" in names]
+            for name, rows in listed_rows.items():
+                counts = await type(row).save_rows(
+                    session,
+                    row.id,
+                    self.lists[name],
+                    rows,
+                    original=original[name] if original else [],
+                    changed=changed,
+                    failure=failure,
+                )
+                if any(counts.values()):
+                    saved = ", ".join(
+                        f"{count} {change}" for change, count in counts.items() if count
+                    )
+                    written.append(f"{name} ({saved})")
+            starts = await run.list_change_starts(session, changed)
+        return written, starts
+
     async def save_answer(self, run: "ManifestWorkflow", *args) -> dict:
-        """Call the checkpoint ``write`` with ``args`` in the body, and then do what its answer
-        asks for, as ``finish_write`` says."""
         result = await self.get_checkpoint(run, "write")(*args)
         await self.finish_write(run, result)
         return result
 
     async def finish_write(self, run: "ManifestWorkflow", result: dict) -> None:
-        """Record a feed line with what ``result``, the answer of ``write``, wrote, and start
-        what it lists."""
         if result["written"]:
             summary = f"{self.step.name}: {', '.join(result['written'])}"
             if person := result.get("by"):
@@ -512,23 +429,7 @@ class StepRunner:
         await run.start_listed(result["starts"])
 
 
-class AskStep(StepRunner):
-    """A step with ``ask``, where the run waits for a person, with the controls ``continue``
-    and ``stop``. Its checkpoint ``read`` gives what the step read, and under
-    ``accounts`` the names of the accounts of each service that the shown values name, by
-    the slug of the service.
-
-    The ask holds what ``get_asked`` gives for the values that the step names. It holds
-    each text that the person can edit apart, with the name, the label, the type and the
-    longest length of its field. Such a text is a ``text`` or a ``markdown`` field with
-    ``editable`` and no ``choices``, that the approval of the step covers. The ask of a
-    step with ``approves`` also holds each value that the approval covers, as
-    ``Record.get_covered_values`` gives it. When a person approves, the method
-    ``list_changed_fields`` of the workflow compares these values with the row. The
-    checkpoint ``write`` of such a step saves the approval after Approve, with each text
-    that the person changed. With ``requestChanges``, the ask also has the control
-    ``request_changes``, with a note."""
-
+class AskStep(StepRunner, key="ask"):
     is_finished_by_stop = True
 
     def __init__(
@@ -541,7 +442,6 @@ class AskStep(StepRunner):
     ) -> None:
         super().__init__(workflow_step, workflow, givers=givers, **declared)
         self.workflow = workflow
-        self.givers = givers
         self.approval_field = None
         self.editable_fields = {}
         if workflow_step.approves:
@@ -550,19 +450,19 @@ class AskStep(StepRunner):
             self.editable_fields = {
                 name: fields[name] for name in workflow_step.ask if name in fields
             }
-        # Each other name that the step shows, with the part that gives its type.
-        self.shown_entries = [
-            (name, workflow.find_asked(name, self.records, givers))
-            for name in workflow_step.ask
-            if name not in self.editable_fields
+        self.asked_entries = [
+            (name, workflow.find_asked(name, self.records, givers)) for name in workflow_step.ask
         ]
-        # The fields whose accounts the shell draws, as ``spec.Field`` says.
+        # Each editable text has a box of its own in the question, so these are the other
+        # names.
+        self.shown_entries = [
+            (name, entry) for name, entry in self.asked_entries if name not in self.editable_fields
+        ]
         self.previewed_fields = [
             field
             for field in (self.record.fields if self.record else [])
             if field.preview and field.name in workflow_step.ask
         ]
-        # The answer is each text that the person changed.
         self.edits_model = python_types.create_model(
             f"{workflow_step.name}_answer",
             {
@@ -580,13 +480,8 @@ class AskStep(StepRunner):
         return checkpoints
 
     async def do(self, run: "ManifestWorkflow", values: dict, fallbacks: dict) -> dict | None:
-        """Ask the person. The answer holds ``answers``: one text for each question, in the
-        order of the questions, and an empty text for a question with no answer. After
-        Approve, ``edited`` holds each value of the run whose text the person changed.
-
-        ``StepStoppedError`` after ``stop``, and ``ChangesRequestedError`` after
-        ``request_changes``. ``NothingToAskError`` when each value that the step names is
-        empty: the run asks nobody."""
+        """``StepStoppedError`` after ``stop``, ``ChangesRequestedError`` after
+        ``request_changes``, and ``NothingToAskError`` when there is nothing to ask."""
         given = await self.get_checkpoint(run, "read")(values)
         if not given:
             return
@@ -600,25 +495,24 @@ class AskStep(StepRunner):
             raise exceptions.ChangesRequestedError(reply.answered_by, reply.note)
         if reply.action == "stop":
             raise exceptions.StepStoppedError(reply.answered_by)
-        # The person answers only the questions that they choose.
         answers = [reply.answers.get(str(number), "") for number in range(len(questions))]
         result = {"answer": {"answers": answers}}
         if self.step.approves:
+            # The person approves each text as they changed it, and the same write saves
+            # that text.
             covered = self.record.get_covered_values(self.approval_field, shown | reply.edits)
             approved = await self.save_answer(
                 run, {"by": reply.answered_by, "values": covered}, reply.edits
             )
-            # Only an input or an earlier output also has a value in the workflow.
-            # An edited text stays the answer of the step that wrote it.
+            # Only an edited input or earlier output has a value in the run to replace. The
+            # text stays the answer of the step that gave it.
             result["edited"] = {
                 name: text for name, text in approved["answer"].items() if name in values
             }
         return result
 
     def make_request(self, given: dict, shown: dict) -> tuple[list[str], dict]:
-        """The questions of the step, and the request of its gate. ``given`` is what the step
-        read, and ``shown`` is the value of each name of ``ask``."""
-        # A run that parked before a checkpoint kept the names has none, and shows the IDs.
+        # The checkpoint of a live run can hold no names, and the question then shows the IDs.
         accounts = given.get("accounts", {})
         questions, blocks = get_asked(self.shown_entries, shown, self.records, accounts)
         editable_texts = [
@@ -635,19 +529,14 @@ class AskStep(StepRunner):
         if not (questions or blocks or editable_texts):
             raise exceptions.NothingToAskError(self.step.name)
         fields = self.list_fields(shown)
-        texts = {
-            name: shown[name]
-            for name, entry in self.shown_entries
-            if entry.type == "text" and not entry.choices
-        }
         request = {
             "presentation": "in_app",
-            "label": given.get("message") or self.get_heading(fields, questions, texts),
+            "label": given.get("message") or self.get_heading(fields, questions, shown),
             "step": self.step.name,
             "fields": fields,
             # The question of an approval reads Approve and Reject.
             "approves": self.step.approves,
-            # Run.get_ask gives the last document of the run to an ask that names none.
+            # Without this key, Run.get_ask gives the ask the last document of the run.
             "artifact_id": None,
             "questions": [
                 {"id": str(number), "prompt": question, "options": []}
@@ -666,89 +555,81 @@ class AskStep(StepRunner):
         return questions, request
 
     def list_fields(self, shown: dict) -> list[dict]:
-        """The label and the form of each value that the question shows. ``shown`` is empty for
-        a question from before Druks kept them, and the values are then unknown."""
         fields = []
         naming_field = self.record.naming_field if self.record else None
-        for name in self.step.ask:
-            entry = self.workflow.find_asked(name, self.records, self.givers)
-            if not entry:
-                continue
+        for name, entry in self.asked_entries:
             form = entry.get_asked_form(self.records)
             field = {"name": name, "label": entry.get_label(), "form": form}
             if naming_field and name == naming_field.name:
                 field["title"] = True
             if name in {previewed.name for previewed in self.previewed_fields}:
                 field["preview"] = True
-            if name in shown and python_types.is_empty(shown[name]):
+            if python_types.is_empty(shown[name]):
                 field["missing"] = True
             elif form == "questions":
-                if name in shown:
-                    field["count"] = sum(bool(text) for text in shown[name])
+                field["count"] = sum(bool(text) for text in shown[name])
                 if entry.help:
                     field["help"] = entry.help
-            elif form == "file" and name in shown:
+            elif form == "file":
                 field["file"] = ui.FileSummary.model_validate(shown[name]).model_dump(by_alias=True)
-            elif form == "rows" and entry.type in self.records:
+            elif form == "rows" and entry.lists_rows(self.records):
                 field["plural"] = self.records[entry.type].get_label_plural()
             fields.append(field)
         return fields
 
-    def get_heading(self, fields: list[dict], prompts: list[str], texts: dict[str, str]) -> str:
-        """What the question says for a step with no ``message``. ``fields`` is what
-        ``list_fields`` gave, and ``texts`` holds the shown texts by their names."""
+    def get_heading(self, fields: list[dict], prompts: list[str], shown: dict) -> str:
         if len(prompts) == 1:
             return prompts[0]
-        short = [
-            (field["label"], text)
-            for field in fields
-            if not field.get("title")
-            and (text := texts.get(field["name"]))
-            and len(text) <= 120
-            and "\n" not in text
-        ]
-        if not prompts and len(short) == 1:
-            [(label, text)] = short
+        title_names = {field["name"] for field in fields if field.get("title")}
+        lines = []
+        for name, entry in self.shown_entries:
+            entry_type = entry.get_type(self.records)
+            is_sentence = entry_type.is_prose and not entry_type.is_document and not entry.choices
+            text = shown[name]
+            if name in title_names or not is_sentence or not text:
+                continue
+            if len(text) <= 120 and "\n" not in text:
+                lines.append((entry.get_label(), text))
+        if not prompts and len(lines) == 1:
+            [(label, text)] = lines
             return text if text.endswith("?") else f"{label}: “{text}”"
         if prompts and all(prompt.endswith("?") for prompt in prompts):
             return f"Answer {len(prompts)} questions"
-        name = self.step.get_label()
-        if len(name.split()) >= 3 and name != self.workflow.get_label():
-            return name
+        step_label = self.step.get_label()
+        if len(step_label.split()) >= 3 and step_label != self.workflow.get_label():
+            return step_label
         if self.step.approves:
             return f"Approve this {self.record.get_label()}?"
-        lists = [field["label"] for field in fields if field["form"] == "questions"]
-        if prompts and lists:
-            return f"Your note on each of the {spec.join_labels(lists)}"
+        question_labels = [field["label"] for field in fields if field["form"] == "questions"]
+        if prompts and question_labels:
+            return f"Your note on each of the {spec.join_labels(question_labels)}"
         labels = [field["label"] for field in fields]
-        if not labels:
-            labels = [spec.make_label(name.split(".")[-1]) for name in self.step.ask]
         return f"Check the {spec.join_labels(labels)}"
 
     def make_preview(self, given: dict, shown: dict, accounts: dict) -> dict | None:
-        """What the shell draws: each account of a field with ``preview``. A drawing shows the
-        first field of each input that has a value. None when no such field has a value."""
         drawn_accounts = []
         drawn_values = {}
         for field in self.previewed_fields:
             picked = shown[field.name]
-            if not python_types.is_empty(picked):
-                fields = {}
-                for part, names in field.preview.items():
-                    candidates = {name: read_value(name, given, self.link_keys) for name in names}
-                    filled = [name for name in names if not python_types.is_empty(candidates[name])]
-                    if filled:
-                        fields[part] = filled[0]
-                        drawn_values[filled[0]] = candidates[filled[0]]
-                account_names = accounts.get(field.type, {})
-                drawn_accounts += [
-                    {
-                        "service": field.type,
-                        "account": account_names.get(account) or "Account removed",
-                        "fields": fields,
-                    }
-                    for account in field.list_items(picked)
-                ]
+            if python_types.is_empty(picked):
+                continue
+            fields = {}
+            # Each part of a drawing takes the first of its names that has a value.
+            for part, names in field.preview.items():
+                candidates = {name: read_value(name, given, self.link_keys) for name in names}
+                filled = [name for name in names if not python_types.is_empty(candidates[name])]
+                if filled:
+                    fields[part] = filled[0]
+                    drawn_values[filled[0]] = candidates[filled[0]]
+            account_names = accounts.get(field.type, {})
+            drawn_accounts += [
+                {
+                    "service": field.type,
+                    "account": account_names.get(account) or "Account removed",
+                    "fields": fields,
+                }
+                for account in field.list_items(picked)
+            ]
         if not drawn_accounts:
             return
         # The drawings show these values, so the context beside them holds only the other
@@ -765,14 +646,12 @@ class AskStep(StepRunner):
         )
 
     async def read(self, run: "ManifestWorkflow", values: dict) -> dict | None:
-        """The checkpoint ``read``: what the step read, or None for a step that the run
-        skips."""
         given = await self.read_given(run, values)
         if await self.get_skip_reason(given):
             return
         if self.step.message:
             given["message"] = await render_text(self.step.message, **given)
-        # The types of the shown values, and of the fields of each table of rows among them.
+        # A shown value, or a cell of a shown table, can be an account of an install.
         shown_types = set()
         for _, entry in self.shown_entries:
             record = self.records.get(entry.type)
@@ -781,6 +660,7 @@ class AskStep(StepRunner):
         # The names of an install can change while the run waits for its answer, so the
         # checkpoint keeps the names that the question shows.
         services = registry.service_registry.list_granted_account_services()
+        # ``list_granted_accounts`` reads the session that this block binds.
         async with step_session():
             given["accounts"] = {
                 slug: await services[slug].list_granted_accounts()
@@ -791,13 +671,12 @@ class AskStep(StepRunner):
     async def write_approval(
         self, run: "ManifestWorkflow", approval: dict, edits: dict[str, str]
     ) -> dict:
-        """The checkpoint ``write``: save ``approval``, the person and the values that they
-        saw, and ``edits``, each text that the person changed in the question."""
         checked = self.edits_model.model_validate(edits)
         if not approval["by"]:
             raise FatalError(
                 f"{self.describe(run)} has no approver. Answer the question as a signed-in user."
             )
+        # The time is taken in the checkpoint, so a replay keeps the first one.
         signed = approval | {"at": datetime.now(UTC).isoformat()}
         result = await self.write(
             run, [checked], fallbacks={}, approval={self.step.approves: signed}
@@ -808,12 +687,6 @@ class AskStep(StepRunner):
 
 
 class UsedFile:
-    """The Step file or the Workflow file that ``uses`` of a step names, as the step gives it
-    its inputs. The file reads only its inputs: an input takes the value of the run with its
-    name, or else the field of the record. No value, an empty text and an empty list are no
-    value: the input then takes its ``default``, and an input that is required fails the
-    run. So does a value that does not fit its input."""
-
     def __init__(self, file: spec.Step | spec.Workflow, workflow_step: spec.WorkflowStep) -> None:
         self.file = file
         input_types = {}
@@ -832,13 +705,11 @@ class UsedFile:
         )
 
     def fill_inputs(self, given: dict, link_names: Container[str], *, failure: str) -> dict:
-        """What the file reads in place of ``given``, what its step read: no record, and the
-        inputs of the file with the facts that Druks gives. An error starts with
-        ``failure``."""
         inputs = {name: read_value(name, given, link_names) for name in self.input_names}
         try:
             checked = self.inputs_model.model_validate(
-                # False and 0 are values.
+                # An empty value is left out, so the input takes its default. False and 0
+                # are values.
                 {name: value for name, value in inputs.items() if value not in (None, "", [])}
             )
         except pydantic.ValidationError as error:
@@ -856,31 +727,13 @@ class UsedFile:
 
 
 class OutputStep(StepRunner):
-    """A step that does its work with no question about it, and gives its outputs: its own,
-    those of its instruction, and those of the file that it uses. Druks fills each output
-    that has a ``value``, and the work of the step gives the others.
-
-    A step with ``uses`` on a Step file runs as a step with the ``run`` or the ``prompt``,
-    the ``access``, the ``secrets`` and the outputs of that file. ``holder`` is the part that
-    holds them: the Step file, or else the step itself.
-
-    A step with an ``actor`` acts as the user that the field of that name holds. It does
-    nothing when the value is empty. Else the checkpoint ``actor`` finds the sign-in of that
-    user to each service of ``access``, as ``find_user_sign_ins`` says, before each other
-    checkpoint of the step. While the user has no sign-in that allows the app, the body
-    waits on the gate ``ask``, which only that user answers, and then calls the checkpoint
-    again. The box, or the client of a ``call``, gets the sign-ins that it found.
-
-    After a request for changes, the run can skip a step that gave an answer before. The
-    checkpoint ``left_out`` then empties what the step gave."""
-
     def __init__(
         self,
         workflow_step: spec.WorkflowStep,
         workflow: spec.AppWorkflow | spec.Workflow,
         *,
         instructions: dict[str, spec.Instruction],
-        manifests: spec.ManifestSet,
+        manifests: files.ManifestSet,
         givers: list[spec.Entry],
         **declared,
     ) -> None:
@@ -895,6 +748,7 @@ class OutputStep(StepRunner):
         used = manifests.find_used(workflow_step)
         self.used = UsedFile(used, workflow_step) if used else None
         self.step_file = manifests.steps.get(workflow_step.uses)
+        # What holds ``run`` or ``prompt``, ``access``, ``secrets`` and the outputs.
         self.holder = self.step_file or workflow_step
         # The check lets ``access`` name only a service whose sign-in one value holds, or
         # each service that people sign in to for a step with an ``actor``. GitHub is the
@@ -905,10 +759,8 @@ class OutputStep(StepRunner):
         else:
             entries = self.columns or workflow.inputs
         asked = self.holder.list_access_services()
-        # The service of each value that can hold the sign-in of the step.
         self.sign_ins = {entry.name: entry.type for entry in entries if entry.type in asked}
         self.github_access = "write" if f"{Github.slug}.write" in self.holder.access else "read"
-        # The template of each ``value`` output, with the part that gives its type.
         self.templates = {}
         self.file_outputs = set()
         filled_types = {}
@@ -925,7 +777,8 @@ class OutputStep(StepRunner):
         self.filled_model = python_types.create_model(
             f"{workflow_step.name}_values", filled_types, ManifestOutput
         )
-        # The outputs that the work of the step gives.
+        # ``printed`` is what the work gives: what a script prints, what an agent answers,
+        # and what a call or a called workflow returns.
         self.printed_names = list(printed_types)
         self.printed_model = python_types.create_model(
             f"{workflow_step.name}_answer", printed_types, ManifestOutput
@@ -935,8 +788,6 @@ class OutputStep(StepRunner):
         )
 
     def type_output(self, output: spec.Output, declaration: spec.Entry) -> tuple:
-        """The type and the default of ``output`` in the model of an answer. ``declaration`` is
-        the part that gives its type."""
         python_type = python_types.value_type(
             declaration, self.records, is_answer=True, is_partial=True
         )
@@ -958,6 +809,7 @@ class OutputStep(StepRunner):
         result = None
         if acting or not self.step.actor:
             result = await self.work(run, values, fallbacks, acting)
+        # A step that the run now skips empties what it gave before a request for changes.
         if not result and fallbacks:
             emptied = await self.get_checkpoint(run, "left_out")(fallbacks)
             await self.finish_write(run, emptied)
@@ -966,8 +818,7 @@ class OutputStep(StepRunner):
     async def work(
         self, run: "ManifestWorkflow", values: dict, fallbacks: dict, acting: dict | None
     ) -> dict | None:
-        """Call the checkpoints of the work of the step in the body, and give what ``write``
-        answers, or None for a skipped step. ``acting`` is what the checkpoint ``actor``
+        """None for a step that the run skips. ``acting`` is what the checkpoint ``actor``
         found."""
         raise NotImplementedError
 
@@ -976,18 +827,17 @@ class OutputStep(StepRunner):
         if reason := await self.get_skip_reason(given):
             return {"skipped": reason}
         shaped = await self.shape(run, given)
+        # Only a script needs the checkout: a check calls no agent.
         if self.holder.run and (repository := run.find_repository()):
             root, name = repository
             run.work_at(await PinnedWorkspace.read_pin(given[root].get(name)))
         return await self.try_answer(run, shaped)
 
     async def try_answer(self, run: "ManifestWorkflow", given: dict) -> dict:
-        """What ``try_sample`` gives for the step, which read ``given`` and is not skipped."""
         raise NotImplementedError
 
     async def wait_for_sign_ins(self, run: "ManifestWorkflow", values: dict) -> dict | None:
-        """The sign-ins of the user of ``actor``, after that user has one to each service. None
-        for a step that the run skips."""
+        """None for a step that the run skips."""
         while True:
             acting = await self.get_checkpoint(run, "actor")(values)
             if not acting or "sign_ins" in acting:
@@ -996,8 +846,8 @@ class OutputStep(StepRunner):
                 input_request={
                     "presentation": "in_app",
                     "label": self.step.get_label(),
-                    # Run.get_ask gives the last document of the run to an ask that
-                    # names none.
+                    # Without this key, Run.get_ask gives the ask the last document of
+                    # the run.
                     "artifact_id": None,
                     "context": [
                         ui.Markdown(acting["notice"]),
@@ -1015,7 +865,6 @@ class OutputStep(StepRunner):
                 raise exceptions.StepStoppedError(reply.answered_by)
 
     async def read_actor(self, run: "ManifestWorkflow", values: dict) -> dict | None:
-        """The checkpoint ``actor``."""
         given = await self.read_given(run, values)
         if not await self.get_skip_reason(given):
             async with step_session() as session:
@@ -1025,26 +874,22 @@ class OutputStep(StepRunner):
     async def find_user_sign_ins(
         self, session: AsyncSession, run: "ManifestWorkflow", *, username: str
     ) -> dict:
-        """The sign-ins that the step acts with as the user ``username`` in ``run``: for each
-        service of its ``access``, the one sign-in of that user on which the user allows the
-        app of the run. Druks takes no other sign-in. Give the username as the account
-        spells it, and the id of each sign-in by the slug of its service as ``sign_ins``.
-
-        When the user allows the app on no sign-in to a service, give that service as
-        ``service`` and what the user must do as ``notice``, in place of ``sign_ins``.
-
-        ``FatalError`` when no user has the username, when the user cannot use the app, when
-        the user allows the app on more than one sign-in to a service, and when the user
-        revoked the sign-in that allows the app after the run started."""
+        """For each service of ``access``, the sign-in of the user that allows the app of the
+        run, as ``sign_ins``. While a service has none, the answer holds ``service`` and
+        ``notice`` in place of ``sign_ins``."""
         failure = f"{self.describe(run)} did not run"
         app = registry.get_app(run.app)
         try:
+            # The answer takes the username from the account: ``continue_waiting_runs``
+            # compares it exactly.
             account = await UserType.get_user(session, app, self.step.actor, username)
         except exceptions.RowRefusedError as error:
             raise FatalError(f"{failure}: {error}") from error
         sign_ins = {}
         owned = await VaultSecret.list_owned_by(session, account.id)
         started_at = (await session.get(Run, run.workflow_id)).created_at
+        # ``list_access_services`` gives a set. Sorted, the run asks for the same service
+        # first each time.
         for slug in sorted(self.step.list_access_services()):
             service = run.get_service(slug).service
             if not await service.has_sign_in(session):
@@ -1063,39 +908,40 @@ class OutputStep(StepRunner):
                     f"sign-in to {service.title}: {logins}. Allow the app on one of them in "
                     "Settings, then start the workflow again."
                 )
-            # A sign-in that was revoked before the run started is no sign-in, and the run
-            # waits for a new one.
-            if any(connection.row.revoked_at > started_at for connection in allowed if not live):
-                raise FatalError(
-                    f"{failure}. The sign-in to {slug} of {account.username} is revoked. Connect "
-                    "it again in Settings, then start the workflow again."
-                )
             if not live:
-                if any(connection.row.is_live for connection in connections):
-                    fix = (
-                        f"none of your sign-ins to {service.title} allows the app '{app.name}'. "
-                        "Allow the app on one of them in Settings."
+                # A sign-in that was revoked before the run started is no sign-in, and the
+                # run waits for a new one.
+                if any(connection.row.revoked_at > started_at for connection in allowed):
+                    raise FatalError(
+                        f"{failure}. The sign-in to {slug} of {account.username} is revoked. "
+                        "Connect it again in Settings, then start the workflow again."
                     )
-                else:
-                    fix = (
-                        f"you have no sign-in to {service.title}. Connect one in Settings, and "
-                        f"allow the app '{app.name}' on it."
-                    )
-                return {
-                    "username": account.username,
-                    "service": slug,
-                    "notice": (
-                        f"{self.describe(run)} acts as you, and {fix} The workflow goes on when "
-                        "you allow the app."
-                    ),
-                }
+                notice = self.get_sign_in_notice(run, app, service, connections)
+                return {"username": account.username, "service": slug, "notice": notice}
             sign_ins[slug] = live[0].id
         return {"username": account.username, "sign_ins": sign_ins}
+
+    def get_sign_in_notice(
+        self, run: "ManifestWorkflow", app: type[App], service: type[Service], connections: list
+    ) -> str:
+        if any(connection.row.is_live for connection in connections):
+            fix = (
+                f"none of your sign-ins to {service.title} allows the app '{app.name}'. "
+                "Allow the app on one of them in Settings."
+            )
+        else:
+            fix = (
+                f"you have no sign-in to {service.title}. Connect one in Settings, and "
+                f"allow the app '{app.name}' on it."
+            )
+        return (
+            f"{self.describe(run)} acts as you, and {fix} The workflow goes on when "
+            "you allow the app."
+        )
 
     async def get_skip_reason(self, given: dict) -> str | None:
         if reason := await super().get_skip_reason(given):
             return reason
-        # A step acts as nobody when its ``actor`` names no user.
         if self.step.actor and not read_value(self.step.actor, given, self.link_keys):
             return "'actor' names no user"
 
@@ -1107,16 +953,15 @@ class OutputStep(StepRunner):
         *,
         is_first_try: bool = True,
     ) -> dict | None:
-        """What the step reads, as ``shape`` gives it, or None for a step that the run skips.
-        Only the first try of ``repeat`` can skip the step."""
         given = await self.read_given(run, values)
+        # Only the first try of ``repeat`` can skip the step. A later skip would drop the
+        # answers of the tries before it.
         if not (is_first_try and await self.get_skip_reason(given)):
             return await self.shape(run, given, acting)
 
     async def shape(self, run: "ManifestWorkflow", given: dict, acting: dict | None = None) -> dict:
-        """``given``, the row and the values of the run, as the work of the step reads them: a
-        file that ``uses`` names reads only its inputs. ``FatalError`` when the step cannot
-        act with a sign-in."""
+        """``given`` as the work of the step reads it. ``FatalError`` when the step cannot act
+        with a sign-in."""
         if self.used:
             given = self.used.fill_inputs(given, self.link_keys, failure=self.describe(run))
         if held := self.get_held(given, acting):
@@ -1124,10 +969,11 @@ class OutputStep(StepRunner):
         return given
 
     def get_held(self, given: dict, acting: dict | None) -> dict[str, str]:
-        """The id of the sign-in that the step acts with at each service, by its slug: those
-        of the user of ``actor``, or else those that the row or the inputs of ``given``
-        hold."""
+        """The id of the sign-in that the step acts with at each service, by the slug of the
+        service."""
         if self.step.actor:
+            # ``get_secrets`` takes GitHub out of this, and ``acting`` serves each later
+            # try of ``repeat``.
             return acting["sign_ins"].copy()
         # A Step file and a workflow on a sign-in read no record, and their input holds
         # the sign-in.
@@ -1137,10 +983,10 @@ class OutputStep(StepRunner):
     async def check_sign_ins(
         self, run: "ManifestWorkflow", held: dict[str, str], acting: dict | None
     ) -> None:
-        """``FatalError`` when the step cannot act with a sign-in of ``held``. A sign-in can
-        change while a run waits, so each checkpoint reads it again before it uses it."""
         actor = self.step.actor
         owner = acting["username"] if actor else "this row"
+        # A sign-in can change while a run waits, so each checkpoint that uses one checks
+        # it again.
         async with step_session() as session:
             for slug, sign_in in held.items():
                 handle = run.get_service(slug)
@@ -1180,13 +1026,11 @@ class OutputStep(StepRunner):
     async def get_secrets(
         self, run: "ManifestWorkflow", given: dict, acting: dict | None
     ) -> tuple[ServiceField | SandboxSecret, ...]:
-        """What the box of the step gets, as ``get_box_secrets`` gives it, and the GitHub
-        token of the step. A workflow in a repository tells its workspace the level and
-        the sign-in of the step, and the workspace gives the token. A workflow with no
-        repository gets the token of the sign-in here."""
         held = self.get_held(given, acting)
         sign_in = held.pop(Github.slug, None)
         secrets = await get_box_secrets(self.holder, held)
+        # A run with a repository gives its workspace the level and the sign-in, and the
+        # workspace gets the token. A run with none gets the token of a sign-in here.
         if run.workspace_class is PinnedWorkspace:
             run.github_access = self.github_access
             run.github_sign_in = sign_in
@@ -1201,19 +1045,14 @@ class OutputStep(StepRunner):
             raise FatalError(str(error)) from error
 
     async def fill(self, run: "ManifestWorkflow", given: dict) -> list[pydantic.BaseModel]:
-        """The answer with each ``value`` output, filled from ``given``, or no answer when the
-        step has no such output. In a list of maps, each map is one row, and the step fills
-        each template with the type of its field. An empty value fills nothing, as an output
-        or a field that a script leaves out."""
+        """One answer with each ``value`` output, or none when the step has no such output."""
         failure = self.describe(run)
         filled = {}
         for name, (template, declaration) in self.templates.items():
             try:
                 if type(template) is list:
-                    fields = {
-                        field.name: field for field in self.records[declaration.type].stored_fields
-                    }
-                    value = [await fill_row(row, fields, given) for row in template]
+                    record = self.records[declaration.type]
+                    value = [await self.fill_row(row, record, given) for row in template]
                 else:
                     value = await get_template_from_text(
                         template, is_typed=declaration.takes_typed_value
@@ -1234,24 +1073,25 @@ class OutputStep(StepRunner):
                 "its type."
             ) from error
 
+    async def fill_row(self, row: spec.RowValue, record: spec.Record, given: dict) -> dict:
+        fields = {field.name: field for field in record.stored_fields}
+        filled = {}
+        for name, value in row.items():
+            if type(value) is str:
+                template = get_template_from_text(value, is_typed=fields[name].takes_typed_value)
+                value = await template.render_async(**given)
+            if has_value(value):
+                filled[name] = value
+        return filled
+
     async def write_left_out(self, run: "ManifestWorkflow", fallbacks: dict) -> dict:
-        """The checkpoint ``left_out``: empty what the step gave before a request for
-        changes."""
         return await self.write(run, [], fallbacks=fallbacks)
 
 
 class AnswerStep(OutputStep):
-    """A step whose work is one checkpoint, ``step.<name>``, in which ``answer`` gives the
-    outputs. This class is a step with only ``value`` outputs. The checkpoint ``write``
-    takes the answers and saves them, so a write that runs again saves the answers that the
-    work gave, and does no work. ``step.<name>`` gives the record that it read with its
-    answers, so such a write compares with the same record.
-
-    With ``repeat``, each try has its own checkpoints, and the body waits between tries
-    with no box. The write reads ``until`` after it saves the answer, with the ``now`` of
-    the write. A check with a sample reads ``until`` after one try and does not wait."""
-
     def list_checkpoints(self) -> dict[str, Callable]:
+        # The work and the write are two checkpoints, so a write that runs again does no
+        # work again.
         return super().list_checkpoints() | {"": self.run_once, "write": self.write_answers}
 
     async def work(
@@ -1286,15 +1126,14 @@ class AnswerStep(OutputStep):
     async def run_once(
         self, run: "ManifestWorkflow", values: dict, acting: dict | None, *, is_first_try: bool
     ) -> dict | None:
-        """The checkpoint ``step.<name>``: one try of the work, or None for a step that the run
-        skips."""
         given = await self.read(run, values, acting, is_first_try=is_first_try)
         if given:
             return await self.do_work(run, given, acting)
 
     async def do_work(self, run: "ManifestWorkflow", given: dict, acting: dict | None) -> dict:
-        """What the checkpoint ``step.<name>`` gives to ``write``."""
         answers = await self.answer(run, given, acting)
+        # The record goes with the answers, so a ``write`` that runs again compares with
+        # the same record.
         return {
             "record": given["record"],
             "answers": [checked.model_dump(mode="json", exclude_unset=True) for checked in answers],
@@ -1303,25 +1142,26 @@ class AnswerStep(OutputStep):
     async def answer(
         self, run: "ManifestWorkflow", given: dict, acting: dict | None = None
     ) -> list[pydantic.BaseModel]:
-        """The outputs of the step: one answer with the ``value`` outputs, and then one with
-        the others, each one only when the step has such outputs."""
+        """The answer of the ``value`` outputs, and then the answer of the others, each only
+        when the step has such outputs. ``write_answers`` reads them in this order."""
         return await self.fill(run, given)
 
     async def write_answers(
         self, run: "ManifestWorkflow", ran: dict, values: dict, fallbacks: dict
     ) -> dict:
-        """The checkpoint ``write``: save ``ran``, what ``step.<name>`` gave."""
         # The models of what ``answer`` gives, in its order.
-        models = [
-            *([self.filled_model] if self.templates else []),
-            *([self.printed_model] if self.printed_names else []),
-        ]
+        models = []
+        if self.templates:
+            models.append(self.filled_model)
+        if self.printed_names:
+            models.append(self.printed_model)
         checked_answers = [
             model.model_validate(dumped)
             for model, dumped in zip(models, ran["answers"], strict=True)
         ]
         result = await self.write(run, checked_answers, fallbacks=fallbacks, original=ran["record"])
 
+        # ``until`` is read in the checkpoint, so a replay makes the same number of tries.
         if repeat := self.step.repeat:
             given = await self.read_given(run, values | fallbacks | result["answer"])
             result["is_ready"] = await self.is_true("until", repeat.until, given)
@@ -1331,6 +1171,8 @@ class AnswerStep(OutputStep):
         answers = {}
         for checked in await self.answer(run, given):
             answers |= checked.model_dump(mode="json", exclude_unset=True)
+        # A check makes one try. It reads ``until`` once, so a broken ``until`` fails it.
+        # ``until`` reads the answer in the run and on the row, as after a write.
         if repeat := self.step.repeat:
             given["workflow"] |= answers
             if self.record:
@@ -1341,14 +1183,10 @@ class AnswerStep(OutputStep):
         return {"answer": answers}
 
 
-class ScriptStep(AnswerStep):
-    """A step with ``run``, or with ``uses`` on a Step file with a ``run``. After the ``value``
-    outputs, it runs the script in a box of its own. The box gets the file of each
-    ``file`` field that ``needs`` names, also through one link, and the field gives its
-    ``path`` there. The script reads what the step read as JSON on stdin, and prints one
-    JSON object with the outputs that have no ``value``. A ``file`` output that gives a path
-    in the box is a new file, which Druks stores before it releases the box."""
+class ValueStep(AnswerStep, key="value"): ...
 
+
+class ScriptStep(AnswerStep, key="run"):
     async def answer(
         self, run: "ManifestWorkflow", given: dict, acting: dict | None = None
     ) -> list[pydantic.BaseModel]:
@@ -1398,10 +1236,13 @@ class ScriptStep(AnswerStep):
         return checked_answers
 
     async def stage(self, given: dict, workspace: Workspace) -> dict:
-        """What the script reads on stdin: the record and the values of ``given``, with the
-        ``path`` of each file that ``needs`` names, which this puts in the box."""
+        """What the script reads on stdin. Each file that ``needs`` names goes into the box,
+        and gets its ``path`` there."""
+        # ``path`` is only for the script. ``given`` keeps the record that the write
+        # compares with.
         staged = copy.deepcopy({"record": given["record"], "workflow": given["workflow"]})
-        # The files of one script are in a folder of their own.
+        # ``upload`` wants a folder for each agent call. A script is no agent call, so it
+        # gets a folder of its own.
         folder = uuid7_str()
         for need in self.step.needs:
             path = need.split(".")
@@ -1419,29 +1260,15 @@ class ScriptStep(AnswerStep):
         return staged
 
 
-class CallStep(AnswerStep):
-    """A step with ``call``. After the ``value`` outputs, it fills each argument of ``with``
-    and checks its type. It then calls the method of the client of the service, with no
-    box. The client acts with the sign-in that the step gets for its ``access``, or with the
-    card when the step has no ``access``. A file argument gives the client the stored file.
-
-    For an object, each output takes the key that ``from`` names or its own name. A dot in
-    ``from`` can select a key inside an object. When the client gives a file, Druks stores
-    it in the same checkpoint and each file output takes its id. A call with no answer
-    writes nothing.
-
-    If the service refuses the call, the run fails with its reason. Each other error fails
-    the run and says that the service may have done the call. With ``once``, Druks records
-    the title of the service in a DBOS event before the call. Only a step with no saved
-    answer reads the event. A retry starts at the failed step, so DBOS copies no event from
-    that step to the new run."""
-
+class CallStep(AnswerStep, key="call"):
     async def run_once(
         self, run: "ManifestWorkflow", values: dict, acting: dict | None, *, is_first_try: bool
     ) -> dict | None:
+        # With the event, this run sent the call, or was about to, and saved no answer, so a
+        # second send could do it twice. A retry is a fork from this step, which copies no
+        # event of it.
         if self.step.once:
             title = await engine.get_event(run.workflow_id, self.name_checkpoint("started"))
-
             if title:
                 raise self.get_unanswered_error(run, title)
         return await super().run_once(run, values, acting, is_first_try=is_first_try)
@@ -1477,32 +1304,11 @@ class CallStep(AnswerStep):
             service_errors.OauthRefreshError,
         ) as error:
             raise FatalError(f"{failure} did not run: {error}") from error
-        called = f"{failure} called {self.step.call}"
 
-        if self.step.once and engine.get_workflow_id():
-            await engine.set_event(self.name_checkpoint("started"), service.title)
-        try:
-            service_answer = await getattr(client, method)(**arguments)
-            if self.file_outputs and service_answer:
-                file = service_answer
-
-                async with step_session() as session:
-                    if file.id:
-                        file = await FileType.get_file(
-                            session, registry.get_app(run.app), method, file.id
-                        )
-                    else:
-                        file.name = posixpath.basename(file.name)
-                        await file.save(app=run.app)
-                service_answer = dict.fromkeys(self.file_outputs, file)
-        except (FileError, service_errors.OauthRefreshError) as error:
-            raise FatalError(f"{called}. {error}") from error
-        except client.error as error:
-            raise FatalError(f"{called}, and {service.title} refused it: {error}") from error
-        except Exception as error:
-            raise self.get_unanswered_error(run, service.title, error) from error
+        service_answer = await self.call_service(run, service, client, method, arguments)
         if signature.return_annotation in (None, NoneType):
             return checked_answers
+        called = f"{failure} called {self.step.call}"
         if not service_answer:
             given_arguments = to_json(arguments, fallback=str).decode()
             raise FatalError(
@@ -1522,19 +1328,50 @@ class CallStep(AnswerStep):
                 ) from error
         return checked_answers
 
+    async def call_service(
+        self, run: "ManifestWorkflow", service: type[Service], client, method: str, arguments: dict
+    ):
+        """What ``method`` of ``client`` gives. When it gives a file, each file output holds
+        the stored file."""
+        called = f"{self.describe(run)} called {self.step.call}"
+        # A check with a sample has no run to hold the event.
+        if self.step.once and engine.get_workflow_id():
+            await engine.set_event(self.name_checkpoint("started"), service.title)
+        try:
+            service_answer = await getattr(client, method)(**arguments)
+            if self.file_outputs and service_answer:
+                file = service_answer
+                async with step_session() as session:
+                    if file.id:
+                        file = await FileType.get_file(
+                            session, registry.get_app(run.app), method, file.id
+                        )
+                    else:
+                        # The name comes from the service and goes into a path on a box,
+                        # so it keeps no folder.
+                        file.name = posixpath.basename(file.name)
+                        await file.save(app=run.app)
+                service_answer = dict.fromkeys(self.file_outputs, file)
+        except (FileError, service_errors.OauthRefreshError) as error:
+            raise FatalError(f"{called}. {error}") from error
+        except client.error as error:
+            raise FatalError(f"{called}, and {service.title} refused it: {error}") from error
+        except Exception as error:
+            # Any other error can come after the service did the call.
+            raise self.get_unanswered_error(run, service.title, error) from error
+        return service_answer
+
     async def fill_arguments(
         self, given: dict, signature: inspect.Signature, *, failure: str
     ) -> tuple[dict, dict[str, str]]:
-        """Each argument of ``with``, filled from ``given`` and checked against ``signature``,
-        the one of the call, and the id of each file among them. An error starts with
-        ``failure``."""
+        """The arguments of ``with``, and by name the id of each one that is a file."""
         arguments = {}
         file_ids = {}
 
         for name, value in self.step.arguments.items():
             annotation = signature.parameters[name].annotation
             try:
-                filled = await fill_argument(value, given, annotation=annotation)
+                filled = await self.fill_argument(value, given, annotation=annotation)
             except TEMPLATE_ERRORS as error:
                 raise FatalError(
                     f"{failure} did not fill its 'with': {error}. Correct 'with'."
@@ -1545,6 +1382,7 @@ class CallStep(AnswerStep):
             is_file = annotation in (File, File | None)
             expected = annotation
 
+            # A template gives a file as the run holds it, a ``StoredFile``.
             if is_file:
                 expected = StoredFile if annotation is File else StoredFile | None
             try:
@@ -1558,13 +1396,29 @@ class CallStep(AnswerStep):
                 file_ids[name] = checked.id
         return arguments, file_ids
 
+    async def fill_argument(self, value, given: dict, *, annotation=inspect.Parameter.empty):
+        match value:
+            case str():
+                is_typed = annotation not in (inspect.Parameter.empty, str, str | None)
+                template = get_template_from_text(value, is_typed=is_typed)
+                return await template.render_async(**given)
+            # Only the whole argument has the annotation of the client, so a template inside
+            # a list or an object gives text.
+            case dict():
+                return {
+                    name: await self.fill_argument(inner, given) for name, inner in value.items()
+                }
+            case list():
+                return [await self.fill_argument(inner, given) for inner in value]
+        return value
+
     def pick_outputs(self, service_answer: dict) -> dict:
-        """The value of each output that ``service_answer`` holds, by the name of the output."""
         values = {}
         for output in self.step.outputs:
             if output.value:
                 continue
             source = output.source or output.name
+            # A key can hold a dot, so the whole ``source`` goes first.
             if source in service_answer:
                 values[output.name] = service_answer[source]
             elif "." in source:
@@ -1589,9 +1443,7 @@ class CallStep(AnswerStep):
         )
 
 
-class FailStep(AnswerStep):
-    """A step with ``fail``, which ends the run with the text of its template as the reason."""
-
+class FailStep(AnswerStep, key="fail"):
     async def answer(
         self, run: "ManifestWorkflow", given: dict, acting: dict | None = None
     ) -> list[pydantic.BaseModel]:
@@ -1605,11 +1457,7 @@ class FailStep(AnswerStep):
         raise FatalError(reason)
 
 
-class RemoveStep(AnswerStep):
-    """A step with ``remove``. ``step.<name>`` reads ``where`` once for each row in the list and
-    keeps the keys of the rows that match, and ``write`` removes those rows by key. A check
-    gives the matching rows of the sample as ``removed`` and removes no row."""
-
+class RemoveStep(AnswerStep, key="remove"):
     def __init__(
         self,
         workflow_step: spec.WorkflowStep,
@@ -1622,6 +1470,8 @@ class RemoveStep(AnswerStep):
 
     async def do_work(self, run: "ManifestWorkflow", given: dict, acting: dict | None) -> dict:
         rows = await self.list_matching_rows(given)
+        # ``where`` is read here and not in ``write``, so a write that runs again removes
+        # the same rows.
         return {"keys": [row[self.key_name] for row in rows]}
 
     async def list_matching_rows(self, given: dict) -> list[dict]:
@@ -1657,18 +1507,13 @@ class RemoveStep(AnswerStep):
         return {"answer": {"removed": await self.list_matching_rows(given)}}
 
 
-class AgentStep(OutputStep):
-    """A step that an agent answers: one with ``instruction``, the instruction of the file that
-    it names, or with ``uses`` on a Step file with a ``prompt``. The checkpoint ``read``
-    gives what the step read, for the prompt. The body then calls the instruction, because a
-    call inside a ``@step`` does not wait for quota. The checkpoint ``write`` takes what the
-    step read and the answer of the agent. Druks fills each ``value`` output after the
-    answer, so its template reads the answer as ``workflow.<name>``."""
-
+class AgentStep(OutputStep, key="instruction"):
     def list_checkpoints(self) -> dict[str, Callable]:
         return super().list_checkpoints() | {
             "read": self.read,
             "write": self.write_agent_answer,
+            # ``super()``: this class overrides the method to call this checkpoint, which
+            # runs the method of the base.
             "github": super().get_github_secret,
         }
 
@@ -1677,6 +1522,8 @@ class AgentStep(OutputStep):
     ) -> dict | None:
         given = await self.get_checkpoint(run, "read")(values, acting)
         if given:
+            # The body calls the agent, and no checkpoint does: a call inside a ``@step``
+            # does not wait for quota.
             agent_answer = await self.get_instruction(run)(
                 agent_id=run.agent_id,
                 step=self.step.name,
@@ -1693,28 +1540,27 @@ class AgentStep(OutputStep):
         return run.instructions[f"{run.get_file_name()}.{self.step.instruction}"]
 
     async def get_github_secret(self, run: "ManifestWorkflow", sign_in_id: str) -> SandboxSecret:
-        # GitHub can name the owner of the token. The body calls the agent, so a checkpoint
-        # keeps the answer, and a replay of a step that finished asks GitHub nothing.
+        # Druks can ask GitHub who owns the token. The body calls the agent, so a checkpoint
+        # keeps the answer, and a replay of a finished step asks GitHub nothing.
         return await self.get_checkpoint(run, "github")(sign_in_id)
 
     async def write_agent_answer(
         self, run: "ManifestWorkflow", given: dict, agent_answer: dict, fallbacks: dict
     ) -> dict:
-        """The checkpoint ``write``: save ``agent_answer``. An output that the agent answers
-        with a null is an output that the step leaves out, but a null empties a ``file``
-        field."""
+        emptied_files = self.file_outputs - fallbacks.keys()
         # The contract of an agent has no default, so the agent answers an optional
         # output that it leaves out with a null. False, 0 and an empty list are answers.
-        # A null of a file empties the field.
         answered = {
             name: value
             for name, value in agent_answer.items()
             # ast-grep-ignore: rule-2
-            if value is not None or (name in self.file_outputs and name not in fallbacks)
+            if value is not None or name in emptied_files
         }
         # The template of a ``value`` output reads the new answer in place of the earlier one.
         replaced = {name: value for name, value in fallbacks.items() if name in agent_answer}
         given = {**given, "workflow": given["workflow"] | replaced | answered}
+        # The ``value`` outputs are filled after the answer, so their templates read it as
+        # ``workflow.<name>``.
         checked = [self.printed_model.model_validate(answered), *await self.fill(run, given)]
         return await self.write(run, checked, fallbacks=fallbacks, original=given["record"])
 
@@ -1728,14 +1574,7 @@ class AgentStep(OutputStep):
         }
 
 
-class CalledStep(OutputStep):
-    """A step with ``uses`` on a Workflow file. The body starts the workflow of the file, as a
-    run of its own for the account of the caller, and waits for it. The checkpoint ``read``
-    gives the start in a list, as ``Start.as_dict`` gives it, after ``Start.check``. The
-    checkpoint ``write`` takes the outputs that the run of the file returned. The step fails
-    the run when the workflow of the file does not start, fails or is stopped. It reads no
-    record, so Druks writes each of its answers."""
-
+class CalledStep(OutputStep, key="uses"):
     def list_checkpoints(self) -> dict[str, Callable]:
         return super().list_checkpoints() | {
             "read": self.read_starts,
@@ -1748,13 +1587,11 @@ class CalledStep(OutputStep):
         listed = await self.get_checkpoint(run, "read")(values)
         # An empty list gives an empty list for each output. A skipped step gives nothing.
         # ast-grep-ignore: rule-2
-        if listed is None:
-            return
-        called_outputs = await self.run_listed(run, listed)
-        return await self.save_answer(run, called_outputs, fallbacks)
+        if listed is not None:
+            called_outputs = await self.run_listed(run, listed)
+            return await self.save_answer(run, called_outputs, fallbacks)
 
     async def read_starts(self, run: "ManifestWorkflow", values: dict) -> list[dict] | None:
-        """The checkpoint ``read``."""
         given = await self.read_given(run, values)
         if not await self.get_skip_reason(given):
             return await self.list_starts(run, given)
@@ -1764,38 +1601,36 @@ class CalledStep(OutputStep):
         return await self.check_starts([await self.make_start(run, inputs)])
 
     async def get_called_inputs(self, run: "ManifestWorkflow", given: dict) -> dict:
-        """The inputs that the step gives to the workflow of the file."""
         shaped = await self.shape(run, given)
         return {name: shaped["workflow"][name] for name in self.used.input_names}
 
     async def make_start(self, run: "ManifestWorkflow", inputs: dict) -> Start:
-        definitions = await starts.get_definitions(run._release_id)
+        definitions = await get_definitions(run._release_id)
         with registry.pin(definitions):
             return Start(definitions.get_workflow(self.used.file.name), inputs=inputs)
 
     async def check_starts(self, starts: list[Start]) -> list[dict]:
-        """Each of ``starts`` after ``Start.check``, for a checkpoint to keep."""
         async with step_session() as session:
             for start in starts:
                 await start.check(session)
         return [start.as_dict() for start in starts]
 
     async def run_listed(self, run: "ManifestWorkflow", listed: list[dict]) -> dict:
-        """Start each of ``listed`` in the body, wait for it, and give the outputs of the file,
-        by name."""
-        [start] = await Start.run_listed(listed, is_called=True)
+        [start] = await Start.start_listed(listed, is_called=True)
         return await self.get_called_result(run, start)
 
     async def get_called_result(self, run: "ManifestWorkflow", start: Start) -> dict:
-        """What the run of ``start`` returned, after it ended."""
         failure = self.describe(run)
         called_run = f"the workflow '{self.used.file.name}'"
         if start.is_refused:
             raise FatalError(f"{failure} did not start {called_run}: {start.reason}")
+        # With True, DBOS records a status step, and the step ids of the run move.
         called = await engine.retrieve_workflow(start.run_id, existing_workflow=False)
         try:
             return await called.get_result()
         except dbos_error.DBOSUnexpectedStepError:
+            # A replay of this run can meet a changed step at this wait. Druks knows that
+            # from the class of the run's error, so it must not become a ``FatalError``.
             raise
         except dbos_error.DBOSAwaitedWorkflowCancelledError as error:
             raise FatalError(
@@ -1811,7 +1646,6 @@ class CalledStep(OutputStep):
     async def write_called_outputs(
         self, run: "ManifestWorkflow", called_outputs: dict, fallbacks: dict
     ) -> dict:
-        """The checkpoint ``write``."""
         try:
             checked = self.printed_model.model_validate(called_outputs)
         except pydantic.ValidationError as error:
@@ -1822,6 +1656,7 @@ class CalledStep(OutputStep):
                 "these outputs optional in the Workflow file, or give it a value in a step that "
                 "neither 'needs' nor 'when' skips."
             ) from error
+        # No ``original``: this step reads no record, so Druks writes each answer.
         return await self.write(run, [checked], fallbacks=fallbacks)
 
     async def try_answer(self, run: "ManifestWorkflow", given: dict) -> dict:
@@ -1831,30 +1666,20 @@ class CalledStep(OutputStep):
         )
 
 
-class ForEachStep(CalledStep):
-    """A step with ``forEach``. The checkpoint ``read`` gives one start for each item of the
-    list, with the item as the input that ``forEach`` names. The checkpoint ``for_each``
-    checks the starts of one pass, and the body starts them all before it waits for the
-    first. The checkpoint ``write`` takes one list for each output of the file, in the order
-    of the items. An output with ``many`` gives a list in each called run, and the step
-    joins these lists.
-
-    The step fails the run after each called run has ended, when one of them did not start,
-    failed or was stopped. A retry starts only those again, as ``Run.retry`` says."""
-
+class ForEachStep(CalledStep, key="for_each"):
     def __init__(
         self,
         workflow_step: spec.WorkflowStep,
         workflow: spec.AppWorkflow | spec.Workflow,
         *,
-        manifests: spec.ManifestSet,
+        manifests: files.ManifestSet,
         **declared,
     ) -> None:
         called = manifests.workflows[workflow_step.uses]
         # The file gives the type of each output of one called workflow. The workflow of the
         # step gives the type of the list.
         declared["givers"] = manifests.list_typed_outputs(called)
-        # The outputs with ``many``, each with whether it is optional.
+        # ``super().__init__`` calls ``type_output``, which fills this.
         self.joined_outputs = {}
         super().__init__(workflow_step, workflow, manifests=manifests, **declared)
         [(self.item_name, self.expression)] = workflow_step.for_each.items()
@@ -1872,6 +1697,7 @@ class ForEachStep(CalledStep):
 
     async def list_starts(self, run: "ManifestWorkflow", given: dict) -> list[dict]:
         items = await self.list_items(run, given)
+        # With no item the step starts nothing, so a missing input of the file fails nothing.
         if not items:
             return []
         inputs = await self.get_called_inputs(run, given)
@@ -1898,8 +1724,6 @@ class ForEachStep(CalledStep):
             ) from error
 
     async def check_pass(self, run: "ManifestWorkflow", listed: list[dict]) -> dict:
-        """The checkpoint ``for_each``: each start of ``listed`` after ``Start.check``, in
-        ``starts``, and the id of this run in ``caller``."""
         starts = [await Start.from_dict(held) for held in listed]
         return {"caller": run.workflow_id, "starts": await self.check_starts(starts)}
 
@@ -1917,7 +1741,8 @@ class ForEachStep(CalledStep):
             checked = await self.get_checkpoint(run, "for_each")(
                 [listed[index] for index in pending_indexes]
             )
-            passed = await Start.run_listed(checked["starts"], is_called=True)
+            # Every run of a pass starts before the first wait, so the runs go side by side.
+            passed = await Start.start_listed(checked["starts"], is_called=True)
             starts |= zip(pending_indexes, passed, strict=True)
             if checked["caller"] == run.workflow_id:
                 break
@@ -1941,6 +1766,8 @@ class ForEachStep(CalledStep):
         try:
             return await super().get_called_result(run, start)
         except dbos_error.DBOSUnexpectedStepError as error:
+            # ``inputs[0]`` is the run that met the changed step. A changed step of a called
+            # run fails its item, as any other error does.
             if error.inputs[0] == run.workflow_id:
                 raise
             raise FatalError(
@@ -1949,39 +1776,22 @@ class ForEachStep(CalledStep):
             ) from error
 
     def join(self, name: str, results: list[dict]) -> list | None:
-        """The output ``name`` of each of ``results``, what the called runs returned, in one
-        list."""
         values = [result.get(name) for result in results]
         if name not in self.joined_outputs:
             return values
-        if self.joined_outputs[name] or None not in values:
+        is_optional = self.joined_outputs[name]
+        # No value when a called workflow left out a list that is not optional. The save then
+        # refuses the output, as it does with no 'forEach'.
+        if is_optional or None not in values:
             return [item for value in values for item in value or []]
-        # A called workflow did not give a list that is not optional. The save refuses the
-        # missing value, as it does with no 'forEach'.
-        return None
-
-
-# The class of a step, by what the step does. ``uses`` is here a Workflow file.
-RUNNERS = {
-    "run": ScriptStep,
-    "instruction": AgentStep,
-    "ask": AskStep,
-    "uses": CalledStep,
-    "call": CallStep,
-    "fail": FailStep,
-    "remove": RemoveStep,
-    "value": AnswerStep,
-}
 
 
 async def check_step(
     manifests: dict[Path, spec.Manifest], name: str, sample: dict, username: str
 ) -> dict:
-    """Run the step ``name``, ``<workflow>.<step>``, of a workflow of ``manifests``, the
-    files that ``druks check manifest --step`` checked, on ``sample`` as the person
-    ``username``, and return what ``try_step`` gives. The process has loaded the
-    installation with these files. ``StepCheckError`` when the files have no such step,
-    when the step is an ``ask`` step, or when the install has no such person."""
+    """``name`` is ``<workflow>.<step>``. The process has loaded the installation with
+    ``manifests``. ``StepCheckError`` for a step that a check cannot run, and for an unknown
+    person."""
     workflows = {
         workflow.name: (kind, workflow)
         for manifest in manifests.values()
@@ -2019,6 +1829,7 @@ async def check_step(
     instance.account_id = account.id
     token = druks.workflows.current_workflow.set(instance)
     try:
+        # As in a checkpoint of a run, each operation commits on its own.
         async with autocommit_session():
             return await instance.try_step(step_name, sample)
     finally:
@@ -2026,10 +1837,8 @@ async def check_step(
 
 
 async def continue_waiting_runs(name: str, /, **published) -> None:
-    """Continue each run that waits at a step with an ``actor`` for the person of
-    ``oauth.apps_changed`` to let its app run on a sign-in to the service of the event,
-    when the sign-in now lists that app. The run then reads the sign-ins again, as when
-    the person answers its question with Continue."""
+    """The receiver of ``oauth.apps_changed``. It continues each run that waits for this
+    person to allow its app on a sign-in, and the run then reads the sign-ins again."""
     async with bound_session() as session:
         account = await session.get(Account, published["account_id"])
         runs = await session.scalars(
@@ -2053,14 +1862,9 @@ signal("oauth.apps_changed").connect(continue_waiting_runs, weak=False)
 async def get_box_secrets(
     holder: spec.WorkflowStep | spec.Step, held: dict[str, str]
 ) -> tuple[ServiceField | SandboxSecret, ...]:
-    """What the box of a step gets: each name of the ``secrets`` of ``holder``, and the
-    sign-in to each service of its ``access``. A name such as ``cloudflare.api_token`` is
-    that field of the card of the service. ``slack.access_token`` is the token of the app
-    that the service installed. ``held`` gives the id of the sign-in to each service, by
-    its slug: the box gets that sign-in under the slug of the service, as chat gives a
-    sign-in, with a token for the scopes that ``access`` names. ``ServiceDisabledError``
-    when druks.toml turns the service off, and ``ServiceNotConnectedError`` when the
-    service has no installed app."""
+    """Each of the ``secrets`` of ``holder``, and each sign-in of ``held``, which gives the
+    id of a sign-in by the slug of its service. ``ServiceDisabledError`` for a service that
+    is off, and ``ServiceNotConnectedError`` for a token of an app that is not installed."""
     secrets = []
     for name in holder.secrets:
         slug, _, field = name.partition(".")
@@ -2069,18 +1873,21 @@ async def get_box_secrets(
             raise service_errors.ServiceDisabledError(slug)
         if field in vars(service.fields):
             secrets.append(getattr(service.fields, field))
-        else:
-            # The check lets a name that is no field of the card name only this token.
-            async with step_session():
-                grant = await service.get_grant()
-                if not grant:
-                    raise service_errors.ServiceNotConnectedError(slug)
-                host = await service.get_host()
-            secrets.append(SandboxSecret(name=f"{slug}_{field}", secret_id=grant.id, host=host))
+            continue
+        # A name that is no field of the card is ``<slug>.access_token``, as the check says:
+        # the token of the app that the service installed. The service reads the session
+        # that this block binds.
+        async with step_session():
+            grant = await service.get_grant()
+            if not grant:
+                raise service_errors.ServiceNotConnectedError(slug)
+            host = await service.get_host()
+        secrets.append(SandboxSecret(name=f"{slug}_{field}", secret_id=grant.id, host=host))
     for slug, sign_in in held.items():
         service = registry.service_registry.get(slug)
         if not service:
             raise service_errors.ServiceDisabledError(slug)
+        # ``get_host`` reads the session that this block binds.
         async with step_session():
             host = await service.get_host()
         secrets.append(
@@ -2097,41 +1904,13 @@ async def get_box_secrets(
 
 
 def has_value(value) -> bool:
-    """A missing value, a null and an empty text fill no output or field."""
+    # An empty list is a value here, unlike in ``python_types.is_empty``.
     return not jinja2.is_undefined(value) and value not in (None, "")
 
 
-async def fill_row(row: spec.RowValue, fields: dict[str, spec.Field], given: dict) -> dict:
-    """Fill one row of a listed record. Leave out each field that its template does not fill."""
-    filled = {}
-
-    for name, value in row.items():
-        if type(value) is str:
-            template = get_template_from_text(value, is_typed=fields[name].takes_typed_value)
-            value = await template.render_async(**given)
-        if has_value(value):
-            filled[name] = value
-    return filled
-
-
-async def fill_argument(value, given: dict, *, annotation=inspect.Parameter.empty):
-    """Fill one argument of ``with``. Only the whole argument has the annotation of the
-    client. A template inside a list or an object always gives text."""
-    match value:
-        case str():
-            is_typed = annotation not in (inspect.Parameter.empty, str, str | None)
-            return await get_template_from_text(value, is_typed=is_typed).render_async(**given)
-        case dict():
-            return {name: await fill_argument(inner, given) for name, inner in value.items()}
-        case list():
-            return [await fill_argument(inner, given) for inner in value]
-    return value
-
-
 def read_value(name: str, given: dict, link_names: Container[str]):
-    """The value that ``name`` of a ``needs`` or an ``ask`` names in ``given``, what a
-    step read. It is a value of the run, or else, when the run has none, a field of the
-    record, also through one link, such as ``product.profile``."""
+    """The value that ``name`` names in ``given``: a value of the run, or else a field of
+    the record, also through one link, such as ``product.profile``."""
     path = name.split(".")
     values = given["workflow"]
     # An optional input that the start left out is None in the run, and a name can be a
@@ -2152,13 +1931,9 @@ def get_asked(
     records: dict[str, spec.Record],
     accounts: dict[str, dict[str, str]],
 ) -> tuple[list[str], list[ui.Block]]:
-    """The questions and the context of an ``ask`` step, from ``shown``, what the step
-    read. ``asked`` holds each name of ``ask`` with the part that gives its type.
-    ``accounts`` holds the names of the accounts of each service that lists accounts, by
-    the slug of the service: a value typed with one shows the name of its account. Each
-    item of a ``many`` text is one question. Text, Markdown, files and tables each
-    have a block. A title field comes first and replaces the key in a table.
-    Other values in sequence share a list of facts. An empty value gives nothing."""
+    """The questions and the context of an ``ask`` step. ``asked`` holds each name of
+    ``ask`` with the part that gives its type, and ``accounts`` the names of the accounts of
+    each service, by its slug."""
     # Each reader of the question sees the same words, so they name one timezone.
     clock = Clock(ZoneInfo("UTC"))
     questions = []
@@ -2172,32 +1947,14 @@ def get_asked(
         if declaration.choices:
             labels = [spec.choice_label(each) for each in declaration.list_items(value) if each]
             value = labels if declaration.many else labels[0]
+        # A block ends the list of facts, so the values keep their order.
         if form:
             fact_list = None
         if form == "questions":
             # A ``forEach`` step gives null for a call that left the output out.
             questions += [question for question in value if question]
         elif form == "rows":
-            listed = records.get(declaration.type)
-            fields = [
-                field
-                for field in (listed.stored_fields if listed else declaration.fields)
-                if not field.many and not field.links_to_row(records)
-            ]
-            if listed and (title := listed.title_field):
-                fields = [title, *(field for field in fields if not field.key and not field.title)]
-                if key := listed.key_field:
-                    value = [
-                        {**row, title.name: row.get(title.name) or str(row[key.name])}
-                        for row in value
-                    ]
-            columns = [ValueCells(field, clock, records, accounts) for field in fields]
-            table_rows = [
-                ui.TableRow([cells.get_value_cell(row.get(cells.field.name)) for cells in columns])
-                for row in value
-            ]
-            columns = [ui.TableColumn(field.get_label()) for field in fields]
-            blocks.append(ui.Table(columns=columns, rows=table_rows))
+            blocks.append(get_rows_table(declaration, value, clock, records, accounts))
         elif form:
             blocks.append(declaration.get_type(records).get_block(value))
         else:
@@ -2209,31 +1966,28 @@ def get_asked(
     return questions, blocks
 
 
-async def start_on_event(name: str, /, **published) -> None:
-    """Save the rows of the event ``name``, and then start each workflow of the files
-    that names the event in ``onEvent``, as ``EventDelivery`` lists them. It gets every signal,
-    so it reads at each one what the files of the current release name.
-
-    Druks drops an event of a kind in ``DROPPED_EVENTS``: it saves no row and starts no
-    workflow.
-
-    The signal of a webhook is delivered in one session, so the rows stay and the runs
-    start only when it commits. A watcher publishes in the body of its run. There the
-    rows are one checkpoint, as ``starts.run_recorded`` says, and DBOS records each start
-    as a child of the run, so a replay saves no row and starts no run again. So that a replay
-    finds the same checkpoints, the files of the release of the run say whether it has them."""
-    if EventDelivery.is_dropped(published):
-        return
-    definitions = registry.get_definitions()
-    run = druks.workflows.current_workflow.get(None)
-    if run and not engine.is_in_step():
-        definitions = await starts.get_definitions(run._release_id)
-    if not definitions.takes(name):
-        return
-    listed = await run_recorded(
-        f"{name}.rows", lambda session: EventDelivery.take(session, name, published)
-    )
-    await Start.run_for_trigger(listed, f"The event {name}")
-
-
-every_signal.connect(start_on_event, weak=False)
+def get_rows_table(
+    declaration: spec.Entry,
+    rows: list[dict],
+    clock: Clock,
+    records: dict[str, spec.Record],
+    accounts: dict[str, dict[str, str]],
+) -> ui.Table:
+    listed = records.get(declaration.type)
+    fields = [
+        field
+        for field in (listed.stored_fields if listed else declaration.fields)
+        if not field.many and not field.links_to_row(records)
+    ]
+    # A title comes first and takes the place of the key.
+    if listed and (title := listed.title_field):
+        fields = [title, *(field for field in fields if not field.key and not field.title)]
+        if key := listed.key_field:
+            rows = [{**row, title.name: row.get(title.name) or str(row[key.name])} for row in rows]
+    value_cells = [ValueCells(field, clock, records, accounts) for field in fields]
+    table_rows = [
+        ui.TableRow([cells.get_item_cell(row.get(cells.field.name)) for cells in value_cells])
+        for row in rows
+    ]
+    columns = [ui.TableColumn(field.get_label()) for field in fields]
+    return ui.Table(columns=columns, rows=table_rows)

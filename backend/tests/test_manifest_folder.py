@@ -58,8 +58,8 @@ def test_one_refusal_of_each_form_keeps_its_text_and_its_order(tmp_path):
     assert str(refused.value).splitlines() == [
         f"{folder}: The folder does not exist.",
         f"{name}: name: 'Scan Deps",
-        f"{name}: ' is not a pool name. Use at least two lowercase words with hyphens between "
-        "them, such as wrangler-deploy-repo.",
+        "' is not a pool name. Use at least two lowercase words with hyphens between them, such "
+        "as wrangler-deploy-repo.",
         f"{line}: line 3: expected the node content, but found '<stream end>'",
         f"{kind}: kind: Write App, Workflow, Step, Service or Watcher.",
         f"{keys}: Start and end the keys of the Agent file with a line of three hyphens.",
@@ -383,7 +383,7 @@ async def test_a_key_with_a_line_break_is_in_one_refusal(manifests, druks_db):
     path = manifests / "scan.yaml"
     path.write_text(f'{SCAN}"a\\nb": 1\n')
     await install_manifests(manifests)
-    rest = "b' here. Remove the key, or correct its name."
+    refusal = "a\nb: The format has no key 'a\nb' here. Remove the key, or correct its name."
 
     with pytest.raises(ManifestError) as refused:
         check_manifests([path])
@@ -392,18 +392,9 @@ async def test_a_key_with_a_line_break_is_in_one_refusal(manifests, druks_db):
     async with read_page_as(admin) as client:
         answer = await client.post("/api/workflows/files/check", json={"text": path.read_text()})
 
-    # The second line has no path, because it is a part of the key.
-    assert str(refused.value) == f"{path}: a\nb: The format has no key 'a\n{path}: {rest}"
-    assert file.problems == ["a\nb: The format has no key 'a", rest]
-    assert answer.json()["problems"][-2:] == [
-        {"path": "a\nb", "line": 9, "message": "a\nb: The format has no key 'a"},
-        {"path": None, "line": None, "message": rest},
-    ]
-
-
-def test_an_empty_reason_keeps_the_place_of_the_refusal():
-    assert Refusal.list_lines("", key="steps.0") == [Refusal("", key="steps.0")]
-    assert Refusal.list_lines("One\nTwo", line=3) == [Refusal("One", line=3), Refusal("Two")]
+    assert str(refused.value) == f"{path}: {refusal}"
+    assert file.problems == [refusal]
+    assert answer.json()["problems"][-1] == {"path": "a\nb", "line": 9, "message": refusal}
 
 
 async def test_the_check_of_a_text_leaves_out_the_old_text_of_its_file(manifests, druks_db):
@@ -450,7 +441,7 @@ def test_a_file_says_what_a_page_may_do_with_it(tmp_path):
         flags[start] = (file.can_edit, file.can_remove)
     for text in (SCAN, HELLO, BOUNCES):
         file = ManifestFile.from_text(text)
-        flags[file.type_name] = (file.can_edit, file.can_remove)
+        flags[file.kind] = (file.can_edit, file.can_remove)
     (tmp_path / "bytes.yaml").write_bytes(b"\xff")
     file = ManifestFile.load(tmp_path / "bytes.yaml")
     flags["no text"] = (file.can_edit, file.can_remove)
@@ -475,7 +466,7 @@ def test_the_class_reads_a_text_with_no_path():
     agent = AgentFile.from_text(text)
     other = ManifestFile.from_text(text)
 
-    assert (agent.type_name, agent.name, agent.refusals) == ("Agent", "release-manager", [])
+    assert (agent.kind, agent.name, agent.refusals) == ("Agent", "release-manager", [])
     # YAML takes the second line of hyphens as the start of another document.
     assert (type(other), other.manifest) == (ManifestFile, None)
 

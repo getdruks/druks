@@ -495,16 +495,19 @@ def _list_chat_commands(api: FastAPI, app_names: set[str]) -> dict[str, str]:
     """The tool of each name that a person types after ``!`` in a chat: the workflows of the
     files, and the agent tools of the Python apps."""
     # Manifest actions import Workflow, which loads Chat and this server.
-    from druks.manifests.actions import get_start_operation, list_workflow_files  # noqa: PLC0415
+    from druks.manifests.actions import list_workflow_files  # noqa: PLC0415
 
-    commands = {file.name: get_start_operation(file) for _, file in list_workflow_files()}
+    commands = {
+        workflow.manifest.name: workflow.manifest.get_start_operation()
+        for workflow in list_workflow_files()
+    }
     python_apps = set()
     for app in iter_apps():
         if app.has_app_file:
             for workflow in app.manifest.workflows:
                 if workflow.runs.on_demand:
                     commands[f"{app.name}.{workflow.name}"] = get_tool_name(
-                        get_start_operation(workflow), [app.name], app_names
+                        workflow.get_start_operation(), [app.name], app_names
                     )
         elif not app.builtin:
             python_apps.add(app.name)
@@ -603,14 +606,11 @@ class Tools:
 
     def __init__(self, api: FastAPI, *, earlier: "Tools | None" = None) -> None:
         # Manifest actions import Workflow, which loads Chat and this server.
-        from druks.manifests.actions import (  # noqa: PLC0415
-            get_start_operation,
-            list_workflow_files,
-        )
+        from druks.manifests.actions import list_workflow_files  # noqa: PLC0415
 
         app_names = api.state.app_names
         self.definitions = get_definitions()
-        operations = {get_start_operation(file) for _, file in list_workflow_files()}
+        operations = {workflow.manifest.get_start_operation() for workflow in list_workflow_files()}
         routes = [
             route
             for route in iter_route_contexts(api.routes)

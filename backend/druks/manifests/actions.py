@@ -1,22 +1,22 @@
-"""The actions that Druks makes for the records and the workflows of an App file, and
-for each Workflow file. Each action is a route and a tool for agents. The actions of an
-App file are under ``/api/apps/<app>/actions``, and the start of a Workflow file is under
-``/api/workflows``."""
+"""Each action here is a route and also a tool for agents."""
 
 import json
-import sys
-from collections.abc import Callable
-from functools import lru_cache, wraps
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
+from functools import lru_cache
 from typing import Annotated, ClassVar
+from zoneinfo import ZoneInfo
 
 import pydantic
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
-from githubkit.exception import RequestError, RequestFailed
+from psycopg.errors import UniqueViolation
+from sqlalchemy import RowMapping, String, cast, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import BaseRoute
 from starlette.types import Receive, Scope, Send
 
-from druks import registry
+from druks import registry, ui
 from druks.accounts.enums import AccountKind
 from druks.accounts.models import Account
 from druks.api.dependencies import SessionDep
@@ -27,50 +27,35 @@ from druks.chat.dependencies import current_conversation
 from druks.chat.models import Conversation
 from druks.durable.schemas import WorkflowStart
 from druks.models import snake_name
-from druks.services.constants import NO_SIGN_IN_CLIENT
-from druks.services.exceptions import ServiceNotConnectedError
-from druks.services.github import Github
-from druks.services.github.exceptions import RepositoryNotFoundError
+from druks.services.github.exceptions import GitHubUnavailableError
 from druks.signals import following_event
 from druks.workflows import Workflow
 
-from . import models, python_types, schemas, spec
-from .datastructures import BodyEntry
-from .exceptions import RowRefusedError
+from . import cells, models, python_types, schemas, spec
+from .datastructures import BodyEntry, Changes
+from .exceptions import KeyTakenError, RowRefusedError
 from .starts import Start
 
 
-def list_guest_operations(manifest: spec.App) -> list[str]:
-    """The ids of the operations of ``manifest`` that a guest can use: the actions of
-    each record with a guest field, and the start of each workflow on such a record."""
-    guest_records = {record.name: record for record in manifest.records if record.guest_field}
-    operations = [
-        get_record_operation(action, record)
-        for record in guest_records.values()
-        for action in manifest.list_record_actions(record)
-    ]
-    for workflow in manifest.workflows:
-        if workflow.runs.on_demand and workflow.record in guest_records:
-            operations.append(get_start_operation(workflow))
-    return operations
-
-
-def get_routes(app: type[App], manifest: spec.App) -> APIRouter:
-    """The actions of the App file of ``app``. A record that a workflow of the file works
-    on has an add and a remove. A record with ``saves`` has no add, because only its
-    events add rows. A record with an ``editable`` field has an edit. A workflow that
-    runs ``onDemand`` has a start. Each record has a list. The actions on a row whose key
-    is a sign-in are only for the person who signed in, as ``RecordRow.get_visible_row``
-    says.
-
-    With ``saves.in``, an event or a step can add a row to the list of an owner row."""
+def get_routes(app: type[App]) -> APIRouter:
     router = APIRouter(prefix="/actions")
-    for record in manifest.records:
-        RecordRoutes(app, manifest, record).declare(router)
-    for workflow in manifest.workflows:
+    for record in app.manifest.records:
+        RecordRoutes(app, record).declare(router)
+    for workflow in app.manifest.workflows:
         if workflow.runs.on_demand:
             StartRoute(app.get_workflow(workflow.name)).declare(router)
     return router
+
+
+def list_workflow_files() -> list[type[Workflow]]:
+    """The class of each Workflow file that runs ``onDemand``, by name."""
+    workflows = [
+        workflow
+        for workflow in registry.workflow_registry.all()
+        # A class of Python that names no app is in the registry too, and it has no file.
+        if workflow.manifest and workflow.manifest.runs.on_demand
+    ]
+    return sorted(workflows, key=lambda workflow: workflow.manifest.name)
 
 
 class StartRouter(APIRouter):
@@ -90,7 +75,7 @@ class StartRouter(APIRouter):
         # makes its own copies of them again when the version changed.
         definitions = registry.get_definitions()
         if definitions is not self._definitions:
-            self.routes[:] = [get_start_route(started) for started, _ in list_workflow_files()]
+            self.routes[:] = [get_start_route(started) for started in list_workflow_files()]
             for name in definitions.failures:
                 self.add_api_route(
                     f"/workflows/{name}/start",
@@ -120,107 +105,7 @@ async def refuse_start() -> None:
     raise WorkflowUnavailable
 
 
-def list_workflow_files() -> list[tuple[type[Workflow], spec.Workflow]]:
-    """Each Workflow file that runs ``onDemand``, with its class, by name. Its start and
-    the Workflows page list the same files."""
-    files = []
-    for started in registry.workflow_registry.all():
-        # A class of Python that names no app is in the registry too, and it has no file.
-        if started.manifest and started.manifest.runs.on_demand:
-            files.append((started, started.manifest))
-    return sorted(files, key=lambda file: file[1].name)
-
-
-def list_add_entries(
-    record: spec.Record, manifest: spec.App, records: dict[str, spec.Record]
-) -> list[BodyEntry]:
-    """The values of the body of the add of ``record``, in the order of the body: its
-    title or key, then the inputs of each workflow that runs ``onRecordAdd`` on it, each name
-    once. An input named like a field takes the type of the field. An input is required
-    when one of these workflows requires it, and its default is the first that the file
-    gives. An add makes one row, so it takes no rows of a record."""
-    key = record.key_field
-    inputs = [
-        entry for workflow in manifest.list_add_workflows(record) for entry in workflow.inputs
-    ]
-    fields = record.fields_by_name
-    entries = []
-    if field := record.naming_field:
-        entries.append(BodyEntry(field.name, field, field.get_label(), field.help, True, None))
-    for entry in inputs:
-        declaration = fields.get(entry.name, entry)
-        is_listed = any(each.name == entry.name for each in entries)
-        if is_listed or declaration is key or declaration.lists_rows(records):
-            continue
-        same_name = [other for other in inputs if other.name == entry.name]
-        default = next((other.default for other in same_name if other.has_default), None)
-        entries.append(
-            BodyEntry(
-                name=entry.name,
-                declaration=declaration,
-                label=entry.label or declaration.get_label(),
-                help=entry.help or declaration.help,
-                is_required=not all(other.optional for other in same_name),
-                default=default,
-            )
-        )
-    return entries
-
-
-def list_edit_entries(record: spec.Record, records: dict[str, spec.Record]) -> list[BodyEntry]:
-    """The values of the body of the edit of ``record``: its ``editable`` fields, in the
-    order of the file. Only a key is required. The rows that a ``many`` field lists are
-    rows of their own, so the edit of the row that lists them does not write them."""
-    return [
-        BodyEntry(field.name, field, field.get_label(), field.help, field.key, None)
-        for field in record.fields
-        if field.editable and not field.lists_rows(records)
-    ]
-
-
-def list_start_entries(
-    workflow: spec.AppWorkflow | spec.Workflow, records: dict[str, spec.Record]
-) -> list[BodyEntry]:
-    """The values of the body of the start of ``workflow``: its inputs, in the order of
-    the file. An input that the call leaves out takes its ``default``. An input named
-    like a field of the record is never required and takes no default, because the row
-    has that field."""
-    fields = records[workflow.record].fields_by_name if workflow.record else {}
-    declarations = workflow.list_input_declarations(records)
-    entries = []
-    for entry in workflow.inputs:
-        declaration = declarations[entry.name]
-        is_field = entry.name in fields
-        entries.append(
-            BodyEntry(
-                name=entry.name,
-                declaration=declaration,
-                label=entry.label or declaration.get_label(),
-                help=entry.help or declaration.help,
-                is_required=not (entry.optional or is_field),
-                default=None if is_field else entry.default,
-            )
-        )
-    return entries
-
-
-def get_record_operation(action: str, record: spec.Record) -> str:
-    """The id of the operation ``action`` (add, edit, remove or list) of ``record``."""
-    return f"{action}_{snake_name(record.name)}"
-
-
-def get_start_operation(workflow: spec.AppWorkflow | spec.Workflow) -> str:
-    """The id of the operation that starts ``workflow``."""
-    # A Workflow file has hyphens in its name, and the name of a tool has none.
-    return f"start_{workflow.name.replace('-', '_')}"
-
-
 class ActionBody:
-    """The body of an add or of a start: one value for each of ``entries``. ``model`` is
-    what FastAPI reads the call with, and ``declarations`` gives the part that types each
-    value. The two checks turn a value that only a person gives into the value that Druks
-    keeps."""
-
     base: ClassVar[type[pydantic.BaseModel]] = schemas.ManifestInput
 
     def __init__(
@@ -234,33 +119,27 @@ class ActionBody:
 
     @property
     def parameter(self):
-        """What FastAPI reads the body from. A tool call with no arguments sends no body, so
-        a body that requires no value can be absent."""
         if any(field.is_required() for field in self.model.model_fields.values()):
             return Body()
+        # A tool call with no arguments sends no body.
         return Body(default_factory=self.model)
 
-    def get_type(self, entry: BodyEntry):
-        """The type of ``entry``. A value that the body may leave out takes an empty text as
-        no value, because a form sends an empty text for a value that the person left
-        empty."""
+    def get_python_type(self, entry: BodyEntry):
         python_type = python_types.value_type(entry.declaration, self.records)
         if entry.is_required:
             return python_type
 
+        # A form sends an empty text for a value that the person left empty.
         def read_empty_text_as_none(value):
-            if value == "":
-                return None
-            return value
+            return None if value == "" else value
 
         return Annotated[python_type | None, pydantic.BeforeValidator(read_empty_text_as_none)]
 
     def get_field(self, entry: BodyEntry) -> tuple:
-        """The type and the default of ``entry``. A value that the call leaves out takes its
-        ``default``, also when the value is required: the default gives it."""
-        python_type = self.get_type(entry)
+        python_type = self.get_python_type(entry)
         default = ...
-        # A default of 0 or false is a default.
+        # A call can leave out a required value that has a default, because the default gives
+        # it. A default of 0 or false is a default.
         # ast-grep-ignore: rule-2
         if not entry.is_required or entry.default is not None:
             # Pydantic does not convert a default, and the file gives a time as a text.
@@ -269,101 +148,52 @@ class ActionBody:
             python_type = Annotated[python_type, pydantic.Field(description=entry.help)]
         return python_type, default
 
-    async def check_repositories(self, values: dict) -> dict:
-        """``values`` with each repository that it gives as GitHub names it. GitHub answers
-        the name in its own case, and the new name of a renamed repository, so a row keeps
-        the name that the events of GitHub carry. A repository that GitHub does not find is a
-        422, and each other answer of GitHub is a 502, so the action writes nothing and
-        starts nothing."""
+    async def check_given(self, session: AsyncSession, values: dict) -> dict:
         checked = dict(values)
-        for name, declaration in self.declarations.items():
-            # The edit leaves out the fields that it does not change, and null empties one.
-            if declaration.type != "repository" or not values.get(name):
-                continue
-            full_names = []
-            for repo in declaration.list_items(values[name]):
-                try:
-                    full_names.append((await Github.get_repository(repo))["full_name"])
-                except RepositoryNotFoundError as error:
-                    raise RowRefusedError(str(error)) from error
-                except RequestFailed as error:
-                    raise HTTPException(
-                        status.HTTP_502_BAD_GATEWAY,
-                        f"GitHub answered the read of the repository '{repo}' with the status "
-                        f"{error.response.status_code}. Try again later.",
-                    ) from error
-                except RequestError as error:
-                    raise HTTPException(
-                        status.HTTP_502_BAD_GATEWAY,
-                        f"GitHub did not answer the read of the repository '{repo}'. Try again "
-                        "later.",
-                    ) from error
-            checked[name] = full_names if declaration.many else full_names[0]
-        return checked
-
-    async def check_sign_ins(self, session: AsyncSession, values: dict) -> dict:
-        """``values`` with the id of a sign-in in place of each value typed with a service. A
-        person gives the login of one of their own sign-ins, so nobody names the sign-in of
-        another person. Raises ``RowRefusedError``, which lists the sign-ins of the caller,
-        for a value that names none."""
-        checked = dict(values)
-        for name, declaration in self.declarations.items():
-            service = declaration.find_sign_in_service()
-            # The edit leaves out the fields that it does not change.
-            if not (service and values.get(name)):
-                continue
-            if not await service.has_sign_in(session):
-                raise ServiceNotConnectedError(
-                    service.slug, NO_SIGN_IN_CLIENT.format(title=service.title)
-                )
-            account = await Account.get_current(session)
-            connections = await service.list_for_account(account)
-            given = values[name].casefold()
-            matched = [each for each in connections if each.login.casefold() == given]
-            if not matched:
-                logins = ", ".join(each.login for each in connections if each.login)
-                raise RowRefusedError(
-                    f"You have no sign-in to {service.slug} as '{values[name]}'. Connect it in "
-                    f"Settings, or give one of your sign-ins: {logins or 'none'}."
-                )
-            checked[name] = matched[0].id
+        try:
+            for name, declaration in self.declarations.items():
+                # The edit leaves out the fields that it does not change, and null empties one.
+                if values.get(name):
+                    field_type = declaration.get_type(self.records)
+                    checked[name] = await field_type.check_given(session, values[name])
+        except GitHubUnavailableError as error:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
         return checked
 
 
 class EditBody(ActionBody):
-    """The body of an edit. Each value is optional, also the key: a field that the call
-    leaves out keeps its value. The body gives no ``help`` of a field."""
+    """Each value is optional, also the key: a field that the call leaves out keeps its
+    value."""
 
     base = schemas.Edit
 
     def get_field(self, entry: BodyEntry) -> tuple:
-        return self.get_type(entry), None
+        return self.get_python_type(entry), None
 
 
 class ActionRoutes:
-    """What the routes of a record and the route of a start share. ``record`` is the record
-    of the rows that they act on, and the start of a workflow with no record has none."""
+    """``record`` is None for the start of a workflow that works on no record."""
 
     def __init__(self, record: spec.Record | None) -> None:
         self.record = record
 
-    async def get_guest(
+    async def require_guest_access(
         self, session: SessionDep, conversation: Conversation | None = Depends(current_conversation)
     ) -> str | None:
-        """The guest who calls, or None for an operator. Each other account needs a
-        conversation and a record that guests can use."""
+        """The guest who calls, or None for an operator."""
         account = await Account.get_current(session)
-        if account and account.kind != AccountKind.OPERATOR:
-            # A number's admin can also see conversations of the number's account.
-            if conversation and conversation.account_id != account.id:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
-            user = await get_bot_user(conversation)
-            if not self.record or not self.record.guest_field:
-                raise HTTPException(
-                    status.HTTP_403_FORBIDDEN,
-                    "Guests cannot use this action. Ask a team member for help.",
-                )
-            return user.phone or user.id
+        if not account or account.kind == AccountKind.OPERATOR:
+            return None
+        # A number's admin can also see conversations of the number's account.
+        if conversation and conversation.account_id != account.id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
+        user = await get_bot_user(conversation)
+        if not self.record or not self.record.guest_field:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Guests cannot use this action. Ask a team member for help.",
+            )
+        return user.phone or user.id
 
     def add_route(
         self,
@@ -376,22 +206,11 @@ class ActionRoutes:
         description: str,
         status_code: int | None = None,
     ) -> None:
-        """Add ``endpoint`` to ``router``. ``description`` is the text of the tool. Each action
-        enters a router here, so each one answers a refusal of a row with the status and the
-        detail of the refusal."""
-
-        # FastAPI reads the parameters and the answer of ``endpoint`` through the wrapper.
-        @wraps(endpoint)
-        async def answer(*args, **kwargs):
-            try:
-                return await endpoint(*args, **kwargs)
-            except RowRefusedError as error:
-                raise HTTPException(error.status_code, error.detail) from error
-
-        answer.__doc__ = description
+        # FastAPI reads the docstring of the endpoint as the text of the tool.
+        endpoint.__doc__ = description
         router.add_api_route(
             path,
-            answer,
+            endpoint,
             methods=[method],
             status_code=status_code,
             operation_id=operation,
@@ -400,55 +219,43 @@ class ActionRoutes:
 
 
 class RecordRoutes(ActionRoutes):
-    """The routes that add, edit, remove and list the rows of ``record``, a record of the App
-    file ``manifest`` of ``app``. ``model`` is the class of its rows, which checks and writes
-    them. A change of a row starts what ``Start.list_for_change`` lists, and the answer names
-    each run that started, and each workflow that did not start with its row and its empty
-    needs. The change and the runs are one transaction."""
+    """A change of a row and the runs that it starts are one transaction."""
 
-    def __init__(self, app: type[App], manifest: spec.App, record: spec.Record) -> None:
+    def __init__(self, app: type[App], record: spec.Record) -> None:
         super().__init__(record)
         self.app = app
-        self.manifest = manifest
-        self.model: type[models.RecordRow] = getattr(
-            sys.modules[f"{app.package}.manifest"], record.name
-        )
+        self.model = models.RecordRow.get_class(app, record.name)
         self.path = f"/records/{snake_name(record.name)}"
 
     def declare(self, router: APIRouter) -> None:
-        """Add to ``router`` the routes that the record has, as ``App.list_record_actions``
-        lists them."""
         declare = {
             "add": self.declare_add,
             "edit": self.declare_edit,
             "remove": self.declare_remove,
             "list": self.declare_list,
         }
-        for action in self.manifest.list_record_actions(self.record):
+        for action in self.app.manifest.list_record_actions(self.record):
             declare[action](router)
 
     def get_description(self, text: str) -> str:
         return " ".join(filter(None, [text, self.record.description]))
 
     def declare_add(self, router: APIRouter) -> None:
-        """The add takes the title or the key, and the inputs of each workflow that runs
-        ``onRecordAdd``. An input is required when one of these workflows requires it."""
-        records = self.manifest.records_by_name
         body = ActionBody(
-            get_record_operation("add", self.record),
-            list_add_entries(self.record, self.manifest, records),
-            records,
+            self.record.get_operation("add"),
+            BodyEntry.list_for_add(self.app.manifest, self.record),
+            self.app.manifest.records_by_name,
         )
 
         async def add(
             values: body.model,
             session: SessionDep,
-            guest: str | None = Depends(self.get_guest),
+            guest: str | None = Depends(self.require_guest_access),
         ) -> dict:
             return await self.add(session, body, values.model_dump(), guest)
 
         description = self.get_description(f"Add a {self.record.name}.")
-        if workflows := self.manifest.list_add_workflows(self.record):
+        if workflows := self.app.manifest.list_add_workflows(self.record):
             names = ", ".join(workflow.name for workflow in workflows)
             description += f" The add starts: {names}."
         self.add_route(
@@ -456,7 +263,7 @@ class RecordRoutes(ActionRoutes):
             add,
             method="POST",
             path=f"{self.path}/add",
-            operation=get_record_operation("add", self.record),
+            operation=self.record.get_operation("add"),
             description=description,
             status_code=status.HTTP_201_CREATED,
         )
@@ -464,23 +271,20 @@ class RecordRoutes(ActionRoutes):
     async def add(
         self, session: AsyncSession, body: ActionBody, values: dict, guest: str | None
     ) -> dict:
-        """Add a row. An input that is no field goes to the runs and is not kept.
-
-        The add starts one run of each workflow that runs ``onRecordAdd`` on the new row, in
-        the order of the file, with the inputs that the workflow declares. A new row that
-        joins the list of a row changes that row, and the add then starts the workflows that
-        the change starts, but none on the new row. A workflow with an empty ``needs`` gets no
-        run, and the add does not fail."""
-        checked = await body.check_repositories(values)
-        given = await body.check_sign_ins(session, checked)
-        given = await models.check_granted_accounts(body.declarations.values(), given)
+        given = await body.check_given(session, values)
         title_field = self.record.title_field
         if title_field:
             given[self.record.key_field.name] = self.model.make_key(given[title_field.name])
-        row = await self.model.add_row(session, given, guest)
+        values = given | {self.record.guest_field.name: guest} if guest else given
+        values = await self.model.check_values(session, values)
+        # An input that is no field gives no column. Only the runs get it.
+        columns = await self.model.get_columns(session, values, guest)
+        async with self.refuse_a_taken_key(session, columns, guest):
+            row_id = await self.model.insert_columns(session, columns)
+        row = await session.get(self.model, row_id)
         started = []
         not_started = []
-        for workflow in self.manifest.list_add_workflows(self.record):
+        for workflow in self.app.manifest.list_add_workflows(self.record):
             # A workflow reads only its own inputs in the body.
             start = Start(self.app.get_workflow(workflow.name), row, inputs=given)
             await start.check(session, guest=guest)
@@ -489,9 +293,11 @@ class RecordRoutes(ActionRoutes):
                 continue
             if start.is_refused:
                 raise RowRefusedError(start.reason)
+            # The add starts this run, so its scheduled event names no person.
             with following_event():
-                await start.run()
+                await start.start_run(start.inputs)
             started.append(start.as_answer())
+        # The new row changes each row that lists it. No workflow starts on the new row again.
         listeners = await self.start_listeners(
             session, row.get_owner_changes(), guest, new_row=(self.record.name, row.id)
         )
@@ -504,12 +310,10 @@ class RecordRoutes(ActionRoutes):
         }
 
     def declare_edit(self, router: APIRouter) -> None:
-        """The edit takes the ``editable`` fields of the record, as ``list_edit_entries``
-        lists them."""
-        records = self.manifest.records_by_name
+        records = self.app.manifest.records_by_name
         body = EditBody(
-            get_record_operation("edit", self.record),
-            list_edit_entries(self.record, records),
+            self.record.get_operation("edit"),
+            BodyEntry.list_for_edit(self.record, records),
             records,
         )
 
@@ -517,7 +321,7 @@ class RecordRoutes(ActionRoutes):
             row_id: int,
             values: body.model,
             session: SessionDep,
-            guest: str | None = Depends(self.get_guest),
+            guest: str | None = Depends(self.require_guest_access),
         ) -> dict:
             given = values.model_dump(exclude_unset=True)
             return await self.edit(session, body, row_id, given, guest)
@@ -527,20 +331,16 @@ class RecordRoutes(ActionRoutes):
             edit,
             method="PATCH",
             path=f"{self.path}/{{row_id}}/edit",
-            operation=get_record_operation("edit", self.record),
+            operation=self.record.get_operation("edit"),
             description=self.get_description(f"Edit a {self.record.name}."),
         )
 
     async def edit(
         self, session: AsyncSession, body: EditBody, row_id: int, values: dict, guest: str | None
     ) -> dict:
-        """Edit a row. A field that the call leaves out keeps its value, and a field given as
-        null or as an empty text becomes empty. A key cannot be empty. The edit writes only
-        the fields whose value differs."""
         existing = await self.model.get_visible_row(session, row_id, guest)
-        checked = await body.check_repositories(values)
-        given = await body.check_sign_ins(session, checked)
-        async with self.model.refuse_a_taken_key(session, given, guest, existing):
+        given = await body.check_given(session, values)
+        async with self.refuse_a_taken_key(session, given, guest, existing):
             changed = await self.model.update_row(session, row_id, given, guest)
         # update_row uses an UPDATE statement, so the loaded row can still have the old key.
         await session.refresh(existing)
@@ -549,7 +349,7 @@ class RecordRoutes(ActionRoutes):
 
     def declare_remove(self, router: APIRouter) -> None:
         async def remove(
-            row_id: int, session: SessionDep, guest: str | None = Depends(self.get_guest)
+            row_id: int, session: SessionDep, guest: str | None = Depends(self.require_guest_access)
         ) -> dict:
             return await self.remove(session, row_id, guest)
 
@@ -558,38 +358,26 @@ class RecordRoutes(ActionRoutes):
             remove,
             method="DELETE",
             path=f"{self.path}/{{row_id}}",
-            operation=get_record_operation("remove", self.record),
+            operation=self.record.get_operation("remove"),
             description=self.get_description(f"Remove a {self.record.name}."),
         )
 
     async def remove(self, session: AsyncSession, row_id: int, guest: str | None) -> dict:
-        """Remove a row. Postgres also deletes the rows that the row lists, and empties each
-        link to the row. The live runs of each row that goes stop first, as
-        ``RecordRow.remove_rows`` says.
-
-        A removed row that a row lists changes that row. A row that Postgres deletes or
-        empties changes nothing."""
         row = await self.model.get_visible_row(session, row_id, guest)
-        changed = row.get_owner_changes()
+        # A row that Postgres deletes or empties with this one starts nothing.
+        owner_changes = row.get_owner_changes()
         await self.model.remove_rows(session, [row])
-        listeners = await self.start_listeners(session, changed, guest)
+        listeners = await self.start_listeners(session, owner_changes, guest)
         return {"message": f"**{row.key}** removed.", **listeners}
 
     def declare_list(self, router: APIRouter) -> None:
-        """The list takes ``limit`` and ``before``. A record with a key field takes ``key``,
-        for the rows with that key, and ``search``, for the rows whose key holds a text. The
-        key of a listed record is unique only among the rows of one owner row, so a key can
-        give more than one row.
-
-        A row whose key is a sign-in is only for the person who signed in, so the list gives
-        only the rows of the caller, and nothing tells that another row exists. It takes no
-        ``key`` and no ``search``: a person has one row for each sign-in."""
-        records = self.manifest.records_by_name
+        records = self.app.manifest.records_by_name
         key = self.record.key_field
         query_model = schemas.ListQuery
+        # A person has one row for each sign-in, so such a record takes no key and no search.
         if key and not self.record.holds_a_sign_in(records):
             query_model = pydantic.create_model(
-                get_record_operation("list", self.record),
+                self.record.get_operation("list"),
                 __base__=schemas.ListQuery,
                 key=(
                     python_types.value_type(key, records) | None,
@@ -607,61 +395,198 @@ class RecordRoutes(ActionRoutes):
         async def list_rows(
             query: Annotated[query_model, Query()],
             session: SessionDep,
-            guest: str | None = Depends(self.get_guest),
+            guest: str | None = Depends(self.require_guest_access),
         ) -> dict:
-            rows, next_cursor = await self.model.list_rows(session, query, guest)
-            return {"rows": rows, "next_cursor": next_cursor}
+            return await self.list_rows(session, query, guest)
 
         self.add_route(
             router,
             list_rows,
             method="GET",
             path=self.path,
-            operation=get_record_operation("list", self.record),
+            operation=self.record.get_operation("list"),
             description=self.get_description(f"List the rows of {self.record.name}."),
         )
+
+    async def list_rows(
+        self, session: AsyncSession, query: schemas.ListQuery, guest: str | None
+    ) -> dict:
+        key = self.record.key_field
+        given = query.model_fields_set
+        visible = self.model.select_visible_rows(await Account.get_current(session))
+        statement = (
+            self.model.select_rows(visible)
+            .where(self.model.is_visible_to_guest(visible, guest))
+            .order_by(visible.c.id.desc())
+            .limit(query.limit + 1)
+        )
+        if query.before:
+            statement = statement.where(visible.c.id < query.before)
+        if "key" in given:
+            statement = statement.where(visible.c[key.name] == query.key)
+        if "search" in given:
+            # No B-tree index finds a text inside a key, so a search reads the whole table,
+            # about 100 ms on 100,000 rows. A trigram index would need the pg_trgm extension.
+            statement = statement.where(
+                cast(visible.c[key.name], String).icontains(query.search, autoescape=True)
+            )
+        rows = (await session.execute(statement)).mappings().all()
+        next_cursor = rows[query.limit - 1]["id"] if len(rows) > query.limit else None
+        # A page of long texts is too long an answer, so only a query by key gets documents.
+        shown_rows = await self._list_shown_rows(
+            session, rows[: query.limit], guest, with_documents="key" in given
+        )
+        return {"rows": shown_rows, "next_cursor": next_cursor}
+
+    async def _list_shown_rows(
+        self,
+        session: AsyncSession,
+        rows: Sequence[RowMapping],
+        guest: str | None,
+        *,
+        with_documents: bool,
+    ) -> list[dict]:
+        key = self.record.key_field
+        owner_links = {owner.name: owner.link_column for owner, _ in self.model.list_owners()}
+        links = self.record.list_link_fields(self.model.records)
+        # Two links can name one record, so the ids of each record are read together.
+        row_ids = {name: [row[column] for row in rows] for name, column in owner_links.items()}
+        for link in links:
+            row_ids[link.type] = row_ids.get(link.type, []) + [row[link.name] for row in rows]
+        keys = {
+            name: await self.model.get_model(name).read_keys(session, ids, guest)
+            for name, ids in row_ids.items()
+        }
+        own_keys = {row["id"]: key and str(row[key.name]) for row in rows}
+        if self.record.holds_a_sign_in(self.model.records):
+            # The key column holds the id of the sign-in, and the row shows its login.
+            signed_in = select(self.model).where(self.model.id.in_(own_keys))
+            own_keys = {row.id: str(row) for row in await session.scalars(signed_in)}
+        shown_fields = [
+            field
+            for field in self.record.list_column_fields(self.model.records)
+            if with_documents or not field.get_type(self.model.records).is_document
+        ]
+        shown_rows = []
+        for row, values in zip(rows, self.model.list_row_fields(rows), strict=True):
+            fields = {field.name: values[field.name] for field in shown_fields}
+            if key and key.name in fields:
+                fields[key.name] = own_keys[row["id"]]
+            for link in links:
+                linked_id = row[link.name]
+                fields[link.name] = None
+                if linked_id in keys[link.type]:
+                    fields[link.name] = {"id": linked_id, "key": keys[link.type][linked_id]}
+            owner = None
+            for name, column in owner_links.items():
+                if row[column] in keys[name]:
+                    owner = {"record": name, "id": row[column], "key": keys[name][row[column]]}
+                    break
+            shown_rows.append(
+                {"id": row["id"], "key": own_keys[row["id"]], "owner": owner, "fields": fields}
+            )
+        return shown_rows
+
+    @asynccontextmanager
+    async def refuse_a_taken_key(
+        self,
+        session: AsyncSession,
+        columns: dict,
+        guest: str | None,
+        existing: models.RecordRow | None = None,
+    ) -> AsyncIterator[None]:
+        try:
+            # The savepoint keeps the transaction usable after the refusal, so that
+            # ``get_key_refusal`` can read the row that has the key.
+            async with session.begin_nested():
+                yield
+        except IntegrityError as error:
+            # Only a taken key is for a person to correct.
+            if error.orig.sqlstate != UniqueViolation.sqlstate:
+                raise
+            key = self.record.key_field.name
+            if not existing or key in columns:
+                raise await self.get_key_refusal(session, columns, guest, existing) from error
+            # The key of a listed record is unique only among the rows of one owner row, so a
+            # move to the list of another row can find the key there.
+            label = self.record.get_label()
+            moved = f"The list that the edit moves the {label} to has a {label} with"
+            if self.record.title_field:
+                # The form shows the title and never the key that Druks made from it.
+                raise KeyTakenError(f"{moved} this name. Link another row.") from error
+            raise KeyTakenError(
+                f"{moved} the key '{existing.read_value(key)}'. Link another row, or give "
+                "another key."
+            ) from error
+
+    async def get_key_refusal(
+        self,
+        session: AsyncSession,
+        columns: dict,
+        guest: str | None,
+        existing: models.RecordRow | None,
+    ) -> KeyTakenError:
+        record = self.record
+        label = record.get_label()
+        field = record.key_field if existing else record.naming_field
+        name = "name" if field.title else field.get_label()
+        reason = f"A {label} with this {name} exists. Give another {name}."
+        if not self.model.has_page():
+            return KeyTakenError(reason, name=field.name)
+        account = await Account.get_current(session)
+        table = self.model.__table__
+        key = record.key_field.name
+        query = select(self.model).where(
+            self.model.is_visible_to(account),
+            self.model.is_visible_to_guest(table, guest),
+            table.c[key] == columns[key],
+        )
+        # The key is unique only in one list, so a row of another list is not the one.
+        for owner, _ in self.model.list_owners():
+            owner_id = columns.get(owner.link_column)
+            if existing and owner.link_column not in columns:
+                owner_id = getattr(existing, owner.link_column)
+            query = query.where(table.c[owner.link_column] == owner_id)
+        links = {}
+        if row := await session.scalar(query):
+            title = row.get_title(ZoneInfo(Account.get_local_timezone(account)))
+            links["link"] = ui.Link(
+                f"Open “{title}”", page=row.subject_type, arguments={"row_id": str(row.id)}
+            )
+        return KeyTakenError(reason, name=field.name, links=links)
 
     async def start_listeners(
         self,
         session: AsyncSession,
-        changed: models.Changes,
+        changed: Changes,
         guest: str | None,
         new_row: tuple[str, int] | None = None,
     ) -> dict[str, list[dict]]:
-        """Start a run of each workflow that ``changed`` starts, as ``Start.list_for_change``
-        lists them, as the caller. Give what the answer of the action names: each workflow
-        that started, with the id of its run, and each one that did not start. The answer to
-        ``guest`` names only the rows of the guest."""
         starts = await Start.list_for_change(session, self.app, changed, new_row=new_row)
+        # The change starts these runs, so their scheduled events name no person.
         with following_event():
             for start in starts:
                 if not start.is_refused:
-                    await start.run()
-        answers = {"started": [], "not_started": []}
-        for start in starts:
-            if await start.row.is_seen_by_guest(session, guest):
-                answers["not_started" if start.is_refused else "started"].append(start.as_answer())
-        return answers
+                    await start.start_run(start.inputs)
+        visible_starts = [start for start in starts if start.row.is_seen_by_guest(guest)]
+        return {
+            "started": [start.as_answer() for start in visible_starts if not start.is_refused],
+            "not_started": [start.as_answer() for start in visible_starts if start.is_refused],
+        }
 
 
 class StartRoute(ActionRoutes):
-    """The route that starts a run of ``started``, the class of a workflow of a file, on one
-    row of its record when it has one. The text of the tool is the ``description`` of a
-    Workflow file, and a workflow of an App file has none. The body holds the inputs of the
-    workflow, as ``list_start_entries`` lists them."""
-
     def __init__(self, started: type[Workflow]) -> None:
         self.started = started
         self.workflow = started.manifest
         super().__init__(started.records[self.workflow.record] if self.workflow.record else None)
         self.body = ActionBody(
             f"start_{self.workflow.name}",
-            list_start_entries(self.workflow, started.records),
+            BodyEntry.list_for_start(self.workflow, started.records),
             started.records,
         )
 
     def declare(self, router: APIRouter) -> None:
-        """Add the route to ``router``."""
         name = self.workflow.name
         if self.record:
 
@@ -669,7 +594,7 @@ class StartRoute(ActionRoutes):
                 row_id: int,
                 values: Annotated[self.body.model, self.body.parameter],
                 session: SessionDep,
-                guest: str | None = Depends(self.get_guest),
+                guest: str | None = Depends(self.require_guest_access),
             ) -> WorkflowStart:
                 row = await self.started.subject.get_visible_row(session, row_id, guest)
                 return await self.start(session, values.model_dump(), row, guest)
@@ -681,13 +606,14 @@ class StartRoute(ActionRoutes):
             async def start(
                 values: Annotated[self.body.model, self.body.parameter],
                 session: SessionDep,
-                guest: str | None = Depends(self.get_guest),
+                guest: str | None = Depends(self.require_guest_access),
             ) -> WorkflowStart:
                 return await self.start(session, values.model_dump(), None, guest)
 
             path = f"/workflows/{name}/start"
             description = f"Start {name}."
 
+        # Only a Workflow file can give a description.
         description = self.workflow.description or description
         if self.workflow.inputs:
             inputs = ", ".join(entry.name for entry in self.workflow.inputs)
@@ -697,7 +623,7 @@ class StartRoute(ActionRoutes):
             start,
             method="POST",
             path=path,
-            operation=get_start_operation(self.workflow),
+            operation=self.workflow.get_start_operation(),
             description=description,
             status_code=status.HTTP_202_ACCEPTED,
         )
@@ -705,16 +631,7 @@ class StartRoute(ActionRoutes):
     async def start(
         self, session: AsyncSession, values: dict, row: models.RecordRow | None, guest: str | None
     ) -> WorkflowStart:
-        """Start a run with the inputs ``values``. The start does not write an input to the
-        row: the run does, in its first checkpoint.
-
-        A ``needs`` of the workflow names an input or a field, also through a link, such as
-        ``product.profile``. Before the start, Druks reads each one: the input of the call,
-        or else the field of the row. When one is empty, the start is a 422 and no run
-        starts. Druks gives ``started_at`` and ``since`` to the run, so a start does not
-        read them. On a row with a going run of the workflow, the start answers a run that
-        waits behind it: the run that waits already when the start gives no input, else a
-        new run."""
+        # The start writes no input to the row. The run does, in its first checkpoint.
         start = Start(self.started, row, inputs=values)
         await start.check(session, guest=guest)
         label = self.started.get_label()
@@ -722,7 +639,7 @@ class StartRoute(ActionRoutes):
             edit = None
             if self.workflow.inputs and not guest:
                 # The form of the start stays open, so it offers the page of the first need.
-                edit = await start.needs[0].get_edit_link(session)
+                edit = await cells.get_edit_link(session, start.needs[0])
             links = {"edit": edit} if edit else {}
             needed = " and ".join(need.get_label() for need in start.needs)
             raise RowRefusedError(f"“{label}” needs {needed}.", links=links)
@@ -732,9 +649,8 @@ class StartRoute(ActionRoutes):
         # A value of 0 or false is an input.
         # ast-grep-ignore: rule-2
         filled = {name: value for name, value in start.inputs.items() if value is not None}
-        checked = await self.body.check_repositories(filled)
-        start.inputs = await self.body.check_sign_ins(session, checked)
-        run_id = await start.run()
+        inputs = await self.body.check_given(session, filled)
+        run_id = await start.start_run(inputs)
         message = f"“{label}” started"
         if row:
             message += f" for “{row.key}”"

@@ -1,5 +1,3 @@
-"""The App files."""
-
 import importlib.util
 import pkgutil
 from collections.abc import Iterator
@@ -20,14 +18,14 @@ from .view import TableCheck
 from .workflow import AppWorkflowCheck
 
 
-class AppCheck(FileCheck):
+class AppCheck(FileCheck, key="App"):
     @cached_property
     def workflows_by_name(self) -> dict[str, spec.AppWorkflow]:
         return {workflow.name: workflow for workflow in self.manifest.workflows}
 
     @cached_property
     def record_numbers(self) -> dict[str, int]:
-        """The place of the first record of each name, by the type of its runs."""
+        """The number of the first record of each ``snake_name``, which is the type of its runs."""
         numbers = {}
         for number, record in enumerate(self.manifest.records):
             numbers.setdefault(snake_name(record.name), number)
@@ -35,18 +33,19 @@ class AppCheck(FileCheck):
 
     @cached_property
     def owners(self) -> dict[str, dict[str, str]]:
-        """Each listed record, with the field of each other record that lists it, by the names
-        of the two."""
+        """By the name of a listed record: each other record that lists it, by name, with the
+        name of that field."""
         owners = {}
         for record in self.manifest.records:
             for field in record.fields:
+                # A record that lists itself has a refusal of its own, and no circle here.
                 if field.lists_rows(self.records) and field.type != record.name:
                     owners.setdefault(field.type, {})[record.name] = field.name
         return owners
 
     @cached_property
     def answers(self) -> set[tuple[str | None, str]]:
-        """The record of a workflow and the name of an answer, for each answer of a step."""
+        """For each answer of a step, the record of its workflow and the name of the answer."""
         return {
             (check.workflow.record, answer.name)
             for check in self.workflow_checks
@@ -126,8 +125,6 @@ class AppCheck(FileCheck):
             )
 
     def check_package(self) -> Iterator[Refusal]:
-        """Check the package that ``python`` names. An App file makes the tables and the
-        services of its app, so the package holds none."""
         package = self.manifest.python
         holder = self.installation.package_holders[package]
         if holder != self.path:
@@ -175,18 +172,17 @@ class AppCheck(FileCheck):
             )
 
     def check_counted_fields(self) -> Iterator[Refusal]:
-        """Check each counted field of a record. Counted fields that count each other in a
-        circle give no number."""
         reads = {}
         places = {}
         for record_check in self.record_checks:
-            for index, field in enumerate(record_check.record.fields):
-                if field.is_counted:
-                    record = record_check.record
-                    check = CountedFieldCheck(record_check, f"fields.{index}", field, record)
-                    name = f"{record.name}.{field.name}"
-                    places[name] = check.get_key(field.count_key)
-                    reads[name] = yield from check.list_refusals()
+            record = record_check.record
+            for index, field in enumerate(record.fields):
+                if not field.is_counted:
+                    continue
+                check = CountedFieldCheck(record_check, f"fields.{index}", field, record)
+                name = f"{record.name}.{field.name}"
+                places[name] = check.get_key(field.count_key)
+                reads[name] = yield from check.list_refusals()
         if circle := find_circle(reads):
             yield self.refuse(
                 places[circle[0]],
@@ -220,8 +216,6 @@ class AppCheck(FileCheck):
                 )
 
     def check_views(self) -> Iterator[Refusal]:
-        """Refuse a view of the app whose ``name`` a record or the address of a list has, and
-        one whose ``rows`` names no record."""
         for check in self.record_checks:
             yield from check.check_views()
         table_checks = [
@@ -261,9 +255,10 @@ class AppCheck(FileCheck):
                 )
 
     def check_owners(self) -> Iterator[Refusal]:
-        """Records that list each other have no first row."""
+        # Records that list each other have no first row.
         if circle := find_circle(self.owners):
-            # Each record of the circle lists the next one, and the last is the first.
+            # ``owners`` points from a record to those that list it, so in a circle each
+            # record lists the next one.
             chain = ", ".join(f"'{first}' lists '{second}'" for first, second in pairwise(circle))
             yield self.refuse(
                 f"records.{list(self.records).index(circle[0])}",
@@ -272,51 +267,46 @@ class AppCheck(FileCheck):
             )
 
     def check_add_forms(self) -> Iterator[Refusal]:
-        """The add form of a record holds the inputs of each workflow that runs
-        ``onRecordAdd`` on it, so an input has one type in all of them."""
         types = {}
         for check in self.workflow_checks:
-            if check.workflow.runs.on_record_add and check.record:
-                for index, entry in enumerate(check.workflow.inputs):
-                    # An input named like a field takes the type of the field.
-                    declared = check.fields.get(entry.name, entry).type
-                    if declared:
-                        first = types.setdefault((check.record.name, entry.name), declared)
-                        if first != declared:
-                            yield check.refuse(
-                                f"inputs.{index}",
-                                f"The add form of '{check.record.name}' has the input "
-                                f"'{entry.name}' twice, with the types '{first}' and "
-                                f"'{declared}'. Give the input one type in each workflow "
-                                "that runs 'onRecordAdd'.",
-                            )
+            if not (check.workflow.runs.on_record_add and check.record):
+                continue
+            for index, entry in enumerate(check.workflow.inputs):
+                # An input named like a field takes the type of the field.
+                declared = check.fields.get(entry.name, entry).type
+                if not declared:
+                    continue
+                first = types.setdefault((check.record.name, entry.name), declared)
+                if first != declared:
+                    yield check.refuse(
+                        f"inputs.{index}",
+                        f"The add form of '{check.record.name}' has the input "
+                        f"'{entry.name}' twice, with the types '{first}' and "
+                        f"'{declared}'. Give the input one type in each workflow "
+                        "that runs 'onRecordAdd'.",
+                    )
 
     def list_starters(self) -> dict[str, set[str]]:
-        fields_by_record = {record.name: record.fields for record in self.manifest.records}
+        app = self.manifest
         starters = {}
-        for kind, workflow in self.manifest.list_workflows().items():
-            watched = {change.partition(".")[0] for change in workflow.runs.on_record_change}
-            starters[kind] = {
-                # A name of a workflow of the file means that workflow, and else a Workflow
-                # file.
-                *(
-                    f"{self.manifest.name}.{name}" if name in self.workflows_by_name else name
-                    for name in workflow.runs.on_workflow_finished
-                ),
-                # A workflow starts the workflows that listen to its record, and never
-                # itself that way. Its steps can also change the rows that its record
-                # lists.
-                *(
-                    f"{self.manifest.name}.{other.name}"
-                    for other in self.manifest.workflows
-                    if other.name != workflow.name
-                    and (
-                        other.record in watched
-                        or any(
-                            field.lists_rows(watched)
-                            for field in fields_by_record.get(other.record, ())
-                        )
-                    )
-                ),
+        for kind, workflow in app.list_workflows().items():
+            # A name of a workflow of the file means that workflow, and else a Workflow file.
+            finish_starters = {
+                f"{app.name}.{name}" if name in self.workflows_by_name else name
+                for name in workflow.runs.on_workflow_finished
             }
+            watched = {change.partition(".")[0] for change in workflow.runs.on_record_change}
+            # The steps of a workflow change its record and the rows that the record lists.
+            source_records = watched | {
+                name
+                for name, record in self.records.items()
+                if any(field.lists_rows(watched) for field in record.fields)
+            }
+            # A change never starts the workflow that made it, so that is no circle.
+            change_starters = {
+                f"{app.name}.{other.name}"
+                for other in app.workflows
+                if other.name != workflow.name and other.record in source_records
+            }
+            starters[kind] = finish_starters | change_starters
         return starters

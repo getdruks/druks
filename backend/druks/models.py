@@ -2,23 +2,11 @@ import enum
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
+import sqlalchemy
 from pydantic import TypeAdapter
-from sqlalchemy import (
-    ColumnElement,
-    DateTime,
-    Enum,
-    Integer,
-    Select,
-    Text,
-    UnaryExpression,
-    cast,
-    desc,
-    false,
-    select,
-    true,
-)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncAttrs, AsyncSession, async_object_session
 from sqlalchemy.ext.hybrid import hybrid_method
@@ -47,7 +35,7 @@ def snake_name(name: str) -> str:
 
 # A StrEnum or Literal column stores its value as text under a CHECK of the allowed
 # values, so the database refuses what the Python type refuses.
-_CHOICES = Enum(
+_CHOICES = sqlalchemy.Enum(
     enum.StrEnum,
     native_enum=False,
     create_constraint=True,
@@ -57,11 +45,52 @@ _CHOICES = Enum(
 
 
 class _UtcDateTime(TypeDecorator):
-    impl = DateTime(timezone=True)
+    impl = sqlalchemy.DateTime(timezone=True)
     cache_ok = True
 
     def process_result_value(self, value: datetime | None, dialect: Any) -> datetime | None:
         return ensure_utc(value) if value else value
+
+
+class Number(TypeDecorator):
+    """The column of a ``number`` field. It gives a whole number as an int and each
+    other number as a float, so 12 stays 12 and 1.5 stays 1.5."""
+
+    impl = sqlalchemy.Numeric
+    cache_ok = True
+
+    def process_result_value(self, value: Decimal | None, dialect: object) -> int | float | None:
+        # Zero is a number of the column, so only None means that it is empty.
+        # ast-grep-ignore: rule-2
+        if value is None:
+            return value
+        return int(value) if value == value.to_integral_value() else float(value)
+
+
+class Many(TypeDecorator):
+    impl = JSONB
+    cache_ok = True
+
+    @property
+    def python_type(self) -> type:
+        return list
+
+    def process_bind_param(self, value: list | None, dialect: object) -> list:
+        return value or []
+
+
+class Times(Many):
+    """The column of a ``many`` field of the type ``time``. Postgres keeps the list as
+    JSON, which holds each time as its text in UTC, and Python reads each text back as a
+    time. So the list that Druks writes equals the list that it reads."""
+
+    cache_ok = True
+
+    def process_bind_param(self, value: list[datetime | None] | None, dialect: object) -> list:
+        return [time and ensure_utc(time).astimezone(UTC).isoformat() for time in value or []]
+
+    def process_result_value(self, value: list[str | None], dialect: object) -> list:
+        return [time and datetime.fromisoformat(time) for time in value]
 
 
 class Base(AsyncAttrs, DeclarativeBase):
@@ -168,14 +197,15 @@ class Model(Base):
         return list(await db_session().scalars(statement))
 
     @classmethod
-    def _get_order_by(cls) -> list[str | UnaryExpression[object]]:
+    def _get_order_by(cls) -> list[str | sqlalchemy.UnaryExpression[object]]:
         # Django's form: a leading "-" sorts that column descending.
         return [
-            desc(name.removeprefix("-")) if name.startswith("-") else name for name in cls._ordering
+            sqlalchemy.desc(name.removeprefix("-")) if name.startswith("-") else name
+            for name in cls._ordering
         ]
 
     @classmethod
-    def _select_matching(cls, fields: dict[str, object]) -> Select[tuple[Self]]:
+    def _select_matching(cls, fields: dict[str, object]) -> sqlalchemy.Select[tuple[Self]]:
         # Ids arrive as text off a URL or an event, so a text value is read as its
         # column's type, and one the column could never hold matches no row.
         values = dict(fields)
@@ -185,8 +215,8 @@ class Model(Base):
                 try:
                     values[name] = TypeAdapter(column_type).validate_python(value)
                 except ValueError:
-                    return select(cls).where(false())
-        return select(cls).filter_by(**values)
+                    return sqlalchemy.select(cls).where(sqlalchemy.false())
+        return sqlalchemy.select(cls).filter_by(**values)
 
 
 class StoredSubject(Model):
@@ -265,13 +295,15 @@ class StoredSubject(Model):
         return list(await db_session().scalars(cls.select_board_rows(account)))
 
     @classmethod
-    def select_board_rows(cls, account: "Account | None", *priority: ColumnElement) -> Select:
+    def select_board_rows(
+        cls, account: "Account | None", *priority: sqlalchemy.ColumnElement
+    ) -> sqlalchemy.Select:
         """The first ``BOARD_LIMIT`` visible rows, in board order within each priority
         group."""
         ordering = cls._get_order_by() or [cls.updated_at.desc(), cls.id.desc()]
         # ``BOARD_LIMIT`` rows cover a board. A bigger one selects for itself.
         return (
-            select(cls)
+            sqlalchemy.select(cls)
             .where(cls.is_visible_to(account))
             .order_by(*priority, *ordering)
             .limit(BOARD_LIMIT)
@@ -289,19 +321,23 @@ class StoredSubject(Model):
 
     @is_visible_to.inplace.expression
     @classmethod
-    def _is_visible_to(cls, account: "Account | None") -> ColumnElement[bool]:
+    def _is_visible_to(cls, account: "Account | None") -> sqlalchemy.ColumnElement[bool]:
         # A SQL expression has no truth value.
         # ast-grep-ignore: rule-2
         if cls.owner_id is not None:
             return cls.owner_id == (account and account.id)
-        return true()
+        return sqlalchemy.true()
 
     @classmethod
     def is_owned_by(
-        cls, subject_id: ColumnElement[str], account: "Account | None"
-    ) -> ColumnElement[bool]:
+        cls, subject_id: sqlalchemy.ColumnElement[str], account: "Account | None"
+    ) -> sqlalchemy.ColumnElement[bool]:
         """Whether ``subject_id`` names a row of ``account`` in a class with an ``owner_id``."""
-        return subject_id.in_(select(cast(cls.id, Text)).where(cls.is_visible_to(account)))
+        return subject_id.in_(
+            sqlalchemy.select(sqlalchemy.cast(cls.id, sqlalchemy.Text)).where(
+                cls.is_visible_to(account)
+            )
+        )
 
     async def list_related_subjects(
         self, account: "Account | None"
@@ -377,8 +413,12 @@ class StoredSubject(Model):
             workflows=workflows,
         ).subquery()
         stmt = (
-            select(cls)
-            .where(cls.id.in_(select(cast(open_ids.c.subject_id, Integer))))
+            sqlalchemy.select(cls)
+            .where(
+                cls.id.in_(
+                    sqlalchemy.select(sqlalchemy.cast(open_ids.c.subject_id, sqlalchemy.Integer))
+                )
+            )
             .order_by(cls.id.desc())
             .limit(limit)
         )

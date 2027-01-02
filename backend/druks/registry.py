@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType, ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from druks.exceptions import AppsNotRegisteredError, RegistryUnavailableError
 
@@ -161,6 +161,24 @@ class Registry:
 
     def __len__(self) -> int:
         return len(self.items)
+
+
+class ChosenByKey:
+    """The base of classes of which a manifest file chooses one. ``key`` is what the file writes
+    for it: a key such as ``call``, or the value of ``kind`` or ``type``. A direct subclass
+    starts a family, and ``by_key`` holds its classes in the order of their definitions. No
+    file chooses a class with no ``key``: it is a base, or the code names it."""
+
+    by_key: ClassVar[dict[str, type]]
+
+    def __init_subclass__(cls, *, key: str = "", **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+        if ChosenByKey in cls.__bases__:
+            cls.by_key = {}
+        if key and cls.by_key.setdefault(key, cls) is not cls:
+            raise TypeError(
+                f"{cls.__name__} and {cls.by_key[key].__name__} both have the key '{key}'."
+            )
 
 
 class InstalledRegistry(Registry):

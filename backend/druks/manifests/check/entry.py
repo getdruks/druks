@@ -1,5 +1,3 @@
-"""The fields, the inputs and the outputs of a manifest file."""
-
 import json
 from collections.abc import Iterator, Sequence
 from typing import Self
@@ -15,29 +13,22 @@ from .template import Uses, ValueTemplateCheck, list_templates
 
 
 class EntryCheck(Check):
-    """The check of ``entry``, a part with a name that can have a type: a field, an input or
-    an output."""
-
     def __init__(self, parent: Check, place: str, entry: spec.Entry) -> None:
         super().__init__(parent, place)
         self.entry = entry
 
     @classmethod
     def list_checks(cls, parent: Check, place: str, entries: Sequence[spec.Entry]) -> list[Self]:
-        """The check of each of ``entries``, the list at ``place`` of ``parent``."""
         return [cls(parent, f"{place}.{index}", entry) for index, entry in enumerate(entries)]
 
     def check_type(self) -> Iterator[Refusal]:
         entry, records, installation = self.entry, self.records, self.installation
-        if entry.type and entry.type not in {
-            *field_types.TYPES,
-            *records,
-            *installation.secret_fields,
-        }:
+        type_names = {*field_types.FieldType.by_key, *records, *installation.secret_fields}
+        if entry.type and entry.type not in type_names:
             yield self.refuse(
                 "type",
                 f"'{entry.type}' names no type, no record of the app and no service. Use "
-                f"{', '.join(field_types.TYPES)}, or the name of a record or a service.",
+                f"{', '.join(field_types.FieldType.by_key)}, or the name of a record or a service.",
             )
         elif (
             entry.links_to_row(records)
@@ -80,7 +71,6 @@ class EntryCheck(Check):
             )
 
     def check_value(self) -> Iterator[Refusal]:
-        """The type of the entry, and of each field inside its ``fields``."""
         yield from self.check_type()
         for check in EntryCheck.list_checks(self, "fields", self.entry.fields):
             if not check.entry.is_typed:
@@ -92,8 +82,6 @@ class EntryCheck(Check):
             yield from check.check_value()
 
     def check_no_file(self, holder: str) -> Iterator[Refusal]:
-        """Neither the entry nor a field inside it is a file. Druks stores each file for an
-        app, and ``holder``, a Workflow file or a Step file, belongs to none."""
         if self.entry.type == "file":
             yield self.refuse(
                 "type",
@@ -107,51 +95,49 @@ class EntryCheck(Check):
 
 class InputCheck(EntryCheck):
     def check_default(self, declaration: spec.Entry) -> Iterator[Refusal]:
-        """The ``default`` of the input fits ``declaration``, the part that gives its type."""
         entry = self.entry
         # Records that list each other have a refusal of their own.
-        if entry.has_default and not declaration.has_endless_rows(self.records):
-            # The file gives a default as JSON. Strict JSON takes a time as a text, and
-            # refuses a number as a text.
-            try:
-                pydantic.TypeAdapter(value_type(declaration, self.records) | None).validate_json(
-                    json.dumps(entry.default), strict=True
-                )
-            except pydantic.ValidationError:
-                yield self.refuse(
-                    "default",
-                    f"The default {json.dumps(entry.default)} of the input '{entry.name}' "
-                    "does not fit its type, its choices or its limits. Give a default "
-                    "that fits, or remove it.",
-                )
+        if not entry.has_default or declaration.has_endless_rows(self.records):
+            return
+        # The file gives a default as JSON. Strict JSON takes a time as a text, and refuses a
+        # number as a text.
+        try:
+            pydantic.TypeAdapter(value_type(declaration, self.records) | None).validate_json(
+                json.dumps(entry.default), strict=True
+            )
+        except pydantic.ValidationError:
+            yield self.refuse(
+                "default",
+                f"The default {json.dumps(entry.default)} of the input '{entry.name}' does not "
+                "fit its type, its choices or its limits. Give a default that fits, or remove "
+                "it.",
+            )
 
     def check_sign_in(self) -> Iterator[Refusal]:
-        """Only a person names a sign-in: in the call of a start or an add, among the
-        sign-ins of that person."""
         entry = self.entry
-        if entry.type in self.installation.sign_in_services:
-            if entry.has_default:
-                yield self.refuse(
-                    "default",
-                    f"The input '{entry.name}' is typed with the service '{entry.type}' and "
-                    "has a default. A default would name the sign-in of one person for "
-                    "each person who starts the workflow. Remove the default.",
-                )
-            if entry.many:
-                yield self.refuse(
-                    "many",
-                    f"The input '{entry.name}' is typed with the service '{entry.type}' and "
-                    "holds more than one sign-in. A box holds one sign-in of a service. "
-                    "Remove 'many'.",
-                )
+        if entry.type not in self.installation.sign_in_services:
+            return
+        if entry.has_default:
+            yield self.refuse(
+                "default",
+                f"The input '{entry.name}' is typed with the service '{entry.type}' and "
+                "has a default. A default would name the sign-in of one person for "
+                "each person who starts the workflow. Remove the default.",
+            )
+        if entry.many:
+            yield self.refuse(
+                "many",
+                f"The input '{entry.name}' is typed with the service '{entry.type}' and "
+                "holds more than one sign-in. A box holds one sign-in of a service. "
+                "Remove 'many'.",
+            )
 
 
 class OutputCheck(EntryCheck):
     def check_sign_in(self, sign_ins: dict[str, str]) -> Iterator[Refusal]:
-        """An agent or a script never names a sign-in. ``sign_ins`` holds the key of the
-        record of the workflow when that key is a sign-in, because an answer with its name
-        writes it."""
         entry = self.entry
+        # An answer writes the value with its name, such as the key of the record. So an
+        # answer with a name of ``sign_ins`` would name a sign-in.
         if entry.type in self.installation.sign_in_services or entry.name in sign_ins:
             yield self.refuse(
                 "",
@@ -160,40 +146,36 @@ class OutputCheck(EntryCheck):
             )
 
     def check_templates(self, declaration: spec.Entry | None, uses: Uses) -> Iterator[Refusal]:
-        """Check each template in the ``value`` of the output, which each step of ``uses``
-        fills. A list of maps gives one row for each map, so ``declaration``, the part that
-        gives the type of the output, is then a ``many`` list of a record, and each key of a
-        map is a field of that record. ``declaration`` is None when nothing gives the type,
-        and the output takes its own refusal for that."""
+        """``declaration`` is the part that gives the type of the output. It is None when no
+        part does, and the output takes its own refusal for that."""
         output = self.entry
         for place, text in list_templates(output.value, "value"):
             yield from ValueTemplateCheck(self, place, text, uses).list_refusals()
 
-        if type(output.value) is list and declaration:
-            if declaration.lists_rows(self.records):
-                record = self.records[declaration.type]
-                for index, row in enumerate(output.value):
-                    for name in row:
-                        yield from self.check_stored_field(
-                            record, name, f"value.{index}.{name}", is_write=True
-                        )
-                    for name in sorted(row.keys() - record.fields_by_name.keys()):
-                        yield self.refuse(
-                            f"value.{index}.{name}",
-                            f"The record '{record.name}' has no field '{name}'. "
-                            f"Name a field of '{record.name}'.",
-                        )
-            else:
+        if type(output.value) is not list or not declaration:
+            return
+        if not declaration.lists_rows(self.records):
+            yield self.refuse(
+                "value",
+                f"A list of maps gives rows, and the output '{output.name}' does not list "
+                "the rows of a record. Give the output the name of a 'many' field that "
+                "lists a record, or give 'value' one text.",
+            )
+            return
+        record = self.records[declaration.type]
+        for index, row in enumerate(output.value):
+            for name in row:
+                yield from self.check_stored_field(
+                    record, name, f"value.{index}.{name}", is_write=True
+                )
+            for name in sorted(row.keys() - record.fields_by_name.keys()):
                 yield self.refuse(
-                    "value",
-                    f"A list of maps gives rows, and the output '{output.name}' does not list "
-                    "the rows of a record. Give the output the name of a 'many' field that "
-                    "lists a record, or give 'value' one text.",
+                    f"value.{index}.{name}",
+                    f"The record '{record.name}' has no field '{name}'. "
+                    f"Name a field of '{record.name}'.",
                 )
 
     def check_writes(self, declaration: spec.Entry) -> Iterator[Refusal]:
-        """Check the fields that ``writes`` of the output names. ``declaration`` gives the
-        type of the output."""
         output = self.entry
         listed = self.records.get(declaration.type) if declaration.many else None
         if output.value:
@@ -203,34 +185,35 @@ class OutputCheck(EntryCheck):
                 "fields that the agent gives, and Druks fills a 'value' with no agent. "
                 "Remove 'writes'.",
             )
-        elif listed and listed.key_field:
-            fields = listed.fields_by_name
-            for name in output.writes:
-                field = fields.get(name)
-                if not field:
-                    yield self.refuse(
-                        "writes",
-                        f"'writes' names '{name}', and the record '{listed.name}' has no "
-                        f"field with that name. Name a field of '{listed.name}'.",
-                    )
-                elif field.key:
-                    yield self.refuse(
-                        "writes",
-                        f"'writes' names '{name}', the key of '{listed.name}'. The agent "
-                        f"gives the key of each row. Remove '{name}' from 'writes'.",
-                    )
-                elif field.type == "approval":
-                    yield self.refuse(
-                        "writes",
-                        f"'writes' names '{name}', an approval. A step cannot write an "
-                        f"approval. Remove '{name}' from 'writes'.",
-                    )
-                else:
-                    yield from self.check_stored_field(listed, name, "writes", is_write=True)
-        else:
+            return
+        if not (listed and listed.key_field):
             yield self.refuse(
                 "writes",
                 f"The output '{output.name}' has 'writes', and it is no 'many' output of "
                 "a record with a key. Druks finds each row that the agent writes by its "
                 "key. Remove 'writes'.",
             )
+            return
+        fields = listed.fields_by_name
+        for name in output.writes:
+            field = fields.get(name)
+            if not field:
+                yield self.refuse(
+                    "writes",
+                    f"'writes' names '{name}', and the record '{listed.name}' has no "
+                    f"field with that name. Name a field of '{listed.name}'.",
+                )
+            elif field.key:
+                yield self.refuse(
+                    "writes",
+                    f"'writes' names '{name}', the key of '{listed.name}'. The agent "
+                    f"gives the key of each row. Remove '{name}' from 'writes'.",
+                )
+            elif field.type == "approval":
+                yield self.refuse(
+                    "writes",
+                    f"'writes' names '{name}', an approval. A step cannot write an "
+                    f"approval. Remove '{name}' from 'writes'.",
+                )
+            else:
+                yield from self.check_stored_field(listed, name, "writes", is_write=True)

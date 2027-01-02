@@ -1,6 +1,3 @@
-"""The Python types of the values of a manifest file: a field, an input and an output. Also
-what Druks says of a value: whether it is empty, and why it does not fit its type."""
-
 from typing import Annotated, Literal
 
 import pydantic
@@ -12,13 +9,11 @@ from .contracts import ManifestOutput
 def create_model(
     name: str, values: dict[str, tuple], base: type[pydantic.BaseModel]
 ) -> type[pydantic.BaseModel]:
-    """A model with one field for each of ``values``, a mapping of the name that the
-    author gave to ``(type, default)``. Python knows each field as ``value_<position>``,
-    and the model reads and writes it by the name of the author, its alias. So a name of
-    an author is never an attribute of a Python class."""
+    """``values`` maps each name that the author gave to ``(type, default)``."""
     return pydantic.create_model(
         name,
         __base__=base,
+        # The name of an author is only an alias, so it is never an attribute of a class.
         **{
             f"value_{position}": (python_type, pydantic.Field(default, alias=author_name))
             for position, (author_name, (python_type, default)) in enumerate(values.items())
@@ -33,18 +28,16 @@ def is_empty(value) -> bool:
 
 
 def is_empty_need(value) -> bool:
-    """Whether a ``needs`` reads ``value`` as empty: no value, an empty text, an empty
-    list or false. The number 0 is a value."""
+    """What ``needs`` reads as empty. Unlike ``is_empty``, false is empty too."""
+    # The number 0 is a value.
     return not value and type(value) not in (int, float)
 
 
 def get_line(error: Exception) -> str:
-    """The text of ``error`` on one line, as a feed and the log take it."""
     return " ".join(str(error).splitlines())
 
 
 def get_reasons(error: pydantic.ValidationError) -> str:
-    """Why an answer does not fit its type, each reason with the name of its value."""
     reasons = []
     for detail in error.errors():
         place = ".".join(map(str, detail["loc"]))
@@ -61,15 +54,10 @@ def value_type(
     is_partial: bool = False,
     writes: list[str] | None = None,
 ):
-    """The type of a value of a field, an input or an output, with its choices and
-    its limits. ``Entry.get_type`` types one value, and this adds what ``fields``,
-    ``choices`` and ``many`` say. A ``many`` entry typed with a record holds rows of it,
-    and each other entry typed with a record holds the key of one row. A body and an input
-    give a file by its id. ``is_answer`` types the value as a step or an agent answers it.
-    ``is_partial`` types a row of a ``many`` entry as a step prints it. The row holds its
-    key and can hold any other field. The contract of an agent has no default, so an agent
-    answers each field that Druks does not fill. With ``writes``, a row of a ``many`` entry
-    typed with a record holds only its key and the fields that ``writes`` names."""
+    """``is_answer`` types the value as a step or an agent answers it. ``is_partial`` types a
+    row of a ``many`` entry as a step prints it: the row holds its key, and can hold any
+    other field. With ``writes``, a row of a listed record holds only its key and those
+    fields."""
     fields = entry.fields
     is_listed = entry.lists_rows(records)
     if is_listed:
@@ -81,6 +69,7 @@ def value_type(
         for field in fields:
             field_type = field.get_type(records)
             if not field_type.is_given:
+                # Druks fills the field, but a script can print it back.
                 if is_partial and field_type.printed_type:
                     values[field.name] = (field_type.printed_type, None)
                 continue
@@ -90,6 +79,7 @@ def value_type(
             elif is_listed and is_partial:
                 values[field.name] = (column | None, None)
             else:
+                # No default: the strict schema of an agent must list each field as required.
                 values[field.name] = (column | None, ...)
         python_type = create_model(entry.name, values, ManifestOutput)
     elif entry.choices:

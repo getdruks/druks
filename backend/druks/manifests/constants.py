@@ -31,8 +31,7 @@ SERVICE_KEYS = {"type", "call", "watches", "access", "secrets"}
 HOST = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+"
 # Postgres cuts a longer name of a table or a column, and says nothing.
 LONGEST_NAME = 63
-# What a prompt and a value read: record, workflow, workspace, now, duration and time.
-# Druks gives nothing else.
+# A prompt and a value can read no other name, because Druks gives no other one.
 ROOTS = {"record", "workflow", "workspace", "now", "duration", "time"}
 EVENT_ROOTS = {"event", "now", "duration", "time"}
 # Druks drops an event with one of these values before it reads an entry: the work of a
@@ -54,11 +53,9 @@ STDERR_END = 2_000
 # app, reaches the limit.
 MAX_HOPS = 10
 TIMER_WORKFLOW = "druks.manifest_timer"
-# Where a person connects a sign-in and allows an app on it.
 SIGN_INS_URL = "/settings/connections?service={slug}"
 # How long a poll of a watcher waits before Druks stops it, in seconds.
 TIME_LIMIT = 60
-# What a cell and the page of a row show for a file that someone deleted.
 FILE_GONE = "The file is gone."
 # The state of the step that a run is at, by the state of the run, when the step has no
 # checkpoint. A step with a script has none before its end.
@@ -82,7 +79,7 @@ RECENT_RUNS = 5
 SHORT_QUESTIONS = 3
 # The longest description of an app that fits under the title of Overview.
 HEADER_LENGTH = 200
-# The word and the tone of a run in that list, by its state.
+# The word and the tone of a run in "Recent activity", by its state.
 RECENT_STATES = {
     RunState.SCHEDULED: (ui_constants.WORKING, "active"),
     RunState.RUNNING: (ui_constants.WORKING, "active"),

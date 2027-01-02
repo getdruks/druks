@@ -1,5 +1,3 @@
-"""The templates of a manifest file, and the values that each one can read."""
-
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 
@@ -13,14 +11,16 @@ from druks.prompts.filters import add_regex_filters, compile_pattern
 
 from .base import Check
 
-# The record of each step that fills a template, and the names that the step can read under
-# ``workflow``.
+# For each step that fills a template: its record, and the names that the template can read
+# under ``workflow``. The names depend on when Druks fills it. Before the work of the step,
+# only the earlier values exist. After the work, or after the agent answers, the answers
+# exist too.
 Uses = list[tuple[spec.Record | None, set[str]]]
 
 
 def list_templates(value: JsonValue, key: str) -> Iterator[tuple[str, str]]:
-    """Each text inside the JSON ``value`` at ``key``, each a template, with the key of its
-    place, such as ``with.post.posts.0.content``."""
+    """The place and the text of each template in ``value``, which is at ``key``. A place is
+    such as ``with.post.posts.0.content``."""
     match value:
         case str():
             yield key, value
@@ -33,10 +33,8 @@ def list_templates(value: JsonValue, key: str) -> Iterator[tuple[str, str]]:
 
 
 class TemplateCheck(Check, ABC):
-    """The check of one template. ``template`` is the template as Jinja read it, and None when
-    Jinja cannot read the text. ``undeclared`` holds the names it reads that Jinja does not
-    give. A name that the template sets itself, such as the name of a loop, is not one. Each
-    subclass says which values its template can read."""
+    """``template`` is None when Jinja cannot read the text. ``undeclared`` holds the names
+    that the template reads, and that neither it nor Jinja gives."""
 
     def __init__(self, parent: Check, place: str, text: str) -> None:
         super().__init__(parent, place)
@@ -64,7 +62,6 @@ class TemplateCheck(Check, ABC):
             yield from self.check_reads()
 
     def check_syntax(self) -> Iterator[Refusal]:
-        """Python compiles each literal pattern, and no line reads another template."""
         for call in self.template.find_all(nodes.Filter):
             match call:
                 case nodes.Filter(name="regex_search", args=[nodes.Const(value=str() as pattern)]):
@@ -77,14 +74,10 @@ class TemplateCheck(Check, ABC):
             yield self.refuse("", f"Line {other.lineno} reads another template. Remove the line.")
 
     @abstractmethod
-    def check_reads(self) -> Iterator[Refusal]:
-        """Something gives each value that the template reads."""
+    def check_reads(self) -> Iterator[Refusal]: ...
 
 
 class PlainFieldTemplateCheck(TemplateCheck):
-    """A template that reads only ``fields`` with one plain value, by name as
-    ``root.<name>``: the line under a number of ``metrics``, and the ``url`` of a record."""
-
     def __init__(
         self, parent: Check, place: str, text: str, root: str, fields: dict[str, spec.Field]
     ) -> None:
@@ -96,6 +89,8 @@ class PlainFieldTemplateCheck(TemplateCheck):
         root = self.root
         for name in sorted(self.undeclared - {root}):
             yield self.refuse("", f"'{name}' names nothing here. Read a field as {root}.<name>.")
+        # A Jinja node has no link to its parent, so first note each ``root`` that a field read
+        # holds. Any other ``root`` reads the whole object.
         field_roots = {
             id(read.node)
             for read in self.template.find_all((nodes.Getattr, nodes.Getitem))
@@ -118,8 +113,6 @@ class PlainFieldTemplateCheck(TemplateCheck):
 
 
 class EventTemplateCheck(TemplateCheck):
-    """A template of ``onEvent``, which reads the fields of ``event``."""
-
     def __init__(self, parent: Check, place: str, text: str, event: str) -> None:
         super().__init__(parent, place, text)
         self.event = event
@@ -141,11 +134,8 @@ class EventTemplateCheck(TemplateCheck):
 
 
 class ValueTemplateCheck(TemplateCheck):
-    """A prompt, or the template of a value. It reads only ``record``, ``workflow``,
-    ``workspace``, ``now``, ``duration`` and ``time``, and a ``workflow.<name>`` or a
-    ``record.<name>`` that one step of ``uses`` has. A step that lacks a value reads it as
-    empty. Only ``where`` has ``listed``, the record that the field in ``remove`` lists, and
-    only it reads the fields of that record as ``row.<name>``."""
+    """Only the ``where`` of a ``remove`` step gives ``listed``, the record whose rows the
+    template reads as ``row.<name>``."""
 
     def __init__(
         self, parent: Check, place: str, text: str, uses: Uses, listed: spec.Record | None = None
@@ -172,6 +162,8 @@ class ValueTemplateCheck(TemplateCheck):
             if id(read) in held:
                 continue
             root, path = spec.split_read(read)
+            # One step with the value is enough: at run time, a step that lacks it reads it
+            # as empty.
             if root == "workflow":
                 is_given = any(path[0] in values for _, values in self.uses)
             elif root == "record":
@@ -203,9 +195,6 @@ class ValueTemplateCheck(TemplateCheck):
 
 
 class OnEventCheck(Check):
-    """The check of ``on_event``, the ``onEvent`` of a workflow or of the ``saves`` of a
-    record: each event exists, and its templates read only its fields."""
-
     def __init__(self, parent: Check, place: str, on_event: dict[str, spec.OnEvent]) -> None:
         super().__init__(parent, place)
         self.on_event = on_event

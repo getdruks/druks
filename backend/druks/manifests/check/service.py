@@ -1,5 +1,3 @@
-"""The Service files, and the clients of the services that Python declares."""
-
 import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
@@ -13,7 +11,7 @@ from druks.manifests.exceptions import ManifestError, Refusal
 from .base import Check, FileCheck
 
 
-class ServiceCheck(FileCheck):
+class ServiceCheck(FileCheck, key="Service"):
     def check_contents(self) -> Iterator[Refusal]:
         name = self.manifest.name
         if name in self.installation.python_services:
@@ -25,9 +23,8 @@ class ServiceCheck(FileCheck):
 
 
 class ClientCheck(Check, ABC):
-    """The check of ``caller``, a step or a watcher, against the client of the service
-    ``slug``. The class of the client is the return annotation of ``get_client``, so the check
-    makes no client."""
+    """The class of a client is the return annotation of ``get_client``, so the check makes no
+    client."""
 
     caller_kind: ClassVar[str]
     # Whether the first argument of each call of such a caller is ``position``. Druks gives
@@ -55,19 +52,14 @@ class ClientCheck(Check, ABC):
         yield from refusals or self.check_use()
 
     @abstractmethod
-    def refuse_no_client(self) -> Refusal:
-        """The refusal of a service with no client."""
+    def refuse_no_client(self) -> Refusal: ...
 
     @abstractmethod
-    def check_use(self) -> Iterator[Refusal]:
-        """What the caller does with a client that Druks can make."""
+    def check_use(self) -> Iterator[Refusal]: ...
 
     def check_factory(self) -> Iterator[Refusal]:
-        """Druks makes the client of a sign-in with ``get_client(connection)``, and the client
-        of a card with ``get_client()``. A service whose card takes a key or a sign-in client
-        makes both, with ``get_client(connection=None)``."""
         slug = self.slug
-        # Druks gives get_client the sign-in as its first argument, not by its name.
+        # Druks gives the sign-in by position, so a keyword-only parameter cannot take it.
         parameters = inspect.signature(self.get_client).parameters
         taken = []
 
@@ -107,8 +99,8 @@ class ClientCheck(Check, ABC):
             yield from error.refusals
 
     def read_signature(self) -> inspect.Signature:
-        """The signature of the ``call`` of the caller. Raise ``ManifestError`` when the client
-        names no such call in ``calls``, or when ``with`` does not fit it."""
+        """Raise ``ManifestError`` when the client has no such call, when ``with`` does not fit
+        it, or when Druks cannot read its annotations."""
         call = self.caller.call
         slug, _, name = call.partition(".")
         try:
@@ -119,15 +111,7 @@ class ClientCheck(Check, ABC):
                 "Import each name that they use at run time, not only for type checking."
             )
             raise ManifestError(refusals=[self.refuse("call", reason)]) from error
-        calls = []
-        # A client names its calls in a tuple, as ServiceClient does. The client of a library
-        # names none, and its ``calls`` can be a part of its own API, as on AsyncCloudflare.
-        names = getattr(client, "calls", ())
-        for each in sorted(names) if type(names) is tuple else ():
-            # The client comes first, and then the position of a watcher call.
-            first = list(inspect.signature(getattr(client, each)).parameters)[1:2]
-            if (first == ["position"]) == self.takes_position:
-                calls.append(each)
+        calls = self.list_calls(client)
         if name not in calls:
             kind = self.caller_kind
             reason = (
@@ -155,10 +139,26 @@ class ClientCheck(Check, ABC):
             raise ManifestError(refusals=[self.refuse("with", reason)]) from error
         return signature
 
+    def list_calls(self, client: type) -> list[str]:
+        """The names of the calls of ``client`` that a caller of this kind can make."""
+        # A client names its calls in a tuple, as ServiceClient does, or in a list or a set. The
+        # client of a library names none, and its ``calls`` can be a part of its own API, as
+        # on AsyncCloudflare.
+        names = getattr(client, "calls", ())
+        if type(names) not in (tuple, list, set, frozenset):
+            return []
+        calls = []
+        for name in sorted(names):
+            # The client comes first, and then the position of a watcher call.
+            parameters = list(inspect.signature(getattr(client, name)).parameters)
+            has_position = parameters[1:2] == ["position"]
+            if has_position == self.takes_position:
+                calls.append(name)
+        return calls
+
 
 class StepClientCheck(ClientCheck):
-    """The check of a step with ``call``. ``sign_ins`` holds the service of each sign-in that
-    the step can act with, by name."""
+    """``sign_ins`` holds, by name, the service of each sign-in that the step can act with."""
 
     caller_kind = "step"
     takes_position = False
@@ -173,7 +173,7 @@ class StepClientCheck(ClientCheck):
 
     @cached_property
     def signature(self) -> inspect.Signature | None:
-        """The signature of the call. None when the check refuses the client or the call."""
+        """None when the check refuses the client or the call."""
         if not self.get_client or any(self.check_factory()):
             return None
         try:
@@ -194,7 +194,6 @@ class StepClientCheck(ClientCheck):
         yield from self.check_access()
 
     def check_answer(self) -> Iterator[Refusal]:
-        """A step gives no ``outputs`` to a call that the client annotates with no answer."""
         if (
             self.signature
             and self.caller.outputs
@@ -203,46 +202,43 @@ class StepClientCheck(ClientCheck):
             yield self.refuse("outputs", f"{self.caller.call} gives no answer. Remove 'outputs'.")
 
     def check_access(self) -> Iterator[Refusal]:
-        """A call of a service that people sign in to acts with one of ``sign_ins``, and
-        ``access`` names what it needs of that sign-in alone. A call of another service acts
-        with the client of its card, and takes no ``access``. A service whose card takes a key
-        or a sign-in client is the first kind for a step with ``access`` or with one of
-        ``sign_ins``, and else the second."""
         slug, access = self.slug, self.caller.access
         has_sign_in = slug in self.sign_ins.values()
 
+        # The card can take a key, and the step asks for no sign-in: it calls with the card.
         if slug in self.installation.key_or_sign_in_services and not access and not has_sign_in:
             return
-        if slug in self.installation.sign_in_services:
-            if not access:
-                names = sorted(f"{slug}.{name}" for name in self.installation.access_names[slug])
+        if slug not in self.installation.sign_in_services:
+            if access:
                 yield self.refuse(
                     "access",
-                    f"People sign in to '{slug}', and the step has no 'access'. The call acts "
-                    "with a sign-in, and 'access' names what the call needs of it. Add "
-                    f"'access' with one of: {', '.join(names or [slug])}.",
+                    f"People do not sign in to '{slug}', so Druks makes the call with the client "
+                    "of its card. Remove 'access'.",
                 )
-            for entry in access:
-                named, _, name = entry.partition(".")
-                if named != slug:
-                    yield self.refuse(
-                        "access",
-                        f"'{entry}' names the service '{named}', and the step calls '{slug}'. "
-                        f"The call gets only the sign-in to '{slug}'. Name '{slug}', or "
-                        "remove the entry.",
-                    )
-                else:
-                    yield from self.check_access_name(slug, name)
-            if not has_sign_in:
-                yield self.refuse(
-                    "call",
-                    f"People sign in to '{slug}', and nothing gives the step a sign-in. The "
-                    "step gets one from its 'actor', from the key of the record, or from the "
-                    "input of a workflow on a sign-in. Add 'actor'.",
-                )
-        elif access:
+            return
+        if not access:
+            names = sorted(f"{slug}.{name}" for name in self.installation.access_names[slug])
             yield self.refuse(
                 "access",
-                f"People do not sign in to '{slug}', so Druks makes the call with the client "
-                "of its card. Remove 'access'.",
+                f"People sign in to '{slug}', and the step has no 'access'. The call acts "
+                "with a sign-in, and 'access' names what the call needs of it. Add "
+                f"'access' with one of: {', '.join(names or [slug])}.",
+            )
+        for entry in access:
+            named, _, name = entry.partition(".")
+            if named != slug:
+                yield self.refuse(
+                    "access",
+                    f"'{entry}' names the service '{named}', and the step calls '{slug}'. "
+                    f"The call gets only the sign-in to '{slug}'. Name '{slug}', or "
+                    "remove the entry.",
+                )
+            else:
+                yield from self.check_access_name(slug, name)
+        if not has_sign_in:
+            yield self.refuse(
+                "call",
+                f"People sign in to '{slug}', and nothing gives the step a sign-in. The "
+                "step gets one from its 'actor', from the key of the record, or from the "
+                "input of a workflow on a sign-in. Add 'actor'.",
             )

@@ -1,5 +1,3 @@
-"""The home page that Druks makes for an App file: Overview, or what the app does."""
-
 import re
 from collections import defaultdict
 from collections.abc import Sequence
@@ -15,9 +13,10 @@ from druks.durable.enums import ACTIVE_STATES, RunState
 from druks.durable.models import Run
 from druks.settings import get_settings
 from druks.ui.blocks import get_status_word
+from druks.user_settings.models import SettingsOverride
 from druks.workflows import Workflow
 
-from . import actions, constants, schemas, spec
+from . import constants, schemas, spec
 from .app_page import AppPage, get_first_paragraph, get_header_controls
 from .cells import ValueCells, get_row_status
 from .forms import Connections, StartForms
@@ -39,26 +38,20 @@ def get_run_status(run: Run, approved: bool | None = None) -> ui.StatusValue:
             waiting_for=ask.get("approver"),
             approved=approved,
         )
+        # A rejection is no success, though its run finished.
         if approved is False:
             tone = "neutral"
     return ui.StatusValue(word, tone=tone)
 
 
 class BaseHomePage(AppPage):
-    """What the two home pages share: the questions for the account, and the numbers and the
-    description of the app beside them."""
-
     @property
     def short_description(self) -> str:
-        """The description of the app when it fits under the title. ``add_side_blocks`` shows
-        a longer one."""
         if len(self.app.description) <= constants.HEADER_LENGTH:
             return self.app.description
         return ""
 
     async def add_side_blocks(self, blocks: list[ui.Block]) -> list[ui.Block]:
-        """``blocks`` beside the numbers of the app and a description that is too long for the
-        header, when the app has one of them."""
         side = []
         if metrics := await self.get_app_metrics():
             metrics.title = "At a glance"
@@ -76,9 +69,6 @@ class BaseHomePage(AppPage):
         return [ui.Section(title="About this app", blocks=[ui.Text(self.app.description)])]
 
     async def list_runs_needing_attention(self) -> list[Run]:
-        """The questions for the account and the failures. A run on a row is there only when
-        the account can open the row, and a failure on no row only until a later run replaces
-        it."""
         catalog = await Catalog.current(self.session)
         workflows = self.app.workflows.all()
         on_rows = [run_id for _, _, _, run_id, *_ in await self.list_rows_needing_attention()]
@@ -93,6 +83,8 @@ class BaseHomePage(AppPage):
             .order_by(None)
             .subquery()
         )
+        # A question on a row with a page comes from ``on_rows``, which has only the rows that
+        # the account can open.
         asked_on_no_row = select(questions.c.run_id).where(
             questions.c.needs_answer, ~self.has_row_page(questions)
         )
@@ -101,10 +93,13 @@ class BaseHomePage(AppPage):
             Run.is_run_of(workflows),
             Run.is_visible_to(self.account, catalog),
             Run.state.in_([RunState.FAILED, RunState.ORPHANED]),
+            # On a row, the status run already hides a replaced failure. With no row, this does.
             ~Run.has_newer_start(),
         )
         statement = (
             select(Run)
+            # The callers read these. None can load later: ``agent_calls`` raises on a lazy
+            # load, and async code cannot load a deferred column.
             .options(
                 undefer(Run.subject_app),
                 undefer(Run.subject_type),
@@ -116,9 +111,6 @@ class BaseHomePage(AppPage):
         return list(await self.session.scalars(statement))
 
     async def get_run_titles(self, runs: Sequence[Run]) -> dict[str, schemas.RowTitle]:
-        """What names each of ``runs`` on a line, by the id of the run: its row when the
-        account can open it, or else the run. The description names the workflow. A run on no
-        subject has that name as its title, so its description gives its inputs."""
         identities = {run.id: (run.subject_app, run.subject_type, run.subject_id) for run in runs}
         rows = await self.get_rows_by_identity(list(identities.values()))
         row_titles = await self.get_row_titles(list(rows.values()))
@@ -132,22 +124,20 @@ class BaseHomePage(AppPage):
             elif run.subject_id:
                 titles[run.id] = schemas.RowTitle(run.subject_key, link=link, description=label)
             else:
+                # The workflow is the title here, so the line under it tells the runs apart.
                 titles[run.id] = schemas.RowTitle(
                     label, link=link, description=inputs.get(run.id, "")
                 )
         return titles
 
     async def _list_input_lines(self, runs: Sequence[Run]) -> dict[str, str]:
-        """Two inputs of each of ``runs``, by the id of the run. Only plain inputs can name a
-        run. In particular a sign-in contains a vault id."""
-        cells = {
-            run.id: [
-                ValueCells(entry, self.clock)
-                for entry in self.app.workflows.get(run.kind).manifest.inputs
-                if entry.type in ("text", "number", "boolean", "time") and not entry.many
-            ]
-            for run in runs
-        }
+        # Only a plain value can name a run. A sign-in, for one, is a vault id.
+        plain_types = ("text", "number", "boolean", "time")
+        cells = {}
+        for run in runs:
+            inputs = self.app.workflows.get(run.kind).manifest.inputs
+            plain = [entry for entry in inputs if entry.type in plain_types and not entry.many]
+            cells[run.id] = [ValueCells(entry, self.clock) for entry in plain]
         ids = [run_id for run_id, entries in cells.items() if entries]
         given = await Run.list_inputs(self.session, ids)
         lines = {}
@@ -164,7 +154,6 @@ class BaseHomePage(AppPage):
     async def get_questions_section(
         self, runs: Sequence[Run], titles: dict[str, schemas.RowTitle]
     ) -> ui.Section:
-        """The questions that ``runs`` wait on, longest wait first."""
         if not runs:
             return ui.Section(title="Needs you", blocks=[ui.Text("Nothing needs you.")])
         is_short = len(runs) <= constants.SHORT_QUESTIONS
@@ -177,9 +166,6 @@ class BaseHomePage(AppPage):
 
 
 class OverviewPage(BaseHomePage):
-    """Activity and the first useful action for the account. Before the app has a run or a row
-    that the account sees, the page offers the action that gives it one."""
-
     async def read(self) -> ui.Page:
         starts = StartForms(self.forms, self.manifest.overview_workflows)
         actions_to_start = await starts.list_actions()
@@ -214,19 +200,19 @@ class OverviewPage(BaseHomePage):
             *await self._list_work_sections(attention, recent),
             *footer,
         ]
+        # A single question has the primary button itself.
         primary = None
-        if not questions:
+        if len(questions) > 1:
+            primary = add
+        elif not questions:
             going = [*attention, *(run for run in recent if run.state in ACTIVE_STATES)]
             busy = {
-                actions.get_start_operation(self.app.workflows.get(run.kind).manifest)
-                for run in going
+                self.app.workflows.get(run.kind).manifest.get_start_operation() for run in going
             }
             free = [action for action in offered if action.operation not in busy]
             primary = next(iter(free), add)
-        elif len(questions) > 1:
-            primary = add
-        has_action = primary or add or len(questions) == 1
-        if connections.notices and connections.notices[0].controls and not has_action:
+        has_main_action = primary or add or len(questions) == 1
+        if connections.notices and connections.notices[0].controls and not has_main_action:
             connections.notices[0].controls[0].tone = "primary"
         return schemas.ListPage(
             self.app.title,
@@ -238,7 +224,6 @@ class OverviewPage(BaseHomePage):
         )
 
     async def _find_add_control(self) -> ui.Link | ui.Action | None:
-        """The add of the first list or view of the column that has one."""
         rows_of_views = {view.name: view.table.rows for view in self.manifest.views}
         for name in self.manifest.navigation_names:
             record = self.get_model(rows_of_views.get(name, name)).record
@@ -253,18 +238,15 @@ class OverviewPage(BaseHomePage):
         return blocks
 
     async def _has_content(self) -> bool:
-        """Whether the account sees a run or a row of the app."""
         if await Run.list_recent(self.session, self.app.workflows.all(), self.account, 1):
             return True
         for record in self.manifest.records:
-            rows = self.get_model(record.name).get_visible_rows(self.account)
+            rows = self.get_model(record.name).select_visible_rows(self.account)
             if await self.session.scalar(select(rows.c.id).limit(1)):
                 return True
         return False
 
     def _list_first_blocks(self, first: ui.Action | ui.Link | None) -> list[ui.Block]:
-        """What the page shows before the app has a run or a row. ``first`` is the action that
-        gives it one."""
         text = "Questions for you, failures and recent work show here."
         controls = []
         if first:
@@ -277,8 +259,8 @@ class OverviewPage(BaseHomePage):
         ]
 
     async def _list_recent_runs(self, attention: Sequence[Run]) -> list[Run]:
-        """The newest runs without ``attention``, which the page shows above them."""
         shown = {run.id for run in attention}
+        # Read enough that the list stays full without the runs that the page shows above.
         limit = constants.RECENT_RUNS + len(shown)
         workflows = self.app.workflows.all()
         latest = await Run.list_recent(self.session, workflows, self.account, limit)
@@ -306,7 +288,6 @@ class OverviewPage(BaseHomePage):
     async def _get_failures_section(
         self, runs: Sequence[Run], titles: dict[str, schemas.RowTitle]
     ) -> ui.Section:
-        """The work of ``runs`` that failed or stopped, newest first."""
         retryable = await Run.list_retryable_ids(self.session, runs, self.account)
         items = []
         for run in sorted(runs, key=lambda run: run.updated_at, reverse=True):
@@ -332,7 +313,6 @@ class OverviewPage(BaseHomePage):
     async def _get_recent_section(
         self, runs: Sequence[Run], titles: dict[str, schemas.RowTitle]
     ) -> ui.Section:
-        """What ``runs`` did, each with its failure or the start of what it gave."""
         approvals = await Run.approval_answers(self.session, runs)
         runs_by_kind = defaultdict(list)
         for run in runs:
@@ -345,8 +325,7 @@ class OverviewPage(BaseHomePage):
         items = []
         for run in runs:
             title = titles[run.id]
-            # The first sentence of a result is enough on a line.
-            result, *_ = re.split(r"(?<=[.!?])\s+", results.get(run.id, ""), maxsplit=1)
+            first_sentence, *_ = re.split(r"(?<=[.!?])\s+", results.get(run.id, ""), maxsplit=1)
             items.append(
                 schemas.WorkItem(
                     title.text,
@@ -355,7 +334,7 @@ class OverviewPage(BaseHomePage):
                     meta=title.description,
                     asked_at=run.created_at,
                     state=get_run_status(run, approvals.get(run.id)),
-                    detail=get_first_paragraph(run.failure_message) or result,
+                    detail=get_first_paragraph(run.failure_message) or first_sentence,
                 )
             )
         return ui.Section(
@@ -366,7 +345,6 @@ class OverviewPage(BaseHomePage):
         )
 
     async def _list_latest_sections(self) -> list[ui.Section]:
-        """The rows that changed last in the first two lists of the column that have rows."""
         sections = []
         for name in self.manifest.navigation_record_names:
             model = self.get_model(name)
@@ -377,8 +355,10 @@ class OverviewPage(BaseHomePage):
                 .limit(5)
             )
             rows = list(await self.session.scalars(statement))
-            if rows and len(sections) < 2:
+            if rows:
                 sections.append(await self._get_latest_section(model, rows))
+            if len(sections) == 2:
+                break
         return sections
 
     async def _get_latest_section(
@@ -404,8 +384,6 @@ class OverviewPage(BaseHomePage):
         )
 
     async def _list_calendar_sections(self) -> list[ui.Section]:
-        """The next five times on the calendar of each list of the column. A row with two times
-        from now is there two times."""
         sections = []
         for record_name in self.manifest.navigation_record_names:
             model = self.get_model(record_name)
@@ -418,16 +396,17 @@ class OverviewPage(BaseHomePage):
         zone = self.clock.zone
         calendar = record.get_view("calendar").calendar
         events = model.select_calendar_rows(self.account, calendar)
+        count_before_limit = func.count().over()
         statement = (
             events.where(events.selected_columns.moment >= self.clock.now)
-            .add_columns(func.count().over())
+            .add_columns(count_before_limit)
             .limit(5)
         )
         entries = (await self.session.execute(statement)).all()
         if not entries:
             return []
-        rows = {row.id: row for row, *_ in entries}
-        cells = await self.get_title_cells(model, list(rows.values()))
+        unique_rows = {row.id: row for row, *_ in entries}
+        cells = await self.get_title_cells(model, list(unique_rows.values()))
         _, field = record.find_listed_field(calendar.time, model.records)
         field = field or record.fields_by_name[calendar.time]
         items = []
@@ -461,8 +440,8 @@ class OverviewPage(BaseHomePage):
 
 
 class WorkflowsPage(BaseHomePage):
-    """The home of an app with no list and no workflow that a person starts there: its
-    questions, and what each of its workflows does."""
+    """The home page of an app with no list, no view and no workflow that a person starts
+    without a row."""
 
     async def read(self) -> ui.Page:
         attention = await self.list_runs_needing_attention()
@@ -495,7 +474,17 @@ class WorkflowsPage(BaseHomePage):
                     controls=[self._inbox],
                 )
             ]
-        items = [await self._get_workflow_item(workflow) for workflow in workflows]
+        kinds = [workflow.kind for workflow in workflows]
+        latest = await Run.list_latest_for_workflows(self.session, kinds, self.account, limit=1)
+        last_runs = {kind: run for kind, [run] in latest.items()}
+        retryable = await Run.list_retryable_ids(self.session, last_runs.values(), self.account)
+        overrides = await SettingsOverride.list_by_key(self.session)
+        items = [
+            await self._get_workflow_item(
+                workflow, last_runs.get(workflow.kind), retryable, overrides
+            )
+            for workflow in workflows
+        ]
         blocks = [ui.Section(title="What this app does", blocks=[ui.List(items)])]
         asks = any(step.ask for workflow in workflows for step in workflow.manifest.steps)
         if asks and not has_questions:
@@ -503,27 +492,32 @@ class WorkflowsPage(BaseHomePage):
             blocks.extend([ui.Text(text), self._inbox])
         return blocks
 
-    async def _get_workflow_item(self, workflow: type[Workflow]) -> schemas.WorkItem:
-        """A line with the last run of ``workflow``, its next time and what starts it."""
+    async def _get_workflow_item(
+        self,
+        workflow: type[Workflow],
+        last_run: Run | None,
+        retryable: set[str],
+        overrides: dict[str, SettingsOverride],
+    ) -> schemas.WorkItem:
         session = self.session
         item = schemas.WorkItem(
             workflow.get_label(),
             meta="Not run yet",
             description=" · ".join(self._list_triggers(workflow)),
         )
-        for run in await Run.list_recent(session, [workflow], self.account, 1):
+        if last_run:
             item.meta = ""
-            item.link = ui.Link(url=f"/runs/{run.id}")
-            item.asked_at = run.created_at
-            item.state = get_run_status(run)
-            item.detail = run.failure or ""
-            if await Run.list_retryable_ids(session, [run], self.account):
-                item.retry = run.id
+            item.link = ui.Link(url=f"/runs/{last_run.id}")
+            item.asked_at = last_run.created_at
+            item.state = get_run_status(last_run)
+            item.detail = last_run.failure or ""
+            if last_run.id in retryable:
+                item.retry = last_run.id
         record = (await Catalog.current(session)).workflows[workflow.kind]
-        if schedule := await record.get_schedule(session):
+        if schedule := await record.get_schedule(session, overrides=overrides):
             item.schedule = schedule
             item.zone = get_settings().timezone
-            if await record.has_enabled_schedule(session):
+            if await record.has_enabled_schedule(session, overrides=overrides):
                 item.next_at = next(iter(list_next_runs(schedule, 1)), None)
             else:
                 item.meta = "Paused"

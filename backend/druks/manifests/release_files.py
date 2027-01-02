@@ -24,7 +24,7 @@ from druks.exceptions import ObjectNotFound
 from druks.locks import lock
 from druks.models import Base
 
-from . import check, exceptions, spec
+from . import check, exceptions
 from .candidate import Candidate
 from .constants import NOTE, NOTE_NAME, RELEASE_LOCK
 from .enums import FileState
@@ -33,6 +33,7 @@ from .enums import FileState
 from .files import (
     AgentFile,
     ManifestFile,
+    ManifestSet,
     RunnableFile,
     StepFile,
     UntypedFile,
@@ -95,7 +96,7 @@ class ReleaseFiles:
         running = [catalog.get_file(kind) for kind in catalog.workflows]
         found.files += [
             ManifestFile.get_class(loaded.kind)(
-                type_name=loaded.kind, name=loaded.name, loaded=loaded, state=FileState.REMOVED
+                kind=loaded.kind, name=loaded.name, loaded=loaded, state=FileState.REMOVED
             )
             for loaded in running
             # A class of Python has no manifest file.
@@ -104,9 +105,9 @@ class ReleaseFiles:
         return found
 
     @property
-    def manifests(self) -> spec.ManifestSet:
+    def manifests(self) -> ManifestSet:
         """What each file that Druks can read declares."""
-        return spec.ManifestSet({file.path: file.manifest for file in self.files if file.manifest})
+        return ManifestSet({file.path: file.manifest for file in self.files if file.manifest})
 
     def list_files(self, file_class: type[FileClass]) -> list[FileClass]:
         """Each file of ``file_class``, also when Druks cannot read it."""
@@ -171,7 +172,7 @@ class ReleaseFiles:
         refusal of another file has the path of that file."""
         if not file.can_edit:
             raise exceptions.ManifestError(
-                f"Druks cannot edit a {file.type_name} file here. Install the changed file with "
+                f"Druks cannot edit a {file.kind} file here. Install the changed file with "
                 "`druks apps install`.",
                 key="kind",
             )

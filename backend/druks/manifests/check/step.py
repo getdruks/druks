@@ -1,5 +1,3 @@
-"""The steps of a workflow. A class for each way of a step holds what only that way takes."""
-
 from collections.abc import Iterator
 from functools import cached_property
 from typing import TYPE_CHECKING
@@ -9,6 +7,7 @@ from pydantic import JsonValue
 from druks.files import File
 from druks.manifests import spec
 from druks.manifests.exceptions import Refusal
+from druks.registry import ChosenByKey
 from druks.services.github import Github
 
 from .base import WorkflowPartCheck
@@ -18,19 +17,14 @@ from .service import StepClientCheck
 from .template import ValueTemplateCheck, list_templates
 
 if TYPE_CHECKING:
-    from .workflow import WorkflowCheck
+    from .workflow import BaseWorkflowCheck
 
 
-class WorkflowStepCheck(WorkflowPartCheck):
-    """The check of one step against the values that it can read: ``values`` holds their names
-    under ``workflow`` before the step, and ``later_values`` after it. ``uses`` is what a
-    template that the step fills before its work can read. This class itself is the check of a
-    step that only fills the ``value`` of its outputs."""
+class WorkflowStepCheck(WorkflowPartCheck, ChosenByKey):
+    """``values`` names what the step can read under ``workflow``, and ``later_values`` what
+    it can read there after its work."""
 
-    # Whether an agent does the step.
-    has_agent = False
-
-    def __init__(self, workflow_check: "WorkflowCheck", number: int) -> None:
+    def __init__(self, workflow_check: "BaseWorkflowCheck", number: int) -> None:
         super().__init__(workflow_check, f"steps.{number}")
         self.number = number
         self.step = self.workflow.steps[number]
@@ -40,20 +34,19 @@ class WorkflowStepCheck(WorkflowPartCheck):
 
     @property
     def earlier_steps(self) -> list[spec.WorkflowStep]:
-        """The steps that can end before this one starts. After 'requestChanges', a step runs
-        again with the values of each later step."""
+        """The steps that can end before this one starts."""
+        # A later 'ask' step can send the run back above this one. This step then runs again
+        # after steps below it ended.
         if self.workflow.can_request_changes:
             return self.workflow.steps
         return self.workflow.steps[: self.number]
 
     @cached_property
     def answers(self) -> list[spec.Output]:
-        """What the step gives the run, as the files write it."""
         return self.installation.manifests.list_step_outputs(self.step, self.file.instructions)
 
     @property
     def typed_answers(self) -> list[spec.Entry]:
-        """``answers``, as the check compares them with the fields that they write."""
         return self.answers
 
     def list_refusals(self) -> Iterator[Refusal]:
@@ -64,6 +57,9 @@ class WorkflowStepCheck(WorkflowPartCheck):
             yield from self.check_template(step.when, "when")
         if step.repeat:
             yield from self.check_template(step.repeat.until, "repeat.until", after=True)
+        # Only an ``ask`` step has a message. Its refusal comes before that of ``announce``.
+        if step.message:
+            yield from self.check_template(step.message, "message")
         if step.announce:
             yield from self.workflow_check.check_announcement(self)
         yield from self.check_work()
@@ -74,25 +70,20 @@ class WorkflowStepCheck(WorkflowPartCheck):
         yield from self.check_agent()
 
     def check_work(self) -> Iterator[Refusal]:
-        """What only a step of this way can have wrong."""
         yield from ()
 
     def check_template(self, text: str, place: str, *, after: bool = False) -> Iterator[Refusal]:
-        """Check a template that the step fills before its work, or with ``after`` when it has
-        its answers."""
+        """``after`` says that the step fills the template when it has its answers."""
         uses = [(self.record, self.later_values)] if after else self.uses
         yield from ValueTemplateCheck(self, place, text, uses).list_refusals()
 
     def has_value(self, name: str) -> bool:
-        """Whether ``name`` of ``needs`` or ``ask`` is a value of the run or a field of its
-        record."""
         path = name.split(".")
         return path[0] in self.values or bool(
             self.record and self.record.has_path(path, self.records)
         )
 
     def check_read(self, name: str, place: str) -> Iterator[Refusal]:
-        """The step can read ``name`` of its ``needs`` or its ``ask``."""
         yield from self.check_stored_field(self.record, name, place)
         if not self.has_value(name):
             yield self.refuse(
@@ -110,11 +101,12 @@ class WorkflowStepCheck(WorkflowPartCheck):
             )
 
     def check_answer(self, answer: spec.Entry) -> Iterator[Refusal]:
-        """Check one of ``typed_answers``. An answer named like a field of the record writes it."""
+        # An answer named like a field of the record writes that field.
         yield from self.check_stored_field(self.record, answer.name, "", is_write=True)
         yield from OutputCheck(self, "", answer).check_sign_in(self.workflow_check.sign_ins)
         field = self.fields.get(answer.name)
-        if field and field.type == "approval" and (not self.step.run or answer.is_typed):
+        is_emptied_by_script = self.step.run and not answer.is_typed
+        if field and field.type == "approval" and not is_emptied_by_script:
             yield self.refuse(
                 "",
                 f"The output '{answer.name}' names an approval field. "
@@ -129,7 +121,6 @@ class WorkflowStepCheck(WorkflowPartCheck):
             yield from self.check_field_answer(answer, field)
 
     def check_file_answer(self, answer: spec.Entry, *, is_file: bool) -> Iterator[Refusal]:
-        """``is_file`` says whether the part that types ``answer`` makes it a file."""
         if is_file and answer.value:
             yield self.refuse(
                 "",
@@ -137,7 +128,6 @@ class WorkflowStepCheck(WorkflowPartCheck):
             )
 
     def check_field_answer(self, answer: spec.Entry, field: spec.Field) -> Iterator[Refusal]:
-        """An answer that gives its type has the shape of ``field``, which it writes."""
         is_shaped = answer.type or answer.choices or answer.fields
         if is_shaped and (answer.held_type, answer.many) != (field.held_type, field.many):
             yield self.refuse_shape(answer, "Remove the 'type' of the output")
@@ -152,16 +142,15 @@ class WorkflowStepCheck(WorkflowPartCheck):
         )
 
     def check_output(self, check: OutputCheck) -> Iterator[Refusal]:
-        """Check one of the outputs that the step has itself."""
         if check.entry.value:
             declaration = check.entry.find_declaration(self.workflow_check.givers)
             yield from check.check_templates(declaration, self.uses)
 
     def check_agent(self) -> Iterator[Refusal]:
-        """``services`` narrows the agent of the workflow."""
+        # 'services: []' is a value too: the step keeps no service of the agent.
         if "services" not in self.step.model_fields_set:
             return
-        if not self.has_agent:
+        if not self.installation.manifests.has_agent(self.step):
             yield self.refuse(
                 "services",
                 "The step has 'services', and no agent answers it. Only an "
@@ -177,32 +166,31 @@ class WorkflowStepCheck(WorkflowPartCheck):
             )
 
     def check_skills(
-        self, answered: spec.Instruction | spec.Step, holder: str, place: str
+        self, answered: spec.Instruction | spec.Step, answered_words: str, place: str
     ) -> Iterator[Refusal]:
-        """The skills of ``answered``, which an agent does, have no agent of the workflow
-        beside them. ``holder`` is what the author calls that part, and ``place`` the key of
-        the step that names it."""
-        if self.workflow.agent and answered.skills:
-            agent = f"'{self.workflow.agent}'"
-            if source := self.workflow.agent_source:
-                agent = f"from {source}"
-            yield self.refuse(
-                place,
-                f"The workflow has the agent {agent}, and {holder} has "
-                "'skills'. The agent brings the skills: each step of the workflow gets "
-                f"the skills of the agent, and no other. Remove 'skills' from {holder}, "
-                "or remove 'agent' from the workflow.",
-            )
+        if not (self.workflow.agent and answered.skills):
+            return
+        source = self.workflow.agent_source
+        agent = f"from {source}" if source else f"'{self.workflow.agent}'"
+        yield self.refuse(
+            place,
+            f"The workflow has the agent {agent}, and {answered_words} has "
+            "'skills'. The agent brings the skills: each step of the workflow gets "
+            f"the skills of the agent, and no other. Remove 'skills' from {answered_words}, "
+            "or remove 'agent' from the workflow.",
+        )
 
 
-class FailStepCheck(WorkflowStepCheck):
+class ValueStepCheck(WorkflowStepCheck, key="value"): ...
+
+
+class FailStepCheck(WorkflowStepCheck, key="fail"):
     def check_work(self) -> Iterator[Refusal]:
         yield from self.check_template(self.step.fail, "fail")
 
 
-class RemoveStepCheck(WorkflowStepCheck):
+class RemoveStepCheck(WorkflowStepCheck, key="remove"):
     def check_work(self) -> Iterator[Refusal]:
-        """``remove`` names a list of the record, and ``where`` reads the rows of it."""
         step, records = self.step, self.records
         field = self.fields.get(step.remove)
 
@@ -229,21 +217,21 @@ class RemoveStepCheck(WorkflowStepCheck):
             yield from check.list_refusals()
 
 
-class AskStepCheck(WorkflowStepCheck):
+class AskStepCheck(WorkflowStepCheck, key="ask"):
     def list_refusals(self) -> Iterator[Refusal]:
         yield from self.check_request_changes()
         yield from super().list_refusals()
 
     def check_request_changes(self) -> Iterator[Refusal]:
         target = self.step.request_changes
-        above = [step.name for step in self.workflow.steps[: self.number]]
-        if target in above:
+        names_above = [step.name for step in self.workflow.steps[: self.number]]
+        if target in names_above:
             # The run does each step from the named one down to the question again.
-            for position in range(above.index(target), self.number):
+            for position in range(names_above.index(target), self.number):
                 if self.workflow.steps[position].once:
                     yield self.workflow_check.refuse(
                         f"steps.{position}.once",
-                        f"The step '{above[position]}' has 'once: true', and "
+                        f"The step '{names_above[position]}' has 'once: true', and "
                         f"'requestChanges' of the step '{self.step.name}' runs it again. "
                         "Remove 'once: true', or name a step below it in "
                         "'requestChanges'.",
@@ -257,12 +245,10 @@ class AskStepCheck(WorkflowStepCheck):
 
     def check_work(self) -> Iterator[Refusal]:
         step = self.step
-        if step.message:
-            yield from self.check_template(step.message, "message")
         approval_field = self.fields.get(step.approves)
-        covered = approval_field.covers if approval_field else []
+        covered_names = approval_field.covers if approval_field else []
         if approval_field and approval_field.type == "approval":
-            for name in covered:
+            for name in covered_names:
                 if name not in step.ask:
                     yield self.refuse(
                         "ask",
@@ -276,13 +262,12 @@ class AskStepCheck(WorkflowStepCheck):
                 "Name an approval field or remove 'approves'.",
             )
         for name in step.ask:
-            refused = list(self.check_read(name, "ask"))
-            yield from refused
-            if not refused and name not in covered:
+            read_refusals = list(self.check_read(name, "ask"))
+            yield from read_refusals
+            if not read_refusals and name not in covered_names:
                 yield from self.check_question(name)
 
     def check_question(self, name: str) -> Iterator[Refusal]:
-        """The step can show the value ``name``, which no approval covers."""
         declaration = self.workflow.find_asked(name, self.records, self.workflow_check.givers)
         form = declaration and declaration.get_asked_form(self.records)
         if not form:
@@ -293,43 +278,39 @@ class AskStepCheck(WorkflowStepCheck):
                 "'many' text as a question. Name a value of one of these types.",
             )
         elif form == "rows":
-            # The step leaves an empty item out of its questions.
+            # Only the table needs this check: the questions of a step leave out an empty item.
             yield from self.workflow_check.check_empty_items(
                 self, "ask", name, self.earlier_steps, "The table of an 'ask' step"
             )
 
 
 class ActorStepCheck(WorkflowStepCheck):
-    """The check of a step that can act as a user of Druks with the sign-ins of that user: a
-    call, or a step with a box."""
-
     @property
     def sign_ins(self) -> dict[str, str]:
-        """The service of each sign-in that the step can act with. The user of ``actor`` gives
-        it one to each service that people sign in to."""
+        """The service of each sign-in that the step can act with, by the name of the sign-in.
+        With ``actor``, the step has one to each service that people sign in to, named by the
+        slug."""
         if self.step.actor:
             return {slug: slug for slug in self.installation.sign_in_services}
         return self.workflow_check.sign_ins
 
     def check_actor(self) -> Iterator[Refusal]:
-        """``actor`` names a field of the record or an input of the type ``user``, and the run
-        does not act as the owner of its row already."""
         actor = self.step.actor
         if not actor:
             return
         # An input named like a field is that field.
-        holders = [*self.fields.values(), *self.workflow.inputs]
-        holder = next((entry for entry in holders if entry.name == actor), None)
-        if not holder:
+        entries = [*self.fields.values(), *self.workflow.inputs]
+        declaration = next((entry for entry in entries if entry.name == actor), None)
+        if not declaration:
             yield self.refuse(
                 "actor",
                 f"'{actor}' names no field of the record and no input of the workflow. "
                 "Name a field or an input of the type 'user'.",
             )
-        elif holder.type != "user":
+        elif declaration.type != "user":
             yield self.refuse(
                 "actor",
-                f"'{actor}' has the type '{holder.held_type}', and a step acts "
+                f"'{actor}' has the type '{declaration.held_type}', and a step acts "
                 f"only as a user of Druks. Give '{actor}' the type 'user', or name a "
                 "field or an input that has it.",
             )
@@ -342,7 +323,7 @@ class ActorStepCheck(WorkflowStepCheck):
             )
 
 
-class CallStepCheck(ActorStepCheck):
+class CallStepCheck(ActorStepCheck, key="call"):
     @cached_property
     def client_check(self) -> StepClientCheck:
         return StepClientCheck(self, self.step, self.sign_ins)
@@ -360,7 +341,6 @@ class CallStepCheck(ActorStepCheck):
                     yield from self.check_template(text, place)
 
     def check_file_argument(self, name: str, value: JsonValue) -> Iterator[Refusal]:
-        """``value`` of ``with`` is one template that reads one file."""
         declaration = None
 
         # ast-grep-ignore: rule-3 -- A file gives an argument of any JSON type.
@@ -372,6 +352,7 @@ class CallStepCheck(ActorStepCheck):
                 return
             root, path = spec.split_read(check.template)
 
+            # A step reads its record one link deep.
             if root == "record" and self.record and len(path) <= 2:
                 declaration = self.record.find_field(path, self.records)
             elif root == "workflow" and len(path) == 1:
@@ -386,24 +367,22 @@ class CallStepCheck(ActorStepCheck):
     def check_file_answer(self, answer: spec.Entry, *, is_file: bool) -> Iterator[Refusal]:
         yield from super().check_file_answer(answer, is_file=is_file)
         signature = self.client_check.signature
-        if signature and not answer.value:
-            gives_file = signature.return_annotation in (File, File | None)
-
-            if gives_file and (not is_file or answer.source):
+        if not signature or answer.value:
+            return
+        if signature.return_annotation in (File, File | None):
+            if answer.source or not is_file:
                 yield self.refuse(
                     "", f"{self.step.call} gives one file. Use a file output without 'from'."
                 )
-            elif is_file and not gives_file:
-                yield self.refuse(
-                    "",
-                    f"The output '{answer.name}' is a file, but {self.step.call} gives no "
-                    "file. Remove the output or call a method that gives a file.",
-                )
+        elif is_file:
+            yield self.refuse(
+                "",
+                f"The output '{answer.name}' is a file, but {self.step.call} gives no "
+                "file. Remove the output or call a method that gives a file.",
+            )
 
 
-class RunStepCheck(ActorStepCheck, BoxCheck):
-    """The check of a step with a box of its own."""
-
+class RunStepCheck(ActorStepCheck, BoxCheck, key="run"):
     @property
     def has_repository(self) -> bool:
         return bool(self.workflow_check.repositories)
@@ -415,9 +394,7 @@ class RunStepCheck(ActorStepCheck, BoxCheck):
         yield from self.check_script()
 
 
-class InstructionStepCheck(RunStepCheck):
-    has_agent = True
-
+class InstructionStepCheck(RunStepCheck, key="instruction"):
     def check_output(self, check: OutputCheck) -> Iterator[Refusal]:
         if not check.entry.value:
             yield check.refuse(
@@ -443,33 +420,18 @@ class InstructionStepCheck(RunStepCheck):
         yield from super().check_agent()
 
 
-class UsesStepCheck(WorkflowStepCheck):
-    """The check of a step that does a Step file or a Workflow file. ``used_file`` is None when
+class UsesStepCheck(WorkflowStepCheck, key="uses"):
+    """``used_file`` is the Step file or the Workflow file that ``uses`` names, and None when
     no file has the name."""
 
-    def __init__(self, workflow_check: "WorkflowCheck", number: int) -> None:
+    def __init__(self, workflow_check: "BaseWorkflowCheck", number: int) -> None:
         super().__init__(workflow_check, number)
         self.step_file = self.installation.steps.get(self.step.uses)
         self.used_file = self.installation.manifests.find_used(self.step)
 
-    @property
-    def has_agent(self) -> bool:
-        return bool(self.step_file and self.step_file.prompt)
-
-    @cached_property
-    def typed_answers(self) -> list[spec.Entry]:
-        """The called Workflow file types what a ``forEach`` step gives, and the step makes it a
-        list. When a Step file has the same name, ``answers`` holds the outputs of that one."""
-        if self.step.for_each and self.step.uses in self.installation.workflows:
-            return self.installation.manifests.list_typed_outputs(
-                self.installation.workflows[self.step.uses]
-            )
-        return self.answers
-
     def list_refusals(self) -> Iterator[Refusal]:
         yield from super().list_refusals()
-        if self.step.for_each:
-            yield from self.check_for_each()
+        yield from self.check_for_each()
         if self.step_file:
             yield from self.check_box_of_step_file()
         if self.used_file:
@@ -481,26 +443,6 @@ class UsesStepCheck(WorkflowStepCheck):
                 "correct the name.",
             )
 
-    def check_field_answer(self, answer: spec.Entry, field: spec.Field) -> Iterator[Refusal]:
-        if not self.step.for_each:
-            yield from super().check_field_answer(answer, field)
-            return
-        if field.editable:
-            reader = f"The edit form of the field '{answer.name}'"
-            yield from self.workflow_check.check_empty_items(
-                self, "", answer.name, [self.step], reader
-            )
-        if answer.fields:
-            yield self.refuse(
-                "",
-                f"The output '{answer.name}' gives a list of objects. No field holds "
-                "a list of objects. Give the output another name.",
-            )
-        elif not (field.many and answer.held_type == field.held_type):
-            yield self.refuse_shape(
-                answer, "Give the field 'many: true' and the type of the output"
-            )
-
     def check_agent(self) -> Iterator[Refusal]:
         if self.step_file:
             yield from self.check_skills(
@@ -509,30 +451,16 @@ class UsesStepCheck(WorkflowStepCheck):
         yield from super().check_agent()
 
     def check_for_each(self) -> Iterator[Refusal]:
-        """``forEach`` names an input of a Workflow file, and its template fills it."""
-        [(name, text)] = self.step.for_each.items()
-        if self.step_file:
-            yield self.refuse(
-                "forEach",
-                "Only a 'uses' step on a Workflow file takes 'forEach'. Remove 'forEach'.",
-            )
-        elif self.used_file and name not in {entry.name for entry in self.used_file.inputs}:
-            yield self.refuse(
-                "forEach",
-                f"The Workflow file '{self.step.uses}' has no input '{name}'. Name one of "
-                "its inputs.",
-            )
-        yield from self.check_template(text, f"forEach.{name}")
+        yield from ()
 
     def check_box_of_step_file(self) -> Iterator[Refusal]:
-        """The workflow has the repository and the sign-ins that the box of the Step file
-        takes."""
         step_file = self.step_file
         asked_services = step_file.list_access_services()
+        has_github_input = any(entry.type == Github.slug for entry in step_file.inputs)
         if (
             Github.slug in asked_services
             and not self.workflow_check.repositories
-            and not any(entry.type == Github.slug for entry in step_file.inputs)
+            and not has_github_input
         ):
             yield self.refuse(
                 "uses",
@@ -552,10 +480,11 @@ class UsesStepCheck(WorkflowStepCheck):
                 )
 
     def check_inputs_of_file(self) -> Iterator[Refusal]:
-        """Something gives each input that the file needs, and no person has to start it."""
         used_file, uses = self.used_file, self.step.uses
-        given_inputs = [entry for entry in used_file.inputs if entry.name not in self.step.for_each]
-        for entry in given_inputs:
+        inputs_outside_for_each = [
+            entry for entry in used_file.inputs if entry.name not in self.step.for_each
+        ]
+        for entry in inputs_outside_for_each:
             yield from self.check_stored_field(self.record, entry.name, "uses")
             if entry.is_required and not entry.has_default and not self.has_value(entry.name):
                 yield self.refuse(
@@ -572,7 +501,7 @@ class UsesStepCheck(WorkflowStepCheck):
                 "person, and only the event of a watcher gives one. Name another "
                 "Workflow file.",
             )
-        for entry in given_inputs:
+        for entry in inputs_outside_for_each:
             if entry.many:
                 reader = f"The input '{entry.name}' of the {used_file.kind} file '{uses}'"
                 yield from self.workflow_check.check_empty_items(
@@ -580,14 +509,46 @@ class UsesStepCheck(WorkflowStepCheck):
                 )
 
 
-# The check of a step by ``WorkflowStep.way``.
-CLASSES_BY_WAY: dict[str, type[WorkflowStepCheck]] = {
-    "run": RunStepCheck,
-    "instruction": InstructionStepCheck,
-    "ask": AskStepCheck,
-    "uses": UsesStepCheck,
-    "call": CallStepCheck,
-    "fail": FailStepCheck,
-    "remove": RemoveStepCheck,
-    "value": WorkflowStepCheck,
-}
+class ForEachStepCheck(UsesStepCheck, key="for_each"):
+    @cached_property
+    def typed_answers(self) -> list[spec.Entry]:
+        """The outputs of the called Workflow file, each with the type that the file gives it.
+        The step gives a list of each one."""
+        # A Step file can have the same name, and then ``used_file`` is the Step file.
+        if self.step.uses in self.installation.workflows:
+            return self.installation.manifests.list_typed_outputs(
+                self.installation.workflows[self.step.uses]
+            )
+        return self.answers
+
+    def check_field_answer(self, answer: spec.Entry, field: spec.Field) -> Iterator[Refusal]:
+        if field.editable:
+            reader = f"The edit form of the field '{answer.name}'"
+            yield from self.workflow_check.check_empty_items(
+                self, "", answer.name, [self.step], reader
+            )
+        if answer.fields:
+            yield self.refuse(
+                "",
+                f"The output '{answer.name}' gives a list of objects. No field holds "
+                "a list of objects. Give the output another name.",
+            )
+        elif not (field.many and answer.held_type == field.held_type):
+            yield self.refuse_shape(
+                answer, "Give the field 'many: true' and the type of the output"
+            )
+
+    def check_for_each(self) -> Iterator[Refusal]:
+        [(name, text)] = self.step.for_each.items()
+        if self.step_file:
+            yield self.refuse(
+                "forEach",
+                "Only a 'uses' step on a Workflow file takes 'forEach'. Remove 'forEach'.",
+            )
+        elif self.used_file and name not in {entry.name for entry in self.used_file.inputs}:
+            yield self.refuse(
+                "forEach",
+                f"The Workflow file '{self.step.uses}' has no input '{name}'. Name one of "
+                "its inputs.",
+            )
+        yield from self.check_template(text, f"forEach.{name}")

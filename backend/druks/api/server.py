@@ -67,7 +67,7 @@ from druks.harnesses.exceptions import AgentConfigError, CatalogError
 from druks.harnesses.routes import router as providers_router
 from druks.inbox.routes import router as inbox_router
 from druks.lessons.routes import router as lessons_router
-from druks.manifests.exceptions import BuildFailedError, ManifestError
+from druks.manifests.exceptions import BuildFailedError, ManifestError, RowRefusedError
 from druks.manifests.pointer import ReleaseHeader, pointer
 from druks.manifests.routes import router as workflows_router
 from druks.manifests.tables import check_file_tables
@@ -255,6 +255,13 @@ async def _object_not_found_handler(request: Request, error: ObjectNotFound) -> 
 @app.exception_handler(ValidationError)
 async def _validation_error_handler(request: Request, error: ValidationError) -> JSONResponse:
     return await _http_exception_handler(request, HTTPException(422, str(error)))
+
+
+# The refusal of a row names its status. Its detail is a text, or the list that marks the
+# value of a form.
+@app.exception_handler(RowRefusedError)
+async def _row_refused_handler(request: Request, error: RowRefusedError) -> JSONResponse:
+    return await _http_exception_handler(request, HTTPException(error.status_code, error.detail))
 
 
 # The refusals of a Workflow file that an admin saves or removes, one on each line.

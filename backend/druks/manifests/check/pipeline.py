@@ -4,21 +4,21 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from druks import registry, services
-from druks.manifests import spec
 from druks.manifests.exceptions import ManifestError, Refusal
-from druks.manifests.files import AgentFile, ManifestFile, WatcherFile
+
+# ast-grep-ignore: R21 -- ``files`` is the name of the files of a folder here.
+from druks.manifests.files import AgentFile, ManifestFile, ManifestSet, WatcherFile
 from druks.settings import list_disabled_services
 
 from .installation import Installation
 
 
-def register_named_services(manifests: spec.ManifestSet) -> list[Refusal]:
-    """Import each service of ``druks.services`` that a file names, with its webhooks, so
-    that a file needs no table in druks.toml for it. A service that druks.toml turns off
-    stays out. So does one whose slug an app or a Service file has, because the name then
-    means that service. Return a refusal for each service whose library is not installed."""
+def register_named_services(manifests: ManifestSet) -> list[Refusal]:
+    """Import the services of Druks that a file names, so that a file needs no table in
+    druks.toml for them. Return a refusal for each one whose library is not installed."""
     refusals = []
     slugs = {info.name for info in pkgutil.iter_modules(services.__path__) if info.ispkg}
+    # A slug that an app or a Service file has means that service, and not one of Druks.
     slugs -= {service.slug for service in registry.service_registry.declared()}
     slugs -= manifests.services.keys()
     slugs -= list_disabled_services()
@@ -35,9 +35,9 @@ def register_named_services(manifests: spec.ManifestSet) -> list[Refusal]:
     return refusals
 
 
-def read_service_watchers(manifests: spec.ManifestSet) -> list[WatcherFile]:
-    """The file of each watcher that comes with a service, unless a file of ``manifests`` takes
-    the name or the event of the watcher."""
+def read_service_watchers(manifests: ManifestSet) -> list[WatcherFile]:
+    """The watchers that come with the services, without each one whose name or event a file of
+    ``manifests`` takes. Raise ``ManifestError`` for a watcher file that Druks cannot read."""
     disabled_slugs = list_disabled_services()
     watchers = []
     for service in registry.service_registry.declared():
@@ -54,41 +54,40 @@ def read_service_watchers(manifests: spec.ManifestSet) -> list[WatcherFile]:
 
 
 def find_service_watchers(
-    manifests: spec.ManifestSet,
+    manifests: ManifestSet,
 ) -> tuple[list[WatcherFile], list[Refusal]]:
-    """The watchers that come with the services of an installation with ``manifests``, and the
-    refusals of ``register_named_services``. A service counts when a file names it, so Druks
-    imports those services first."""
+    # A service that a file names brings its watchers, so its import comes first.
     refusals = register_named_services(manifests)
     return read_service_watchers(manifests), refusals
 
 
-def check_files(files: list[ManifestFile], lint: bool = False) -> spec.ManifestSet:
-    """Check ``files`` together as one installation, and return what each one declares, with
-    the watchers that come with the services. One ``ManifestError`` holds every refusal of
-    every file. The check resolves the names and parses the scripts only when each file has
-    the right shape. ``lint`` is the one of ``check_manifests``."""
+def check_files(files: list[ManifestFile], lint: bool = False) -> ManifestSet:
+    """Return what each file declares, with the watchers of the services. One
+    ``ManifestError`` holds every refusal of every file. Druks resolves the names and parses
+    the scripts only when each file has the right shape."""
     refusals = [refusal for file in files for refusal in file.joint_refusals]
     readable = {file.path: file for file in files if file.manifest}
+    # An Agent file can have the name of a file of another kind, so it stays out of the
+    # check of names.
     agents = {path: file for path, file in readable.items() if not file.shares_names}
     refusals += AgentFile.list_double_refusals(agents.values())
-    manifests = spec.ManifestSet(
+    manifests = ManifestSet(
         {path: file.manifest for path, file in readable.items() if path not in agents}
     )
     if not refusals:
         watchers, refusals = find_service_watchers(manifests)
         # A set keeps the indexes that it gave before, so a new one holds the watchers.
-        manifests = spec.ManifestSet(manifests | {file.path: file.manifest for file in watchers})
+        manifests = ManifestSet(manifests | {file.path: file.manifest for file in watchers})
     if not refusals:
         refusals = Installation(manifests, lint=lint).list_refusals()
     if refusals:
         raise ManifestError(refusals=refusals)
-    return spec.ManifestSet(manifests | {path: file.manifest for path, file in agents.items()})
+    return ManifestSet(manifests | {path: file.manifest for path, file in agents.items()})
 
 
 def check_change(
     files: list[ManifestFile], before: list[ManifestFile], edited: Path | None = None
-) -> tuple[spec.ManifestSet, list[Refusal]]:
+) -> tuple[ManifestSet, list[Refusal]]:
     """``check_files`` for ``files``, which take the place of ``before``. Return what each
     right file declares, and the refusals that stay. Raise ``ManifestError`` only for the
     refusals that ``before`` does not have, and for each refusal of the file ``edited``."""
@@ -136,9 +135,9 @@ def list_refusals_in_turns(files: list[ManifestFile]) -> Iterator[list[Refusal]]
 
 
 def list_identities(files: list[ManifestFile]) -> set[tuple[str | None, str]]:
-    """The type and the name that each file gives, also a file with the wrong shape. A file of
-    another type with the same name does not take its place."""
-    return {(file.type_name, file.name) for file in files if file.name}
+    """The kind and the name that each file gives, also a file with the wrong shape. A file of
+    another kind with the same name does not take its place."""
+    return {(file.kind, file.name) for file in files if file.name}
 
 
 def leave_out_names(
@@ -161,15 +160,14 @@ def check_manifests(
     installation: Path | None = None,
     lint: bool = False,
     installed: list[ManifestFile] | None = None,
-) -> spec.ManifestSet:
-    """Check the given manifest files together with the files of the folder
-    ``installation``, or with the files ``installed``, as one installation, and return each
-    file as the check read it. A given file replaces an installed file with the same file
-    name. The check reads every file before it raises, so one ``ManifestError`` holds every
-    refusal of every file. It resolves the names and parses the scripts only when each file
-    has the right shape. With ``lint``, a finding of ruff or shellcheck in a script is a
-    refusal too."""
+) -> ManifestSet:
+    """Check ``paths`` with the files of the folder ``installation``, or with the files
+    ``installed``, as ``check_files`` does. A given file replaces an installed file with the
+    same file name. With ``lint``, a finding of ruff or shellcheck in a script is a refusal
+    too."""
     given = {path.name for path in paths}
+    # The installed files come first. The first file of a name keeps it, so a given file takes
+    # the refusal.
     files = [file for file in installed or [] if file.path.name not in given]
     if installation:
         if not installation.is_dir():

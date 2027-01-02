@@ -1,6 +1,3 @@
-"""The question that a run of a manifest file waits on, as the Inbox, the pages and the MCP
-server show it."""
-
 from typing import Self
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,8 +12,7 @@ from .cells import is_picture
 
 
 class Question:
-    """The question of ``run``, whose workflow ``catalog`` declares and ``label`` names.
-    ``ask`` is what the run keeps of it since it waits, or what ``Run.get_ask`` gives."""
+    """``catalog`` declares the workflow of ``run``, and ``label`` names it."""
 
     def __init__(self, run: Run, catalog: Catalog, label: str, ask: dict | None = None) -> None:
         self.run = run
@@ -30,7 +26,6 @@ class Question:
         return cls(run, await Catalog.of_run(session, run), await run.get_label(), ask)
 
     def get_ask(self) -> dict:
-        """The question with its words, what it is about and what follows it."""
         ask = self.ask
         if self.run.input_gate != "ask":
             return ask
@@ -44,10 +39,6 @@ class Question:
         step = workflow.manifest.find_asked_step(ask)
         if not step:
             return ask
-        prompts = [question["prompt"] for question in ask.get("questions", [])]
-        if "step" not in ask and len(prompts) == 1:
-            # The label of a question that does not name its step is the label of the step.
-            ask = ask | {"label": prompts[0]}
         record = self.catalog.records_of(workflow).get(workflow.manifest.record)
         return ask | {
             "singular": record.get_label() if record else "",
@@ -66,21 +57,16 @@ class Question:
         return service.title if service else spec.make_label(slug)
 
     def _get_browser_words(self) -> dict:
-        # Earlier browser requests kept the site only in the question.
-        label = self.ask.get("label", "")
+        # A browser request keeps the site only inside its label, in the words that
+        # ``Workflow._wait_for_browser`` writes.
+        label = self.ask["label"]
         if label.startswith("Sign in to "):
             site = label.removeprefix("Sign in to ").partition(", so that ")[0]
             return {"site": site, "label": f"Sign in to {site}"}
-        if "browser profile for " in label:
-            site = label.rpartition("browser profile for ")[2].removesuffix("?")
-            return {
-                "site": site,
-                "label": f"Allow “{self.label}” to use your {site} sign-in?",
-            }
-        return {}
+        site = label.rpartition("browser profile for ")[2].removesuffix("?")
+        return {"site": site, "label": f"Allow “{self.label}” to use your {site} sign-in?"}
 
     def _get_next_line(self, step: spec.WorkflowStep) -> str:
-        """What the run does after ``step``."""
         workflow = self.workflow
         steps = workflow.manifest.steps
         following = steps[steps.index(step) + 1 :]
@@ -117,7 +103,6 @@ class Question:
 
     @property
     def fits_line(self) -> bool:
-        """Whether a line of a list can show the question and take its answer."""
         ask = self.ask
         if self.run.input_gate != "ask" or ask.get("presentation") != "in_app":
             return False
@@ -139,20 +124,16 @@ class Question:
                     pictures += 1
                 case _:
                     return False
-        most_values = 4
-        if has_short_text and not texts:
-            most_values = 5
-        return (
-            bool(texts or pictures or values)
-            and values <= most_values
-            and pictures <= 1
-            and len(texts) <= 1
-            and all(len(text) <= 300 for text in texts)
-        )
+        most_values = 5 if has_short_text and not texts else 4
+        if values > most_values or pictures > 1 or len(texts) > 1:
+            return False
+        if any(len(text) > 300 for text in texts):
+            return False
+        return bool(texts or pictures or values)
 
     def get_item(self, title: schemas.RowTitle, *, is_short: bool) -> schemas.WorkItem:
-        """The line of the run. ``title`` names its row or the run. With ``is_short``, the line
-        takes the answer when the question is small enough."""
+        """``title`` names the row of the run, or the run. With ``is_short``, the line takes the
+        answer when ``fits_line``."""
         run = self.run
         ask = self.ask
         word = get_status_word(run.input_gate, run.state, is_approval=bool(ask.get("approves")))
@@ -160,22 +141,17 @@ class Question:
             title.text,
             link=title.link,
             image=title.image or self._find_picture(),
-            meta=title.description,
+            meta=self.label if run.subject_key else title.description,
             state=ui.StatusValue(word, tone="warning"),
             detail=self.words,
-            button="Review",
+            button="Answer" if ask.get("questions") else "Review",
             asked_at=run.input_requested_at,
         )
-        if run.subject_key:
-            item.meta = self.label
-        if ask.get("questions"):
-            item.button = "Answer"
         if is_short and self.fits_line:
             item.question = run.id
         return item
 
     def _find_picture(self) -> ui.FileSummary | None:
-        """The first picture that the drawings of the question show."""
         preview = self.ask.get("preview")
         if not preview:
             return

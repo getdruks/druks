@@ -47,7 +47,7 @@ from druks.agents import routes as agent_routes
 from druks.agents.models import Agent
 from druks.api import runs as runs_api
 from druks.api.exceptions import AgentApiError
-from druks.api.server import _agent_api_error_handler
+from druks.api.server import _agent_api_error_handler, _row_refused_handler
 from druks.apps import loader
 from druks.catalog import Catalog
 from druks.catalog.enums import ReleaseState
@@ -94,7 +94,7 @@ from druks.inbox.schemas import FinishedUpdate
 from druks.manifests import constants, definitions, pages, schemas, starts, steps, workflow_body
 from druks.manifests.check import check_manifests
 from druks.manifests.definitions import Definitions
-from druks.manifests.exceptions import StepCheckError
+from druks.manifests.exceptions import RowRefusedError, StepCheckError
 from druks.manifests.models import WatcherPosition
 from druks.manifests.pointer import converge
 from druks.manifests.questions import Question
@@ -1907,7 +1907,7 @@ workflows:
           - {name: clips}
 """
 
-# ``plan_trip`` has each way of a step that asks no person, and each of its steps reads what a
+# ``plan_trip`` has each kind of step that asks no person, and each of its steps reads what a
 # step above it gave: an output of its own, of a Step file and of a called Workflow file.
 TRIP_APP_FILE = """
 apiVersion: druks/v1
@@ -2570,8 +2570,8 @@ async def runtime(tmp_path_factory):
         kind = "call-listed"
 
         async def run_multistep(self, called: list[dict], independent: list[dict]) -> None:
-            await Start.run_listed(independent)
-            for started in await Start.run_listed(called, is_called=True):
+            await Start.start_listed(independent)
+            for started in await Start.start_listed(called, is_called=True):
                 await (await DBOS.retrieve_workflow_async(started.run_id)).get_result()
 
     class Publisher(Workflow):
@@ -2768,6 +2768,7 @@ def printing(answer: dict) -> subprocess.CompletedProcess:
 def admin_api() -> FastAPI:
     """The routes of the installed apps, called as an admin."""
     api = FastAPI()
+    api.add_exception_handler(RowRefusedError, _row_refused_handler)
     loader.load(api)
     api.dependency_overrides[current_account] = admin_account
     return api
@@ -3962,13 +3963,13 @@ async def test_only_a_line_of_the_event_can_choose_the_reviewer(runtime, box, sc
         )
     )
 
-    await steps.start_on_event("github.pr_review_submitted", reviewer=scout.slug)
+    await starts.start_on_event("github.pr_review_submitted", reviewer=scout.slug)
     [missing] = await list_new_runs(runtime, kind, before)
     assert missing.state == RunState.FAILED
     assert "input 'reviewer' is empty" in missing.failure
     assert box.log == []
 
-    await steps.start_on_event("github.issue_labeled", label=scout.slug)
+    await starts.start_on_event("github.issue_labeled", label=scout.slug)
     [chosen] = await list_new_runs(runtime, kind, before | {missing.id})
     assert (chosen.state, chosen.failure) == (RunState.FINISHED, None)
     assert box.run_agent.await_args.kwargs["prompt"] == f"{scout.prompt}\n\nReview as {scout.slug}."
@@ -4217,6 +4218,7 @@ async def test_a_start_with_no_body_runs_as_the_caller_with_the_defaults_and_a_s
         )
         await session.commit()
     api = FastAPI()
+    api.add_exception_handler(RowRefusedError, _row_refused_handler)
     loader.load(api)
     path = f"/api/apps/run_peers/actions/records/peer/{peer_id}/workflows/research_peer/start"
 
@@ -4300,6 +4302,7 @@ async def test_a_start_by_a_listener_of_an_add_names_no_person(runtime, box):
         _, token = await PersonalAccessToken.create(session, account_id=caller.id, name="add")
         await session.commit()
     api = FastAPI()
+    api.add_exception_handler(RowRefusedError, _row_refused_handler)
     loader.load(api)
 
     async with asgi_client(api) as client:
@@ -4322,6 +4325,7 @@ async def test_a_start_of_a_workflow_file_runs_once_as_the_caller_with_no_record
         _, token = await PersonalAccessToken.create(session, account_id=caller.id, name="file")
         await session.commit()
     api = FastAPI()
+    api.add_exception_handler(RowRefusedError, _row_refused_handler)
     loader.load(api)
     path = "/api/workflows/count-open-peers/start"
     headers = {"Authorization": f"Bearer {token}"}

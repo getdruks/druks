@@ -8,6 +8,7 @@ class FileState(StrEnum):
     LOADED = "loaded"
     # Druks runs nothing of this name.
     NEW = "new"
+    # Also a file that Druks cannot read.
     CHANGED = "changed"
     # The release no longer has the file.
     REMOVED = "removed"

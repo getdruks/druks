@@ -370,14 +370,12 @@ def test_an_override_of_a_step_of_an_abstract_base_must_be_a_step():
     assert _subclass("Daily", local, base, fetch=step(fetch)).fetch.__wrapped__ is fetch
 
 
-def test_a_workflow_can_have_a_step_named_abstract():
+def test_a_workflow_cannot_have_a_step_named_abstract():
     _app("alpha", "alpha_pkg")
 
     async def run_multistep(self) -> None: ...
 
     async def abstract(self) -> None: ...
 
-    flow = _subclass("Paper", Workflow, run_multistep=run_multistep, abstract=step(abstract))
-
-    assert get_workflow("alpha.paper") is flow
-    assert flow.abstract.__wrapped__ is abstract
+    with pytest.raises(WorkflowError, match="Give the step another name"):
+        _subclass("Paper", Workflow, run_multistep=run_multistep, abstract=step(abstract))

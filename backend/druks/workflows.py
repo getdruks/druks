@@ -323,32 +323,32 @@ _IO_RETRIES: StepOptions = {"retries_allowed": True, "max_attempts": 5}
 _GATE_CLEARED = {"input_gate": None, "input_request": None}
 
 
+def _is_step(member: object) -> bool:
+    return getattr(member, "_durable_step", False)
+
+
 def _get_members(cls: type["Workflow"]) -> dict[str, object]:
     """What ``cls`` declares: its own names, and each name that it inherits from an abstract
     base. What a parent workflow has, from an abstract base too, stays with that parent.
     Raises ``WorkflowError`` when a method that is no step of ``cls`` takes the place of a
     step of an abstract base."""
-    parents = [
-        base for base in cls.__mro__[1:] if issubclass(base, Workflow) and base.abstract is not True
-    ]
-    declarers = [
-        base
-        for base in cls.__mro__
-        if issubclass(base, Workflow) and not any(issubclass(parent, base) for parent in parents)
-    ]
+    ancestors = [base for base in cls.__mro__[1:] if issubclass(base, Workflow)]
+    parents = [base for base in ancestors if not base.abstract]
+    abstract_bases = [base for base in ancestors if base.abstract]
+    declarers = [cls]
+    for base in abstract_bases:
+        if not any(issubclass(parent, base) for parent in parents):
+            declarers.append(base)
     # The class where Python finds each name.
     owners = {name: base for base in reversed(cls.__mro__) for name in vars(base)}
-    members = {
-        name: value
-        for base in declarers
-        for name, value in vars(base).items()
-        if owners[name] is base
-    }
-    for base in declarers:
+    members = {name: vars(base)[name] for name, base in owners.items() if base in declarers}
+    for base in [cls, *abstract_bases]:
         for name, value in vars(base).items():
-            if getattr(value, "_durable_step", False) and not getattr(
-                members.get(name), "_durable_step", False
-            ):
+            if not _is_step(value) or _is_step(members.get(name)):
+                continue
+            # A parent workflow made each step of its abstract base its own, so ``cls`` can
+            # leave that step with the parent. It cannot put a method that is no step there.
+            if base in declarers or owners[name] not in parents:
                 raise WorkflowError(
                     f"{owners[name].__name__}.{name}() overrides a step of an abstract base, and "
                     f"it is not a step of {cls.__name__}. Define {name}() with @step in "
@@ -1564,9 +1564,13 @@ class Workflow:
         super().__init_subclass__(**kwargs)
         if "abstract" not in cls.__dict__:
             cls.abstract = False
+        elif type(cls.abstract) is not bool:
+            raise WorkflowError(
+                f"{cls.__name__} has a step or a value named abstract. Druks reads abstract to "
+                "know whether a class is only a base. Give the step another name."
+            )
         members = _get_members(cls)
-        # A workflow can have a step with this name.
-        if cls.abstract is True:
+        if cls.abstract:
             if "kind" in members:
                 raise WorkflowError(
                     f"{cls.__name__} sets both abstract and kind. An abstract base has no runs, "
@@ -2396,6 +2400,12 @@ class Workflow:
 
     @classmethod
     def _validate_subject(cls, subject: "Subject | StoredSubject | None") -> None:
+        # An abstract base has no kind, and a read of runs with no kind finds the runs of
+        # every workflow on the subject.
+        if cls.abstract:
+            raise WorkflowError(
+                f"{cls.__name__} is an abstract base, which has no runs. Use one of its subclasses."
+            )
         # The declaration is the contract. Subscribers derive their subject class from
         # ``workflow=``. It must then be true for every run.
         if cls.subject:
@@ -2523,12 +2533,6 @@ class Workflow:
         raise AppAccessDenied(account.username, cls.app)
 
     @classmethod
-    def get_declaration(cls) -> "WorkflowPart | Watcher | None":
-        """What declares this class in a manifest file: its ``manifest`` or its ``watcher``.
-        None for a class of Python."""
-        return cls.manifest or cls.watcher
-
-    @classmethod
     def get_label(cls) -> str:
         """The name of the workflow for a person: the ``label`` of its file, or else its
         kind in words."""
@@ -2616,7 +2620,7 @@ class Workflow:
         """What ``start`` does, from the identity and the key of the subject. It reads no
         row of the subject, so a replay takes the same path when the row is deleted.
         ``is_called`` marks the start of a ``uses`` step."""
-        if cls.abstract is True:
+        if cls.abstract:
             raise WorkflowError(
                 f"{cls.__name__} is an abstract base, which has no runs. Start one of its "
                 "subclasses."
@@ -2849,7 +2853,8 @@ def _bind_dispatch(method: classmethod) -> classmethod:
 
 def _wrap_steps(cls: type[Workflow], members: dict[str, object]) -> None:
     if cls._body_method == "run":
-        # run() gets no stamp of step(): workflows with one abstract base share the function.
+        # Workflows with one abstract base share the function of run(), so a mark on it
+        # would be the mark of all of them.
         cls.run = _make_step(kind=cls.kind, name="run", method=members["run"], retries=0)
     for method_name, method in members.items():
         if getattr(method, "_durable_step", False):

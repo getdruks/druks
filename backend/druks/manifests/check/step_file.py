@@ -1,5 +1,3 @@
-"""The Step files."""
-
 from collections.abc import Iterator
 from functools import cached_property
 
@@ -13,7 +11,7 @@ from .instruction import PromptCheck
 from .template import ValueTemplateCheck
 
 
-class StepFileCheck(FileCheck, BoxCheck, PromptCheck):
+class StepFileCheck(FileCheck, BoxCheck, PromptCheck, key="Step"):
     # A Step file can ask for the repository of its caller. The check of the ``uses`` step
     # refuses a caller with none.
     has_repository = True

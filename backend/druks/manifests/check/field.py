@@ -1,5 +1,3 @@
-"""The fields of a record and of the app, and the numbers that Druks counts."""
-
 import json
 from collections.abc import Generator, Iterator
 from functools import cached_property
@@ -63,7 +61,6 @@ class FieldCheck(EntryCheck):
             )
 
     def check_look(self) -> Iterator[Refusal]:
-        """``image``, ``hidden`` and ``title`` fit what the field holds."""
         field = self.entry
         if field.is_image and field.type != "file":
             yield self.refuse(
@@ -71,15 +68,21 @@ class FieldCheck(EntryCheck):
                 f"'{field.name}' holds no file. Put 'image' on a field of type 'file'.",
             )
         is_always_shown = (
-            field.key or field.title or field.is_status or field.is_image or field.editable
+            field.key
+            or field.title
+            or field.is_status
+            or field.is_image
+            or field.editable
+            or field.lists_rows(self.records)
         )
-        if field.is_hidden and (is_always_shown or field.lists_rows(self.records)):
+        if field.is_hidden and is_always_shown:
             yield self.refuse(
                 "hidden",
                 "Druks always shows a key, a title, a status, a picture, an editable field and a "
                 "list of rows. Remove 'hidden'.",
             )
-        if field.title and (field.many or not field.get_type(self.records).can_title):
+        can_title = not field.many and field.get_type(self.records).can_title
+        if field.title and not can_title:
             yield self.refuse(
                 "title", "A title names one row. Give it a single text, slug or repository."
             )
@@ -104,7 +107,6 @@ class FieldCheck(EntryCheck):
                 )
 
     def check_preview(self) -> Iterator[Refusal]:
-        """The service of the field has a drawing, and ``preview`` fills inputs of it."""
         field = self.entry
         service = self.installation.granted_account_services.get(field.type)
         inputs = service.preview_inputs if service else {}
@@ -136,7 +138,6 @@ class FieldCheck(EntryCheck):
                     )
 
     def check_rows(self) -> Iterator[Refusal]:
-        """What the field says of other rows, and of the person whom a row belongs to."""
         field, record, records = self.entry, self.record, self.records
         if field.lists_rows(records):
             first = record.find_list_of(records[field.type])
@@ -182,8 +183,7 @@ class FieldCheck(EntryCheck):
 
 
 class CountedFieldCheck(Check):
-    """The check of the path, the filters and the ``days`` of the counted ``field`` of
-    ``holder``, which is None for a field of the app."""
+    """``holder`` is None for a field of the app."""
 
     def __init__(
         self, parent: Check, place: str, field: spec.Field, holder: spec.Record | None
@@ -211,8 +211,6 @@ class CountedFieldCheck(Check):
         return reads
 
     def check_days(self, target: spec.Record) -> Iterator[Refusal]:
-        """``days`` reads when Druks added a row. An answer adds each row of a list with no key
-        again, and with it the rows that it lists."""
         above = [target]
         # Records that list each other have a refusal of their own.
         seen = set()
@@ -229,15 +227,17 @@ class CountedFieldCheck(Check):
                     f"of its list, and 'days' counts each row of '{target.name}' as new. Give "
                     f"'{listed.name}' a field with 'key: true'.",
                 )
+            # A row that an answer adds again brings the rows that it lists, so each list
+            # higher up counts too.
             above.extend(owners)
 
     @cached_property
     def compared_kinds(self) -> dict[str, str]:
-        """What a filter compares a value of each type as. It compares a text, a number, true
-        or false, or a link to a row."""
+        """By the name of a type, what a filter compares its value as. A link to a row compares
+        as the name of its record."""
         kinds = {
             name: type_class.compared_as
-            for name, type_class in field_types.TYPES.items()
+            for name, type_class in field_types.FieldType.by_key.items()
             if type_class.compared_as
         }
         account_services = self.installation.granted_account_services
@@ -245,8 +245,7 @@ class CountedFieldCheck(Check):
         return kinds | accounts | {name: name for name in self.records}
 
     def check_filter(self, target: spec.Record, name: str) -> Generator[Refusal, None, set[str]]:
-        """The filter ``name`` of ``where`` compares a field of ``target`` with a value of its
-        kind. It returns the counted fields that the filter reads."""
+        """It returns the counted fields that the filter reads, as ``<record>.<field>``."""
         holder, kinds, reads = self.holder, self.compared_kinds, set()
         column = target.fields_by_name.get(name)
 
@@ -268,10 +267,10 @@ class CountedFieldCheck(Check):
         if type(expected) is spec.Field:
             if expected.is_counted:
                 reads.add(f"{holder.name}.{expected.name}")
-            # A list of rows matches a link to one of them.
-            is_list = expected.lists_rows(self.records)
             is_one_kind = kinds.get(expected.held_type) == kinds[column.held_type]
-            if not is_one_kind or (expected.many and not is_list):
+            # A list of rows matches a link to one of them. A list of values matches nothing.
+            is_value_list = expected.many and not expected.lists_rows(self.records)
+            if not is_one_kind or is_value_list:
                 yield self.refuse(
                     f"where.{name}",
                     f"'{name}' of '{target.name}' and '{expected.name}' of '{holder.name}' "
@@ -279,6 +278,7 @@ class CountedFieldCheck(Check):
                     "and a link with a link to the same record or with a list of it.",
                 )
             return reads
+        # Strict JSON, not strict Python: it takes a time as a text.
         try:
             pydantic.TypeAdapter(value_type(column, self.records)).validate_json(
                 json.dumps(expected), strict=True
@@ -293,10 +293,8 @@ class CountedFieldCheck(Check):
 
 
 class MetricsCheck(Check):
-    """The check of ``metrics`` of ``holder``, the app or a record. An entry names a field of
-    the holder that a list shows in a cell, and ``metrics`` names a field once. Its description
-    reads only ``root``, ``app`` or ``record``, and through it each field that holds one plain
-    value."""
+    """``root`` is the name by which a ``description`` reads ``holder``: ``app`` or
+    ``record``."""
 
     def __init__(self, parent: Check, holder: spec.App | spec.Record, root: str) -> None:
         super().__init__(parent, "metrics")

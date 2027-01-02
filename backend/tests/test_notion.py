@@ -15,8 +15,9 @@ import pytest
 from conftest import bind_ambient_session, set_endpoint
 from druks.accounts.models import Account
 from druks.apps.loader import load_installed_apps
-from druks.manifests import loader, spec
+from druks.manifests import loader
 from druks.manifests.check import check_manifests
+from druks.manifests.files import ManifestSet
 from druks.manifests.starts import EventDelivery
 from druks.manifests.tables import change_file_tables
 from druks.registry import get_app, get_workflow, service_registry
@@ -439,7 +440,7 @@ workflows:
     connection.row.apps = ["leads"]
     await druks_db.flush()
     event = {"page_id": PAGE["id"], "sign_in": connection.id}
-    [start] = await EventDelivery.take(druks_db, "notion.page_created", event)
+    [start] = await EventDelivery.list_event_starts(druks_db, "notion.page_created", event)
     workflow = get_workflow(start["workflow"])
     lead = await druks_db.get(workflow.subject, start["row"])
     caller = await Account.get_or_create(druks_db, "bo@example.com")
@@ -808,7 +809,7 @@ steps:
         value: "{{ workflow.title }}{% if workflow.is_trashed %} (trash){% endif %}"
 """)
     manifest = check_manifests([path])[path]
-    workflow = loader.declare_workflow_file(manifest, spec.ManifestSet())()
+    workflow = loader.declare_workflow_file(manifest, ManifestSet())()
     workflow.account = SimpleNamespace(local_timezone="UTC")
     properties = {"Trip no. 1": {"type": "title", "title": [{"plain_text": "Madrid"}]}}
     page = {**PAGE, "properties": properties, "in_trash": True}
@@ -950,8 +951,8 @@ workflows:
           - {name: leads, from: pages}
 """)
     manifest = check_manifests([path])[path]
-    loader.declare_app(manifest, spec.ManifestSet())
-    declared = loader.declare_workflows(get_app("lead_board"), manifest, spec.ManifestSet())
+    loader.declare_app(manifest, ManifestSet())
+    declared = loader.declare_workflows(get_app("lead_board"), manifest, ManifestSet())
     workflow = declared["lead_board.import_leads"]()
     workflow.account = SimpleNamespace(local_timezone="UTC")
     notion_api.answers = [
