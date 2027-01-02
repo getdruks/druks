@@ -336,14 +336,14 @@ class WorkflowCheck(Schema):
     replaced_watchers: list[str] = []
 
 
-class WorkflowFile(Schema):
-    """A file of the manifests folder, or the file of a watcher that comes with a service.
+class ManifestText(Schema):
+    """The text of a file of the manifests folder, or of a watcher that comes with a service.
     ``kind`` and ``name`` are ``None`` when the text does not give them."""
 
     model_config = pydantic.ConfigDict(from_attributes=True)
 
     text: str
-    kind: str | None
+    kind: str | None = pydantic.Field(validation_alias="type_name")
     name: str | None
     changed_at: datetime
 

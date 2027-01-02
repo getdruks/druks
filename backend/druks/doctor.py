@@ -581,7 +581,13 @@ def _defined_capability(module: ModuleType) -> tuple[str, str] | None:
     or None. A re-export from a canonical role module is already registered."""
     name = module.__name__
     for value in vars(module).values():
-        if isinstance(value, type) and issubclass(value, Workflow) and value.__module__ == name:
+        if (
+            isinstance(value, type)
+            and issubclass(value, Workflow)
+            # A workflow can have a step with this name.
+            and value.abstract is not True
+            and value.__module__ == name
+        ):
             return "workflows", value.kind
         if isinstance(value, _Task) and value.module == name:
             return "tasks", value.name

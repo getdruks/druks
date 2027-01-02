@@ -97,6 +97,10 @@ class ServiceRegistry(Registry):
         configuration, so it answers where no installation is configured."""
         return super().all()
 
+    def get_declared(self, slug: str) -> "type[Service] | None":
+        """The service ``slug`` of ``declared``."""
+        return super().get(slug)
+
     def list_sign_in_services(self) -> dict[str, type["Service"]]:
         """The declared services that people sign in to, by slug. A field of a manifest
         file that is typed with one holds a sign-in."""

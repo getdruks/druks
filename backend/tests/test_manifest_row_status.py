@@ -242,7 +242,7 @@ async def test_related_failures_precede_the_list_cut_and_open_their_section(
 
     assert listing["listTotal"] == 2
     assert read_only_row(listing)[0]["text"] == "One"
-    assert page["relatedMore"]["label"] == "1 more reply"
+    assert page["relatedMore"]["label"] == "1 more Reply"
     assert page["relatedMore"]["url"] == "#list_replies"
     assert next(blocks_of(page, "table"))["rows"][3]["cells"][0]["text"]
 
@@ -278,7 +278,7 @@ async def test_the_first_question_for_the_caller_precedes_a_failure(
         page = (await client.get("/api/reply_order/pages/lead")).json()
 
     assert [line["label"] for line in read_only_row(page)[0]["related"]] == [
-        "2 replies need you",
+        "2 Replys need you",
         "“Offer” failed",
     ]
 

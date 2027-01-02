@@ -31,8 +31,9 @@ from druks.harnesses.registry import get_harness, get_harnesses
 from druks.locks import lock
 from druks.manifests import spec
 from druks.manifests.constants import FOLDER_LOCK
-from druks.manifests.exceptions import ManifestError
-from druks.manifests.folder import ManifestFile
+from druks.manifests.exceptions import ManifestError, Refusal
+from druks.manifests.files import AgentFile
+from druks.manifests.folder import ManifestFolder
 from druks.models import Model
 from druks.prompts.resolver import render_prompt
 from druks.registry import app_registry, channel_registry
@@ -343,44 +344,58 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             AgentChannel.check_guest_apps(channel.apps)
 
     @classmethod
-    async def list_files_to_fix(cls, session: AsyncSession) -> list[ManifestFile]:
+    async def check_files(
+        cls, session: AsyncSession, files: list[AgentFile]
+    ) -> AsyncIterator[tuple[AgentFile, "Agent | None", Exception | None]]:
+        """Each of ``files`` that Druks can read, with the agent that has its slug, and the
+        error of ``check_manifest``. The check of a file comes after the caller took the file
+        before it, so it finds the agent that the caller made from that file."""
+        for file in files:
+            if not file.refusals:
+                agent = await cls.get_for_slug(session, file.manifest.name)
+                refused = None
+                try:
+                    await cls.check_manifest(session, file.manifest, agent=agent)
+                except (ValidationError, AgentConfigError) as error:
+                    refused = error
+                yield file, agent, refused
+
+    @classmethod
+    async def list_files_to_fix(cls, session: AsyncSession) -> list[AgentFile]:
         """Each Agent file that Druks refuses, that Druks has not loaded, whose parent no
         agent has, or whose agent has a channel with no address, with its problems."""
         rows = await session.execute(
             select(cls.file_name, cls.file_hash).where(cls.is_active, cls.file_name.is_not(None))
         )
         loaded_hashes = {file_name: file_hash for file_name, file_hash in rows}
-        files = await ManifestFile.list_agent_files(set(loaded_hashes))
-        for file in files:
-            if file.problems:
-                continue
-            manifest = file.manifest
-            agent = await cls.get_for_slug(session, manifest.name)
-            try:
-                await cls.check_manifest(session, manifest, agent=agent)
-            except (ValidationError, AgentConfigError) as error:
-                file.problems.append(str(error))
+        files = await ManifestFolder.list_agent_files(set(loaded_hashes))
+        async for file, agent, error in cls.check_files(session, files):
+            if error:
+                file.refusals.append(Refusal(str(error)))
                 continue
             # The load refused the file for a reason that is no longer true, or the file
             # changed after the load.
             if loaded_hashes.get(file.file_name) != file.text_hash:
-                file.problems.append(
-                    "Druks has not loaded this file. It loads the file at its next start."
+                file.refusals.append(
+                    Refusal("Druks has not loaded this file. It loads the file at its next start.")
                 )
                 continue
-            if manifest.parent and not await cls.get_for_slug(session, manifest.parent):
-                file.problems.append(
-                    f"No agent has the slug {manifest.parent!r}. Correct parent, or remove it."
+            parent = file.manifest.parent
+            if parent and not await cls.get_for_slug(session, parent):
+                file.refusals.append(
+                    Refusal(f"No agent has the slug {parent!r}. Correct parent, or remove it.")
                 )
             for name, source in constants.FILE_CHANNEL_SOURCES.items():
                 channel = agent.get_channel(source)
                 if channel and not channel.address:
                     missing = "Slack channel" if source == ConversationSource.SLACK else "number"
-                    file.problems.append(
-                        f"The channel {name!r} needs a {missing}. An admin selects it on the "
-                        "Channels tab of the agent."
+                    file.refusals.append(
+                        Refusal(
+                            f"The channel {name!r} needs a {missing}. An admin selects it on "
+                            "the Channels tab of the agent."
+                        )
                     )
-        return [file for file in files if file.problems]
+        return [file for file in files if file.refusals]
 
     @classmethod
     async def load_files(cls, session: AsyncSession) -> None:
@@ -391,17 +406,14 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             file_agents = list(
                 await session.scalars(select(cls).where(cls.is_active, cls.file_name.is_not(None)))
             )
-            files = await ManifestFile.list_agent_files({agent.file_name for agent in file_agents})
+            files = await ManifestFolder.list_agent_files(
+                {agent.file_name for agent in file_agents}
+            )
             parent_slugs_by_agent = {}
-            for file in files:
-                if file.problems:
+            async for file, agent, error in cls.check_files(session, files):
+                if error:
                     continue
                 manifest = file.manifest
-                agent = await cls.get_for_slug(session, manifest.name)
-                try:
-                    await cls.check_manifest(session, manifest, agent=agent)
-                except (ValidationError, AgentConfigError):
-                    continue
                 if agent:
                     agent.name = manifest.label
                     agent.description = manifest.description
@@ -442,7 +454,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             files_by_name = {file.file_name: file for file in files}
             for agent in file_agents:
                 file = files_by_name.get(agent.file_name)
-                names_another_agent = file and not file.problems and file.name != agent.slug
+                names_another_agent = file and not file.refusals and file.name != agent.slug
                 if not file or names_another_agent:
                     agent.file_name = None
                     agent.file_hash = None
@@ -531,20 +543,20 @@ class Agent(Model, Uuid7Pk, SoftDelete):
             else:
                 raise ObjectNotFound("agent", {"id": agent_id})
 
-    async def read_file(self) -> ManifestFile:
+    async def read_file(self) -> AgentFile:
         """The Agent file of this agent. Raise ``ValidationError`` when the folder does not
         hold the bytes that Druks loaded or wrote, so that a save keeps a change that someone
         made on the server."""
         path = get_settings().manifests_dir / self.file_name
-        file = await ManifestFile.read(path)
+        file = await AgentFile.read(path, follows_links=False)
         if file.text_hash != self.file_hash:
             raise ValidationError(
                 f"The file {self.file_name} changed on the server. Druks loads it at its next "
                 "start. Then make your change again."
             )
         # A new version of Druks can refuse a file that an older one loaded.
-        if file.problems:
-            raise ManifestError("\n".join(file.problems))
+        if file.refusals:
+            raise ManifestError(refusals=file.refusals)
         return file
 
     async def write_file(self, session: AsyncSession) -> None:
@@ -580,7 +592,7 @@ class Agent(Model, Uuid7Pk, SoftDelete):
                 instructions=self.instructions,
             )
             file.text = manifest.get_text()
-            await file.write()
+            file.write()
             self.file_hash = file.text_hash
 
     async def update(self, session: AsyncSession, *, editor: Account, **changes) -> None:

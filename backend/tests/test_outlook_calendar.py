@@ -11,7 +11,7 @@ import httpx
 import pytest
 from druks.manifests.check import check_manifests
 from druks.manifests.events import list_events
-from druks.manifests.folder import ManifestFile
+from druks.manifests.files import ManifestFile
 from druks.registry import service_registry
 from druks.services import Connection
 

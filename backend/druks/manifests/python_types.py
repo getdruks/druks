@@ -1,21 +1,12 @@
-"""The Python types of the values of a manifest file: a field, an input and an output."""
+"""The Python types of the values of a manifest file: a field, an input and an output. Also
+what Druks says of a value: whether it is empty, and why it does not fit its type."""
 
-import math
-from datetime import datetime
 from typing import Annotated, Literal
 
 import pydantic
 
-from druks.core.utils.time import ensure_utc
-from druks.files import File
-from druks.services.github import Github
-
-from . import constants, spec
-from .contracts import ManifestOutput, StoredFile
-
-# How a value of each type tells that nothing changed since the version that a run of it
-# saved when it finished. A repository changed when its head is another commit.
-IS_UNCHANGED = {"repository": Github.is_head}
+from . import spec
+from .contracts import ManifestOutput
 
 
 def create_model(
@@ -35,6 +26,33 @@ def create_model(
     )
 
 
+def is_empty(value) -> bool:
+    # False and 0 are values.
+    # ast-grep-ignore: rule-2
+    return value is None or value in ("", [])
+
+
+def is_empty_need(value) -> bool:
+    """Whether a ``needs`` reads ``value`` as empty: no value, an empty text, an empty
+    list or false. The number 0 is a value."""
+    return not value and type(value) not in (int, float)
+
+
+def get_line(error: Exception) -> str:
+    """The text of ``error`` on one line, as a feed and the log take it."""
+    return " ".join(str(error).splitlines())
+
+
+def get_reasons(error: pydantic.ValidationError) -> str:
+    """Why an answer does not fit its type, each reason with the name of its value."""
+    reasons = []
+    for detail in error.errors():
+        place = ".".join(map(str, detail["loc"]))
+        reason = detail["msg"].removesuffix(".")
+        reasons.append(f"{place}: {reason}" if place else reason)
+    return "; ".join(reasons)
+
+
 def value_type(
     entry: spec.Entry,
     records: dict[str, spec.Record],
@@ -44,19 +62,16 @@ def value_type(
     writes: list[str] | None = None,
 ):
     """The type of a value of a field, an input or an output, with its choices and
-    its limits. A ``many`` entry typed with a record holds rows of it, and each other
-    entry typed with a record holds the key of one row. A body and an input give a file
-    by its id. ``is_answer`` types the value as a step or an agent answers it: a file is
-    the path of a new file in the box, the value of a stored file that the step read, or
-    null, which empties the field. ``is_partial`` types a row of a ``many`` entry as a
-    step prints it. The row holds its key and can hold any other field. A script can
-    give back an approval as the step read it or empty it with null. Only the write
-    can compare it with the approval that the step read. The contract of an agent
-    has no default, so an agent answers each field except an approval or a guest. With
-    ``writes``, a row of a ``many`` entry typed with a record holds only its key and the
-    fields that ``writes`` names."""
+    its limits. ``Entry.get_type`` types one value, and this adds what ``fields``,
+    ``choices`` and ``many`` say. A ``many`` entry typed with a record holds rows of it,
+    and each other entry typed with a record holds the key of one row. A body and an input
+    give a file by its id. ``is_answer`` types the value as a step or an agent answers it.
+    ``is_partial`` types a row of a ``many`` entry as a step prints it. The row holds its
+    key and can hold any other field. The contract of an agent has no default, so an agent
+    answers each field that Druks does not fill. With ``writes``, a row of a ``many`` entry
+    typed with a record holds only its key and the fields that ``writes`` names."""
     fields = entry.fields
-    is_listed = entry.many and entry.type in records
+    is_listed = entry.lists_rows(records)
     if is_listed:
         fields = records[entry.type].stored_fields
         if writes:
@@ -64,11 +79,10 @@ def value_type(
     if fields:
         values = {}
         for field in fields:
-            if field.type == "guest":
-                continue
-            if field.type == "approval":
-                if is_partial:
-                    values[field.name] = (pydantic.JsonValue, None)
+            field_type = field.get_type(records)
+            if not field_type.is_given:
+                if is_partial and field_type.printed_type:
+                    values[field.name] = (field_type.printed_type, None)
                 continue
             column = value_type(field, records, is_answer=is_answer, is_partial=is_partial)
             if field.is_required:
@@ -78,51 +92,10 @@ def value_type(
             else:
                 values[field.name] = (column | None, ...)
         python_type = create_model(entry.name, values, ManifestOutput)
-    elif entry.type == "approval":
-        python_type = type(None)
     elif entry.choices:
         python_type = Literal[tuple(entry.choices)]
-    elif entry.type == "number":
-        # A limit on the pair of types does not reach the schema that the agent reads.
-        # Pydantic refuses a limit such as 1.5 on an int, so the int takes the whole
-        # numbers inside the limits. A limit of 0 is a limit, so only None means none.
-        minimum = entry.minimum
-        # ast-grep-ignore: rule-2
-        if minimum is not None:
-            minimum = math.ceil(minimum)
-        maximum = entry.maximum
-        # ast-grep-ignore: rule-2
-        if maximum is not None:
-            maximum = math.floor(maximum)
-        whole_limits = pydantic.Field(ge=minimum, le=maximum)
-        # A column of numbers holds no Infinity and no NaN that Druks can read back.
-        limits = pydantic.Field(ge=entry.minimum, le=entry.maximum, allow_inf_nan=False)
-        python_type = Annotated[int, whole_limits] | Annotated[float, limits]
-    elif entry.type == "boolean":
-        python_type = bool
-    elif entry.type == "time":
-        # A time with no offset is UTC, so it equals the time that a row holds.
-        python_type = Annotated[datetime, pydantic.AfterValidator(ensure_utc)]
-    elif entry.type == "file" and is_answer:
-        python_type = (
-            Annotated[
-                File,
-                pydantic.PlainSerializer(lambda file: StoredFile.model_validate(file).model_dump()),
-            ]
-            | StoredFile
-            | None
-        )
     else:
-        max_length = entry.max_length or constants.MAX_LENGTHS.get(entry.type)
-        python_type = Annotated[str, pydantic.Field(max_length=max_length)]
-        if entry.type == "repository":
-            python_type = Annotated[
-                python_type,
-                spec.named(
-                    constants.REPOSITORY,
-                    "is no repository. Give it as 'owner/name', such as 'acme/site'.",
-                ),
-            ]
+        python_type = entry.get_type(records).get_value_type(is_answer=is_answer)
     if entry.many:
         python_type = Annotated[list[python_type], pydantic.Field(max_length=entry.max_items)]
     return python_type

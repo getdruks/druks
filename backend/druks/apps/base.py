@@ -377,6 +377,12 @@ class App:
         return ask
 
     @classmethod
+    def get_workflow(cls, name: str) -> "type[Workflow] | None":
+        """The workflow of this app with the local name ``name``, which its ``kind`` has after
+        the name of the app."""
+        return cls.workflows.get(f"{cls.name}.{name}")
+
+    @classmethod
     def subjects(cls) -> "list[type[Subject] | type[StoredSubject]]":
         """The subjects that this app's workflows declare, ordered by subject type. An
         identity-only ``Subject`` must implement ``list_summaries()``. A ``StoredSubject``

@@ -20,20 +20,28 @@ from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 from druks import models, registry
 from druks.apps import App
 from druks.browser import BrowserClient, BrowserSession
-from druks.files import File, FileField
 from druks.secrets.models import VaultSecret
 from druks.services import Connection, Service, auth
 from druks.services.base import ScopedService
 from druks.services.client import ServiceClient
 from druks.services.exceptions import ServiceNotConnectedError
-from druks.workflows import Instruction, Workflow
+from druks.workflows import Instruction
 
-from . import actions, constants, pages, python_types, schemas, spec, steps, watchers
-from .check import is_cron
+from . import (
+    actions,
+    constants,
+    pages,
+    python_types,
+    schemas,
+    spec,
+    steps,
+    watchers,
+    workflow_body,
+)
 from .contracts import ManifestOutput
 from .datastructures import WatchedCard
 from .exceptions import ServiceFileError
-from .models import Many, Number, RecordRow, Times  # ast-grep-ignore: R21 -- models is druks.models
+from .models import RecordRow  # ast-grep-ignore: R21 -- models is druks.models
 
 logger = logging.getLogger(__name__)
 
@@ -41,18 +49,19 @@ logger = logging.getLogger(__name__)
 def list_scopes(
     workflows: list[spec.AppWorkflow] | list[spec.Workflow],
     records: list[spec.Record],
-    step_files: dict[str, spec.Step],
-    watcher_files: list[spec.Watcher],
+    manifests: spec.ManifestSet,
 ) -> dict[str, set[str]]:
     """The scopes that a file with ``workflows`` and ``records`` asks for at each service:
     what the ``access`` names of each step, also in the Step file that a step uses, and of
-    each Watcher file whose event a workflow or a record of the file takes. A file writes
-    the names of the service, and this gives the scopes of the provider."""
+    each Watcher file whose event a workflow or a record of the file takes. ``manifests``
+    holds the files of the installation. A file writes the names of the service, and this
+    gives the scopes of the provider."""
     clients = {
         slug: service.Authentication.get_client()
         for slug, service in registry.service_registry.list_sign_in_services().items()
     }
-    watchers_by_event = {watcher.emits.name: watcher for watcher in watcher_files}
+    step_files = manifests.steps
+    watchers_by_event = manifests.watchers_by_event
     holders = [
         watchers_by_event[event]
         for record in records
@@ -74,16 +83,10 @@ def list_scopes(
     return asked
 
 
-def declare_app(
-    manifest: spec.App,
-    step_files: dict[str, spec.Step],
-    workflow_files: dict[str, spec.Workflow],
-    watcher_files: list[spec.Watcher],
-) -> None:
+def declare_app(manifest: spec.App, manifests: spec.ManifestSet) -> None:
     """Make the App class of an App file and register it, with its instructions, its
-    tables and its workflows. ``step_files`` and ``workflow_files`` hold the Step files
-    and the Workflow files of the installation by name, which a ``uses`` step can name.
-    ``watcher_files`` holds the Watcher files of the installation. The app asks for the
+    tables and its workflows. ``manifests`` holds the files of the installation, whose
+    Step files and Workflow files a ``uses`` step can name. The app asks for the
     scopes that ``list_scopes`` gives, at each service that types a field or an input,
     that a step with an ``actor`` names in its ``access``, or that a watcher on a sign-in
     polls for a record that saves its event. A person allows the app on their sign-in to
@@ -93,7 +96,7 @@ def declare_app(
     ``App.discover()`` loads its modules. The class keeps the file as ``manifest``, and
     ``pages.discover`` declares the pages that Druks makes for it.
     ``steps.start_on_event`` receives each event that the ``saves`` of a record names.
-    At each start of Druks, ``steps.set_held_timers`` sets the timers of its time fields."""
+    At each start of Druks, ``workflow_body.set_held_timers`` sets the timers of its time fields."""
     package = manifest.python
     if not package:
         # The app has no Python code. Its package is only in memory, so Druks finds no
@@ -104,13 +107,12 @@ def declare_app(
         )
     described = manifest.model_dump(include={"name", "icon", "description"}, exclude_none=True)
     user_sign_ins = {
-        service for workflow in manifest.workflows for service in spec.list_user_sign_ins(workflow)
+        service for workflow in manifest.workflows for service in workflow.list_user_sign_ins()
     }
     watched = {
         watcher.watches
-        for watcher in watcher_files
-        for record in manifest.records
-        if record.saves and watcher.emits.name in record.saves.on_event
+        for event, watcher in manifests.watchers_by_event.items()
+        if manifest.list_saving_records(event)
     }
     sign_in_services = registry.service_registry.list_sign_in_services()
     shared = {slug for slug in sign_in_services if slug in watched}
@@ -120,7 +122,7 @@ def declare_app(
         *user_sign_ins,
         *shared,
     ]
-    asked = list_scopes(manifest.workflows, manifest.records, step_files, watcher_files)
+    asked = list_scopes(manifest.workflows, manifest.records, manifests)
     scoped = {
         service.slug: ScopedService(
             service,
@@ -145,47 +147,29 @@ def declare_app(
             "guest_operations": actions.list_guest_operations(manifest),
             "_get_action_routes": classmethod(lambda app: actions.get_routes(app, manifest)),
             "discover": classmethod(pages.discover),
-            "on_startup": classmethod(steps.set_held_timers),
+            "on_startup": classmethod(workflow_body.set_held_timers),
         },
     )
-    instructions = declare_instructions(
-        manifest.instructions,
-        workflows=manifest.workflows,
-        records={record.name: record for record in manifest.records},
-        step_files=step_files,
-        workflow_files=workflow_files,
-    )
-    for attribute, instruction in instructions.items():
-        instruction.register(app.instructions, f"{app.name}.{attribute}", app=app.name)
+    for instruction_id, instruction in declare_instructions(manifest, manifests).items():
+        instruction.register(app.instructions, instruction_id, app=app.name)
     # A workflow class finds its app in the registry.
     registry.app_registry.register(app)
     declare_records(app, manifest)
-    declare_workflows(app, manifest, step_files, workflow_files)
+    declare_workflows(app, manifest, manifests)
     for record in manifest.records:
         if record.saves:
             for name in record.saves.on_event:
                 signal(name).connect(steps.start_on_event)
 
 
-def declare_workflow_file(
-    manifest: spec.Workflow,
-    step_files: dict[str, spec.Step],
-    workflow_files: dict[str, spec.Workflow],
-    watcher_files: list[spec.Watcher],
-) -> None:
+def declare_workflow_file(manifest: spec.Workflow, manifests: spec.ManifestSet) -> None:
     """Make the workflow and the instructions of a Workflow file, and file them in the
-    registries of the installation. They belong to no app. A workflow that takes the event
-    of a watcher on a sign-in runs on that sign-in, a ``Connection``. It declares the
-    service of the watcher, and a person allows the workflow on their sign-in."""
-    instructions = declare_instructions(
-        manifest.instructions,
-        workflows=[manifest],
-        records={},
-        step_files=step_files,
-        workflow_files=workflow_files,
-    )
-    for name, instruction in instructions.items():
-        instruction.register(registry.instruction_registry, f"{manifest.name}.{name}")
+    registries of the installation, whose files ``manifests`` holds. They belong to no app.
+    A workflow that takes the event of a watcher on a sign-in runs on that sign-in, a
+    ``Connection``. It declares the service of the watcher, and a person allows the workflow
+    on their sign-in."""
+    for instruction_id, instruction in declare_instructions(manifest, manifests).items():
+        instruction.register(registry.instruction_registry, instruction_id)
     attributes = {"app": None}
     input_types = {entry.type for entry in manifest.inputs}
     sign_in_services = {
@@ -195,15 +179,16 @@ def declare_workflow_file(
     }
     watched = {
         watcher.watches
-        for watcher in watcher_files
-        if watcher.emits.name in manifest.runs.on_event and watcher.watches in sign_in_services
+        for event, watcher in manifests.watchers_by_event.items()
+        if event in manifest.runs.on_event and watcher.watches in sign_in_services
     }
     if watched:
-        asked = list_scopes([manifest], [], step_files, watcher_files)
+        asked = list_scopes([manifest], [], manifests)
         # A ``ScopedService`` reads the ``name`` of the class that declares it.
         attributes |= {"subject": Connection, "name": manifest.name}
         attributes |= {
-            slug: ScopedService(
+            # A name with a dot is no Python name, so it never hides a method of Workflow.
+            f"service.{slug}": ScopedService(
                 sign_in_services[slug], tuple(sorted(asked[slug])), is_allowed_by_person=True
             )
             for slug in watched
@@ -211,10 +196,8 @@ def declare_workflow_file(
     declare_workflow(
         manifest,
         records={},
-        workflows=[],
-        instructions={instruction.name: instruction for instruction in manifest.instructions},
-        step_files=step_files,
-        workflow_files=workflow_files,
+        instructions=manifest.instructions_by_name,
+        manifests=manifests,
         attributes=attributes,
     )
 
@@ -222,26 +205,24 @@ def declare_workflow_file(
 def declare_step_file(manifest: spec.Step) -> None:
     """Make the instruction of a Step file with a ``prompt``, and file it in the registry
     of the installation under the name of the file. It belongs to no app."""
-    [instruction] = declare_instructions(
-        [manifest], workflows=[], records={}, step_files={}, workflow_files={}
-    ).values()
-    instruction.register(registry.instruction_registry, manifest.name)
+    for instruction_id, instruction in declare_instructions(manifest, spec.ManifestSet()).items():
+        instruction.register(registry.instruction_registry, instruction_id)
 
 
 def declare_watcher(manifest: spec.Watcher) -> None:
-    """Make the ``Workflow`` class of a Watcher file, as ``watchers.declare_body`` says,
-    when something takes its event: a ``saves``, an ``onEvent`` or a Python subscriber.
-    Else log one line and register only the event. Like the workflow of a Workflow file, it
-    belongs to no app, and its kind is the name of the file. Its cron is its ``every``, and
-    its tick is its ``dispatch``. Only a watcher that always polls sign-ins declares
-    ``Connection``. Each run names the subject it polls. The class keeps the file as
-    ``watcher``: ``steps.start_on_event`` reads the ``manifest`` of each workflow."""
+    """Make the class of a Watcher file, a ``watchers.WatcherWorkflow``, when something takes
+    its event: a ``saves``, an ``onEvent`` or a Python subscriber. Else log one line and
+    register only the event. Like the workflow of a Workflow file, it belongs to no app, and
+    its kind is the name of the file. Its cron is its ``every``, and its tick is its
+    ``dispatch``. Only a watcher that always polls sign-ins declares ``Connection``. Each
+    run names the subject it polls. The class keeps the file as ``watcher``:
+    ``steps.start_on_event`` reads the ``manifest`` of each workflow."""
     name = manifest.emits.name
     # A call or a poll gives each field any value that becomes JSON, so the fields have no
     # type.
     event = pydantic.create_model(name, **dict.fromkeys(manifest.emits.field_names, (object, None)))
     event.event_label = manifest.emits.label or ""
-    # ``steps.take_event`` reads the key and the title of the item of the event here.
+    # ``starts.SignInDelivery`` reads the key and the title of the item of the event here.
     event.emits = manifest.emits
     registry.event_registry[name] = event
     if not watchers.is_taken(name):
@@ -258,16 +239,16 @@ def declare_watcher(manifest: spec.Watcher) -> None:
     polls_only_sign_ins = authentication.has_sign_in() and not authentication.has_key_or_sign_in()
     type(
         manifest.name,
-        (Workflow,),
+        (watchers.WatcherWorkflow,),
         {
-            **watchers.declare_body(manifest, service),
             "app": None,
             "kind": manifest.name,
             "subject": Connection if polls_only_sign_ins else WatchedCard,
             "watcher": manifest,
+            "service": service,
             "every": manifest.runs.on_schedule,
             "_tells_a_failure_once": True,
-            "_fingerprint": spec.get_fingerprint([manifest]),
+            "_fingerprint": manifest.get_fingerprint({}),
         },
     )
 
@@ -386,17 +367,15 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
     which links a file of Druks."""
     name = f"{app.package}.manifest"
     module = sys.modules[name] = importlib.util.module_from_spec(ModuleSpec(name, None))
-    records = {record.name: record for record in manifest.records}
+    records = manifest.records_by_name
     records_with_pages = manifest.records_with_pages
     skipping = {workflow.record for workflow in manifest.workflows if workflow.runs.skip_unchanged}
     counted_by_days = manifest.records_counted_by_days
     owners = {}
     for record in manifest.records:
         for field in record.fields:
-            if field.many and field.type in records:
+            if field.lists_rows(records):
                 owners.setdefault(field.type, []).append(record)
-    plain_types = {"number": float, "boolean": bool, "time": datetime, "approval": dict}
-    sign_in_services = registry.service_registry.list_sign_in_services()
     for record in manifest.records:
         annotations = {}
         attributes = {}
@@ -422,46 +401,14 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                 ForeignKey(f"{owner_table}.id", ondelete="CASCADE")
             )
         for position, field in enumerate(record.stored_fields):
-            if field.many and field.type in records:
+            if field.lists_rows(records):
                 continue
             attribute = f"value_{position}"
-            if field.type == "file":
-                # The check refuses a file as a key, so a file column is never unique.
-                annotations[attribute] = Mapped[File | None]
-                attributes[attribute] = FileField(field.name)
-                continue
-            column_type = []
-            default = None
-            python_type = plain_types.get(field.type, str)
-            if field.many:
-                python_type = list
-                column_type = [Many]
-                if field.type == "time":
-                    column_type = [Times]
-                default = list
-            elif field.type in records:
-                python_type = int
-                column_type = [
-                    ForeignKey(
-                        f"{app.table_prefix}{models.snake_name(field.type)}.id", ondelete="SET NULL"
-                    )
-                ]
-            elif field.type in sign_in_services:
-                # A row with a sign-in goes when its sign-in goes.
-                column_type = [ForeignKey("vault.id", ondelete="CASCADE")]
-            elif field.type == "user":
-                # The column holds the id of the account, as each table of Druks does.
-                column_type = [ForeignKey("accounts.id", ondelete="RESTRICT")]
-            elif field.type == "number":
-                column_type = [Number]
-            annotations[attribute] = (
-                Mapped[python_type] if field.key or field.many else Mapped[python_type | None]
-            )
             # The key of a listed record is unique only among the rows of one owner row.
-            attributes[attribute] = mapped_column(
-                field.name, *column_type, default=default, unique=field.key and not owner_links
+            annotations[attribute], attributes[attribute] = field.get_type(records).make_column(
+                app.table_prefix, is_unique=field.key and not owner_links
             )
-            if field.key and field.type in sign_in_services:
+            if field.key and (service := field.find_sign_in_service()):
                 # The check makes a field that holds a sign-in the key, so the key names
                 # the owner of the row. The row shows itself by the login of the sign-in.
                 annotations["sign_in"] = Mapped[VaultSecret]
@@ -471,7 +418,7 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
                     .where(VaultSecret.id == attributes[attribute].column)
                     .scalar_subquery()
                 )
-                attributes["key_text"] = lambda self, service=sign_in_services[field.type]: (
+                attributes["key_text"] = lambda self, service=service: (
                     Connection(service, self.sign_in).login or "Account removed"
                 )
             elif field.key and owner_links:
@@ -500,31 +447,25 @@ def declare_records(app: type[App], manifest: spec.App) -> None:
 
 
 def declare_instructions(
-    instructions: list[spec.Instruction] | list[spec.Step],
-    *,
-    workflows: list[spec.AppWorkflow] | list[spec.Workflow],
-    records: dict[str, spec.Record],
-    step_files: dict[str, spec.Step],
-    workflow_files: dict[str, spec.Workflow],
+    manifest: spec.App | spec.Workflow | spec.Step, manifests: spec.ManifestSet
 ) -> dict[str, Instruction]:
-    """Make one ``Instruction`` for each instruction of a manifest file, and for a Step
-    file with a ``prompt``, by its name. Its contract has one field for each output
+    """Make one ``Instruction`` for each instruction of ``manifest``, and for a Step file
+    with a ``prompt``, by its id, as ``Manifest.list_instructions`` gives it. ``manifests``
+    holds the files of the installation. The contract has one field for each output
     that the agent gives. An output with a
     ``value`` is not in the contract, because Druks fills it. A row of an output with
     ``writes`` holds only its key and the fields that ``writes`` names. A call keeps the
     ``markdown`` output of the contract as its document, under the label of the output,
-    or else its name, unless the output fills a hidden field. ``workflows`` and ``records``
-    are those of the file. Each instruction gets a ``BrowserSession`` that opens each
-    site."""
-    named = {instruction.name: instruction for instruction in instructions}
+    or else its name, unless the output fills a hidden field. Each instruction gets a
+    ``BrowserSession`` that opens each site."""
+    records = manifest.records_by_name
     declarations = {}
-    for instruction in instructions:
+    for instruction_id, instruction in manifest.list_instructions().items():
         browser = instruction.browser or spec.Browser()
         hidden_names = {
             field.name
-            for workflow in workflows
-            if workflow.record
-            and any(step.instruction == instruction.name for step in workflow.steps)
+            for workflow in manifest.list_workflows().values()
+            if workflow.record and workflow.uses_instruction(instruction.name)
             for field in records[workflow.record].fields
             if field.is_hidden
         }
@@ -533,22 +474,20 @@ def declare_instructions(
         for output in instruction.outputs:
             if output.value:
                 continue
-            declaration = spec.list_declarations(
-                output, instruction, workflows, records, named, step_files, workflow_files
-            )[0]
+            declaration = manifests.get_output_declaration(manifest, instruction, output)
             python_type = python_types.value_type(
                 declaration, records, is_answer=True, writes=output.writes
             )
             answers[output.name] = (python_type | None if output.optional else python_type, ...)
             if (
-                declaration.type == "markdown"
+                declaration.get_type(records).is_document
                 and not declaration.many
                 and output.name not in hidden_names
             ):
                 document = (output.name, output.label or output.name)
         contract = python_types.create_model(f"{instruction.name}_output", answers, ManifestOutput)
         contract.document = document
-        declarations[instruction.name] = Instruction(
+        declarations[instruction_id] = Instruction(
             contract=contract,
             prompt_text=instruction.prompt
             or constants.SKILLS_PROMPT.format(skills=", ".join(instruction.skills)),
@@ -562,19 +501,14 @@ def declare_instructions(
     return declarations
 
 
-def declare_workflows(
-    app: type[App],
-    manifest: spec.App,
-    step_files: dict[str, spec.Step],
-    workflow_files: dict[str, spec.Workflow],
-) -> None:
+def declare_workflows(app: type[App], manifest: spec.App, manifests: spec.ManifestSet) -> None:
     """Make one ``Workflow`` class for each workflow of an App file. The module of the
     class is ``<package>.manifest``, so the class finds its app. The subject of a
     workflow is the class of its record. A workflow with no record that takes the event
     of a watcher on a sign-in runs on that sign-in, a ``Connection``."""
     module = f"{app.package}.manifest"
-    records = {record.name: record for record in manifest.records}
-    instructions = {instruction.name: instruction for instruction in manifest.instructions}
+    records = manifest.records_by_name
+    instructions = manifest.instructions_by_name
     sign_in_services = registry.service_registry.list_sign_in_services()
     for workflow in manifest.workflows:
         attributes = {"__module__": module}
@@ -589,10 +523,8 @@ def declare_workflows(
         declare_workflow(
             workflow,
             records=records,
-            workflows=manifest.workflows,
             instructions=instructions,
-            step_files=step_files,
-            workflow_files=workflow_files,
+            manifests=manifests,
             attributes=attributes,
         )
 
@@ -601,10 +533,8 @@ def declare_workflow(
     workflow: spec.AppWorkflow | spec.Workflow,
     *,
     records: dict[str, spec.Record],
-    workflows: list[spec.AppWorkflow],
     instructions: dict[str, spec.Instruction],
-    step_files: dict[str, spec.Step],
-    workflow_files: dict[str, spec.Workflow],
+    manifests: spec.ManifestSet,
     attributes: dict,
 ) -> None:
     """Make the ``Workflow`` class of one workflow of a manifest file, with
@@ -613,57 +543,55 @@ def declare_workflow(
     the inputs of the file. An
     optional input that a start leaves out is empty: a ``default`` fills only the start
     action. An input named like a field of the record is never required, because the
-    row has that field, and the run reads it there. ``workflows`` are the workflows of
-    the file, which a change of a row starts. ``instructions``, ``step_files`` and
-    ``workflow_files`` are those that the workflow can name, by name. A cron in
+    row has that field, and the run reads it there. ``instructions`` are those of the
+    file, by name, and ``manifests`` holds the files of the installation. A cron in
     ``onSchedule`` is the ``every`` of the class. The tick of a workflow with a record
-    runs its ``dispatch``, which ``steps.declare_steps`` gives, and the tick of a
-    workflow with no record is the run.
+    runs the ``dispatch`` of ``TickedWorkflow``, and the tick of a workflow with no record
+    is the run.
     ``steps.start_on_event`` receives each event that ``onEvent`` names, and
     ``steps.continue_waiting_runs`` receives ``oauth.apps_changed`` for a workflow that
     has a step with an ``actor``."""
-    fields = records[workflow.record].fields if workflow.record else []
-    field_names = {field.name for field in fields}
+    fields = records[workflow.record].fields_by_name if workflow.record else {}
+    declarations = workflow.list_input_declarations(records)
     inputs = {}
     for entry in workflow.inputs:
-        python_type = python_types.value_type(spec.find_declaration(entry, fields), records)
-        if entry.optional or entry.name in field_names:
+        python_type = python_types.value_type(declarations[entry.name], records)
+        if entry.optional or entry.name in fields:
             inputs[entry.name] = (python_type | None, None)
         else:
             inputs[entry.name] = (python_type, ...)
-    every = None
-    if workflow.runs.on_schedule and is_cron(workflow.runs.on_schedule):
-        every = workflow.runs.on_schedule
-    givers = spec.list_typed_values(workflow, records, instructions, step_files, workflow_files)
+    givers = manifests.list_typed_values(workflow, records, instructions)
+    runners = steps.StepRunner.make_all(
+        workflow, givers, records=records, instructions=instructions, manifests=manifests
+    )
+    for runner in runners.values():
+        attributes = attributes | runner.declare()
+    base = workflow_body.ManifestWorkflow
+    if workflow.record and workflow.runs.cron:
+        base = workflow_body.TickedWorkflow
+    elif workflow.record and workflow.runs.time_field:
+        base = workflow_body.TimedWorkflow
     type(
         workflow.name,
-        (Workflow,),
+        (base,),
         {
             **attributes,
-            **steps.declare_steps(
-                workflow,
-                records=records,
-                workflows=workflows,
-                instructions=instructions,
-                step_files=step_files,
-                workflow_files=workflow_files,
-                givers=givers,
-            ),
             "kind": workflow.name,
             "manifest": workflow,
             "records": records,
             "givers": givers,
-            "text_answers": spec.list_text_answers(workflow, instructions, step_files),
+            "runners": runners,
+            "text_answers": manifests.list_text_answers(workflow, instructions),
             "_run_input_model": python_types.create_model(
                 f"{workflow.name}_input", inputs, schemas.ManifestInput
             ),
             "_runs_wait_in_line": "subject" in attributes,
             "_max_depth": constants.MAX_HOPS,
-            "_fingerprint": workflow.get_fingerprint(step_files),
-            "every": every,
+            "_fingerprint": workflow.get_fingerprint(manifests.steps),
+            "every": workflow.runs.cron,
         },
     )
     for name in workflow.runs.on_event:
         signal(name).connect(steps.start_on_event)
-    if spec.list_user_sign_ins(workflow):
+    if workflow.list_user_sign_ins():
         signal("oauth.apps_changed").connect(steps.continue_waiting_runs)

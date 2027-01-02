@@ -314,10 +314,43 @@ _IO_RETRIES: StepOptions = {"retries_allowed": True, "max_attempts": 5}
 _GATE_CLEARED = {"input_gate": None, "input_request": None}
 
 
-def _resolve_body_method(cls: type["Workflow"]) -> str:
-    # This makes run() a @step before _wrap_steps runs. _wrap_steps then wraps it too.
-    has_run = "run" in cls.__dict__
-    has_multistep = "run_multistep" in cls.__dict__
+def _get_members(cls: type["Workflow"]) -> dict[str, object]:
+    """What ``cls`` declares: its own names, and each name that it inherits from an abstract
+    base. What a parent workflow has, from an abstract base too, stays with that parent.
+    Raises ``WorkflowError`` when a method that is no step of ``cls`` takes the place of a
+    step of an abstract base."""
+    parents = [
+        base for base in cls.__mro__[1:] if issubclass(base, Workflow) and base.abstract is not True
+    ]
+    declarers = [
+        base
+        for base in cls.__mro__
+        if issubclass(base, Workflow) and not any(issubclass(parent, base) for parent in parents)
+    ]
+    # The class where Python finds each name.
+    owners = {name: base for base in reversed(cls.__mro__) for name in vars(base)}
+    members = {
+        name: value
+        for base in declarers
+        for name, value in vars(base).items()
+        if owners[name] is base
+    }
+    for base in declarers:
+        for name, value in vars(base).items():
+            if getattr(value, "_durable_step", False) and not getattr(
+                members.get(name), "_durable_step", False
+            ):
+                raise WorkflowError(
+                    f"{owners[name].__name__}.{name}() overrides a step of an abstract base, and "
+                    f"it is not a step of {cls.__name__}. Define {name}() with @step in "
+                    f"{cls.__name__}."
+                )
+    return members
+
+
+def _resolve_body_method(cls: type["Workflow"], members: dict[str, object]) -> str:
+    has_run = "run" in members
+    has_multistep = "run_multistep" in members
     if has_run and has_multistep:
         raise WorkflowError(
             f"{cls.__name__} defines both run() and run_multistep(). A workflow defines "
@@ -325,17 +358,14 @@ def _resolve_body_method(cls: type["Workflow"]) -> str:
             "run_multistep() to orchestrate steps and gates."
         )
     if has_run:
-        method = cls.__dict__["run"]
-        if getattr(method, "_durable_step", False):
+        if getattr(members["run"], "_durable_step", False):
             raise WorkflowError(
                 f"{cls.__name__}.run() does not take @step. The whole call is "
                 "already the durable step. Remove the decorator."
             )
-        step(method)
         return "run"
     if has_multistep:
-        method = cls.__dict__["run_multistep"]
-        if getattr(method, "_durable_step", False):
+        if getattr(members["run_multistep"], "_durable_step", False):
             raise WorkflowError(
                 f"{cls.__name__}.run_multistep() must not be @step. Put @step on "
                 "the operations that it calls. If the whole workflow is one operation, "
@@ -1375,6 +1405,10 @@ async def _get_secret_refs(
 
 
 class Workflow:
+    # True marks a base that workflows share. It has no kind and no runs, and Druks does not
+    # register it. A subclass that does not set it is a workflow. What the base declares is
+    # then the subclass's own: the checkpoint of an inherited step takes its kind.
+    abstract: ClassVar[bool] = False
     kind: ClassVar[str] = ""
     # The app that declares this workflow. It is class identity. Druks resolves it from the
     # package registrations of the loader at definition time. It namespaces ``kind``. No
@@ -1447,7 +1481,18 @@ class Workflow:
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
-        if "app" in cls.__dict__:
+        if "abstract" not in cls.__dict__:
+            cls.abstract = False
+        members = _get_members(cls)
+        # A workflow can have a step with this name.
+        if cls.abstract is True:
+            if "kind" in members:
+                raise WorkflowError(
+                    f"{cls.__name__} sets both abstract and kind. An abstract base has no runs, "
+                    "so it has no kind. Set kind on a subclass."
+                )
+            return
+        if "app" in members:
             registry = workflow_registry
         else:
             try:
@@ -1459,7 +1504,7 @@ class Workflow:
                     "module after the App class."
                 ) from None
             cls.app = app.name
-            local_kind = cls.__dict__.get("kind") or snake_name(cls.__name__)
+            local_kind = members.get("kind") or snake_name(cls.__name__)
             if "." in local_kind:
                 raise WorkflowError(
                     f"{cls.__name__}.kind {local_kind!r} must be a local name. The app that "
@@ -1467,7 +1512,7 @@ class Workflow:
                 )
             cls.kind = f"{cls.app}.{local_kind}"
             registry = app.workflows
-        if "sandbox" in cls.__dict__ and not cls.__dict__["sandbox"]:
+        if "sandbox" in members and not members["sandbox"]:
             raise WorkflowError(
                 f"{cls.__name__}.sandbox is None. Every agent runs in a sandbox, and the "
                 "default one holds the agent toolchain alone. Remove sandbox = None."
@@ -1478,15 +1523,16 @@ class Workflow:
                 "an agent runs on the default machine for every workflow. Remove machine, or "
                 "give it to the rig that the workspace's get_rig() returns."
             )
-        if sandbox := cls.__dict__.get("sandbox"):
+        if sandbox := members.get("sandbox"):
+            declarer = next(base for base in cls.__mro__ if "sandbox" in vars(base))
             cls.sandbox = replace(sandbox, install_toolchain=True)
             # replace() leaves the module unset, and the module locates the setup script.
-            cls.sandbox.__set_name__(cls, "sandbox")
-        # This reads presence in ``cls.__dict__``, not the value. An explicit
+            cls.sandbox.__set_name__(declarer, "sandbox")
+        # This reads presence in ``members``, not the value. An explicit
         # ``subject = None`` declares nothing. The error that follows names it. It does not
         # let it pass.
-        if "subject" in cls.__dict__:
-            declaration = cls.__dict__["subject"]
+        if "subject" in members:
+            declaration = members["subject"]
             if not (
                 isinstance(declaration, type) and issubclass(declaration, Subject | StoredSubject)
             ):
@@ -1502,11 +1548,11 @@ class Workflow:
                 f"{cls.__name__}.Settings declares Choices, which applies only to app settings. "
                 "Declare the field on the app Settings."
             )
-        cls._body_method = _resolve_body_method(cls)
+        cls._body_method = _resolve_body_method(cls, members)
         # A workflow of a manifest file brings its input model. Its body has no signature
         # to read. This runs before _wrap_steps, because the wrapper signature of run() is
         # (*args, **kwargs).
-        if "_run_input_model" not in cls.__dict__:
+        if "_run_input_model" not in members:
             cls._run_input_model = _input_model_from_signature(
                 getattr(cls, cls._body_method),
                 owner=f"{cls.__name__}.{cls._body_method}()",
@@ -1536,9 +1582,9 @@ class Workflow:
                     f"{cls.__name__}.dispatch() requires {required_parameters}. A scheduled "
                     "dispatch fires with no arguments. Give each parameter a default."
                 )
-        if "dispatch" in vars(cls):
-            cls.dispatch = _bind_dispatch(vars(cls)["dispatch"])
-        _wrap_steps(cls)
+        if "dispatch" in members:
+            cls.dispatch = _bind_dispatch(members["dispatch"])
+        _wrap_steps(cls, members)
         _register_entry(cls)
         registry.register(cls)
 
@@ -2403,6 +2449,12 @@ class Workflow:
         raise AppAccessDenied(account.username, cls.app)
 
     @classmethod
+    def get_declaration(cls) -> "WorkflowPart | Watcher | None":
+        """What declares this class in a manifest file: its ``manifest`` or its ``watcher``.
+        None for a class of Python."""
+        return cls.manifest or cls.watcher
+
+    @classmethod
     def get_label(cls) -> str:
         """The name of the workflow for a person: the ``label`` of its file, or else its
         kind in words."""
@@ -2482,6 +2534,11 @@ class Workflow:
         """What ``start`` does, from the identity and the key of the subject. It reads no
         row of the subject, so a replay takes the same path when the row is deleted.
         ``is_called`` marks the start of a ``uses`` step."""
+        if cls.abstract is True:
+            raise WorkflowError(
+                f"{cls.__name__} is an abstract base, which has no runs. Start one of its "
+                "subclasses."
+            )
         if _in_step.get():
             raise WorkflowError(
                 "start() cannot run inside a @step, because DBOS starts a run only from a "
@@ -2710,8 +2767,11 @@ def _bind_dispatch(method: classmethod) -> classmethod:
     return classmethod(dispatch)
 
 
-def _wrap_steps(cls: type[Workflow]) -> None:
-    for method_name, method in list(vars(cls).items()):
+def _wrap_steps(cls: type[Workflow], members: dict[str, object]) -> None:
+    if cls._body_method == "run":
+        # run() gets no stamp of step(): workflows with one abstract base share the function.
+        cls.run = _make_step(kind=cls.kind, name="run", method=members["run"], retries=0)
+    for method_name, method in members.items():
         if getattr(method, "_durable_step", False):
             setattr(
                 cls,

@@ -239,7 +239,7 @@ async def _validation_error_handler(request: Request, error: ValidationError) ->
 # file of the manifests folder goes by its name, so no answer shows a path of the server.
 @app.exception_handler(ManifestError)
 async def _manifest_error_handler(request: Request, error: ManifestError) -> JSONResponse:
-    refusals = str(error).replace(f"{get_settings().manifests_dir}/", "")
+    refusals = "\n".join(refusal.page_text for refusal in error.refusals)
     return await _http_exception_handler(request, HTTPException(422, refusals))
 
 

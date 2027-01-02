@@ -1,6 +1,5 @@
 import hashlib
 import sys
-from pathlib import Path
 
 import pytest
 import yaml
@@ -9,9 +8,10 @@ from druks import cli
 from druks.accounts.models import Account
 from druks.agents.models import Agent, AgentChannel
 from druks.apps import loader
-from druks.manifests import check, spec
+from druks.manifests import spec
 from druks.manifests.exceptions import ManifestError
-from druks.manifests.folder import ManifestFile
+from druks.manifests.files import AgentFile
+from druks.manifests.folder import ManifestFolder
 from druks.mcp.enums import IdentityMode
 from druks.mcp.models import McpServer
 from druks.registry import get_workflow
@@ -91,8 +91,8 @@ async def test_an_agent_file_keeps_its_keys_and_its_markdown(manifests, line_end
         instructions="## Check\n\nRead the notes.\n\n---\n\nShip the release.",
     )
     text = manifest.get_text().replace("\n", line_end)
-    await ManifestFile(path=manifests / "manager.md", text=text).write()
-    [file] = await ManifestFile.list_agent_files(set())
+    AgentFile(path=manifests / "manager.md", text=text).write()
+    [file] = await ManifestFolder.list_agent_files(set())
     assert (file.manifest, file.problems) == (manifest, [])
 
 
@@ -140,9 +140,7 @@ Review the change.
 )
 def test_an_agent_file_refuses_a_wrong_channel(channels, reason):
     with pytest.raises(ManifestError) as error:
-        check.parse_file(
-            Path("desk.md"), agent_file("front-desk", "Front desk", f"channels: {channels}")
-        )
+        AgentFile.parse(agent_file("front-desk", "Front desk", f"channels: {channels}"))
     assert reason in str(error.value)
 
 
@@ -377,7 +375,7 @@ steps:
 """)
     loader.load_installed_apps()
     workflow = get_workflow("ship-release")
-    find_agent = vars(workflow)["run.agent"]
+    find_agent = vars(workflow)["find_agent"]
     assert await find_agent(workflow(), {}) == file_agent["id"]
 
 

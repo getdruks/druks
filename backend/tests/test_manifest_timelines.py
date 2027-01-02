@@ -92,7 +92,7 @@ async def test_a_note_without_a_time_has_no_entry(manifests, declared_services, 
     [empty] = page["blocks"][0]["blocks"]
     assert empty["block"] == "timeline" and not empty["items"]
     [missing] = page["missingValues"]
-    assert missing["message"] == "“Written” is not set on any Lead note yet."
+    assert missing["message"] == "“Written at” is not set on any Lead note yet."
     assert missing["rows"][0]["text"] == "Call back."
 
 
@@ -140,7 +140,7 @@ async def test_a_list_keeps_the_newest_100_notes_and_a_tab_keeps_them_all(
     assert [item["title"] for item in timeline["items"]] == codes[1:]
     assert page["datedTotal"] == 101
     [missing] = page["missingValues"]
-    assert missing["message"] == "“Written” is not set on 9 Lead notes:"
+    assert missing["message"] == "“Written at” is not set on 9 Lead notes:"
     assert [row["text"] for row in missing["rows"]] == [f"undated {n}" for n in range(8)]
     assert missing["total"] == 9
     [timeline] = tab["blocks"][0]["blocks"]

@@ -132,7 +132,7 @@ class FileUpdate(Schema):
 
     file: str = Field(validation_alias="file_name")
     # The kind that the file gives. A file that is not valid can give none.
-    kind: str | None
+    kind: str | None = Field(validation_alias="type_name")
     title: str
     at: datetime = Field(validation_alias="changed_at")
     # A watcher with no problem is in the list because nothing takes its event.

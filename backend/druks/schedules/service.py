@@ -19,8 +19,8 @@ from druks.durable.dbos_state import latest_invocations
 from druks.durable.engine import step_session
 from druks.durable.enums import RunState
 from druks.durable.models import Run
+from druks.manifests.runs import first_line
 from druks.manifests.spec import make_label
-from druks.manifests.workflow_pages import first_line, list_text_outputs
 from druks.mcp.enums import Toolkit
 from druks.mcp.exceptions import ToolCallRefused
 from druks.mcp.server import get_argument_text, list_argument_rows, run_tool
@@ -265,7 +265,7 @@ def list_answer_names(kind: str) -> list[str]:
     if kind in workflow_registry:
         workflow = workflow_registry.get(kind)
         if workflow.manifest:
-            return list_text_outputs(workflow.manifest)
+            return workflow.manifest.list_text_outputs(workflow.manifest.instructions)
     return []
 
 

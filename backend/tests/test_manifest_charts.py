@@ -113,8 +113,8 @@ async def test_the_chart_title_names_the_series_and_the_category(
         [one_series] = (await client.get(path)).json()["blocks"][0]["blocks"]
 
     assert (one_series["title"], two_series["title"]) == (
-        "Total stars by hours since release",
-        "Total stars and forks by hours since release",
+        "Total stars by Hours since release",
+        "Total stars and Forks by Hours since release",
     )
 
 
