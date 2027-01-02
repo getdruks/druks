@@ -5,7 +5,7 @@ import re
 import sys
 from calendar import monthrange
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import ModuleType
@@ -1525,6 +1525,18 @@ async def get_table(
             value.get(name) and not float(value[name]).is_integer() for value in values.values()
         )
     }
+    fractions = {
+        name
+        for name in names
+        if name in fields
+        and fields[name].type == "number"
+        and fields[name].many
+        and any(
+            number and not float(number).is_integer()
+            for row in rows
+            for number in row.read_value(name) or []
+        )
+    }
     waiting = {
         key: status for key, status in statuses.items() if status.gate and not status.waiting_for
     }
@@ -1593,7 +1605,7 @@ async def get_table(
         if group_value and group_field.type == "time":
             day = group_value.astimezone(zone).date()
             group = get_day_group(day, today)
-        cells = get_cells(row, names, lookups, values[row.id], zone, day)
+        cells = get_cells(row, names, lookups, values[row.id], zone, day, decimals=fractions)
         if owner:
             if title.work and title.work.state in STOPPED_STATES:
                 title.work = title.work.model_copy(update={"failure": None})
@@ -1681,7 +1693,10 @@ async def get_table(
     blocks.append(
         ui.Table(
             columns=[
-                ui.TableColumn(titles[name], align="end" if name in numbers else "start")
+                # The title cell is words, also when the key is a number.
+                ui.TableColumn(
+                    titles[name], align="end" if name in numbers and name != first else "start"
+                )
                 for name in columns
             ],
             rows=table_rows,
@@ -2102,9 +2117,16 @@ def get_status_words(model, rows: list, statuses: dict[int, SubjectStatus]) -> d
     """The word that each row of ``rows`` shows from ``statuses``, by the id of the row, in
     the order of the groups of ``group: status``: "Needs you", "Failed", the word for
     work in progress, then the words of the ``status`` field in the order of its
-    choices, then its other words in their order, and the rows with no word last. The
-    rows of one group keep the order of ``rows``."""
+    choices, then its other words in their order, and the rows with no word last. A row
+    whose work finished has the word of its ``status`` field alone. The rows of one group
+    keep the order of ``rows``."""
     words = {row.id: row_status_word(row, statuses[row.id]) for row in rows}
+    for row in rows:
+        status = statuses[row.id]
+        # Finished work is no group. Its row stands with the rows of no status value.
+        # ast-grep-ignore: rule-2 -- Only an approval has an answer, and False is "Rejected".
+        if status and status.state == RunState.FINISHED and status.approved is None:
+            words[row.id] = get_row_status(row).default
     waiting = sorted({word for word in words.values() if word.startswith("Waiting for ")})
     heads = [
         ui_constants.NEEDS_YOU,
@@ -2146,7 +2168,10 @@ def get_cell_text(cell: ui.Value, zone: ZoneInfo, *, decimals: bool = False) -> 
     alone."""
 
     def format_number(number: float) -> str:
-        places = 0 if not decimals and number.is_integer() else 2
+        places = 0
+        if decimals or not number.is_integer():
+            # Two places keep a column even. A value with more places keeps them all.
+            places = max(2, -Decimal(repr(float(number))).as_tuple().exponent)
         return f"{number:,.{places}f}".replace("-", "−")
 
     return cell.to_text(
@@ -2431,9 +2456,12 @@ def get_cells(
     values: dict,
     zone: ZoneInfo,
     day: date | None = None,
+    *,
+    decimals: Collection[str] = (),
 ) -> dict:
     """The cells of ``row`` for ``names``, by name. ``lookups`` is what ``get_lookups``
-    gives for them, and ``values`` holds the number of each counted field. A title or key
+    gives for them, and ``values`` holds the number of each counted field. ``decimals``
+    names each list of numbers that has a fraction in a row of the page. A title or key
     opens the page of its row when it has one. This also applies to the title or key of
     a linked row. ``get_value_cell`` writes a time in the reader’s timezone.
     A path through a list has no cell here: the table writes it."""
@@ -2487,7 +2515,9 @@ def get_cells(
             text = get_account_names(lookups[name], field, row.read_value(name))
             cells[name] = ui.TextValue(text if lookups[name] else "Not connected")
         else:
-            cells[name] = get_value_cell(field, row.read_value(name), zone, day)
+            cells[name] = get_value_cell(
+                field, row.read_value(name), zone, day, decimals=name in decimals
+            )
     return cells
 
 
@@ -2517,8 +2547,12 @@ def get_value_cell(
     value,
     zone: ZoneInfo,
     day: date | None = None,
+    *,
+    decimals: bool = False,
 ) -> ui.Value:
-    """A single field, or the words of each value of a list in the same order."""
+    """A single field, or the words of each value of a list in the same order. With
+    ``decimals`` each number of a list has two places, as when one of them has a
+    fraction."""
     # ast-grep-ignore: rule-2 -- A stored zero and False both have words of their own.
     if value is None or value == "":
         if field.type == "approval":
@@ -2526,7 +2560,9 @@ def get_value_cell(
         return ui.TextValue("")
     if field.many:
         single = field.model_copy(update={"many": False})
-        decimals = field.type == "number" and any(n and not float(n).is_integer() for n in value)
+        decimals = decimals or (
+            field.type == "number" and any(n and not float(n).is_integer() for n in value)
+        )
         texts = [
             get_cell_text(get_value_cell(single, each, zone, day), zone, decimals=decimals)
             or "Not set"

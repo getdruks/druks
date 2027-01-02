@@ -4,8 +4,9 @@ from zoneinfo import ZoneInfo
 import pytest
 import yaml
 from conftest import hide_row, record_queries
+from druks import ui
 from druks.accounts.models import Account
-from druks.manifests import spec
+from druks.manifests import pages, spec
 from druks.manifests.check import check_manifests
 from druks.manifests.exceptions import ManifestError
 from druks.registry import get_app
@@ -352,6 +353,22 @@ async def test_leads_with_no_status_come_last(manifests, declared_services, druk
         table = await get_lead_table(client, "empty_status")
 
     assert [row["group"] for row in table["rows"]] == ["New", "Won", "Other leads"]
+
+
+async def test_finished_work_is_no_group_of_a_list_by_status(
+    manifests, declared_services, druks_db
+):
+    records = await load_records(manifests, druks_db, "done_status", GROUPED_LEADS)
+    for company, stage in [("Acme", None), ("Beta", "Won")]:
+        lead_id = await add_row(druks_db, records.Lead, {"company": company, "stage": stage})
+        lead = await druks_db.get(records.Lead, lead_id)
+        await seed_run(druks_db, kind="done_status.follow_up", subject=lead, state="finished")
+
+    async with asgi_client(mount_app_files()) as client:
+        table = await get_lead_table(client, "done_status")
+
+    assert [row["group"] for row in table["rows"]] == ["Won", "Other leads"]
+    assert "groupState" not in table["rows"][1]["cells"][0]
 
 
 @pytest.mark.parametrize(
@@ -766,6 +783,26 @@ async def test_only_a_number_column_aligns_at_the_end(manifests, declared_servic
     ]
 
 
+async def test_a_number_key_heads_its_column_at_the_start(manifests, declared_services, druks_db):
+    """The key names the row in words, so its head stands over it."""
+    app_file = SITES.replace(
+        "{name: name, type: text, key: true}\n      - {name: summary, type: markdown}",
+        "{name: number, type: number, key: true}\n      - {name: year, type: number}",
+    )
+    records = await load_records(manifests, druks_db, "numbered", app_file)
+    await add_row(druks_db, records.Site, {"number": 1234567, "year": 2026})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/numbered/pages/site")).json()
+
+    [table] = page["blocks"][0]["blocks"]
+    assert [(column["label"], column["align"]) for column in table["columns"]] == [
+        ("Number", "start"),
+        ("Year", "end"),
+        ("Visits", "start"),
+    ]
+
+
 async def test_a_title_and_a_chip_each_have_their_own_picture(
     manifests, declared_services, druks_db
 ):
@@ -1103,6 +1140,14 @@ records:
     assert key["text"] == "box-2" and len(rest) == width - 1
 
 
+@pytest.mark.parametrize(
+    ("number", "words"),
+    [(12, "12"), (1.5, "1.50"), (1234567.891, "1,234,567.891"), (-0.125, "−0.125")],
+)
+def test_a_number_keeps_the_places_beyond_two(number, words):
+    assert pages.get_cell_text(ui.NumberValue(number), ZoneInfo("UTC")) == words
+
+
 SITES = """
 records:
   - name: Site
@@ -1130,6 +1175,28 @@ workflows:
     steps:
       - {name: read, instruction: read_site}
 """
+
+
+async def test_the_lists_of_numbers_of_a_column_have_the_same_places(
+    manifests, declared_services, druks_db
+):
+    """One fraction in a row gives two places to the numbers of every row."""
+    app_file = SITES.replace(
+        "      - {name: summary, type: markdown}\n",
+        "      - {name: depths, type: number, many: true}\n",
+    )
+    records = await load_records(manifests, druks_db, "depths", app_file)
+    await add_row(druks_db, records.Site, {"name": "Atlas", "depths": [4, 4.5]})
+    await add_row(druks_db, records.Site, {"name": "Birch", "depths": [8]})
+
+    async with asgi_client(mount_app_files()) as client:
+        page = (await client.get("/api/depths/pages/site")).json()
+
+    cells = [row["cells"][1] for row in page["blocks"][0]["blocks"][0]["rows"]]
+    assert sorted(cell.get("entries") or [cell["text"]] for cell in cells) == [
+        ["4.00", "4.50"],
+        ["8.00"],
+    ]
 
 
 async def test_no_page_shows_a_hidden_field(manifests, declared_services, druks_db):

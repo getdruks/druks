@@ -19,6 +19,9 @@ const used = workflow('used')
 const caller = workflow('caller')
 const yearly = workflow('yearly')
 
+// The button reads "Start another" while a run works.
+const START = /^Start (now|another)$/
+
 const NOTE_STEPS = `outputs:
   - {name: note, type: text}
 steps:
@@ -96,7 +99,7 @@ async function deleteWorkflow(page: Page, { name, label }: { name: string, label
   await page.goto(`/workflows/${name}`)
   await page.getByRole('button', { name: `More for ${label}` }).click()
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
-  await page.getByRole('alertdialog', { name: `Delete ${label}?` }).getByRole('button', { name: 'Delete workflow' }).click()
+  await page.getByRole('alertdialog', { name: `Delete “${label}”?` }).getByRole('button', { name: 'Delete workflow' }).click()
 }
 
 test.beforeAll(async ({ playwright }) => {
@@ -137,22 +140,24 @@ test('Use my last inputs fills in the last inputs of the person', async ({ page,
   const coworker = await browser.newPage({ extraHTTPHeaders: { 'X-Forwarded-Email': `coworker-${suffix}@druks.test` } })
   await startRun(coworker.request, echo.name, { message: 'their message', count: 9 })
   await coworker.close()
-  const start = page.getByRole('region', { name: 'Start it' })
+  const before = await countRuns(request, echo.name)
+  const start = page.getByRole('dialog', { name: echo.label })
   const message = start.getByRole('textbox', { name: 'Message' })
 
   await page.goto(`/workflows/${echo.name}`)
+  await page.getByRole('button', { name: START }).click()
   await start.getByRole('button', { name: 'Use my last inputs' }).click()
   await expect(message).toHaveValue('my message')
-  await start.getByText('Count (optional)').click()
-  await expect(start.getByRole('spinbutton', { name: 'Count' })).toHaveValue('7')
+  await expect(start.getByRole('textbox', { name: 'Count' })).toHaveValue('7')
   await message.fill('my new message')
-  await start.getByRole('button', { name: 'Start', exact: true }).click()
-  await expect(page.getByRole('status').filter({ hasText: `${echo.label} started.` })).toBeVisible()
-  const recent = page.getByRole('region', { name: 'Recent runs' })
+  await start.getByRole('button', { name: echo.label, exact: true }).click()
+  await expect(start).toBeHidden()
+  await expect.poll(() => countRuns(request, echo.name)).toBe(before + 1)
+  const entry = (text: string) => page.getByRole('region', { name: 'History' }).getByRole('listitem').filter({ hasText: `Message: ${text}` })
   for (const text of ['my message', 'their message', 'my new message']) {
-    await expect(recent.getByRole('link', { name: text, exact: true })).toHaveCount(1)
+    await expect(entry(text)).toHaveCount(1)
   }
-  await start.getByRole('link', { name: 'Open the run' }).click()
+  await entry('my new message').getByRole('link').click()
   await expect(page.getByRole('region', { name: 'Echo' })).toContainText('my new message x 7')
 })
 
@@ -161,19 +166,20 @@ test('the form refuses an empty message and a count that is no number', async ({
   page.on('request', (sent) => {
     if (sent.method() === 'POST' && new URL(sent.url()).pathname === `/api/workflows/${echo.name}/start`) starts.push(sent.url())
   })
-  const start = page.getByRole('region', { name: 'Start it' })
+  const start = page.getByRole('dialog', { name: echo.label })
   const message = start.getByRole('textbox', { name: 'Message' })
-  const count = start.getByRole('spinbutton', { name: 'Count' })
-  const submit = start.getByRole('button', { name: 'Start', exact: true })
+  const count = start.getByRole('textbox', { name: 'Count' })
+  const submit = start.getByRole('button', { name: echo.label, exact: true })
 
   await page.goto(`/workflows/${echo.name}`)
+  await page.getByRole('button', { name: START }).click()
   await submit.click()
-  expect(await message.evaluate((input: HTMLInputElement) => input.validity.valueMissing)).toBe(true)
+  await expect(start.getByText('1 field needs a value: Message')).toBeVisible()
   await message.fill('a message')
-  await start.getByText('Count (optional)').click()
   await count.pressSequentially('1e')
   await submit.click()
-  expect(await count.evaluate((input: HTMLInputElement) => input.validity.badInput)).toBe(true)
+  await expect(start.getByText('1 field needs a change: Count')).toBeVisible()
+  await expect(count).toHaveAttribute('aria-invalid', 'true')
   expect(starts).toEqual([])
 })
 
@@ -182,8 +188,8 @@ test('Try again after a failed run adds one run', async ({ page, request }) => {
   await expect.poll(() => getRunState(request, first)).toBe('failed')
 
   await page.goto(`/workflows/${fail.name}`)
-  const alert = page.getByRole('alert').filter({ hasText: 'The last run failed' })
-  await alert.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('heading', { name: 'Stopped at “Fail”' })).toBeVisible()
+  await page.getByRole('button', { name: 'Try again', exact: true }).click()
   await expect.poll(() => countRuns(request, fail.name)).toBe(2)
   expect(await getRunState(request, first)).toBe('failed')
 })

@@ -28,7 +28,7 @@ Without `columns`, Druks shows the title, other fields in file order and the sta
 | `status` | The [status field](/build/yaml/rows#show-the-state), when present. Work in progress and failures appear under the title. |
 | Text or user | Text or account name. Web addresses, email addresses and phone numbers open as links. |
 | Choice | `in_progress` displays as **In progress**. The stored value stays the same. |
-| Number | Thousands separators and two decimal places if the column includes a fraction. Fields ending in `year`, `number`, `no`, `id`, `code`, `zip` or `postcode` omit separators. |
+| Number | Thousands separators and two decimal places if the column includes a fraction. A number with more places keeps them. Fields ending in `year`, `number`, `no`, `id`, `code`, `zip` or `postcode` omit separators. |
 | Boolean or time | Yes or No, or the reader’s local date and time, such as **Today, 15:26**. Midnight shows the date alone. A group for that day omits the date beside other times. |
 | File or approval | File link, or approver and time while the approval applies. |
 | Record link | Title or key. Opens the linked row if it has a page. |
