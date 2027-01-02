@@ -134,7 +134,9 @@ class RunIsCalled(AgentApiError):
 
     def __init__(self, run_id: str) -> None:
         super().__init__(
-            f"Another run waits for the result of run {run_id}. Continue that run instead."
+            f"Run {run_id} cannot continue alone, because another run started it for its result. "
+            "If the other run failed, continue that one. If it still waits, answer the question "
+            f"of run {run_id}, or stop the other run and start it again."
         )
 
 

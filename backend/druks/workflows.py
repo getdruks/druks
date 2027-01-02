@@ -197,7 +197,7 @@ from druks.secrets.enums import SecretKind
 from druks.secrets.models import VaultSecret
 from druks.services.base import Connection
 from druks.services.exceptions import ServiceNotConnectedError
-from druks.services.sign_ins import list_connections, list_sign_ins
+from druks.services.sign_ins import list_connections, list_sign_in_facts
 from druks.settings import get_settings
 from druks.signals import is_following_event, publish
 from druks.skills.models import Skill
@@ -3729,7 +3729,7 @@ class Instruction:
                             ]
                         )
                         connections.extend(sign_in_connections)
-                        sign_ins = await list_sign_ins(session, account, services)
+                        sign_ins = await list_sign_in_facts(session, account, services)
                         if sign_ins:
                             facts = await render_prompt("chat/_sign_ins.md", sign_ins=sign_ins)
                             # The facts follow the list of the lessons, so a heading

@@ -7,10 +7,12 @@ files that it does not run."""
 
 import contextlib
 import logging
+import multiprocessing
 import os
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from multiprocessing.connection import Connection
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -72,6 +74,40 @@ def list_refused_tables() -> dict[str, list[str]]:
     return {names[app]: [refusal] for app, refusal in refusals.items()}
 
 
+def send_check(answer: Connection, given: FileSet, before: FileSet) -> None:
+    """Send the names of the right files of ``given`` and the problems that stay, or what the
+    check raised."""
+    try:
+        right, stays = check.check_change(given.texts, before.texts)
+        answer.send(({path.name for path in right}, stays))
+    except ManifestError as error:
+        answer.send(error)
+    except Exception as error:
+        answer.send(error)
+        # Only this process has the traceback, and it goes to the log from here.
+        raise
+
+
+def check_apart(given: FileSet, before: FileSet) -> tuple[set[str], list[str]]:
+    """What ``send_check`` answers in a copy of this process. The check imports each service
+    that a file names, also one that only ``before`` or a wrong file names. The catalog has
+    each service that this process imported, and a start imports only those of the files that
+    it loads."""
+    context = multiprocessing.get_context("fork")
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=send_check, args=(sender, given, before), daemon=True)
+    process.start()
+    # Now the copy alone holds this end, so its death ends the wait.
+    sender.close()
+    with receiver:
+        answer = receiver.recv()
+    process.join()
+    match answer:
+        case Exception():
+            raise answer
+    return answer
+
+
 def build(given: FileSet, before: FileSet) -> Build:
     """Check and load ``given``, which takes the place of ``before``."""
     kept = {}
@@ -80,9 +116,9 @@ def build(given: FileSet, before: FileSet) -> Build:
         loader.register_enabled_apps(list_disabled_apps())
         loader.register_enabled_services(list_enabled_services())
         loader.discover_apps()
-        right, stays = check.check_change(given.texts, before.texts)
+        right, stays = check_apart(given, before)
         kept = group_by_file(stays, given)
-        wrong = {path.name for path in given.texts.keys() - right.keys() if path.suffix == ".yaml"}
+        wrong = {path.name for path in given.texts if path.suffix == ".yaml"} - right
         # The load takes no Agent file, so a wrong one stops no start.
         FileSet.given = FileSet(
             tuple(

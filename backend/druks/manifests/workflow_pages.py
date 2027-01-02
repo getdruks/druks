@@ -633,8 +633,19 @@ async def list_steps(
     a call that a step made before the run does it again is none of its calls. A run that a
     step started gives its id and its state only when ``account`` can see it. The item of
     ``forEach`` is a value of ``run``, so it stays. No step shows what it gave to a hidden
-    field of the record."""
+    field of the record.
+
+    When Druks does not have the version of the file that ``run`` started on any more,
+    ``workflow`` is the current one. The run can have had other steps, so only the steps that
+    it began are in the list."""
     catalog = await Catalog.current(session)
+    if run.release_id:
+        has_its_version = (await Catalog.of_run(session, run)).release_id == run.release_id
+    else:
+        # A run from before Druks kept the files. Its fingerprint says which file it started on.
+        has_its_version = await session.scalar(
+            select(Run.has_its_files(catalog)).where(Run.id == run.id)
+        )
     records = await Catalog.records_of_run(session, run)
     record = records.get(workflow.manifest.record)
     prefix = f"{workflow.kind}.step."
@@ -665,6 +676,8 @@ async def list_steps(
     listed = []
     for step in workflow.manifest.steps:
         facts = began.get(step.name)
+        if not facts and not has_its_version:
+            continue
         state = "not_reached"
         if facts and facts["end"]:
             state = facts["end"]

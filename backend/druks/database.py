@@ -40,8 +40,9 @@ def run_migrations(database_url: str) -> None:
 
 
 def run_core_migrations(database_url: str) -> None:
-    """Bring the tables of DBOS and of Druks to head. This needs no app, so ``druks init-db``
-    can do it before it reads which App files the database holds."""
+    """Bring the tables of DBOS and of Druks to head. This needs no App file, so ``druks
+    init-db`` can do it before it reads which ones the database holds. It needs the Python apps:
+    a migration reads their classes."""
     from druks.durable.engine import migrate_dbos
 
     migrate_dbos(database_url)

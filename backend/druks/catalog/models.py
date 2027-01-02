@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import TYPE_CHECKING, Self
@@ -12,6 +13,7 @@ from sqlalchemy import (
     func,
     literal,
     select,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.postgresql import insert
@@ -279,6 +281,19 @@ class ReleaseFile(Base):
     # When the text last changed. A release that does not change a file keeps the time of it.
     changed_at: Mapped[datetime]
 
+    @classmethod
+    async def list_digests(
+        cls, session: AsyncSession, release_id: str, names: Iterable[tuple[str, str]]
+    ) -> dict[tuple[str, str], str]:
+        """The digest of each file of ``names``, pairs of a kind and a name, that the release
+        has."""
+        rows = await session.execute(
+            select(cls.kind, cls.name, cls.digest).where(
+                cls.release_id == release_id, tuple_(cls.kind, cls.name).in_(names)
+            )
+        )
+        return {(kind, name): digest for kind, name, digest in rows}
+
 
 class Installation(Base):
     """The one row that says which release the installation runs."""
@@ -328,7 +343,8 @@ class CatalogRecord(Base):
     release_id: Mapped[str] = mapped_column(
         ForeignKey("releases.id", ondelete="CASCADE"), primary_key=True
     )
-    # The build and the druks.toml that the records are of. A process reads only its own.
+    # The build and the druks.toml that the records are of. A process reads its own, and for a
+    # run on a release from before an upgrade those of an earlier build.
     stamp: Mapped[str] = mapped_column(primary_key=True)
     kind: Mapped[str] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(primary_key=True)
@@ -343,6 +359,15 @@ class CatalogRecord(Base):
         """Keep ``rows``, as ``writer.dump`` gives them, as the catalog of the release."""
         added = {"release_id": release_id, "stamp": stamp}
         await session.execute(insert(cls), [row | added for row in rows])
+
+    @classmethod
+    async def get_stamp_with(cls, session: AsyncSession, release_id: str, kind: str) -> str | None:
+        """A stamp under which the release has the workflow ``kind``."""
+        return await session.scalar(
+            select(func.min(cls.stamp)).where(
+                cls.release_id == release_id, cls.kind == "workflow", cls.name == kind
+            )
+        )
 
     @classmethod
     async def list_file_kinds(cls, session: AsyncSession) -> list[str]:

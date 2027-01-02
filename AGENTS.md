@@ -122,10 +122,11 @@ For app-surface changes, inspect the proof app at
   or an App file belong to an `App`, which holds them: `app.workflows`, `app.instructions`, `app.bot`, `app.page_routes`, and
   `app.browser_sessions`. None of them exists without an `App` class, in the tests
   too. Ask the app (`app.workflows.all()`). A service, a webhook, and a channel belong to the installation, so
-  each keeps a registry of its own in `druks.registry`. So do the workflow and the
-  instructions of a Workflow file, and the workflow of a Watcher file:
-  `workflow_registry` and `instruction_registry`. Such a workflow has no app,
-  and every account can use it.
+  each keeps a registry of its own in `druks.registry`. `workflow_registry` and
+  `instruction_registry` give the workflow and the instructions of a Workflow file, and
+  the workflow of a Watcher file. They read them from the `Definitions` of the release, and
+  nothing of a file registers in them. Such a workflow has no app, and every account can
+  use it.
 - Druks UI shows data and acts on an app's own records. Do not rebuild the
   screens or the settings of a connected service in app pages or app settings.
   The app's Bot changes the service through its API. See "What pages are for"

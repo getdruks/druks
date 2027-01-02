@@ -35,6 +35,8 @@ You can change the prompt, script or condition of a completed step, but that ste
 
 After a refusal, start the workflow again.
 
+A run that a [`uses` step](/build/yaml/uses) started cannot continue alone, so its page has no button. If the run that started it failed, continue that run. If that run still waits, answer the question of the run that it started.
+
 ## The workflow changed
 
 - **“The file of the workflow changed while it worked.”** The run started before an upgrade to a Druks that keeps the files of each run, and its file changed since. [Continue on the current file](#continue-on-the-current-file) or start a new run.

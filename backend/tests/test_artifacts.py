@@ -180,17 +180,17 @@ async def test_get_latest_for_run_reads_the_runs_it_was_forked_from(druks_db, tm
 async def test_get_ask_resolves_the_review_artifact(druks_db, tmp_path):
     # An in-app ask stores no label/artifact — the read side derives both from
     # the run's latest artifact. A declared ask passes through untouched.
-    run = Run(
-        account_id=(await Account.get_or_create(druks_db, "op@example.com")).id,
-        id="run-1",
+    run = await seed_run(
+        druks_db,
+        run_id="run-1",
         kind=Summarize.kind,
         state=RunState.PARKED.value,
+        input_gate="review",
         input_request={
             "presentation": "in_app",
             "controls": [{"id": "approve", "note_required": False}],
         },
     )
-    druks_db.add(run)
     druks_db.add(
         AgentCall(
             api_key_id=(await installation_key()).id,
@@ -222,16 +222,14 @@ async def test_get_ask_resolves_the_review_artifact(druks_db, tmp_path):
         "artifact_id": (await Artifact.get_for_call(druks_db, "call-1")).id,
     }
 
-    external = Run(
-        account_id=(await Account.get_or_create(druks_db, "op@example.com")).id,
-        id="run-2",
+    external = await seed_run(
+        druks_db,
+        run_id="run-2",
         kind=Summarize.kind,
         state=RunState.PARKED.value,
+        input_gate="review",
         input_request={"presentation": "external", "label": "Review implementation"},
     )
-    druks_db.add(external)
-    await druks_db.flush()
-    await druks_db.refresh(external)
     await druks_db.refresh(external, ["agent_calls"])
     response = await get_run_response(external)
     assert response.input_request == {

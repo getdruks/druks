@@ -5,6 +5,9 @@ import { UnauthorizedError, identityApi } from './client'
 // As long as a browser waits before it connects again after a lost connection.
 const REOPEN_MS = 3_000
 
+// What Druks, or the proxy in front of it, answers while a part of Druks is away.
+const AWAY = [502, 503, 504]
+
 type Handler = (data: unknown) => void
 
 export interface UseSSEOptions {
@@ -31,8 +34,9 @@ export interface UseSSEOptions {
  * `handlers`, `onError`, and `onOpen` may change on every render without restarting the
  * EventSource — the latest versions are read through a ref. This matters because
  * EventSource reconnects are expensive and re-trigger the backend's "first tick
- * emits full state" path, which would otherwise create a churn loop. A refused
- * connection opens again after a moment.
+ * emits full state" path, which would otherwise create a churn loop. A connection that
+ * got no stream because a part of Druks was away opens again after a moment. Any other
+ * refusal is final.
  */
 export function useSSE(url: string, { handlers, onError, onOpen, enabled = true }: UseSSEOptions): void {
   const handlersRef = useRef(handlers)
@@ -78,12 +82,25 @@ export function useSSE(url: string, { handlers, onError, onOpen, enabled = true 
     }
 
     let reopening: number | undefined
+    const asking = new AbortController()
     const errorListener: EventListener = (event) => {
       onErrorRef.current?.(event)
       // The browser connects again after a lost connection, but never after an answer that
       // is no stream, such as the 503 while the worker restarts.
       if (source.readyState === EventSource.CLOSED) {
         reopening = window.setTimeout(() => setAttempt((previous) => previous + 1), REOPEN_MS)
+        // EventSource does not tell the status of the refusal, so ask for it.
+        void fetch(url, {
+          headers: { Accept: 'text/event-stream' },
+          credentials: 'same-origin',
+          signal: asking.signal,
+        })
+          .then(({ ok, status }) => {
+            asking.abort()
+            if (!ok && !AWAY.includes(status)) window.clearTimeout(reopening)
+          })
+          // No answer, so the connection is gone, and the stream opens again.
+          .catch(() => undefined)
       }
       // An SSE error may be a dead identity: recheck /api/auth/me and close
       // only when identity cannot be resolved (the recheck's 401 broadcasts
@@ -109,6 +126,7 @@ export function useSSE(url: string, { handlers, onError, onOpen, enabled = true 
       source.removeEventListener('error', errorListener)
       source.removeEventListener('open', openListener)
       source.close()
+      asking.abort()
       window.clearTimeout(reopening)
     }
   }, [url, enabled, visible, attempt])

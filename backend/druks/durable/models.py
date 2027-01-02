@@ -40,7 +40,7 @@ from druks import registry
 from druks.accounts.models import Account
 from druks.catalog import Catalog
 from druks.catalog.enums import ReleaseState
-from druks.catalog.models import Release
+from druks.catalog.models import Release, ReleaseFile
 from druks.chat.constants import POST_CANCEL_WORKFLOW
 from druks.core.models import Uuid7Pk
 from druks.database import get_session
@@ -295,6 +295,18 @@ class Run(Base):
     @property
     def is_running(self) -> bool:
         return self.state == RunState.RUNNING.value
+
+    @property
+    def open_request(self) -> dict | None:
+        """The question that the run waits on. A run that failed before its body ran keeps
+        ``input_request``."""
+        return self.input_request if self.is_parked else None
+
+    @property
+    def is_called(self) -> bool:
+        """Whether a ``uses`` step of another run started this one and takes its outputs. A
+        start with no wait for its result, such as a listener, has no mark."""
+        return bool(self.input and self.input.get(CALLED_INPUT_KEY))
 
     async def get_label(self) -> str:
         """The name of this run's workflow for a person. A run that no release describes
@@ -1532,8 +1544,7 @@ class Run(Base):
             )
         )
         for called_run in called_runs:
-            # A start with no wait for its result, such as a listener, has no mark.
-            if called_run.input and called_run.input.get(CALLED_INPUT_KEY):
+            if called_run.is_called:
                 await called_run.cancel(
                     failure=failure,
                     from_conversation_id=from_conversation_id,
@@ -1595,7 +1606,9 @@ class Run(Base):
 
     async def has_changed_file(self) -> bool:
         """Whether this run stopped and the current release has another version of its file, on
-        which a person can continue it."""
+        which a person can continue it. The Step files that the workflow uses are a part of the
+        version. The files of the two releases say it. A catalog does not, because Druks can
+        have none of an earlier release."""
         if self.state not in (RunState.FAILED, RunState.PARKED):
             return False
         catalog = await Catalog.current(self.session)
@@ -1605,7 +1618,15 @@ class Run(Base):
         has_its_files = Run.has_its_files(catalog)
         if not await self.session.scalar(select(has_its_files).where(Run.id == self.id)):
             return True
-        return (await Catalog.for_run(self.session, self)).digest != current.digest
+        if self.release_id in (None, catalog.release_id):
+            return False
+        names = [("App", current.app) if current.app else ("Workflow", self.kind)]
+        names += [("Step", step.uses) for step in current.manifest.steps if step.uses]
+        started_on, newest = [
+            await ReleaseFile.list_digests(self.session, release_id, names)
+            for release_id in (self.release_id, catalog.release_id)
+        ]
+        return started_on != newest
 
     async def continue_on_current_file(self) -> str:
         """Start a run that goes on with the work of this one on the current file of its

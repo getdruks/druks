@@ -12,7 +12,7 @@ On a self-hosted server, check the webhook path.
 4. Make sure that its webhook secret matches the service configuration in
    **Settings → Connections**. For 24 hours, the card of the service shows
    when Druks last refused a request because it could not verify the sender.
-5. Check `docker compose logs worker` for the delivery and for [what it started](#a-subscriber-fails). If the provider got a 503, [start `worker`](/fix/startup#worker_unavailable-or-new-runs-stay-scheduled).
+5. Check `docker compose logs web` for the request of the delivery and its status, and `docker compose logs worker` for [what it started](#a-subscriber-fails). If the provider got a 503, [start `worker`](/fix/startup#worker_unavailable-or-new-runs-stay-scheduled).
 
 When you set `urls.webhook_host`, the doctor sends an unsigned GitHub probe and
 expects HTTP 401 from Druks. A different response means the request did not

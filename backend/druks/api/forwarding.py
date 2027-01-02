@@ -4,8 +4,9 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterable
 
 import httpx
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.routing import APIRoute
+from redis.exceptions import RedisError
 from starlette.requests import ClientDisconnect
 from starlette.types import Receive, Scope, Send
 
@@ -56,6 +57,10 @@ class Forwarder:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         request = Request(scope, receive)
+        framing = {"content-length", "transfer-encoding"} & set(request.headers)
+        if len(framing) == 2:
+            # They can disagree on where the body ends.
+            raise HTTPException(400, "Send Content-Length or Transfer-Encoding, not both.")
         # Set once nothing more reads the body. Only then can ``watch`` read what comes after.
         is_body_over = asyncio.Event()
 
@@ -76,7 +81,7 @@ class Forwarder:
             while (await receive())["type"] != "http.disconnect":
                 pass
 
-        if not {"content-length", "transfer-encoding"} & set(request.headers):
+        if not framing:
             is_body_over.set()
         exchanging, watching = asyncio.create_task(exchange()), asyncio.create_task(watch())
         try:
@@ -101,7 +106,11 @@ class Forwarder:
         send the request again."""
         deadline = time.monotonic() + _WAIT_SECONDS
         while True:
-            worker = await WorkerStatus.read()
+            worker = failure = None
+            try:
+                worker = await WorkerStatus.read()
+            except RedisError as error:
+                failure = error
             state = worker.state if worker else "stopped"
             if worker and state == "live":
                 if worker.build != get_build():
@@ -116,6 +125,8 @@ class Forwarder:
                 except httpx.TransportError as error:
                     raise WorkerUnavailableError("stopped") from error
             if time.monotonic() >= deadline:
+                if failure:
+                    logger.error("web cannot read from Redis where the worker is: %r", failure)
                 raise WorkerUnavailableError(state)
             await asyncio.sleep(_LOOKUP_SECONDS)
 
@@ -175,7 +186,9 @@ def _keep_end_to_end(headers: Iterable[tuple[bytes, bytes]]) -> list[tuple[bytes
         if name == b"connection"
         for token in value.split(b",")
     }
-    return [(name, value) for name, value in headers if name not in _HOP_BY_HOP | named]
+    # A request must have a Host, so no connection can name it.
+    dropped = (_HOP_BY_HOP | named) - {b"host"}
+    return [(name, value) for name, value in headers if name not in dropped]
 
 
 forward = Forwarder()

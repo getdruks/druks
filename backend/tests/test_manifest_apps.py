@@ -664,6 +664,9 @@ def test_a_wrong_file_stops_init_db_before_any_table_of_an_app_changes(manifests
     monkeypatch.setattr("druks.manifests.commands.read_first_folder", lambda folder: "")
     monkeypatch.setattr(sys, "argv", ["druks", "init-db"])
     monkeypatch.setenv("DRUKS_DATA_DIR", str(manifests.parent))
+    # Each run is a new process, which loads the files where it imports the server.
+    monkeypatch.delitem(sys.modules, "druks.api.server")
+    monkeypatch.setenv("DRUKS_ROLE", "worker")
 
     with pytest.raises(ManifestError):
         cli.main()

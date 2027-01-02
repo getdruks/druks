@@ -183,7 +183,7 @@ async def _timeline(runs: list[Run]) -> list[RunResponse]:
     ordered_runs = sorted(runs, key=lambda run: (run.created_at, run.id))
     return [
         await get_run_response(
-            run, ask=await read_ask(run.session, run) if run.input_request else None
+            run, ask=await read_ask(run.session, run) if run.open_request else None
         )
         for run in ordered_runs
     ]
@@ -208,7 +208,7 @@ async def get_run_response(run: Run, *, ask: dict | None = None) -> RunResponse:
     # Chat imports the durable package.
     from druks.chat.workflows import RunTask  # noqa: PLC0415
 
-    if run.input_request and not ask:
+    if run.open_request and not ask:
         ask = await run.get_ask()
     tasks = RunTask.list_tasks([run])
     workflow = await Catalog.for_run(run.session, run)

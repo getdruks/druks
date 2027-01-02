@@ -1,5 +1,5 @@
-"""``druks apps`` and the part of ``druks init-db`` that reads the first folder: what each
-command prints."""
+"""``druks apps``, and the parts of ``druks init-db`` that read the first folder and write the
+catalog: what each command prints."""
 
 import argparse
 import asyncio
@@ -7,12 +7,13 @@ from collections.abc import AsyncIterator, Coroutine, Iterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+from fastapi import FastAPI
 from sqlalchemy import select
 
 # A model names the models of these packages, and a command line loads no apps.
 import druks.agents.models  # noqa: F401
 import druks.teams.models  # noqa: F401
-from druks.catalog import Catalog
+from druks.catalog import Catalog, writer
 from druks.catalog.exceptions import CatalogMissingError
 from druks.catalog.files import FileSet
 from druks.catalog.models import Installation, Release
@@ -44,7 +45,18 @@ def read_first_folder(folder: Path) -> str:
     return asyncio.run(_with_database(_read_first_folder(folder)))
 
 
-async def _with_database(action: Coroutine[None, None, int | str]) -> int | str:
+def write_catalog(api: FastAPI) -> None:
+    """Describe what this process loaded, so that ``web`` has the catalog of this build before
+    a worker of it starts."""
+    asyncio.run(_with_database(_write_catalog(api)))
+
+
+async def _write_catalog(api: FastAPI) -> None:
+    async with session_scope() as session:
+        await writer.install(session, api)
+
+
+async def _with_database(action: Coroutine[None, None, int | str | None]) -> int | str | None:
     async with open_database():
         return await action
 

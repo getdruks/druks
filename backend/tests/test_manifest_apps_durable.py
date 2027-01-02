@@ -52,7 +52,7 @@ from druks.apps import loader
 from druks.catalog import Catalog
 from druks.catalog.enums import ReleaseState
 from druks.catalog.files import FileSet, SourceFile
-from druks.catalog.models import Release
+from druks.catalog.models import ManifestText, Release, ReleaseFile
 from druks.chat import routes as chat_routes
 from druks.chat import service as chat
 from druks.chat.channels.msteams.delivery import get_question
@@ -148,6 +148,7 @@ from fastapi.responses import JSONResponse
 from githubkit_schemas.latest.models import AppPermissions
 from slack_sdk.errors import SlackApiError
 from sqlalchemy import NullPool, create_engine, delete, func, insert, select, text, update
+from sqlalchemy.dialects.postgresql import insert as insert_new
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 from test_manifest_apps import read_row_form
@@ -5192,9 +5193,25 @@ async def save_file(runtime, *texts) -> str:
         SourceFile(header["kind"], header["name"], f"{header['name']}.yaml", text)
         for text, header in headers
     ]
-    set_definitions(Definitions.read(get_definitions().files.put(files)))
+    release = get_definitions().files.put(files)
+    set_definitions(Definitions.read(release))
     async with session_scope(runtime.engine) as session:
-        return (await Catalog.current(session)).release_id
+        release_id = (await Catalog.current(session)).release_id
+        # The harness makes the release without its files, and Continue compares them.
+        for file in release.files:
+            manifest = insert_new(ManifestText).values(digest=file.digest, text=file.text)
+            await session.execute(manifest.on_conflict_do_nothing())
+            row = insert_new(ReleaseFile).values(
+                release_id=release_id,
+                kind=file.kind,
+                name=file.name,
+                file_name=file.file_name,
+                origin=file.origin,
+                digest=file.digest,
+                changed_at=file.changed_at,
+            )
+            await session.execute(row.on_conflict_do_nothing())
+        return release_id
 
 
 async def test_a_retry_and_a_called_run_keep_a_release_that_is_not_current_any_more(

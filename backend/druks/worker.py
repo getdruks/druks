@@ -5,7 +5,7 @@ from contextlib import suppress
 from typing import Self
 
 import uvicorn
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 from redis.exceptions import RedisError
 
 from druks.catalog.reader import get_build
@@ -26,7 +26,9 @@ class WorkerStatus(BaseModel):
 
     # ``starting``, ``live`` or ``stopping``. Only a live worker takes a request.
     state: str
-    url: str
+    # Only ever what ``WorkerServer`` listens on. web sends the cookies and the tokens of its
+    # clients there, so no other address may take its place.
+    url: str = Field(pattern=r"^http://127\.0\.0\.1:\d+$")
     # A worker of another build can answer with other routes, so web refuses it.
     build: str
     # The release that the worker runs. web follows no release that the worker cannot run.
@@ -34,9 +36,13 @@ class WorkerStatus(BaseModel):
 
     @classmethod
     async def read(cls) -> Self | None:
-        """None when no worker wrote it, or when the worker died."""
+        """None when no worker wrote it, or when the worker died. What no worker of Druks
+        writes counts as no worker."""
         held = await get_client().get(_KEY)
-        return cls.model_validate_json(held) if held else None
+        try:
+            return cls.model_validate_json(held) if held else None
+        except ValidationError as error:
+            logger.error("Druks ignores what is under %s in Redis: %s", _KEY, error)
 
     async def keep(self) -> None:
         """Write the status, and write it again before it ends, until a cancel."""

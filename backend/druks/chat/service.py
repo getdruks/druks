@@ -97,7 +97,7 @@ from druks.sandbox.layout import get_remote_home, get_work_root
 from druks.sandbox.models import SandboxIdentity, SecretRef
 from druks.sandbox.templates import get_template_id
 from druks.services.exceptions import ServiceNotConnectedError
-from druks.services.sign_ins import list_connections, list_sign_ins
+from druks.services.sign_ins import list_connections, list_sign_in_facts
 from druks.settings import get_settings
 from druks.user_settings.datastructures import list_efforts_down_from
 from druks.user_settings.models import InstallationSettings
@@ -243,7 +243,7 @@ async def get_agent(
     lessons: Sequence[Lesson] = (),
 ) -> tuple[str | None, str, AllowedTools]:
     """The conversation's agent: its Bot's id if it has one, its prompt, and the tools its key
-    allows. ``sign_ins`` are the facts of ``list_sign_ins``, for an operator."""
+    allows. ``sign_ins`` are the facts of ``list_sign_in_facts``, for an operator."""
     account_type = conversation.account.kind
     catalog = await Catalog.current(session)
     bot = _get_bot(conversation, catalog)
@@ -952,7 +952,7 @@ async def deliver_pending(session: AsyncSession, conversation: Conversation) -> 
                         for connection in connections
                     ]
                 )
-                sign_ins = await list_sign_ins(session, conversation.account, services)
+                sign_ins = await list_sign_in_facts(session, conversation.account, services)
             bot_id, prompt, tools = await get_agent(
                 session, conversation, sign_ins=sign_ins, lessons=lessons
             )

@@ -123,8 +123,8 @@ async def start_worker(app: FastAPI) -> None:
     # changes a table; only druks init-db does.
     async with app.state.engine.connect() as connection:
         await connection.run_sync(check_file_tables)
-    # Everything after this reads the catalog. web reads it too, and writes none: it does not
-    # load what a catalog describes.
+    # Everything after this reads the catalog. druks init-db wrote it for web, which loads
+    # nothing that a catalog describes. druks.toml or a package can be another one since.
     async with session_scope(app.state.engine) as session:
         await writer.install(session, app)
     await pointer.follow()
@@ -312,8 +312,8 @@ async def _version_mismatch_handler(request: Request, error: VersionMismatchErro
     )
 
 
-# The worker writes the catalog where it starts. Before the first start of a build, web has
-# nothing to describe an app from.
+# ``druks init-db`` and each start of the worker write the catalog. web has none of a build or
+# a druks.toml that neither of them ran with yet.
 @app.exception_handler(CatalogMissingError)
 @app.exception_handler(NoReleaseError)
 async def _catalog_missing_handler(

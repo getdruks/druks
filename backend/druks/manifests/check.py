@@ -3588,14 +3588,20 @@ def list_refusals_in_turns(texts: dict[Path, str]) -> Iterator[list[str]]:
         texts = right
 
 
-def read_declared_names(texts: dict[Path, str]) -> set[str]:
-    """The name that each file gives, also a file with the wrong shape."""
-    declared = re.findall(r"^name:[ \t]*[\"']?([\w-]+)", "\n".join(texts.values()), re.MULTILINE)
-    return set(declared)
+def read_declared_names(texts: dict[Path, str]) -> set[tuple[str, str]]:
+    """The kind and the name that each file gives, also a file with the wrong shape. A file of
+    another kind with the same name does not take its place."""
+    declared = set()
+    for path, text in texts.items():
+        given = dict(re.findall(r"^(kind|name):[ \t]*[\"']?([\w-]+)", text, re.MULTILINE))
+        if "name" in given:
+            kind = "Agent" if path.suffix == ".md" else given.get("kind", "")
+            declared.add((kind, given["name"]))
+    return declared
 
 
-def leave_out_names(refusals: list[str], names: set[str]) -> list[str]:
-    return [line for line in refusals if not any(f"'{name}'" in line for name in names)]
+def leave_out_names(refusals: list[str], declared: set[tuple[str, str]]) -> list[str]:
+    return [line for line in refusals if not any(f"'{name}'" in line for _, name in declared)]
 
 
 def leave_out_refused(texts: dict[Path, str], refusals: list[str]) -> dict[Path, str]:

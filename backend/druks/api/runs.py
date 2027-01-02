@@ -34,7 +34,6 @@ from druks.api.schemas import (
 )
 from druks.catalog import Catalog
 from druks.chat.models import Conversation
-from druks.durable.constants import CALLED_INPUT_KEY
 from druks.durable.enums import RunState
 from druks.durable.exceptions import ContinueRefusedError, DefinitionError
 from druks.durable.models import Artifact, Run
@@ -79,7 +78,7 @@ async def get_run(
         documents=await Artifact.list_for_run(session, run.id),
         texts=texts,
         steps=steps,
-        can_continue=await run.has_changed_file(),
+        can_continue=not run.is_called and await run.has_changed_file(),
     )
 
 
@@ -93,7 +92,7 @@ async def get_run_ask(
     run = await session.get(Run, run_id)
     if not run:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
-    return await read_ask(session, run) if run.input_request else None
+    return await read_ask(session, run) if run.open_request else None
 
 
 @router.get(
@@ -281,11 +280,10 @@ async def continue_run(
     current = catalog.workflows.get(run.kind)
     if not current or not current.manifest:
         raise CannotContinue(run_id, "the current release has no file of its workflow")
-    if run.is_parked:
-        if not await run.has_changed_file():
-            raise RunHasCurrentFile(run_id)
-        if run.input and run.input.get(CALLED_INPUT_KEY):
-            raise RunIsCalled(run_id)
+    if run.is_called:
+        raise RunIsCalled(run_id)
+    if run.is_parked and not await run.has_changed_file():
+        raise RunHasCurrentFile(run_id)
     about = await _check_replaceable(session, run, get_workflow(run.kind))
     message = f"**{await run.get_label()}** continues on the current file{about}."
     try:

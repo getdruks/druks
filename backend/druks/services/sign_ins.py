@@ -35,9 +35,10 @@ async def list_sign_in_names(session: AsyncSession) -> set[str]:
 async def list_sign_ins(
     session: AsyncSession, account: Account, services: Sequence[str] | None = None
 ) -> list[dict]:
-    """What an operator's agent reaches, as prompt facts: each enabled MCP server and
-    each service whose sign-in rides into the sandbox. A saved agent lists its
-    ``services`` by the name of a fact here, and reaches only those."""
+    """What an operator's agent reaches: each enabled MCP server and each service whose
+    sign-in rides into the sandbox. A saved agent lists its ``services`` by the name of a
+    fact here, and reaches only those. ``host`` is as the service declares it, so that
+    ``web`` can answer with no class of a service."""
     catalog = await Catalog.current(session)
     sign_ins = {}
     for access in await mcp_models.McpServer.list_access(session, account.id):
@@ -59,14 +60,10 @@ async def list_sign_ins(
             rows = await VaultSecret.list_account_connections(
                 session, Audience.service(service.slug), account.id
             )
-            # With no sign-in, the card that fills the host may not exist.
-            host = service.host
-            if rows:
-                host = await Connection.of_row(rows[0]).service.get_host()
             sign_ins[service.slug] = {
                 "name": service.slug,
                 "title": service.title,
-                "host": host,
+                "host": service.host,
                 "credential": Credential.SERVICE_CONNECTION,
                 "connected": bool(rows),
                 "profile": service.auth.get_profile(rows[0].identity) if rows else {},
@@ -76,6 +73,21 @@ async def list_sign_ins(
         for sign_in in sign_ins.values()
         # ast-grep-ignore: rule-2 -- An empty list reaches nothing; None reaches all, as the Bot.
         if services is None or sign_in["name"] in services
+    ]
+
+
+async def list_sign_in_facts(
+    session: AsyncSession, account: Account, services: Sequence[str] | None = None
+) -> list[dict]:
+    """``list_sign_ins`` for a prompt: the host of each sign-in has the values of the card
+    that it names. Only the worker has the class that fills them in."""
+    hosts = {
+        connection.service.slug: await connection.service.get_host()
+        for connection in await list_connections(session, account, services)
+    }
+    return [
+        sign_in | {"host": hosts.get(sign_in["name"], sign_in["host"])}
+        for sign_in in await list_sign_ins(session, account, services)
     ]
 
 

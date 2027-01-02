@@ -5,6 +5,7 @@ from importlib.metadata import version
 from os import environ
 from typing import TYPE_CHECKING, Self
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -82,11 +83,12 @@ class Catalog:
         return await cls.of(session, release_id)
 
     @classmethod
-    async def of(cls, session: AsyncSession, release_id: str) -> Self:
-        """The catalog of ``release_id``, as this build of Druks described it."""
+    async def of(cls, session: AsyncSession, release_id: str, stamp: str | None = None) -> Self:
+        """The catalog of ``release_id``, as this build of Druks described it, or as the build
+        and the druks.toml of ``stamp`` did."""
         from .records import RECORDS  # noqa: PLC0415
 
-        stamp = get_stamp()
+        stamp = stamp or get_stamp()
         if catalog := _catalogs.pop((release_id, stamp), None):
             # The one that was read last is the last one to go.
             _catalogs[release_id, stamp] = catalog
@@ -112,8 +114,13 @@ class Catalog:
     @classmethod
     async def of_run(cls, session: AsyncSession, run: "Run") -> Self:
         """The catalog that holds the workflow of ``run``. A run of a manifest file keeps the
-        release that it started on, and a run of a Python class has the current one.
-        So has a run whose release this build of Druks did not describe."""
+        release that it started on, and a run of a Python class has the current one. An
+        upgrade describes only the current release again, so an earlier one can have only the
+        description of an earlier build.
+
+        When Druks has none of the release any more, this is the current catalog. Then its
+        ``release_id`` is not that of ``run``, and its file can be another version than the one
+        of ``run``."""
         current = await cls.current(session)
         if run.release_id in (None, current.release_id):
             return current
@@ -123,7 +130,14 @@ class Catalog:
         try:
             catalog = await cls.of(session, run.release_id)
         except CatalogMissingError:
-            return current
+            stamp = await CatalogRecord.get_stamp_with(session, run.release_id, run.kind)
+            if not stamp:
+                return current
+            try:
+                catalog = await cls.of(session, run.release_id, stamp)
+            except (KeyError, ValidationError):
+                # This build has other records than the one that wrote these.
+                return current
         return catalog if run.kind in catalog.workflows else current
 
     @classmethod

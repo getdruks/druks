@@ -339,17 +339,31 @@ def main() -> None:
 
     refused_folder = ""
     if args.command == "init-db":
+        import os
+
+        from .apps import loader
         from .manifests import commands
 
-        # The release that says what to load is a row of the tables of Druks.
+        # Two migrations read the classes of the Python apps. The release that says which files
+        # to load is a row of the tables of Druks, so the files load after the migrations.
+        loader.register_enabled_apps(druks.settings.list_disabled_apps())
+        loader.register_enabled_services(druks.settings.list_enabled_services())
+        loader.discover_apps()
         run_core_migrations(settings.database_url.get_secret_value())
         refused_folder = commands.read_first_folder(settings.manifests_dir)
+        os.environ["DRUKS_ROLE"] = "worker"
 
     from .apps.exceptions import AppNotProvided
-    from .apps.loader import load_installed_apps
 
     try:
-        load_installed_apps()
+        if args.command == "init-db":
+            # The import loads the apps, as the start of the worker does, and gives the API
+            # that the catalog describes.
+            from .api.server import app
+        else:
+            from .apps.loader import load_installed_apps
+
+            load_installed_apps()
     except AppNotProvided as error:
         if not refused_folder:
             raise
@@ -362,6 +376,7 @@ def main() -> None:
 
     if args.command == "init-db":
         run_migrations(settings.database_url.get_secret_value())
+        commands.write_catalog(app)
         if refused_folder:
             print(refused_folder)
         return

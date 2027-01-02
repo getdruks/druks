@@ -498,7 +498,7 @@ class Notification(Base, Uuid7Pk):
         state = self.run_end or run.state
         if state in constants.RUN_STATE_CALLOUTS:
             message, tone = constants.RUN_STATE_CALLOUTS[state]
-            if run.input_request:
+            if run.open_request:
                 message = constants.ASK_CALLOUT.format(label=(await run.get_ask())["label"])
             label, step_tone = constants.RUN_STATE_STEPS[state]
             for step in iter_parts(stack.blocks, ui.ProgressStep):
